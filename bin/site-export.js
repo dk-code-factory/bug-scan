@@ -65,6 +65,7 @@ function cli(st, cwd, key, a) {
   // a 12-hex store dir is keyed by the repo's root commit: run inside the repo so the store resolves itself;
   // any other store (made with CODESCAN_HOME) is pointed at directly
   const env = { ...process.env };
+  env.CODESCAN_READONLY_REPO = '1'; // subprocesses may migrate the snapshot, never the source Git directory
   delete env.CODESCAN_HOME;
   if (/^[0-9a-f]{12}$/.test(key) && cwd && repoKey(cwd) === key) env.XDG_CACHE_HOME = st.xdg;
   else {

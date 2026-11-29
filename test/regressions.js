@@ -686,10 +686,10 @@ function installRunner(f, name, script) {
   return () => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; };
 }
 
-test('timeout closes inherited output pipes after the agent leader exits (#61)', async (t) => {
+for (const detached of [false, true]) test(`timeout closes orphaned output pipes after the agent leader exits (detached=${detached}) (#61)`, async (t) => {
   const f = fixture(t), pidFile = path.join(f.dir, 'child.pid');
   t.after(installRunner(f, 'opencode', `const {spawn}=require('node:child_process'),fs=require('node:fs');
-    const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore',1,2]});
+    const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:${detached},stdio:['ignore',1,2]});
     fs.writeFileSync(${JSON.stringify(pidFile)},String(c.pid));process.exit(0);`));
   t.after(() => { RN.killAll('SIGKILL'); if (fs.existsSync(pidFile)) { try { process.kill(Number(fs.readFileSync(pidFile)), 'SIGKILL'); } catch {} } });
   const promise = RN.runAgent({ runner: 'opencode', cwd: f.repo, prompt: 'fixture', full: true, timeoutMs: 300 });
@@ -750,4 +750,38 @@ for (const expire of [false, true]) test(`followers preserve unsettled plans and
     running.child.kill('SIGTERM'); assert.equal((await running.done).code, 130);
   }
   assert.equal(f.sql('SELECT workflow_task FROM scans WHERE id=2')[0].workflow_task, null);
+});
+
+test('export subprocesses leave shallow source checkouts untouched (#64)', (t) => {
+  const f = fixture(t); f.write('src/a.js', '// second commit\n'); f.commit();
+  const shallow = path.join(f.dir, 'shallow'), cache = path.join(f.dir, 'cache');
+  const clone = spawnSync('git', ['clone', '-q', '--depth', '1', `file://${f.repo}`, shallow], { encoding: 'utf8' });
+  assert.equal(clone.status, 0, clone.stderr);
+  const env = { CODESCAN_HOME: '', XDG_CACHE_HOME: cache };
+  f.run(['-C', shallow, 'profile', 'register', 'p', '--prompt', 'default', '--model', 'opus', '--no-plan'], undefined, env);
+  f.run(['-C', shallow, 'start', '--profile', 'p'], undefined, env);
+  f.run(['-C', shallow, 'scans', '--json'], undefined, env);
+  const marker = path.join(shallow, '.git/code-scan-store-key'), key = fs.readFileSync(marker, 'utf8').trim();
+  const d = new DatabaseSync(path.join(cache, 'code-scan', key, 'codescan.db'));
+  d.exec("UPDATE scans SET status='done'; UPDATE files SET state='reviewed'; UPDATE chunks SET state='done'");
+  d.prepare('INSERT INTO spend_files2(path,size,scan_key,usd) VALUES(?,0,?,1)').run('cached-review', `${shallow}||1`); d.close();
+  fs.unlinkSync(marker);
+  const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'export.json');
+  fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 0.001 }));
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', path.join(cache, 'code-scan'), '--config', config, '--out', out],
+    { cwd: shallow, env: { ...f.env, ...env }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr); assert.ok(!fs.existsSync(marker));
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).repos[0].scans[0].usd, 1);
+});
+
+test('parallel first access publishes one complete shallow repository key (#64)', async (t) => {
+  const f = fixture(t); const shallow = path.join(f.dir, 'shallow');
+  const clone = spawnSync('git', ['clone', '-q', '--depth', '1', `file://${f.repo}`, shallow], { encoding: 'utf8' });
+  assert.equal(clone.status, 0, clone.stderr);
+  f.env.CODESCAN_HOME = ''; f.env.XDG_CACHE_HOME = path.join(f.dir, 'cache');
+  const results = await Promise.all(Array.from({ length: 8 }, () => asyncCommand(f, ['-C', shallow, 'profile', 'list']).done));
+  for (const r of results) assert.equal(r.code, 0, r.err);
+  const key = fs.readFileSync(path.join(shallow, '.git/code-scan-store-key'), 'utf8').trim();
+  assert.match(key, /^[a-f0-9]{12}$/);
+  assert.deepEqual(fs.readdirSync(path.join(f.env.XDG_CACHE_HOME, 'code-scan')), [key]);
 });

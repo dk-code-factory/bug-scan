@@ -200,7 +200,7 @@ function stateDir() {
     return process.env.CODESCAN_HOME;
   }
   const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
-  const key = repositoryKey(repoRoot()) || sha1(repoRoot(), 12);
+  const key = repositoryKey(repoRoot(), process.env.CODESCAN_READONLY_REPO !== '1') || sha1(repoRoot(), 12);
   const d = path.join(base, 'code-scan', key);
   try { fs.mkdirSync(d, { recursive: true }); } catch (e) {
     const sandboxed = !!(process.env.CODEX_SANDBOX || process.env.CODEX_SANDBOX_NETWORK_DISABLED);

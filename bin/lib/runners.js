@@ -500,6 +500,18 @@ function killTree(child, sig) {
     if (!child.killCaptured && (child.exitCode !== null || child.signalCode !== null) && !current.has(child.pid)) {
       for (const r of rows) if (r.group === child.pid) pids.set(r.pid, r.start);
     }
+    // Detached descendants can also outlive their parent in a different process group.
+    // Match the inherited output endpoints captured at spawn, even after reparenting.
+    if (process.platform === 'linux' && child.outputPipes && child.outputPipes.size) {
+      for (const r of rows) {
+        try {
+          const dir = `/proc/${r.pid}/fd`;
+          if (fs.readdirSync(dir).some((fd) => {
+            try { return child.outputPipes.has(fs.readlinkSync(`${dir}/${fd}`)); } catch (e) { return false; }
+          })) pids.set(r.pid, r.start);
+        } catch (e) { /* exited or inaccessible */ }
+      }
+    }
     child.killCaptured = true;
     // An escalation can run after the CLI exits. Never signal an unrelated reused PID.
     for (const [pid, start] of pids) if (current.get(pid) !== start) pids.delete(pid);
@@ -557,6 +569,12 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
     try {
       sin = r.stdin ? stdinFd(prompt) : null;
       child = spawn(bin, args, { cwd, env, detached: true, stdio: [sin ? sin.fd : 'ignore', 'pipe', 'pipe'] });
+      if (process.platform === 'linux') {
+        child.outputPipes = new Set();
+        for (const fd of [1, 2]) {
+          try { child.outputPipes.add(fs.readlinkSync(`/proc/${child.pid}/fd/${fd}`)); } catch (e) { /* already exited */ }
+        }
+      }
     } catch (e) {
       if (sin) sin.close();
       cleanup();
@@ -579,6 +597,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
       kill('SIGTERM');
       child.killTimer = killTimer = setTimeout(() => {
         kill('SIGKILL'); terminating.delete(child);
+        child.stdout.destroy(); child.stderr.destroy();
         done(-1, 'agent timed out'); // output pipes must not keep the promise pending forever
       }, 10000);
     }, timeoutMs);
