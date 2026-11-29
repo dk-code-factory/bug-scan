@@ -5,7 +5,7 @@
  *
  *   node bin/site-export.js [--home ~/.cache/code-scan] [--config docs/site-config.json] [--out docs/data.json]
  *
- * Read-only for the stores: each codescan.db is copied to a temp dir and code-scan.js runs against the copy
+ * Read-only for the stores: each codescan.db is snapshotted to a temp dir and code-scan.js runs against the copy
  * (its schema migrations and spend caches touch only the copy). Only counts, sizes, models and dollars are
  * exported — never finding titles, paths or code. Repos not listed as public in the config are anonymized.
  */
@@ -32,6 +32,7 @@ const HOME = path.resolve(F.home || process.env.CODESCAN_STORES || path.join(pro
 const CONFIG = JSON.parse(fs.readFileSync(path.resolve(F.config || path.join(ROOT, 'docs/site-config.json')), 'utf8'));
 const OUT = path.resolve(F.out || path.join(ROOT, 'docs/data.json'));
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'code-scan-site-'));
+process.once('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 const PUBLIC = new Set(CONFIG.public || []);
 
 const log = (s) => process.stderr.write(s + '\n');
@@ -51,10 +52,10 @@ function stage(key) {
   const xdg = path.join(TMP, key);
   const dir = path.join(xdg, 'code-scan', key);
   fs.mkdirSync(dir, { recursive: true });
-  for (const n of ['codescan.db', 'codescan.db-wal', 'codescan.db-shm']) {
-    const src = path.join(HOME, key, n);
-    if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dir, n));
-  }
+  // SQLite reads one consistent snapshot, even if a writer checkpoints or resets its WAL.
+  const source = new DatabaseSync(path.join(HOME, key, 'codescan.db'), { readOnly: true });
+  try { source.exec('PRAGMA busy_timeout=30000'); source.prepare('VACUUM INTO ?').run(path.join(dir, 'codescan.db')); }
+  finally { source.close(); }
   return { xdg, db: path.join(dir, 'codescan.db') };
 }
 
@@ -64,7 +65,23 @@ function cli(st, cwd, key, a) {
   const env = { ...process.env };
   delete env.CODESCAN_HOME;
   if (/^[0-9a-f]{12}$/.test(key) && cwd && repoKey(cwd) === key) env.XDG_CACHE_HOME = st.xdg;
-  else { env.CODESCAN_HOME = path.dirname(st.db); cwd = ROOT; }
+  else {
+    env.CODESCAN_HOME = path.dirname(st.db);
+    cwd = cwd || ROOT;
+    // Cached transcript ownership includes the original checkout and custom store path. Rebase
+    // those keys in the snapshot only; the source store and its cached costs stay untouched.
+    const d = new DatabaseSync(st.db);
+    try {
+      if (d.prepare("SELECT 1 FROM sqlite_master WHERE name='spend_files2'").get()) {
+        const rows = d.prepare('SELECT path,scan_key FROM spend_files2 WHERE scan_key IS NOT NULL').all();
+        for (const r of rows) {
+          const parts = r.scan_key.split('|');
+          if (parts.length === 3) d.prepare('UPDATE spend_files2 SET scan_key=? WHERE path=?')
+            .run(`${parts[0]}|${env.CODESCAN_HOME}|${parts[2]}`, r.path);
+        }
+      }
+    } finally { d.close(); }
+  }
   const r = spawnSync(process.execPath, [CLI, '-C', cwd, ...a], { encoding: 'utf8', env, maxBuffer: 64 << 20, timeout: 300000 });
   if (r.status !== 0) { log(`  ${a.join(' ')}: ${(r.stderr || r.stdout || '').trim().split('\n').pop()}`); return null; }
   return r.stdout;
@@ -104,7 +121,9 @@ function exportStore(key) {
   // local checkouts that ran against this store (from the spend cache keys), plus configured ones
   const cands = new Set();
   for (const r of q(db, "SELECT DISTINCT substr(scan_key,1,instr(scan_key,'|')-1) p FROM spend_files2 WHERE usd>0 AND scan_key LIKE '/%'")) cands.add(r.p);
-  const paths = [...cands].filter((p) => fs.existsSync(p) && (!/^[0-9a-f]{12}$/.test(key) || repoKey(p) === key));
+  // Custom CODESCAN_HOME directories can also have 12-hex names. Keep their recorded checkout;
+  // cli() tests the actual root-commit key before choosing the XDG layout.
+  const paths = [...cands].filter((p) => fs.existsSync(p));
   db.close();
   if (!paths.length) paths.push(null);
 
@@ -178,6 +197,7 @@ function exportStore(key) {
     const o = cli(st, cwd, key, ['compare', ...b.scans.map((x) => String(x.id)), '--json', '--list', 'none']);
     if (!o) continue;
     const c = JSON.parse(o);
+    if (!c.basis) continue; // Across-commit lineage comparisons have a different result shape.
     for (const sc of b.scans) {
       const mine = (c.clusters || []).filter((k) => k.seenBy[sc.id]);
       const only = mine.filter((k) => Object.keys(k.seenBy).length === 1);
@@ -242,6 +262,7 @@ function exportStore(key) {
     const o = cli(st, cwd, key, ['compare', ...sd.scans.map(String), '--json', '--list', 'none']);
     if (!o) continue;
     const c = JSON.parse(o);
+    if (!c.basis || !Array.isArray(c.scans)) continue;
     const all = [...byRepo.values()].flatMap((b) => b.scans);
     const clusters = c.clusters || [];
     const sevW = { critical: 4, high: 3, medium: 2, low: 1 };
@@ -316,8 +337,17 @@ function main() {
   }
   const repos = [...merged.values()].map((m) => {
     const d = displayName(m.repo, m.lang);
+    if (!d.public) {
+      const alias = (key) => crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 12);
+      for (const scan of m.scans) {
+        scan.store = alias(scan.store);
+        if (scan.profile) scan.profile = `private profile ${alias(scan.profile)}`;
+      }
+      for (const compare of m.compares) compare.store = alias(compare.store);
+    }
+    const efforts = (m.efforts || []).map(({ repo, ...e }) => e);
     return { name: d.name, public: d.public, url: d.public ? `https://github.com/${m.repo}` : null, lang: m.lang,
-      scans: m.scans, compares: m.compares, inits: m.inits, curves: m.curves, triage: m.triage, efforts: m.efforts || [] };
+      scans: m.scans, compares: m.compares, inits: m.inits, curves: m.curves, triage: m.triage, efforts };
   }).sort((a, b) => (b.public - a.public) || a.name.localeCompare(b.name));
   const data = { generated: new Date().toISOString().slice(0, 10), bench: CONFIG.bench || null, repos };
   fs.writeFileSync(OUT, JSON.stringify(data, null, 1) + '\n');

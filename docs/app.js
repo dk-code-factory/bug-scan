@@ -373,7 +373,7 @@
     const uniqApprox = (s) => s.unique != null && s.repo.scans.some((o) => o.unique != null && o.commit !== s.commit);
     // the number of scans compared against goes in the repository row when it is the same for all of them
     const uniqN = (r) => { const n = new Set(r.scans.map((s) => s.uniqueAgainst).filter((v) => v != null)); return n.size === 1 ? [...n][0] : null; };
-    const uniqFmt = (v, s) => (v === null || v === undefined ? '–' : `${uniqApprox(s) ? '≈' : ''}${v}${uniqN(s.repo) == null ? ` <span class="muted">of ${s.uniqueAgainst} other scans</span>` : ''}`);
+    const uniqFmt = (v, s) => (v === null || v === undefined ? '–' : !s.repo ? String(v) : `${uniqApprox(s) ? '≈' : ''}${v}${uniqN(s.repo) == null ? ` <span class="muted">of ${s.uniqueAgainst} other scans</span>` : ''}`);
     // why a scan has no unique count although its repository has others
     const uniqMissing = (s) => (s.unique == null && s.repo.scans.some((o) => o.unique != null) ? (s.repo.scans.some((o) => o.unique != null && o.commit !== s.commit) ? 'Not compared: this scan ran at a different commit from the others' : 'Not compared with the other scans') : null);
     const isCodex = (m) => family(m) === 'Codex gpt-6.1-sol';

@@ -249,8 +249,19 @@ const RUNNERS = {
   },
   opencode: {
     bins: ['opencode'], vendor: null, stdin: false,
-    argv: (o) => ['run', '--format', 'json', '--dir', o.cwd, ...(o.model ? ['-m', o.model] : []), ...effortArgs('opencode', o), ...extraArgs('opencode', o), o.prompt],
-    env: (o) => (o.full ? {} : { OPENCODE_PERMISSION: JSON.stringify({ edit: 'deny', webfetch: 'deny', bash: Object.fromEntries([...RO_CMDS.map((c) => [`${c} *`, 'allow']), ['*', 'deny']]) }) }),
+    argv: (o) => ['run', '--format', 'json', '--dir', o.cwd, ...(o.model ? ['-m', o.model] : []), ...effortArgs('opencode', o), ...extraArgs('opencode', o),
+      ...(!o.full ? ['--agent', 'code-scan-review'] : []), o.prompt],
+    env: (o) => {
+      if (o.full) return {};
+      const permission = { '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow', list: 'allow',
+        bash: Object.fromEntries([['*', 'deny'], ...RO_CMDS.map((c) => [`${c} *`, 'allow'])]) };
+      // Project agents override global permissions. Skip project config/plugins and select a
+      // dedicated agent whose own permissions are supplied after all file-based configuration.
+      const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
+      return { OPENCODE_DISABLE_PROJECT_CONFIG: 'true', OPENCODE_PERMISSION: JSON.stringify(permission),
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, agent: { ...config.agent,
+          'code-scan-review': { mode: 'primary', permission } } }) };
+    },
     parse(stdout) {
       let text = '', cost = 0, sawCost = false, err = null;
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -267,7 +278,7 @@ const RUNNERS = {
         }
         if (e.type === 'error') err = (e.error && ((e.error.data && e.error.data.message) || e.error.message || e.error.name)) || 'error';
       }
-      return { text, error: text ? null : err, usage, costUsd: sawCost ? cost : null, model: null };
+      return { text, error: err, usage, costUsd: sawCost ? cost : null, model: null };
     },
   },
 };
@@ -445,6 +456,7 @@ function extractJson(text) {
 }
 
 const live = new Set();
+const terminating = new Set();
 const networkScratchDirs = new Set();
 // The runner exits synchronously on stop signals, before child close callbacks can clean up.
 process.once('exit', () => {
@@ -452,7 +464,37 @@ process.once('exit', () => {
 });
 /** Kill every agent still running (on SIGTERM/SIGINT of the runner). */
 function killAll(sig = 'SIGTERM') {
-  for (const c of live) { try { process.kill(-c.pid, sig); } catch (e) { try { c.kill(sig); } catch (e2) { /* gone */ } } }
+  for (const c of new Set([...live, ...terminating])) {
+    killTree(c, sig);
+    if (sig === 'SIGKILL') { clearTimeout(c.killTimer); terminating.delete(c); }
+  }
+}
+
+/** Include descendants that created their own process groups (notably OpenCode's bash tool). */
+function killTree(child, sig) {
+  const pids = child.killPids || (child.killPids = new Map());
+  const ps = spawnSync('ps', ['-eo', 'pid=,ppid=,lstart='], { encoding: 'utf8', timeout: 5000 });
+  if (ps.status === 0) {
+    const rows = ps.stdout.split('\n').map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean)
+      .map((m) => ({ pid: Number(m[1]), parent: Number(m[2]), start: m[3] }));
+    const current = new Map(rows.map((r) => [r.pid, r.start]));
+    if (!child.killCaptured && current.has(child.pid)) pids.set(child.pid, current.get(child.pid));
+    child.killCaptured = true;
+    // An escalation can run after the CLI exits. Never signal an unrelated reused PID.
+    for (const [pid, start] of pids) if (current.get(pid) !== start) pids.delete(pid);
+    let changed;
+    do {
+      changed = false;
+      for (const r of rows) if (pids.has(r.parent) && !pids.has(r.pid)) { pids.set(r.pid, r.start); changed = true; }
+    } while (changed);
+  } else {
+    try { process.kill(-child.pid, sig); } catch (e) { try { child.kill(sig); } catch (e2) { /* gone */ } }
+  }
+  for (const pid of [...pids.keys()].reverse()) {
+    if (!(pid > 0)) continue;
+    try { process.kill(-pid, sig); } catch (e) { /* not a group leader */ }
+    try { process.kill(pid, sig); } catch (e) { /* gone */ }
+  }
 }
 
 /**
@@ -504,16 +546,22 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
     child.stdout.on('data', (b) => so.push(b));
     child.stderr.on('data', (b) => { se.push(b); if (se.length > 200) se.splice(0, se.length - 200); });
     if (sin) sin.close(); // the child has its own copy of the fd
-    const kill = (sig) => { try { process.kill(-child.pid, sig); } catch (e) { try { child.kill(sig); } catch (e2) { /* gone */ } } };
+    const kill = (sig) => killTree(child, sig);
     let killTimer = null;
+    let timedOut = false;
     // SIGTERM, then SIGKILL if the group (or a child holding our pipes) ignores it
-    const timer = setTimeout(() => { kill('SIGTERM'); killTimer = setTimeout(() => kill('SIGKILL'), 10000); }, timeoutMs);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminating.add(child);
+      kill('SIGTERM');
+      child.killTimer = killTimer = setTimeout(() => { kill('SIGKILL'); terminating.delete(child); }, 10000);
+    }, timeoutMs);
     let finished = false;
     const done = (code, errMsg) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      clearTimeout(killTimer);
+      if (!timedOut) clearTimeout(killTimer);
       cleanup();
       live.delete(child);
       const stdout = Buffer.concat(so).toString('utf8');
@@ -521,8 +569,8 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
       let parsed = {};
       try { parsed = r.parse(stdout) || {}; } catch (e) { parsed = { text: stdout }; }
       const text = parsed.text || '';
-      const error = errMsg || parsed.error || (code !== 0 ? `exit ${code}: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : null);
-      res({ ok: code === 0 && !!text && !parsed.error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
+      const error = (timedOut ? 'agent timed out' : null) || errMsg || parsed.error || (code !== 0 ? `exit ${code}: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : null);
+      res({ ok: code === 0 && !!text && !error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
         model: parsed.model || model || null, exit: code, error, ms: Date.now() - t0, pid: child.pid, stderrTail: stderr.slice(-2000) });
     };
     child.on('error', (e) => done(null, e.message));
