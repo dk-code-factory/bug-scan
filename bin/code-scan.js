@@ -21,6 +21,7 @@ const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const { DatabaseSync } = require('node:sqlite');
 const RN = require('./lib/runners');
+const { repositoryKey } = require('./lib/repository');
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); });
 
@@ -179,7 +180,7 @@ function repoRoot() {
 function git(args, opts = {}) {
   const r = RN.spawnSyncIn('git', args, {
     cwd: repoRoot(), encoding: opts.buffer ? 'buffer' : 'utf8',
-    maxBuffer: 256 * 1024 * 1024, input: opts.input,
+    maxBuffer: 256 * 1024 * 1024, input: opts.input, env: opts.env ? { ...process.env, ...opts.env } : process.env,
   });
   if (r.status !== 0) {
     if (opts.allowFail) return null;
@@ -199,9 +200,7 @@ function stateDir() {
     return process.env.CODESCAN_HOME;
   }
   const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
-  const roots = (git(['rev-list', '--max-parents=0', 'HEAD'], { allowFail: true }) || '')
-    .trim().split('\n').filter(Boolean).sort();
-  const key = sha1(roots[0] || repoRoot(), 12);
+  const key = repositoryKey(repoRoot()) || sha1(repoRoot(), 12);
   const d = path.join(base, 'code-scan', key);
   try { fs.mkdirSync(d, { recursive: true }); } catch (e) {
     const sandboxed = !!(process.env.CODEX_SANDBOX || process.env.CODEX_SANDBOX_NETWORK_DISABLED);
@@ -372,7 +371,8 @@ function db() {
     }
     throw e;
   }
-  if (!DB.prepare("SELECT 1 FROM sqlite_master WHERE name='cal_findings'").get()) DB.exec(SCHEMA);
+  // Every statement is idempotent; repair initialization interrupted between any two tables.
+  DB.exec(SCHEMA);
   const scanCols = DB.prepare('PRAGMA table_info(scans)').all().map((c) => c.name);
   const alter = (sql) => { try { DB.exec(sql); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; } };
   if (!scanCols.includes('kind')) alter("ALTER TABLE scans ADD COLUMN kind TEXT NOT NULL DEFAULT 'scan'");
@@ -854,8 +854,15 @@ function linguistFlags(commit, paths) {
   let raw = git(['check-attr', '-z', '--stdin', `--source=${commit}`, 'linguist-generated', 'linguist-vendored'],
     { input: paths.join('\0') + '\0', allowFail: true });
   if (raw === null) {
-    raw = git(['check-attr', '-z', '--stdin', 'linguist-generated', 'linguist-vendored'],
-      { input: paths.join('\0') + '\0', allowFail: true }) || '';
+    // Older Git versions lack --source. A private index reads attributes from that commit,
+    // without borrowing exclusions from the current checkout or changing its index.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'code-scan-attrs-'));
+    const env = { GIT_INDEX_FILE: path.join(dir, 'index') };
+    try {
+      git(['read-tree', commit], { env });
+      raw = git(['check-attr', '--cached', '-z', '--stdin', 'linguist-generated', 'linguist-vendored'],
+        { env, input: paths.join('\0') + '\0' });
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
   const parts = raw.split('\0');
   for (let i = 0; i + 2 < parts.length; i += 3) {
@@ -892,8 +899,8 @@ function inventory(scan, opts, profileHash) {
     if (inc && inc(t.path) && !verdict.code && !['symlink', 'submodule', 'binary'].includes(verdict.reason)) {
       verdict = { code: true, reason: '', lang: LANG[extOf(t.path)] || extOf(t.path).slice(1) || 'other' };
     }
-    if (exc && exc(t.path) && verdict.code) verdict = { code: false, reason: 'user-exclude' };
-    if (only && !only(t.path) && verdict.code) verdict = { code: false, reason: 'out-of-scope' };
+    if (exc && exc(t.path)) verdict = { code: false, reason: 'user-exclude' };
+    if (only && !only(t.path)) verdict = { code: false, reason: 'out-of-scope' };
     let state = 'excluded';
     if (verdict.code) {
       const force = opts.force || (forced && forced(t.path));
@@ -1060,7 +1067,7 @@ function requeueClaims(scanId, keepClaimedSince, replay = false) {
   }
   const reset = d.prepare("UPDATE files SET state='pending', slices_done='[]' WHERE scan_id=? AND path=?");
   for (const f of d.prepare("SELECT path FROM files WHERE scan_id=? AND state IN ('in_progress','partial')").all(scanId)) {
-    if (!keptPaths.has(f.path)) reset.run(scanId, f.path);
+    if (!replay && !keptPaths.has(f.path)) reset.run(scanId, f.path);
   }
   return { keptClaims: kept.length, keptPaths, retained };
 }
@@ -1945,7 +1952,7 @@ function cmdSubmit(a) {
       const fr = blobQ.get(scanId, f.path);
       if (!fr) throw new Error(`finding path ${f.path} is not a tracked file at the scanned commit`);
       const snippet = lineText(fr.blob_sha, f.line);
-      const fp = sha1([f.path, f.category, normTitle(f.title), snippet || String(f.line)].join('\n'), 20);
+      const fp = sha1([f.path, f.category, normTitle(f.title), snippet, String(f.line)].join('\n'), 20);
       const ex = d.prepare('SELECT id, triage, note, profile_name, last_scan, gone_scan FROM findings WHERE fingerprint=?').get(fp) ||
         similarFinding(d, f, snippet, scanId);
       if (ex && Math.max(ex.last_scan || 0, ex.gone_scan || 0) > scanId) {
@@ -2766,19 +2773,22 @@ function cmdInit(a) {
       size = row && row.chunkKb;
     }
     if (!size && !a.f.force) die(`${model}${effort ? ` at effort ${effort}` : ''} has no calibration in this repo — run \`init start --models ${modelAlias(model) || model}${effort ? ` --efforts ${effort}` : ''}\` (or --force to use the default chunk size)`);
-    preserveLegacyDefaults();
-    cfgSet('default_model', model);
-    if (effort) cfgSet('default_effort', effort); else d.prepare("DELETE FROM config WHERE key='default_effort'").run();
     const runner = RN.splitModel(model).runner;
-    cfgSet(`default_model:${runner}`, model);
-    if (effort) cfgSet(`default_effort:${runner}`, effort); else d.prepare('DELETE FROM config WHERE key=?').run(`default_effort:${runner}`);
-    cfgSet(chunkKey(model, effort), size || DEFAULT_CHUNK_KB);
-    out(`default reviewer model: ${model}${effort ? ` effort ${effort}` : ''}, chunk size ${size || DEFAULT_CHUNK_KB}KB`);
     // Separate default lineages let both hosts scan without superseding each other's work.
-    const name = a.f.name || (runner === 'claude' ? 'default' : `default-${runner}`);
+    const name = validProfileName(a.f.name || (runner === 'claude' ? 'default' : `default-${runner}`));
     const { spec, promptSource } = specFromFlags({ prompt: a.f.prompt || 'default', model, effort: effort || undefined, 'chunk-kb': size || DEFAULT_CHUNK_KB });
-    const { p, created } = registerSpec(validProfileName(name), spec, { promptSource, note: `init pick ${model}${effort ? ` --effort ${effort}` : ''}` });
-    setDefaultProfile(p, name, true);
+    const { p, created } = tx(() => {
+      preserveLegacyDefaults();
+      cfgSet('default_model', model);
+      if (effort) cfgSet('default_effort', effort); else d.prepare("DELETE FROM config WHERE key='default_effort'").run();
+      cfgSet(`default_model:${runner}`, model);
+      if (effort) cfgSet(`default_effort:${runner}`, effort); else d.prepare('DELETE FROM config WHERE key=?').run(`default_effort:${runner}`);
+      cfgSet(chunkKey(model, effort), size || DEFAULT_CHUNK_KB);
+      const result = registerSpec(name, spec, { promptSource, note: `init pick ${model}${effort ? ` --effort ${effort}` : ''}` });
+      setDefaultProfile(result.p, name, true);
+      return result;
+    });
+    out(`default reviewer model: ${model}${effort ? ` effort ${effort}` : ''}, chunk size ${size || DEFAULT_CHUNK_KB}KB`);
     out(`review profile ${profileLabel(p)} #${p.id} ${p.hash} ${created ? 'registered' : 'already registered'} — the default for \`start\``);
     return;
   }
@@ -4492,6 +4502,7 @@ function cmdMatch(a) {
 }
 
 function linkFinding(d, id, tracker, key, url, kind) {
+  if (!d.prepare('SELECT 1 FROM findings WHERE id=?').get(id)) throw new Error(`no finding ${id}`);
   const t = d.prepare('SELECT url FROM tracker_issues WHERE tracker=? AND key=?').get(tracker, String(key));
   d.prepare(`INSERT INTO filings(finding_id,tracker,key,url,kind,filed_at) VALUES(?,?,?,?,?,?)
     ON CONFLICT(finding_id,tracker,key) DO UPDATE SET kind=excluded.kind, url=COALESCE(excluded.url,url)`)
@@ -4690,7 +4701,7 @@ function cmdRender(a) {
     }
     return remoteHas.get(sha);
   };
-  const link = (r) => (repo ? `https://github.com/${repo}/blob/${r.commit_sha}/${r.path}#L${r.line || 1}${r.end_line && r.end_line > r.line ? '-L' + r.end_line : ''}` : null);
+  const link = (r) => (repo ? `https://github.com/${repo}/blob/${r.commit_sha}/${r.path.split('/').map(encodeURIComponent).join('/')}#L${r.line || 1}${r.end_line && r.end_line > r.line ? '-L' + r.end_line : ''}` : null);
   const tplPath = cfgGet('body_template') || path.join(PLUGIN_ROOT, 'templates', isJira ? 'issue-jira.md' : 'issue-github.md');
   const tpl = fs.readFileSync(tplPath, 'utf8');
   const titleTpl = cfgGet('title_template', '{{severity_upper}}: {{title}} ({{basename}})');
@@ -4790,6 +4801,10 @@ function cmdFileGh(a) {
   let n = 0;
   for (const dr of drafts) {
     if (filed.has(dr.draft)) { out(`skip ${dr.draft}: already filed`); continue; }
+    const covered = dr.finding_ids.some((id) => db().prepare(`SELECT 1 FROM filings x WHERE x.kind!='skipped' AND
+      (x.finding_id=? OR x.finding_id IN (SELECT b.finding_id FROM dupe_groups a JOIN dupe_groups b
+        ON a.group_id=b.group_id WHERE a.finding_id=?)) LIMIT 1`).get(id, id));
+    if (covered) { out(`skip ${dr.draft}: findings already reported; render again for remaining findings`); continue; }
     if (a.f['dry-run']) { out(`would file ${dr.draft}: ${dr.title}`); continue; }
     const args = ['issue', 'create', '--repo', repo, '--title', dr.title, '--body-file', dr.body_file];
     for (const l of dr.labels || []) args.push('--label', l);
@@ -4818,7 +4833,6 @@ function cmdDrafts(a) {
 // a verdict per finding. The CLI applies it to triage/confirmation/severity/fix_loc/filings in one tx.
 
 const AT_VERDICTS = ['real', 'false_positive', 'wontfix', 'unsure'];
-const AT_STALE_CLAIM_MS = 30 * 60 * 1000;
 
 function atSelect(a) {
   const f = { ...a.f };
@@ -5041,9 +5055,9 @@ function atClaim(a) {
   const got = tx((d) => {
     const run = d.prepare('SELECT * FROM triage_runs WHERE id=?').get(runId);
     if (!run || run.status !== 'active') return null;
-    const stale = new Date(Date.now() - AT_STALE_CLAIM_MS).toISOString();
-    const g = d.prepare(`SELECT * FROM triage_groups WHERE run_id=? AND (state='pending' OR (state='claimed' AND claimed_at < ?))
-      ORDER BY gid LIMIT 1`).get(runId, stale);
+    // A slow live reviewer keeps its claim. Recovery uses release or continue --reclaim;
+    // wall-clock expiry can race the reviewer's valid submission and its failure cleanup.
+    const g = d.prepare("SELECT * FROM triage_groups WHERE run_id=? AND state='pending' ORDER BY gid LIMIT 1").get(runId);
     if (!g) {
       if (!d.prepare("SELECT 1 FROM triage_groups WHERE run_id=? AND state!='done'").get(runId)) {
         d.prepare("UPDATE triage_runs SET status='done' WHERE id=?").run(runId);
@@ -5124,7 +5138,7 @@ function atClaim(a) {
     out(tmpl);
   } else {
     out('\n== SUBMIT (once, every finding of the group) ==');
-    out(`${cliPrefix()} auto-triage submit ${runId} ${g.gid} <<'EOF'`);
+    out(`${cliPrefix()} auto-triage submit ${runId} ${g.gid}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''} <<'EOF'`);
     out(tmpl);
     out('EOF');
   }
@@ -5195,8 +5209,11 @@ function atSubmit(a) {
   if (errs.length) die(`rejected, fix and resubmit:\n${errs.join('\n')}`);
   const summary = [];
   tx((d) => {
-    const current = d.prepare('SELECT state FROM triage_groups WHERE run_id=? AND gid=?').get(runId, gid);
+    const current = d.prepare('SELECT state,owner FROM triage_groups WHERE run_id=? AND gid=?').get(runId, gid);
     if (!current || current.state === 'done') throw new Error(`group ${gid} of run ${runId} was already submitted`);
+    if (current.state !== 'claimed' || (current.owner && current.owner !== String(a.f.owner || ''))) {
+      throw new Error(`group ${gid} of run ${runId} is no longer owned by this reviewer`);
+    }
     const getF = d.prepare('SELECT severity, triage, type FROM findings WHERE id=?');
     const upd = d.prepare(`UPDATE findings SET confirmation=?, triage=?, sync_triage=NULL, fix_loc=?, note=COALESCE(note || char(10), '') || ?, updated=? WHERE id=?`);
     const res = d.prepare(`INSERT OR REPLACE INTO triage_results(run_id,finding_id,verdict,severity_old,severity_new,fix_loc,issue,note,ts,type_old,type_new,issue_search)
@@ -5365,13 +5382,21 @@ function releaseChunk(scanId, chunkId, attempts) {
 }
 
 function onStopSignals() {
+  const task = runnerTask();
+  process.once('exit', () => {
+    try {
+      db().prepare('UPDATE scans SET workflow_task=NULL WHERE workflow_task=?').run(task);
+      db().prepare('UPDATE triage_runs SET task_id=NULL WHERE task_id=?').run(task);
+      db().prepare("DELETE FROM config WHERE key LIKE 'init_runner:%' AND value=?").run(task);
+    } catch (e) { /* best effort during synchronous signal shutdown */ }
+  });
   const h = (sig) => {
     if (STOPPING) return;
     STOPPING = true;
     RN.killAll('SIGKILL');
     try {
       for (const [chunkId, scanId] of INFLIGHT.chunks) releaseChunk(scanId, chunkId, new Map([[chunkId, 1]]));
-      for (const [gid, runId] of INFLIGHT.groups) db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL WHERE run_id=? AND gid=? AND state='claimed'").run(runId, gid);
+      for (const [gid, { runId, owner }] of INFLIGHT.groups) db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL,owner=NULL WHERE run_id=? AND gid=? AND state='claimed' AND owner=?").run(runId, gid, owner);
     } catch (e) { /* best effort */ }
     log(`${sig}: agents stopped, unfinished work released`);
     process.exit(130);
@@ -5448,15 +5473,21 @@ function detachSelf(logPath) {
   return child.pid;
 }
 
+function runnerTask(pid = process.pid) {
+  const identity = RN.processIdentity(pid);
+  return `pid:${pid}:${identity ? sha1(identity, 20) : 'unknown'}`;
+}
+
 function pidAlive(task) {
-  const m = String(task || '').match(/^pid:(\d+)$/);
+  const m = String(task || '').match(/^pid:(\d+)(?::([a-f0-9]{20}|unknown))?$/);
   if (!m) return null;
+  if (m[2]) return runnerTask(Number(m[1])) === task && m[2] !== 'unknown';
   try { process.kill(Number(m[1]), 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
-/** Stop a runner process recorded as `pid:<n>`: its SIGTERM handler stops its agents. */
+/** Only signal a runner with a matching birth identity. Legacy PID-only records are unverified. */
 function killRunner(task) {
-  const m = String(task || '').match(/^pid:(\d+)$/);
-  if (!m) return false;
+  const m = String(task || '').match(/^pid:(\d+):[a-f0-9]{20}$/);
+  if (!m || !pidAlive(task)) return false;
   const pid = Number(m[1]);
   try { process.kill(pid, 'SIGTERM'); return true; } catch (e) { return false; }
 }
@@ -5487,23 +5518,28 @@ async function cmdRun(a) {
     }
   }
   const lanesMax = a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : so.lanes || 10;
-  if (scan.workflow_task !== `pid:${process.pid}` && pidAlive(scan.workflow_task)) die(`scan ${scan.id} already has a runner (${scan.workflow_task}); \`stop\` it first`);
+  if (scan.workflow_task !== runnerTask() && pidAlive(scan.workflow_task)) die(`scan ${scan.id} already has a runner (${scan.workflow_task}); \`stop\` it first`);
   if (a.f.detach) {
     const logPath = path.join(scanDir(scan.id), 'run.log');
     const pid = detachSelf(logPath);
-    db().prepare('UPDATE scans SET workflow_task=?, updated=? WHERE id=?').run(`pid:${pid}`, now(), scan.id);
+    db().prepare('UPDATE scans SET workflow_task=?, updated=? WHERE id=?').run(runnerTask(pid), now(), scan.id);
     out(`RUNNING scan ${scan.id} on ${ctx.runner}${ctx.model ? ` (${ctx.model})` : ''}, ${lanesMax} lane(s): pid ${pid}, log ${logPath}`);
     out('progress: `status`; stop: `stop` (finish in-flight chunks) or `stop --now`');
     return;
   }
-  db().prepare('UPDATE scans SET workflow_task=?, updated=? WHERE id=?').run(`pid:${process.pid}`, now(), scan.id);
+  db().prepare('UPDATE scans SET workflow_task=?, updated=? WHERE id=?').run(runnerTask(), now(), scan.id);
   onStopSignals();
   log(`scan ${scan.id}: runner ${ctx.runner}${ctx.model ? ` model ${ctx.model}` : ' (default model)'} — ${ctx.why}`);
   if (so.planFrom && !so.planAdopted) {
     // batch follower: the leader's planner decides the code set for every scan of the batch
     log(`waiting for the plan of scan ${so.planFrom}`);
-    const t0 = Date.now();
-    while (!STOPPING && !planSettled(getScan(so.planFrom)) && Date.now() - t0 < 60 * 60 * 1000) await new Promise((r) => setTimeout(r, 3000));
+    const deadline = Date.now() + 60 * 60 * 1000;
+    while (!STOPPING && !planSettled(getScan(so.planFrom)) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 3000));
+    if (STOPPING) return;
+    if (!planSettled(getScan(so.planFrom))) {
+      log(`scan ${so.planFrom} is still planning; follower remains pending — run again after planning finishes`);
+      return;
+    }
     adoptPlan(scan.id);
     scan = getScan(scan.id);
     log(scan.plan_json ? `adopted the plan of scan ${so.planFrom}` : `scan ${so.planFrom} has no plan; heuristic chunking`);
@@ -5513,7 +5549,7 @@ async function cmdRun(a) {
     if (plan && plan.agentFailed) {
       // the agent CLI itself failed (bad model, auth, missing binary): every reviewer would fail the same way
       const cur = getScan(scan.id);
-      if (cur.workflow_task === `pid:${process.pid}`) db().prepare('UPDATE scans SET workflow_task=NULL WHERE id=?').run(scan.id);
+      if (cur.workflow_task === runnerTask()) db().prepare('UPDATE scans SET workflow_task=NULL WHERE id=?').run(scan.id);
       log('stopped: the planner agent failed; fix the runner or model (`continue --model <runner>:<model>`), then `run` again');
       process.exitCode = 1;
       return;
@@ -5526,7 +5562,7 @@ async function cmdRun(a) {
   log(`reviewing ${workers} chunk(s) in ${lanes} lane(s)`);
   const r = workers ? await reviewLanes(scan.id, ctx, lanes) : { chunks: 0, findings: 0, failed: 0 };
   const cur = getScan(scan.id);
-  if (cur.workflow_task === `pid:${process.pid}`) db().prepare('UPDATE scans SET workflow_task=NULL WHERE id=?').run(scan.id);
+  if (cur.workflow_task === runnerTask()) db().prepare('UPDATE scans SET workflow_task=NULL WHERE id=?').run(scan.id);
   log(`done: ${r.chunks} chunk(s) reviewed, ${r.findings} finding(s), ${r.failed} failed agent(s)`);
   scanSummary(getScan(scan.id)).forEach((l) => out(l));
   limitLines(getScan(scan.id)).forEach((l) => out(l));
@@ -5587,13 +5623,13 @@ async function cmdInitRun(a) {
   const ownerKey = `init_runner:${initId}`;
   tx(() => {
     const owner = cfgGet(ownerKey);
-    if (owner !== `pid:${process.pid}` && pidAlive(owner)) throw new Error(`init ${initId} already has a runner (${owner})`);
+    if (owner !== runnerTask() && pidAlive(owner)) throw new Error(`init ${initId} already has a runner (${owner})`);
     if (/^pid:/.test(owner || '') && !pidAlive(owner)) {
       // The previous runner died before releasing its reviewers' work. Recover before recording
       // our own live PID, so initNext cannot mistake those abandoned claims for healthy reviewers.
       for (const c of cals) for (const s of db().prepare("SELECT * FROM scans WHERE cal_id=? AND status='active'").all(c.id)) pack(s);
     }
-    cfgSet(ownerKey, `pid:${process.pid}`);
+    cfgSet(ownerKey, runnerTask());
   });
   try {
     if (!all[0].init_opts) {
@@ -5619,7 +5655,7 @@ async function cmdInitRun(a) {
     const r = self(['init', 'report', String(initId)]);
     out(r.ok ? r.out.trimEnd() : r.err);
   } finally {
-    if (cfgGet(ownerKey) === `pid:${process.pid}`) db().prepare('DELETE FROM config WHERE key=?').run(ownerKey);
+    if (cfgGet(ownerKey) === runnerTask()) db().prepare('DELETE FROM config WHERE key=?').run(ownerKey);
   }
 }
 
@@ -5659,17 +5695,17 @@ async function atRunCmd(a) {
   }
   // triagers search trackers: their sandbox must allow network (codex read-only has none)
   if (runTrackers(run).length) ctx.network = true;
-  if (run.task_id !== `pid:${process.pid}` && pidAlive(run.task_id)) die(`auto-triage run ${run.id} already has a runner (${run.task_id})`);
+  if (run.task_id !== runnerTask() && pidAlive(run.task_id)) die(`auto-triage run ${run.id} already has a runner (${run.task_id})`);
   const pending = db().prepare("SELECT COUNT(*) n FROM triage_groups WHERE run_id=? AND state!='done'").get(run.id).n;
   const lanes = Math.min(a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : run.lanes || 10, Math.max(1, pending));
   if (a.f.detach) {
     const logPath = path.join(stateDir(), 'runs', `auto-triage-${run.id}.log`);
     const pid = detachSelf(logPath);
-    db().prepare('UPDATE triage_runs SET task_id=? WHERE id=?').run(`pid:${pid}`, run.id);
+    db().prepare('UPDATE triage_runs SET task_id=? WHERE id=?').run(runnerTask(pid), run.id);
     out(`RUNNING auto-triage run ${run.id} on ${ctx.runner}${ctx.model ? ` (${ctx.model})` : ''}${ctx.effort ? ` effort ${ctx.effort}` : ''}, ${lanes} lane(s): pid ${pid}, log ${logPath}`);
     return;
   }
-  db().prepare('UPDATE triage_runs SET task_id=? WHERE id=?').run(`pid:${process.pid}`, run.id);
+  db().prepare('UPDATE triage_runs SET task_id=? WHERE id=?').run(runnerTask(), run.id);
   onStopSignals();
   const c0 = { ...ctx, triageRunId: run.id };
   log(`auto-triage run ${run.id}: ${pending} group(s), runner ${ctx.runner} — ${ctx.why}`);
@@ -5679,25 +5715,26 @@ async function atRunCmd(a) {
     let failures = 0;
     while (started < pending + lanes * 2 && !STOPPING) {
       started++;
-      const c = self(['auto-triage', 'claim', '--rules', '--reply', String(run.id)]);
+      const owner = `${runnerTask()}:triage:${started}`;
+      const c = self(['auto-triage', 'claim', '--rules', '--reply', String(run.id), '--owner', owner]);
       if (!c.ok) { log(`claim failed: ${c.err}`); if (++failures >= 2) break; continue; }
       if (/^NONE/.test(c.out.trim())) break;
       const gid = Number((c.out.match(/^GROUP (\d+)/m) || [])[1]);
-      INFLIGHT.groups.set(gid, run.id);
-      const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'triage', unit: gid, submitArgs: ['auto-triage', 'submit', String(run.id), String(gid)],
+      INFLIGHT.groups.set(gid, { runId: run.id, owner });
+      const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'triage', unit: gid, submitArgs: ['auto-triage', 'submit', String(run.id), String(gid), '--owner', owner],
         shape: 'array [{"id": ..., ...}, ...]', check: (j) => (Array.isArray(j) ? null : 'expected a JSON array, one object per finding') });
       INFLIGHT.groups.delete(gid);
       if (r.ok) { failures = 0; res.groups++; res.findings += r.json.length; log(r.out.trim()); }
       else {
         res.failed++;
         log(`group ${gid} failed: ${String(r.error).split('\n')[0].slice(0, 300)}`);
-        if (!STOPPING) db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL WHERE run_id=? AND gid=? AND state='claimed'").run(run.id, gid);
+        if (!STOPPING) db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL,owner=NULL WHERE run_id=? AND gid=? AND state='claimed' AND owner=?").run(run.id, gid, owner);
         if (++failures >= 2) break;
       }
     }
   }));
   const cur = atRun(run.id);
-  if (cur.task_id === `pid:${process.pid}`) db().prepare('UPDATE triage_runs SET task_id=NULL WHERE id=?').run(run.id);
+  if (cur.task_id === runnerTask()) db().prepare('UPDATE triage_runs SET task_id=NULL WHERE id=?').run(run.id);
   log(`done: ${res.groups} group(s), ${res.findings} finding(s) triaged, ${res.failed} failed agent(s)`);
 }
 
@@ -5734,7 +5771,8 @@ function runnerLines(scan) {
   const lines = [];
   if (so.runner) lines.push(`runner: ${so.runner}${so.model ? ` model ${so.model}` : ''}${so.runnerWhy ? ` — ${so.runnerWhy}` : ''}`);
   const alive = pidAlive(scan.workflow_task);
-  if (alive !== null) lines.push(`runner process ${scan.workflow_task.slice(4)}: ${alive ? 'running' : 'not running (exited)'}${alive ? `; log ${path.join(scanDir(scan.id), 'run.log')}` : ''}`);
+  if (alive !== null) lines.push(`runner process ${scan.workflow_task.split(':')[1]}: ${alive ? 'running' : 'not running (exited)'}${alive ? `; log ${path.join(scanDir(scan.id), 'run.log')}` : ''}`);
+  else if (!scan.workflow_task && so.runner) lines.push('runner process: not running');
   const s = db().prepare(`SELECT COUNT(*) n, SUM(ok) ok, SUM(usd) usd, SUM(usd IS NULL) nousd, MAX(usd_estimated) est FROM agent_runs WHERE scan_id=?`).get(scan.id);
   if (s.n) lines.push(`agents: ${s.n} started, ${s.ok || 0} ok, ${s.n - (s.ok || 0)} failed; $${(s.usd || 0).toFixed(2)}${s.est ? ' (estimated from list prices)' : ''}${s.nousd ? `, ${s.nousd} without usage data` : ''}`);
   return lines;

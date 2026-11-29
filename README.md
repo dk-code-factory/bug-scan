@@ -1,7 +1,7 @@
 # code-scan
 
 Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI, Gemini CLI,
-Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.1.1.
+Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.1.2.
 
 Almost all coordination is done by a deterministic CLI (`bin/code-scan.js`, Node 22.5+, no
 dependencies, SQLite via `node:sqlite`), so tokens go to reviewing code rather than orchestrating it.
@@ -87,6 +87,8 @@ Both hosts share one repository store at `~/.cache/code-scan/<repoKey>/codescan.
 `CODESCAN_HOME` override): scans, findings, triage, calibration, claims and progress are shared.
 Runner-specific default choices live in that same database; state is never split by host or plugin
 installation. This also lets one host inspect or explicitly resume a scan started by the other.
+Shallow checkouts save their initial store key in the common Git directory so fetching more history
+keeps the same state, including from linked worktrees.
 
 ```text
 code-scan.js profile register sec-codex --prompt security --model codex:gpt-6.2-sol
@@ -106,6 +108,9 @@ Reasoning effort: `profile register --effort <level>` (frozen into the profile) 
 `-c model_reasoning_effort=minimal|low|medium|high|xhigh|max|ultra` (narrowed to what the model lists in Codex's
 `models_cache.json`, e.g. gpt-6.1-sol: low … ultra), opencode `--variant <any>`; Workflow agents get it as
 their `effort`. Other runners have no effort setting.
+
+Auto-triage claims stay assigned until the reviewer submits or releases them. If a Workflow stops
+without releasing its claims, stop it first, then use `auto-triage continue <run> --reclaim` to recover.
 
 ## Model performance
 
