@@ -48,9 +48,19 @@ await parallel(Array.from({ length: LANES }, () => async () => {
   let failures = 0
   while (started < groups + LANES * 2) {
     const n = ++started
-    const r = await run(PROMPT, { label: `triage ${n}`, phase: 'Triage', schema: SCHEMA, ...(args.model ? { model: args.model } : {}), ...(args.effort ? { effort: args.effort } : {}) })
+    const owner = `workflow-${args.runId}-${Date.now()}-${n}`
+    let r = null
+    try {
+      r = await run(PROMPT.replace(`claim ${args.runId}`, `claim ${args.runId} --owner ${owner}`), { label: `triage ${n}`, phase: 'Triage', schema: SCHEMA, ...(args.model ? { model: args.model } : {}), ...(args.effort ? { effort: args.effort } : {}) })
+    } catch (e) { log(`triager failed: ${String(e && e.message || e)}`) }
     results.push(r)
-    if (!r) { if (++failures >= 2) break; continue }
+    if (!r) {
+      const released = await agent(`Run exactly this command to release this failed reviewer's claim:\n  ${CLI} auto-triage release ${args.runId} --owner ${owner}\nReturn {"released": true} after the command succeeds.`,
+        { label: `release ${n}`, phase: 'Triage', model: 'haiku', effort: 'low', schema: { type: 'object', properties: { released: { type: 'boolean' } }, required: ['released'] } })
+      if (!released || !released.released) { log('claim recovery failed; stop the workflow, then use auto-triage continue --reclaim'); break }
+      if (++failures >= 2) break
+      continue
+    }
     failures = 0
     if (r.group === null) break
   }

@@ -374,9 +374,10 @@ function db() {
   }
   if (!DB.prepare("SELECT 1 FROM sqlite_master WHERE name='cal_findings'").get()) DB.exec(SCHEMA);
   const scanCols = DB.prepare('PRAGMA table_info(scans)').all().map((c) => c.name);
-  if (!scanCols.includes('kind')) DB.exec("ALTER TABLE scans ADD COLUMN kind TEXT NOT NULL DEFAULT 'scan'");
-  if (!scanCols.includes('cal_id')) DB.exec('ALTER TABLE scans ADD COLUMN cal_id INTEGER');
-  if (!DB.prepare('PRAGMA table_info(cal_findings)').all().some((c) => c.name === 'end_line')) DB.exec('ALTER TABLE cal_findings ADD COLUMN end_line INTEGER');
+  const alter = (sql) => { try { DB.exec(sql); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; } };
+  if (!scanCols.includes('kind')) alter("ALTER TABLE scans ADD COLUMN kind TEXT NOT NULL DEFAULT 'scan'");
+  if (!scanCols.includes('cal_id')) alter('ALTER TABLE scans ADD COLUMN cal_id INTEGER');
+  if (!DB.prepare('PRAGMA table_info(cal_findings)').all().some((c) => c.name === 'end_line')) alter('ALTER TABLE cal_findings ADD COLUMN end_line INTEGER');
   // each column on its own and tolerant of a concurrent process adding it first (parallel reviewers
   // open the database at once after an upgrade) or of an earlier run that stopped halfway
   const filCols = DB.prepare('PRAGMA table_info(filings)').all().map((c) => c.name);
@@ -385,15 +386,15 @@ function db() {
     try { DB.exec(`ALTER TABLE filings ADD COLUMN ${col} TEXT`); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
   }
   const calCols = DB.prepare('PRAGMA table_info(calibrations)').all().map((c) => c.name);
-  if (!calCols.includes('init_id')) DB.exec('ALTER TABLE calibrations ADD COLUMN init_id INTEGER');
-  if (!calCols.includes('single')) DB.exec('ALTER TABLE calibrations ADD COLUMN single INTEGER NOT NULL DEFAULT 0');
+  if (!calCols.includes('init_id')) alter('ALTER TABLE calibrations ADD COLUMN init_id INTEGER');
+  if (!calCols.includes('single')) alter('ALTER TABLE calibrations ADD COLUMN single INTEGER NOT NULL DEFAULT 0');
   // init candidates: reasoning effort, the init's options, search stage, and how the candidate was added
   for (const col of ['effort', 'init_opts', 'stage', 'role']) {
     if (calCols.includes(col)) continue;
     try { DB.exec(`ALTER TABLE calibrations ADD COLUMN ${col} TEXT`); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
   }
   if (!DB.prepare('PRAGMA table_info(findings)').all().some((c) => c.name === 'gone_scan')) {
-    DB.exec('ALTER TABLE findings ADD COLUMN gone_scan INTEGER');
+    alter('ALTER TABLE findings ADD COLUMN gone_scan INTEGER');
   }
   if (!DB.prepare('PRAGMA table_info(findings)').all().some((c) => c.name === 'confirmation')) {
     try { DB.exec('ALTER TABLE findings ADD COLUMN confirmation TEXT'); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
@@ -454,6 +455,8 @@ function db() {
     }
   };
   addCols('scans', [['profile_id', 'INTEGER'], ['label', 'TEXT'], ['run_json', 'TEXT']]);
+  addCols('findings', [['sync_triage', 'TEXT']]);
+  addCols('triage_groups', [['owner', 'TEXT']]);
   addCols('chunks', [['context_json', 'TEXT'], ['prompt_sha', 'TEXT']]);
   // what each scan itself reported for a finding (the findings row is the merged, triaged record)
   addCols('seen', [['profile_id', 'INTEGER'], ['severity', 'TEXT'], ['type', 'TEXT'], ['category', 'TEXT'], ['line', 'INTEGER'],
@@ -876,7 +879,7 @@ function inventory(scan, opts, profileHash) {
   const verdicts = tree.map((t) => ({ t, v: classifyPath(t.path, t.mode, t.size, opts) }));
   const codePaths = verdicts.filter((x) => x.v.code).map((x) => x.t.path);
   const ling = linguistFlags(scan.commit_sha, codePaths);
-  const reviewedQ = db().prepare('SELECT 1 FROM reviewed WHERE blob_sha=? AND profile_hash=?');
+  const reviewedQ = db().prepare('SELECT blob_sha FROM reviewed WHERE path=? AND profile_hash=? ORDER BY scan_id DESC LIMIT 1');
   const ins = db().prepare(`INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,unit,state,reason)
     VALUES(?,?,?,?,?,?,?,?,?)`);
   const stats = { code: 0, codeBytes: 0, unchanged: 0, excluded: {}, unknownExt: {} };
@@ -894,7 +897,7 @@ function inventory(scan, opts, profileHash) {
     let state = 'excluded';
     if (verdict.code) {
       const force = opts.force || (forced && forced(t.path));
-      state = !force && reviewedQ.get(t.sha, profileHash) ? 'unchanged' : 'pending';
+      state = !force && reviewedQ.get(t.path, profileHash)?.blob_sha === t.sha ? 'unchanged' : 'pending';
     }
     if (state === 'pending') { stats.code++; stats.codeBytes += t.size; }
     else if (state === 'unchanged') stats.unchanged++;
@@ -1491,8 +1494,8 @@ function cmdRepeat(a) {
       for (const f of d.prepare('SELECT * FROM files WHERE scan_id=?').all(src.id)) {
         const state = inChunk.has(f.path) ? 'pending' : f.state === 'unchanged' || f.state === 'excluded' ? f.state : 'excluded';
         const reason = inChunk.has(f.path) ? null : state === 'excluded' && f.state !== 'excluded' ? `repeat: not reviewed in scan ${src.id}` : f.reason;
-        d.prepare('INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,unit,state,reason) VALUES(?,?,?,?,?,?,?,?,?)')
-          .run(id, f.path, f.blob_sha, f.mode, f.bytes, f.lang, f.unit, state, reason);
+        d.prepare('INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,unit,state,reason,slices_json) VALUES(?,?,?,?,?,?,?,?,?,?)')
+          .run(id, f.path, f.blob_sha, f.mode, f.bytes, f.lang, f.unit, state, reason, f.slices_json);
       }
       const ins = d.prepare("INSERT INTO chunks(scan_id,ord,unit,items_json,bytes,state,context_json) VALUES(?,?,?,?,?,'pending',?)");
       chunks.forEach((c, i) => ins.run(id, i, c.unit, c.items_json, c.bytes, c.context_json));
@@ -1586,7 +1589,7 @@ function applyPlan(scan, plan) {
   if (bad.length) throw new PlanError(`globs match no tracked file: ${bad.slice(0, 20).join(', ')}`);
   const opts = JSON.parse(scan.options_json);
   const forced = pathMatcher(opts.forcePath);
-  const reviewedQ = d.prepare('SELECT 1 FROM reviewed WHERE blob_sha=? AND profile_hash=?');
+  const reviewedQ = d.prepare('SELECT blob_sha FROM reviewed WHERE path=? AND profile_hash=? ORDER BY scan_id DESC LIMIT 1');
   const upd = d.prepare('UPDATE files SET state=?, reason=?, unit=?, lang=COALESCE(lang,?) WHERE scan_id=? AND path=?');
   let added = 0, removed = 0;
   for (const r of all) {
@@ -1594,7 +1597,7 @@ function applyPlan(scan, plan) {
     if (state === 'excluded' && !['symlink', 'submodule', 'binary', 'user-exclude', 'out-of-scope'].includes(reason) &&
         incs.some((x) => x.m(r.path))) {
       const force = opts.force || (forced && forced(r.path));
-      state = !force && reviewedQ.get(r.blob_sha, scan.profile_hash) ? 'unchanged' : 'pending';
+      state = !force && reviewedQ.get(r.path, scan.profile_hash)?.blob_sha === r.blob_sha ? 'unchanged' : 'pending';
       reason = null;
     }
     const ex = excs.find((x) => x.m(r.path));
@@ -1625,6 +1628,7 @@ function cmdApplyPlan(a) {
     res = tx(() => {
       const r = applyPlan(scan, plan);
       const pk = pack(getScan(scan.id));
+      if (!pk.chunks && !pk.keptClaims) setScanStatus(scan.id, 'done');
       return { ...r, ...pk };
     });
   } catch (e) {
@@ -1824,7 +1828,7 @@ function linesNear(a, b, pad = 3) {
 }
 
 function similarFinding(d, f, snippet, scanId) {
-  const cands = d.prepare(`SELECT id, triage, note, title, line, end_line, snippet, category, profile_name FROM findings
+  const cands = d.prepare(`SELECT id, triage, note, title, line, end_line, snippet, category, profile_name, last_scan, gone_scan FROM findings
     WHERE path=? AND id NOT IN (SELECT finding_id FROM seen WHERE scan_id=?)`).all(f.path, scanId);
   const tk = tokens(f.title);
   let best = null, bestScore = 0;
@@ -1908,6 +1912,11 @@ function cmdSubmit(a) {
   });
   if (errs.length) die(`invalid findings:\n  ${errs.join('\n  ')}`);
   const res = tx(() => {
+    const current = getScan(scanId);
+    const currentChunk = d.prepare('SELECT state FROM chunks WHERE id=?').get(chunkId);
+    if (!['active', 'stopped', 'done'].includes(current.status) || currentChunk.state === 'void') {
+      throw new Error(`scan ${scanId} or chunk ${chunkId} no longer accepts submissions`);
+    }
     const blobQ = d.prepare('SELECT blob_sha, unit FROM files WHERE scan_id=? AND path=?');
     // what this scan itself reported; the findings row is the merged record across scans
     const seenIns = d.prepare(`INSERT INTO seen(finding_id,scan_id,profile_id,severity,type,category,line,end_line,title,confidence)
@@ -1926,9 +1935,13 @@ function cmdSubmit(a) {
       if (!fr) throw new Error(`finding path ${f.path} is not a tracked file at the scanned commit`);
       const snippet = lineText(fr.blob_sha, f.line);
       const fp = sha1([f.path, f.category, normTitle(f.title), snippet || String(f.line)].join('\n'), 20);
-      const ex = d.prepare('SELECT id, triage, note, profile_name FROM findings WHERE fingerprint=?').get(fp) ||
+      const ex = d.prepare('SELECT id, triage, note, profile_name, last_scan, gone_scan FROM findings WHERE fingerprint=?').get(fp) ||
         similarFinding(d, f, snippet, scanId);
-      if (ex && ex.profile_name !== scan.profile_name) {
+      if (ex && Math.max(ex.last_scan || 0, ex.gone_scan || 0) > scanId) {
+        // Keep the historical observation without changing a newer scan's merged record.
+        seenIns.run(ex.id, scanId, scan.profile_id, f.severity, f.type, f.category, f.line, f.end_line, f.title, f.confidence);
+        updated++;
+      } else if (ex && ex.profile_name !== scan.profile_name) {
         // another review profile found the same bug: its report is kept in `seen`; the row stays as its
         // own lineage last reported it (a fixed bug that reappears is reopened all the same)
         const reopen = ex.triage === 'fixed';
@@ -1973,9 +1986,9 @@ function cmdSubmit(a) {
     if (state === 'reviewed' && scan.kind !== 'cal') {
       // re-reviewed file: earlier findings on it that this review did not report again are likely gone —
       // only those found by this profile's lineage: another review profile looks for other things
-      d.prepare(`UPDATE findings SET gone_scan=? WHERE path=? AND gone_scan IS NULL AND blob_sha!=?
+      d.prepare(`UPDATE findings SET gone_scan=? WHERE path=? AND gone_scan IS NULL AND blob_sha!=? AND last_scan<=?
         AND id NOT IN (SELECT finding_id FROM seen WHERE scan_id=?)
-        AND id IN (SELECT x.finding_id FROM seen x JOIN scans s ON s.id=x.scan_id WHERE s.profile_name=?)`).run(scanId, file, fr.blob_sha, scanId, scan.profile_name);
+        AND id IN (SELECT x.finding_id FROM seen x JOIN scans s ON s.id=x.scan_id WHERE s.profile_name=?)`).run(scanId, file, fr.blob_sha, scanId, scanId, scan.profile_name);
       d.prepare('INSERT OR REPLACE INTO reviewed VALUES(?,?,?,?,?)').run(fr.blob_sha, scan.profile_hash, file, scanId, now());
     }
     // chunk done when each of its items is covered
@@ -2326,12 +2339,15 @@ function initPoint(cal, sizeKb, sc, withUsd) {
 
 /** Measured points of a candidate, by size. */
 function initPoints(cal, sc, withUsd) {
-  const sizes = [...new Set(sc.rounds.filter((r) => r.cal.id === cal.id).map((r) => r.size))].sort((x, y) => x - y);
+  const sizes = [...new Set([...sc.rounds.filter((r) => r.cal.id === cal.id).map((r) => r.size),
+    ...JSON.parse(cfgGet(`init_sizes:${cal.id}`, '[]'))])].sort((x, y) => x - y);
   return sizes.map((s) => initPoint(cal, s, sc, withUsd)).filter(Boolean);
 }
 
 /** Make sure the rounds a candidate needs at a size exist; new ones go to `run`. Returns an error when they keep failing. */
 function initEnsure(cal, sizeKb, sc, run) {
+  const sizes = JSON.parse(cfgGet(`init_sizes:${cal.id}`, '[]'));
+  if (!sizes.includes(sizeKb)) cfgSet(`init_sizes:${cal.id}`, JSON.stringify([...sizes, sizeKb]));
   for (const n of initNeeds(cal, sizeKb)) {
     const same = sc.rounds.filter((r) => sameRound(r, cal, n, sizeKb));
     if (same.some((r) => r.status === 'done' || r.status === 'active')) continue;
@@ -2463,15 +2479,24 @@ function initNext(initId) {
   let cals = initCals(initId);
   const io = JSON.parse(cals[0].init_opts);
   const retry = [];
+  const waiting = [];
   for (const r of initScores(cals).rounds.filter((x) => x.status === 'active' && x.cal.status === 'running')) {
-    if (!r.retried) {
-      d.prepare("UPDATE scans SET workflow_task='retried' WHERE id=?").run(r.id);
-      const pk = tx(() => pack(getScan(r.id)));
-      if (pk.chunks) { retry.push(r.id); notes.push(`${candLabel(r.cal)}: batch ${r.batch.toUpperCase()} at ${r.size}KB incomplete; retrying ${pk.chunks} chunk(s)`); continue; }
-    }
-    setScanStatus(r.id, 'failed');
+    tx(() => {
+      const s = getScan(r.id);
+      if (s.status !== 'active') return;
+      const done = d.prepare("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='reviewed'").get(r.id).n;
+      const previous = Number(cfgGet(`init_progress:${r.id}`, '0'));
+      const pk = pack(s, { keepClaimedSince: new Date(Date.now() - CLAIM_LIVE_MS).toISOString() });
+      if (pk.keptClaims) { waiting.push(r.id); return; }
+      if (!pk.chunks) { setScanStatus(r.id, 'done'); return; }
+      if (r.retried && done <= previous) { setScanStatus(r.id, 'failed'); return; }
+      cfgSet(`init_progress:${r.id}`, done);
+      d.prepare('UPDATE scans SET workflow_task=? WHERE id=?').run(done > previous ? null : 'retried', r.id);
+      retry.push(r.id);
+      notes.push(`${candLabel(r.cal)}: batch ${r.batch.toUpperCase()} at ${r.size}KB incomplete; retrying ${pk.chunks} chunk(s)`);
+    });
   }
-  if (retry.length) return { run: retry, notes };
+  if (retry.length || waiting.length) return { run: retry, notes, waiting };
   const run = [];
   const fail = (c, why) => { initSetCal(c, { status: 'failed', decision: why }); notes.push(`${candLabel(c)} failed: ${why}`); };
   for (let guard = 0; guard < 6 && !run.length; guard++) {
@@ -2639,15 +2664,16 @@ function cmdInit(a) {
       screen: sizes || (single ? [medium] : [medium, growKb(growKb(medium))]) };
     const plans = models.map((m) => ({ model: m, ...initEfforts(m, io, efforts) }));
     io.refine = plans.some((p) => p.list.some((x) => x.role === 'bracket')) && !io.matrix;
-    const initId = (d.prepare('SELECT MAX(init_id) m FROM calibrations').get().m || 0) + 1;
     const sample = JSON.stringify({ a: smp.a, b: smp.b, unit: smp.unit, repo: smp.repo });
-    tx(() => {
+    const initId = tx(() => {
+      const id = (d.prepare('SELECT MAX(init_id) m FROM calibrations').get().m || 0) + 1;
       // a new init supersedes running ones, and standalone calibrations of the same models
       d.prepare("UPDATE calibrations SET status='abandoned' WHERE status='running' AND init_id IS NOT NULL").run();
       for (const m of models) d.prepare("UPDATE calibrations SET status='abandoned' WHERE status='running' AND init_id IS NULL AND model=?").run(m);
       const base = { profile_name: prof.name, commit_sha: commit, sample_json: sample, sample_bytes: smp.aBytes + smp.bBytes, medium_kb: medium,
-        init_id: initId, single, init_opts: JSON.stringify(io) };
+        init_id: id, single, init_opts: JSON.stringify(io) };
       for (const p of plans) for (const x of p.list) initAddCal({ ...base, model: p.model }, x.effort, x.role, io.refine ? 'screen' : 'refined');
+      return id;
     });
     const { run, notes } = initNext(initId);
     const cands = initCals(initId);
@@ -2669,13 +2695,14 @@ function cmdInit(a) {
     const cals = initCals(initId);
     if (!cals.length) die(`no init ${initId}`);
     if (!cals[0].init_opts) die(`init ${initId} predates staged init — \`calibrate next <id>\` per model, or \`init start\` again`);
-    const { run, notes } = initNext(initId);
+    const { run, notes, waiting = [] } = initNext(initId);
     for (const n of notes) out(n);
     if (run.length) {
       out(`init ${initId}: ${run.length} round(s), ${run.reduce((x, id) => x + pendingChunks(id), 0)} reviewer agent(s)`);
       out(initNextLine(initId, run));
       return;
     }
+    if (waiting.length) { out(`WAIT init ${initId}: reviewers still hold chunks in scans ${waiting.join(', ')}`); return; }
     out(`DONE init ${initId}: ${initCals(initId).map((c) => `${candLabel(c)} ${c.status}${c.result_kb ? ` ${c.result_kb}KB` : ''}`).join('; ')} — \`init report\``);
     return;
   }
@@ -3066,7 +3093,7 @@ function transcriptSpendUsd(scan) {
   // the prefix is matched on the command itself (code under review may mention CODESCAN_HOME too)
   // The owner (repo, state dir, scan) is parsed from the task command itself — never judged against
   // the scan that happens to ask first, since other scans (calibration rounds) share the cache.
-  const owner = new RegExp(`(?:CODESCAN_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) (?:claim(?: --inline)?|plan-context|apply-plan) (\\d+)\\b`);
+  const owner = new RegExp(`(?:CODESCAN_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) (?:claim(?: --(?:inline|rules))*|plan-context|apply-plan) (\\d+)\\b`);
   const since = Date.parse(scan.created) - 60000;
   const get = d.prepare('SELECT size, scan_key, usd, last_id FROM spend_files2 WHERE path=?');
   const put = d.prepare(`INSERT INTO spend_files2(path,size,scan_key,usd,last_id) VALUES(?,?,?,?,?)
@@ -3546,7 +3573,7 @@ function cmdTriage(a) {
   }
   const note = [of !== null ? `duplicate of #${of}` : null, a.f.note].filter(Boolean).join(': ') || null;
   tx((d) => {
-    const st = d.prepare(`UPDATE findings SET triage=?, note=CASE WHEN ? IS NULL THEN note ELSE
+    const st = d.prepare(`UPDATE findings SET triage=?, sync_triage=NULL, note=CASE WHEN ? IS NULL THEN note ELSE
       COALESCE(note || char(10), '') || ? END, updated=? WHERE id=?`);
     for (const id of ids) st.run(state, note, note, now(), id);
     if (of !== null) mergeDupeGroup(d, [of, ...ids]);
@@ -3557,7 +3584,8 @@ function cmdTriage(a) {
 /** Change a finding's severity, lock it against rescans and note the old value. Returns the old severity if it changed. */
 function setSeverity(d, id, sev) {
   const old = d.prepare('SELECT severity FROM findings WHERE id=?').get(id)?.severity;
-  if (!old || old === sev) return null;
+  if (!old) return null;
+  if (old === sev) { d.prepare('UPDATE findings SET severity_locked=1 WHERE id=?').run(id); return null; }
   d.prepare(`UPDATE findings SET severity=?, severity_locked=1, note=COALESCE(note || char(10), '') || ?, updated=? WHERE id=?`)
     .run(sev, `[severity: ${old} → ${sev}]`, now(), id);
   return old;
@@ -3875,16 +3903,13 @@ function cmdScans(a) {
   if (sub === 'rm') {
     if (s.kind !== 'scan') die(`scan ${s.id} is a calibration round`);
     if (s.status === 'active' || pidAlive(s.workflow_task)) die(`scan ${s.id} is ${s.status}${pidAlive(s.workflow_task) ? ' with a running runner' : ''} — \`stop --scan ${s.id} --now\` first`);
-    const only = d.prepare(`SELECT f.* FROM findings f WHERE f.id IN (SELECT finding_id FROM seen WHERE scan_id=?)
+    const { keep, drop } = tx(() => {
+      const only = d.prepare(`SELECT f.* FROM findings f WHERE f.id IN (SELECT finding_id FROM seen WHERE scan_id=?)
       AND NOT EXISTS (SELECT 1 FROM seen x WHERE x.finding_id=f.id AND x.scan_id!=?)`).all(s.id, s.id);
-    const worked = (f) => f.triage !== 'open' || f.confirmation || f.note || f.fix_loc !== null || f.type_locked || f.severity_locked || f.dupe_lock ||
-      d.prepare('SELECT 1 FROM filings WHERE finding_id=?').get(f.id) || d.prepare('SELECT 1 FROM dupe_groups WHERE finding_id=? AND manual=1').get(f.id);
-    const keep = only.filter(worked), drop = only.filter((f) => !worked(f));
-    if (a.f['dry-run']) {
-      out(`would remove scan ${s.id}: ${drop.length} finding(s) only it reported${keep.length ? `; keep ${keep.length} triaged/filed: ${keep.slice(0, 20).map((f) => `#${f.id}`).join(' ')}` : ''}`);
-      return;
-    }
-    tx(() => {
+      const worked = (f) => f.triage !== 'open' || f.confirmation || f.note || f.fix_loc !== null || f.type_locked || f.severity_locked || f.dupe_lock ||
+        d.prepare('SELECT 1 FROM filings WHERE finding_id=?').get(f.id) || d.prepare('SELECT 1 FROM dupe_groups WHERE finding_id=? AND manual=1').get(f.id);
+      const keep = only.filter(worked), drop = only.filter((f) => !worked(f));
+      if (a.f['dry-run']) return { keep, drop };
       const del = (sql, ...p) => d.prepare(sql).run(...p);
       const groups = new Set();
       for (const f of drop) {
@@ -3904,7 +3929,12 @@ function cmdScans(a) {
       // a scan whose triaged findings stay is kept as a 'deleted' stub so those findings still point to it
       if (keep.length) del("UPDATE scans SET status='deleted', updated=? WHERE id=?", now(), s.id);
       else { del('DELETE FROM agent_runs WHERE scan_id=?', s.id); del('DELETE FROM scans WHERE id=?', s.id); }
+      return { keep, drop };
     });
+    if (a.f['dry-run']) {
+      out(`would remove scan ${s.id}: ${drop.length} finding(s) only it reported${keep.length ? `; keep ${keep.length} triaged/filed: ${keep.slice(0, 20).map((f) => `#${f.id}`).join(' ')}` : ''}`);
+      return;
+    }
     try { fs.rmSync(path.join(stateDir(), 'scans', String(s.id)), { recursive: true, force: true }); } catch (e) { /* best effort */ }
     out(`scan ${s.id} removed: ${drop.length} finding(s) only it reported deleted${keep.length ? `; kept ${keep.length} triaged/filed finding(s) (scan kept as a deleted stub)` : ''}; its files will be reviewed again by the next scan of ${s.profile_name}`);
     return;
@@ -4491,16 +4521,16 @@ function cmdIssuesSync(a) {
     }
     const mark = `${tracker} #${key} closed as `;
     tx(() => {
-      d.prepare('UPDATE filings SET issue_state=?, issue_reason=?, checked_at=?, url=COALESCE(url, ?) WHERE tracker=? AND key=?')
+      const linked = d.prepare(`SELECT f.id, f.triage, f.note, f.sync_triage, x.issue_state FROM findings f JOIN filings x ON x.finding_id=f.id
+        WHERE x.tracker=? AND x.key=? AND x.kind!='skipped'`).all(tracker, String(key));
+      d.prepare("UPDATE filings SET issue_state=?, issue_reason=?, checked_at=?, url=COALESCE(url, ?) WHERE tracker=? AND key=? AND kind!='skipped'")
         .run(state, reason || null, now(), url || null, tracker, String(key));
-      const linked = d.prepare('SELECT f.id, f.triage, f.note FROM findings f JOIN filings x ON x.finding_id=f.id WHERE x.tracker=? AND x.key=?')
-        .all(tracker, String(key));
       if (state === 'open') {
         open++;
         // a reopened report brings back findings that an earlier sync closed
         for (const f of linked) {
-          if (['fixed', 'wontfix', 'duplicate'].includes(f.triage) && String(f.note || '').includes(mark)) {
-            d.prepare("UPDATE findings SET triage='confirmed', note=COALESCE(note || char(10), '') || ?, updated=? WHERE id=?")
+          if (f.issue_state === 'closed' && ['fixed', 'wontfix', 'duplicate'].includes(f.triage) && f.sync_triage === `${tracker}#${key}`) {
+            d.prepare("UPDATE findings SET triage='confirmed', sync_triage=NULL, note=COALESCE(note || char(10), '') || ?, updated=? WHERE id=?")
               .run(`${tracker} #${key} reopened`, now(), f.id);
             reopened++;
           }
@@ -4512,8 +4542,8 @@ function cmdIssuesSync(a) {
       if (!to) { other++; return; }
       for (const f of linked) {
         if (f.triage !== 'open' && f.triage !== 'confirmed') continue;
-        d.prepare(`UPDATE findings SET triage=?, note=COALESCE(note || char(10), '') || ?, updated=? WHERE id=?`)
-          .run(to, `${mark}${reason}`, now(), f.id);
+        d.prepare(`UPDATE findings SET triage=?, sync_triage=?, note=COALESCE(note || char(10), '') || ?, updated=? WHERE id=?`)
+          .run(to, `${tracker}#${key}`, `${mark}${reason}`, now(), f.id);
         if (to === 'fixed') fixed++; else if (to === 'wontfix') wont++; else dup++;
       }
     });
@@ -4717,7 +4747,7 @@ function lastManifest(f) {
 function cmdRecordFiling(a) {
   const [draftId, tracker, key, url] = a.pos;
   if (!draftId || !tracker || !key) die('usage: record-filing <draftId> <tracker> <key> [url]');
-  const m = lastManifest(a.f);
+  const m = a.manifest || lastManifest(a.f);
   const dr = m.drafts.find((x) => x.draft === draftId);
   if (!dr) die(`draft ${draftId} not in ${m.target} manifest`);
   tx((d) => {
@@ -4749,7 +4779,7 @@ function cmdFileGh(a) {
     if (r.status !== 0) { out(`FAILED ${dr.draft}: ${r.stderr.trim()}`); continue; }
     const url = r.stdout.trim().split('\n').pop();
     const key = (url.match(/\/issues\/(\d+)/) || [])[1] || url;
-    cmdRecordFiling({ pos: [dr.draft, m.target, key, url], f: a.f });
+    cmdRecordFiling({ pos: [dr.draft, m.target, key, url], f: a.f, manifest: m });
     n++;
   }
   out(`filed ${n} issue(s) to ${m.target}`);
@@ -4905,7 +4935,7 @@ function atNext(run) {
 function cmdAutoTriage(a) {
   const sub = a.pos[0];
   const b = { pos: a.pos.slice(1), f: a.f };
-  const fn = { plan: atPlan, start: atStart, claim: atClaim, submit: atSubmit, status: atStatus, stop: atStop, continue: atContinue, 'set-run': atSetRun, run: atRunCmd }[sub];
+  const fn = { plan: atPlan, start: atStart, claim: atClaim, release: atRelease, submit: atSubmit, status: atStatus, stop: atStop, continue: atContinue, 'set-run': atSetRun, run: atRunCmd }[sub];
   if (!fn) die('usage: auto-triage plan|start|claim|submit|status|stop|continue|set-run|run ...');
   return fn(b);
 }
@@ -4947,6 +4977,10 @@ function atStart(a) {
 
 function atContinue(a) {
   const run = atRun(a.pos[0]);
+  if (a.f.reclaim || (/^pid:/.test(run.task_id || '') && !pidAlive(run.task_id))) {
+    if (a.f.reclaim && pidAlive(run.task_id)) die(`auto-triage run ${run.id} still has a live runner — stop it before reclaiming`);
+    db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL, owner=NULL WHERE run_id=? AND state='claimed'").run(run.id);
+  }
   db().prepare("UPDATE triage_runs SET status='active' WHERE id=?").run(run.id);
   if (a.f.concurrency !== undefined) db().prepare('UPDATE triage_runs SET lanes=? WHERE id=?').run(parseConcurrency(a.f.concurrency), run.id);
   if (a.f.effort !== undefined) {
@@ -4975,6 +5009,13 @@ function atSetRun(a) {
   out(`auto-triage run ${run.id} → task ${a.pos[1]}`);
 }
 
+function atRelease(a) {
+  if (!a.pos[0] || !a.f.owner) die('usage: auto-triage release <run> --owner <claim owner>');
+  const r = db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL, owner=NULL WHERE run_id=? AND owner=? AND state='claimed'")
+    .run(Number(a.pos[0]), String(a.f.owner));
+  out(`released ${r.changes} group(s)`);
+}
+
 function atClaim(a) {
   const runId = Number(a.pos[0]);
   if (!runId) die('usage: auto-triage claim <run>');
@@ -4990,7 +5031,7 @@ function atClaim(a) {
       }
       return null;
     }
-    d.prepare("UPDATE triage_groups SET state='claimed', claimed_at=? WHERE run_id=? AND gid=?").run(now(), runId, g.gid);
+    d.prepare("UPDATE triage_groups SET state='claimed', claimed_at=?, owner=? WHERE run_id=? AND gid=?").run(now(), a.f.owner ? String(a.f.owner) : null, runId, g.gid);
     return { run, g };
   });
   if (!got) { out('NONE'); return; }
@@ -5135,8 +5176,10 @@ function atSubmit(a) {
   if (errs.length) die(`rejected, fix and resubmit:\n${errs.join('\n')}`);
   const summary = [];
   tx((d) => {
+    const current = d.prepare('SELECT state FROM triage_groups WHERE run_id=? AND gid=?').get(runId, gid);
+    if (!current || current.state === 'done') throw new Error(`group ${gid} of run ${runId} was already submitted`);
     const getF = d.prepare('SELECT severity, triage, type FROM findings WHERE id=?');
-    const upd = d.prepare(`UPDATE findings SET confirmation=?, triage=?, fix_loc=?, note=COALESCE(note || char(10), '') || ?, updated=? WHERE id=?`);
+    const upd = d.prepare(`UPDATE findings SET confirmation=?, triage=?, sync_triage=NULL, fix_loc=?, note=COALESCE(note || char(10), '') || ?, updated=? WHERE id=?`);
     const res = d.prepare(`INSERT OR REPLACE INTO triage_results(run_id,finding_id,verdict,severity_old,severity_new,fix_loc,issue,note,ts,type_old,type_new,issue_search)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`);
     for (const x of arr) {
@@ -5306,7 +5349,7 @@ function onStopSignals() {
   const h = (sig) => {
     if (STOPPING) return;
     STOPPING = true;
-    RN.killAll('SIGTERM');
+    RN.killAll('SIGKILL');
     try {
       for (const [chunkId, scanId] of INFLIGHT.chunks) releaseChunk(scanId, chunkId, new Map([[chunkId, 1]]));
       for (const [gid, runId] of INFLIGHT.groups) db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL WHERE run_id=? AND gid=? AND state='claimed'").run(runId, gid);
@@ -5475,7 +5518,7 @@ async function cmdRun(a) {
 async function calRunLoop(cal, lanesMax, label) {
   const ctx = { runner: RN.splitModel(cal.model).runner, model: cal.model };
   if (!RN.binOf(ctx.runner)) { log(`${label}: ${ctx.runner} CLI not on PATH — skipped`); return null; }
-  for (let i = 0; i < 12 && !STOPPING; i++) {
+  while (!STOPPING) {
     const last = db().prepare("SELECT * FROM scans WHERE kind='cal' AND cal_id=? ORDER BY id DESC LIMIT 1").get(cal.id);
     if (last && last.status === 'active' && pendingChunks(last.id)) {
       const kbz = JSON.parse(last.options_json).chunkKb;
@@ -5522,44 +5565,62 @@ async function cmdInitRun(a) {
     return;
   }
   onStopSignals();
-  if (!all[0].init_opts) {
-    // init made before batches and effort: one calibration loop per model
-    await Promise.all(cals.map((c) => calRunLoop(c, lanes, c.model)));
-  } else {
-    // rounds left from `init start` (or an interrupted run) first, then one decision step after each batch of rounds
-    let ids = cals.flatMap((c) => db().prepare("SELECT id FROM scans WHERE kind='cal' AND cal_id=? AND status='active'").all(c.id).map((r) => r.id))
-      .filter((id) => pendingChunks(id));
-    for (let step = 0; step < 16 && !STOPPING; step++) {
-      if (ids.length) await initRunRounds(ids, lanes);
-      if (STOPPING) break;
-      const n = self(['init', 'next', String(initId)]);
-      if (!n.ok) { log(`init next failed: ${n.err}`); break; }
-      const lines = n.out.trim().split('\n');
-      const last = lines[lines.length - 1];
-      for (const l of lines.slice(0, -1)) if (!/^RUN /.test(l)) log(l);
-      if (/^DONE/.test(last)) { log(last); break; }
-      if (!/^NEXT /.test(last)) { log(`unexpected: ${last}`); break; }
-      ids = JSON.parse(last.slice(5)).rounds.map((r) => r.scanId);
+  const ownerKey = `init_runner:${initId}`;
+  tx(() => {
+    const owner = cfgGet(ownerKey);
+    if (owner !== `pid:${process.pid}` && pidAlive(owner)) throw new Error(`init ${initId} already has a runner (${owner})`);
+    cfgSet(ownerKey, `pid:${process.pid}`);
+  });
+  try {
+    if (!all[0].init_opts) {
+      // init made before batches and effort: one calibration loop per model
+      await runLimited(cals.map((c) => () => calRunLoop(c, 1, c.model)), lanes);
+    } else {
+      // rounds left from `init start` (or an interrupted run) first, then one decision step after each batch of rounds
+      let ids = cals.flatMap((c) => db().prepare("SELECT id FROM scans WHERE kind='cal' AND cal_id=? AND status='active'").all(c.id).map((r) => r.id))
+        .filter((id) => pendingChunks(id));
+      for (let step = 0; step < 16 && !STOPPING; step++) {
+        if (ids.length) await initRunRounds(ids, lanes);
+        if (STOPPING) break;
+        const n = self(['init', 'next', String(initId)]);
+        if (!n.ok) { log(`init next failed: ${n.err}`); break; }
+        const lines = n.out.trim().split('\n');
+        const last = lines[lines.length - 1];
+        for (const l of lines.slice(0, -1)) if (!/^RUN /.test(l)) log(l);
+        if (/^DONE/.test(last)) { log(last); break; }
+        if (!/^NEXT /.test(last)) { log(`unexpected: ${last}`); break; }
+        ids = JSON.parse(last.slice(5)).rounds.map((r) => r.scanId);
+      }
     }
+    const r = self(['init', 'report', String(initId)]);
+    out(r.ok ? r.out.trimEnd() : r.err);
+  } finally {
+    if (cfgGet(ownerKey) === `pid:${process.pid}`) db().prepare('DELETE FROM config WHERE key=?').run(ownerKey);
   }
-  const r = self(['init', 'report', String(initId)]);
-  out(r.ok ? r.out.trimEnd() : r.err);
 }
 
-/** Review several init rounds at once, sharing `lanes` among them by size (each gets at least one). */
+/** Run tasks with a shared, strict concurrency limit. */
+async function runLimited(tasks, lanes) {
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(tasks.length, lanes) }, async () => {
+    while (next < tasks.length && !STOPPING) await tasks[next++]();
+  }));
+}
+
+/** Review several init rounds with one shared pool of reviewer lanes. */
 async function initRunRounds(ids, lanes) {
   const d = db();
   const work = ids.map((id) => ({ id, n: pendingChunks(id) })).filter((x) => x.n);
-  const total = work.reduce((x, w) => x + w.n, 0);
-  await Promise.all(work.map((w) => {
+  const tasks = work.flatMap((w) => {
     const s = getScan(w.id);
     const o = JSON.parse(s.options_json);
     const cal = d.prepare('SELECT * FROM calibrations WHERE id=?').get(s.cal_id);
     const ctx = { runner: RN.splitModel(cal.model).runner, model: cal.model, ...(cal.effort ? { effort: cal.effort } : {}) };
-    const k = Math.max(1, Math.min(w.n, Math.round(lanes * w.n / total)));
+    const k = Math.min(w.n, lanes);
     log(`${candLabel(cal)}: batch ${String(o.batch).toUpperCase()} at ${o.chunkKb}KB, ${w.n} chunk(s), ${k} lane(s)`);
-    return reviewLanes(w.id, ctx, k);
-  }));
+    return Array.from({ length: k }, () => () => reviewLanes(w.id, ctx, 1));
+  });
+  await runLimited(tasks, lanes);
 }
 
 async function atRunCmd(a) {

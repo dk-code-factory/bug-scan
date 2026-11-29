@@ -25,7 +25,7 @@ const DECIDE_SCHEMA = {
 
 let round = { scanId: args.scanId, workers: args.workers }
 let result = null
-for (let i = 0; i < 8 && round; i++) {
+for (let i = 0; round; i++) {
   phase('Round')
   log(`round ${i + 1}: scan ${round.scanId}, ${round.workers} chunk(s)`)
   await workflow({ scriptPath: args.scanScript }, { cli: args.cli, root: args.root, home: args.home, scanId: round.scanId, plan: false, workers: round.workers, model: args.model })
@@ -40,4 +40,4 @@ If its last line starts with "NEXT ", parse the JSON after it and return {"done"
   if (r.done) { result = r.chunk_kb; break }
   round = r.next
 }
-return { chunk_kb: result }
+return { chunk_kb: result, done: result !== null }

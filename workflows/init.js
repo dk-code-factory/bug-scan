@@ -30,6 +30,7 @@ const DECIDE_SCHEMA = {
   type: 'object',
   properties: {
     done: { type: 'boolean' },
+    waiting: { type: 'boolean' },
     rounds: { type: 'array', items: ROUND },
     note: { type: 'string' },
   },
@@ -56,7 +57,7 @@ async function reviewRound(round, lanes) {
   let started = 0
   await parallel(Array.from({ length: lanes }, () => async () => {
     let failures = 0
-    while (started < 300) {
+    while (started < round.workers + lanes * 2) {
       const n = ++started
       const r = await run(`Run: ${CLI} claim --inline ${round.scanId}
 Then follow your instructions. Final reply: {"chunk": <id or null>, "files": <files submitted>, "findings": <findings submitted>}.`,
@@ -81,10 +82,12 @@ for (let step = 1; step <= 16 && !done; step++) {
   const r = await agent(`Run exactly this command and report its result, nothing else:
   ${CLI} init next ${args.initId}
 If its last line starts with "DONE", return {"done": true, "note": <that line>}.
+If its last line starts with "WAIT", return {"done": false, "waiting": true, "note": <that line>}.
 If its last line starts with "NEXT ", parse the JSON after it and return {"done": false, "rounds": <its "rounds" array, every entry copied exactly>, "note": <the lines before RUN, joined with "; ">}.`,
     { label: `decide ${step}`, phase: 'Decide', model: 'haiku', effort: 'low', schema: DECIDE_SCHEMA })
   if (!r) { log('decision step failed'); break }
   if (r.note) log(r.note)
+  if (r.waiting) break
   done = r.done
   rounds = r.rounds || []
 }
