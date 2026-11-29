@@ -15,6 +15,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
+const { repositoryKey } = require('./lib/repository');
 
 const ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(__dirname, 'code-scan.js');
@@ -33,6 +34,8 @@ const CONFIG = JSON.parse(fs.readFileSync(path.resolve(F.config || path.join(ROO
 const OUT = path.resolve(F.out || path.join(ROOT, 'docs/data.json'));
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'code-scan-site-'));
 process.once('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
+process.once('SIGINT', () => process.exit(130));
+process.once('SIGTERM', () => process.exit(143));
 const PUBLIC = new Set(CONFIG.public || []);
 
 const log = (s) => process.stderr.write(s + '\n');
@@ -43,8 +46,7 @@ function git(cwd, a) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 function repoKey(p) {
-  const roots = (git(p, ['rev-list', '--max-parents=0', 'HEAD']) || '').split('\n').filter(Boolean).sort();
-  return roots.length ? crypto.createHash('sha1').update(roots[0]).digest('hex').slice(0, 12) : null;
+  return repositoryKey(p, false);
 }
 
 /** Copy a store so code-scan.js can run on it; XDG layout keeps the spend-cache keys (repo|''|scan) valid. */
@@ -63,6 +65,7 @@ function cli(st, cwd, key, a) {
   // a 12-hex store dir is keyed by the repo's root commit: run inside the repo so the store resolves itself;
   // any other store (made with CODESCAN_HOME) is pointed at directly
   const env = { ...process.env };
+  env.CODESCAN_READONLY_REPO = '1'; // subprocesses may migrate the snapshot, never the source Git directory
   delete env.CODESCAN_HOME;
   if (/^[0-9a-f]{12}$/.test(key) && cwd && repoKey(cwd) === key) env.XDG_CACHE_HOME = st.xdg;
   else {
@@ -127,7 +130,8 @@ function exportStore(key) {
   db.close();
   if (!paths.length) paths.push(null);
 
-  // scans with dollars: the spend cache is keyed by repo root, so ask from each checkout and keep the max
+  // Refresh transcript caches from every checkout. Sum the shared cache afterwards so resumed
+  // Workflow runs add up, while shared agent_runs costs are counted only once.
   const usd = new Map();
   let scanList = [];
   for (const p of paths) {
@@ -135,10 +139,17 @@ function exportStore(key) {
     if (!o || !o.trim().startsWith('[')) continue;
     const rows = JSON.parse(o);
     scanList = rows;
-    for (const r of rows) usd.set(r.id, Math.max(usd.get(r.id) || 0, r.usd || 0));
   }
   const cwd = paths[0];
   db = new DatabaseSync(st.db, { readOnly: true });
+  for (const r of q(db, 'SELECT scan_id, SUM(usd) u FROM agent_runs GROUP BY scan_id')) usd.set(r.scan_id, r.u || 0);
+  for (const r of q(db, 'SELECT scan_key, SUM(usd) u FROM spend_files2 GROUP BY scan_key')) {
+    const parts = (r.scan_key || '').split('|');
+    if (parts.length === 3 && /^\d+$/.test(parts[2])) {
+      const id = Number(parts[2]);
+      usd.set(id, (usd.get(id) || 0) + (r.u || 0));
+    }
+  }
   const specOf = (s) => {
     const p = s.profile_id && q(db, 'SELECT spec_json FROM review_profiles WHERE id=?', s.profile_id)[0];
     const sp = p ? JSON.parse(p.spec_json) : {};
@@ -163,7 +174,10 @@ function exportStore(key) {
     if (bytes < (CONFIG.minScanKb || 100) * 1024) continue;
     const sev = Object.fromEntries(q(db, 'SELECT COALESCE(x.severity, f.severity) s, COUNT(*) n FROM seen x JOIN findings f ON f.id=x.finding_id WHERE x.scan_id=? GROUP BY 1', r.id).map((x) => [x.s, x.n]));
     const tri = Object.fromEntries(q(db, 'SELECT f.triage t, COUNT(*) n FROM seen x JOIN findings f ON f.id=x.finding_id WHERE x.scan_id=? GROUP BY 1', r.id).map((x) => [x.t, x.n]));
-    const conf_ = (tri.confirmed || 0) + (tri.fixed || 0) + (tri.wontfix || 0), fp = tri.false_positive || 0;
+    const conf_ = (q(db, `SELECT COUNT(*) n FROM seen x JOIN findings f ON f.id=x.finding_id
+      WHERE x.scan_id=? AND (f.triage IN ('confirmed','fixed','wontfix') OR f.confirmation='confirmed')`, r.id)[0] || {}).n || 0;
+    const fp = (q(db, `SELECT COUNT(*) n FROM seen x JOIN findings f ON f.id=x.finding_id
+      WHERE x.scan_id=? AND f.triage='false_positive' AND COALESCE(f.confirmation,'')!='confirmed'`, r.id)[0] || {}).n || 0;
     const runs = q(db, "SELECT runner, SUM(usd) u, COUNT(*) n FROM agent_runs WHERE scan_id=? GROUP BY runner", r.id);
     // noPrice: scans whose spend record is known to be incomplete (lost transcripts) show no price
     const u = (cfg.noPrice || []).map(Number).includes(r.id) ? 0 : usd.get(r.id) || 0;
@@ -320,7 +334,7 @@ function exportStore(key) {
   return [...byRepo.values()];
 }
 
-function main() {
+async function main() {
   const keys = fs.readdirSync(HOME).filter((k) => fs.existsSync(path.join(HOME, k, 'codescan.db')));
   const merged = new Map();
   for (const key of keys) {
@@ -350,9 +364,12 @@ function main() {
       scans: m.scans, compares: m.compares, inits: m.inits, curves: m.curves, triage: m.triage, efforts };
   }).sort((a, b) => (b.public - a.public) || a.name.localeCompare(b.name));
   const data = { generated: new Date().toISOString().slice(0, 10), bench: CONFIG.bench || null, repos };
+  // Synchronous SQLite/child calls can defer signal callbacks. Honor cancellation before
+  // publishing the output, while the exit handler still owns all staged snapshots.
+  await new Promise((resolve) => setImmediate(resolve));
   fs.writeFileSync(OUT, JSON.stringify(data, null, 1) + '\n');
   fs.rmSync(TMP, { recursive: true, force: true });
   log(`wrote ${path.relative(process.cwd(), OUT)}: ${repos.length} repos, ${repos.reduce((s, r) => s + r.scans.length, 0)} scans, ${repos.reduce((s, r) => s + r.inits.length, 0)} inits, ${repos.reduce((s, r) => s + r.curves.length, 0)} curves`);
 }
 
-main();
+main().catch((error) => { console.error(error); process.exitCode = 1; });

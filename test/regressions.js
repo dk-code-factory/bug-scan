@@ -1,5 +1,5 @@
 'use strict';
-// Reproduce the scan-21 failures with temporary repositories and simulated agents, without LLM calls.
+// Reproduce scan findings with temporary repositories and simulated agents, without LLM calls.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -458,4 +458,330 @@ test('timeout failure and subsequent cancellation retain detached descendants (#
   await new Promise((resolve) => setTimeout(resolve, 30));
   const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
   assert.ok(ps.status !== 0 || /^Z/.test(ps.stdout.trim()), `descendant still alive: ${ps.stdout}`);
+});
+
+test('deepening a shallow clone preserves its store across linked worktrees (#64)', (t) => {
+  const f = fixture(t); f.write('src/a.js', '// second commit\n'); f.commit();
+  const shallow = path.join(f.dir, 'shallow'), checkout = path.join(f.dir, 'worktree');
+  let r = spawnSync('git', ['clone', '-q', '--depth', '1', `file://${f.repo}`, shallow], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const env = { CODESCAN_HOME: '', XDG_CACHE_HOME: path.join(f.dir, 'cache') };
+  f.run(['-C', shallow, 'profile', 'register', 'saved', '--prompt', 'default', '--model', 'opus', '--no-plan'], undefined, env);
+  r = spawnSync('git', ['-C', shallow, 'fetch', '-q', '--unshallow'], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr);
+  assert.match(f.run(['-C', shallow, 'profile', 'list'], undefined, env), /saved@1/);
+  r = spawnSync('git', ['-C', shallow, 'worktree', 'add', '-q', '--detach', checkout], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr);
+  assert.match(f.run(['-C', checkout, 'profile', 'list'], undefined, env), /saved@1/);
+});
+
+test('partially initialized stores recreate missing tables (#65)', (t) => {
+  const f = fixture(t); f.profile(); f.exec('DROP TABLE filings');
+  f.run(['profile', 'list']);
+  assert.ok(f.sql("SELECT name FROM sqlite_master WHERE name='filings'").length);
+});
+
+test('old Git reads historical attributes from a private index (#66)', (t) => {
+  const f = fixture(t); const commit = f.git('rev-parse', 'HEAD');
+  f.write('.gitattributes', 'src/a.js linguist-generated=true\n'); f.commit();
+  const bin = path.join(f.dir, 'bin'); fs.mkdirSync(bin);
+  const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+  fs.writeFileSync(path.join(bin, 'git'), `#!${process.execPath}\nconst a=process.argv.slice(2);
+    if(a.some(x=>x.startsWith('--source=')))process.exit(129);
+    const r=require('node:child_process').spawnSync(${JSON.stringify(realGit)},a,{stdio:'inherit'});process.exit(r.status ?? 1);`, { mode: 0o755 });
+  f.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
+  f.profile(); const scan = f.start('p', ['--commit', commit]);
+  assert.equal(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'", scan)[0].state, 'pending');
+  assert.equal(f.git('status', '--porcelain'), '');
+});
+
+test('a reused plan cannot include files outside explicit profile scope (#67)', (t) => {
+  const f = fixture(t, { 'src/a.js': '// production\n', 'test/a.js': '// tests\n' });
+  f.profile('wide'); const first = f.start('wide');
+  f.run(['apply-plan', first], { include: [{ glob: 'test/', reason: 'review tests' }] }); f.drain(first);
+  for (const [name, scope] of [['only', ['--only', 'src/']], ['exclude', ['--exclude', 'test/']]]) {
+    f.profile(name, scope); const scan = f.start(name);
+    assert.equal(f.sql("SELECT state FROM files WHERE scan_id=? AND path='test/a.js'", scan)[0].state, 'excluded');
+    assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE scan_id=? AND items_json LIKE '%test/a.js%'", scan)[0].n, 0);
+    f.drain(scan);
+  }
+});
+
+test('stop and continue preserve completed slices of an exact replay (#68)', (t) => {
+  const f = fixture(t); f.profile(); const first = f.start(); f.drain(first);
+  const d = f.db(), c = d.prepare('SELECT * FROM chunks WHERE scan_id=?').get(first), item = JSON.parse(c.items_json)[0];
+  d.prepare('UPDATE files SET slices_json=? WHERE scan_id=?').run(JSON.stringify([{ start: 1, end: 1 }, { start: 2, end: 2 }]), first);
+  d.prepare('UPDATE chunks SET items_json=? WHERE id=?').run(JSON.stringify([{ ...item, slice: 0 }]), c.id);
+  d.prepare("INSERT INTO chunks(scan_id,ord,unit,items_json,bytes,state) VALUES(?,1,?,?,1,'done')").run(first, c.unit, JSON.stringify([{ ...item, slice: 1 }])); d.close();
+  const scan = Number(f.run(['repeat', first]).match(/^scan (\d+)/m)[1]);
+  const chunk = Number(f.run(['claim', scan]).match(/^CHUNK (\d+)/m)[1]);
+  f.run(['submit', scan, chunk, '--file', item.path, '--slice', 0], []);
+  f.run(['stop', '--scan', scan]); f.run(['continue', '--scan', scan]); f.drain(scan);
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=?', scan)[0].state, 'reviewed');
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'done');
+});
+
+test('identical statements at different locations retain separate findings (#69)', (t) => {
+  const f = fixture(t, { 'src/a.js': 'function read1(p) {\nreturn p.value;\n}\nfunction read2(p) {\nreturn p.value;\n}\n' });
+  f.profile(); const scan = f.start();
+  f.drain(scan, [{ ...bug, line: 2, title: 'Null pointer dereference in read1' }, { ...bug, line: 5, title: 'Null pointer dereference in read2' }]);
+  assert.deepEqual(f.sql('SELECT line FROM findings ORDER BY line').map((r) => r.line), [2, 5]);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM seen WHERE scan_id=?', scan)[0].n, 2);
+  f.write('src/a.js', '// line drift\n' + fs.readFileSync(path.join(f.repo, 'src/a.js'), 'utf8')); f.commit();
+  f.drain(f.start(), [{ ...bug, line: 3, title: 'Null pointer dereference in read1' }, { ...bug, line: 6, title: 'Null pointer dereference in read2' }]);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n, 2);
+});
+
+test('rejected init picks leave every saved default unchanged (#70)', (t) => {
+  const f = fixture(t); f.run(['init', 'pick', 'opus', '--force']);
+  const before = f.sql('SELECT * FROM config ORDER BY key'), profiles = f.sql('SELECT * FROM review_profiles');
+  for (const flags of [['--prompt', 'missing'], ['--name', 'not a profile name']]) {
+    const r = f.cmd(['init', 'pick', 'sonnet', '--force', ...flags]); assert.notEqual(r.status, 0);
+    assert.deepEqual(f.sql('SELECT * FROM config ORDER BY key'), before);
+    assert.deepEqual(f.sql('SELECT * FROM review_profiles'), profiles);
+  }
+});
+
+test('linking nonexistent findings cannot create orphan filings (#71)', (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]);
+  const r = f.cmd(['link', '1,2', 'gh:acme/toy', 123]);
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /no finding 2/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM filings')[0].n, 0);
+});
+
+test('issue permalinks encode each component of unusual filenames (#72)', (t) => {
+  const f = fixture(t, { 'src/a#b? c%.js': '// bug\n' }); f.profile(); f.drain(f.start(), [bug]);
+  const dir = path.join(f.dir, 'render');
+  f.run(['render', '--target', 'gh:acme/toy', '--triage', 'any', '--allow-unsearched', '--out', dir]);
+  const m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+  assert.match(fs.readFileSync(m.drafts[0].body_file, 'utf8'), /src\/a%23b%3F%20c%25\.js#L1/);
+});
+
+test('overlapping saved drafts and reported duplicate siblings cannot be filed twice (#73)', (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start(), [bug, { ...bug, category: 'leak', title: 'unrelated resource leak' }]);
+  const first = path.join(f.dir, 'separate'), grouped = path.join(f.dir, 'grouped');
+  const render = (dir, grouping) => f.run(['render', '--target', 'gh:acme/toy', '--triage', 'any', '--allow-unsearched', '--group-by', grouping, '--out', dir]);
+  render(first, 'finding'); render(grouped, 'file');
+  const log = path.join(f.dir, 'created');
+  fakeGh(f, `const fs=require('fs');fs.appendFileSync(${JSON.stringify(log)},${JSON.stringify('created\n')});console.log('https://github.com/acme/toy/issues/'+fs.readFileSync(${JSON.stringify(log)},'utf8').trim().split(${JSON.stringify('\n')}).length);`);
+  f.run(['file-gh', '--render', first]); f.run(['file-gh', '--render', grouped]);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 2);
+  f.exec('DELETE FROM filings'); render(first, 'finding');
+  f.run(['dupes', 'merge', 1, 2]); f.run(['link', 1, 'gh:acme/toy', 99]);
+  f.run(['file-gh', '--render', first]);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 2);
+});
+
+test('slow triage claims remain exclusive and released owners cannot submit (#74)', (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]); f.run(['auto-triage', 'start', '--runner', 'claude']);
+  const claimed = f.run(['auto-triage', 'claim', 1, '--owner', 'slow']); assert.match(claimed, /submit 1 1 --owner/);
+  f.exec("UPDATE triage_groups SET claimed_at='2000-01-01T00:00:00.000Z'");
+  assert.equal(f.run(['auto-triage', 'claim', 1, '--owner', 'other']).trim(), 'NONE');
+  f.run(['auto-triage', 'release', 1, '--owner', 'slow']); f.run(['auto-triage', 'claim', 1, '--owner', 'replacement']);
+  const result = [{ id: 1, verdict: 'real', severity: 'medium', type: 'logic', fix_loc: 1, issue: null, note: 'checked' }];
+  const late = f.cmd(['auto-triage', 'submit', 1, 1, '--owner', 'slow'], result);
+  assert.notEqual(late.status, 0); assert.match(late.stderr, /no longer owned/);
+  f.run(['auto-triage', 'release', 1, '--owner', 'slow']);
+  assert.equal(f.sql('SELECT owner FROM triage_groups')[0].owner, 'replacement');
+  f.run(['auto-triage', 'submit', 1, 1, '--owner', 'replacement'], result);
+});
+
+function exportFixture(f, extra = {}) {
+  const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 0.001, ...extra }));
+  const argv = [path.join(ROOT, 'bin/site-export.js'), '--home', path.dirname(f.store), '--config', config, '--out', out];
+  return { argv, out, run() {
+    const r = spawnSync(process.execPath, argv, { cwd: f.repo, env: f.env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(fs.readFileSync(out, 'utf8'));
+  } };
+}
+
+test('exports add Workflow spend across checkouts and count shared runner spend once (#58)', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.drain(scan, [bug]);
+  const other = path.join(f.dir, 'other'); f.git('worktree', 'add', '-q', '--detach', other);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  for (const [repo, tokens] of [[f.repo, 150000], [other, 250000]]) fs.writeFileSync(path.join(dir, `agent-${tokens}.jsonl`), [
+    { type: 'user', message: { content: `Run: CODESCAN_HOME=${f.store} node x -C ${repo} claim --inline ${scan}` } },
+    { type: 'assistant', message: { id: `cost-${tokens}`, model: 'claude-opus-5-5', usage: { output_tokens: tokens } } },
+  ].map(JSON.stringify).join('\n') + '\n');
+  f.exec(`INSERT INTO agent_runs(scan_id,kind,runner,started,usd) VALUES(${scan},'review','codex','2026-01-01',2)`);
+  f.run(['scans', '--json']); f.run(['-C', other, 'scans', '--json']);
+  const data = exportFixture(f).run();
+  assert.equal(data.repos[0].scans[0].usd, 10);
+});
+
+test('exports respect independent confirmation in totals and price metrics (#59)', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start();
+  f.drain(scan, [bug, { ...bug, category: 'leak', title: 'resource leak' }, { ...bug, category: 'integer', title: 'integer overflow' }]);
+  f.run(['confirm', 1, '--set', 'confirmed']); f.run(['triage', 2, '--set', 'false_positive', '--note', 'guarded']);
+  f.run(['triage', 3, '--set', 'fixed']);
+  f.exec(`INSERT INTO agent_runs(scan_id,kind,runner,started,usd) VALUES(${scan},'review','codex','2026-01-01',4)`);
+  const row = exportFixture(f).run().repos[0].scans[0];
+  assert.equal(row.confirmed, 2); assert.equal(row.falsePositive, 1); assert.equal(row.untriaged, 0);
+  assert.equal(row.precision, 0.67); assert.equal(row.usdPerConfirmed, 2);
+  assert.equal(Object.values(row.confirmedSeverity).reduce((a, b) => a + b, 0), row.confirmed);
+});
+
+for (const signal of ['SIGINT', 'SIGTERM']) test(`interrupted exports remove their private snapshots on ${signal} (#60)`, async (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start());
+  const ex = exportFixture(f), scratch = path.join(f.dir, 'tmp'), ready = path.join(f.dir, 'staged'); fs.mkdirSync(scratch);
+  const preload = path.join(f.dir, 'pause-export.cjs');
+  fs.writeFileSync(preload, `const cp=require('node:child_process'),fs=require('node:fs'),spawn=cp.spawnSync;
+    cp.spawnSync=function(cmd,argv,opts){
+      if(argv && argv.includes('scans')){fs.writeFileSync(${JSON.stringify(ready)},'ready');spawn(process.execPath,['-e','setTimeout(()=>{},300)']);}
+      return spawn.call(this,cmd,argv,opts);
+    };`);
+  const child = spawn(process.execPath, ex.argv, { cwd: f.repo, env: { ...f.env, TMPDIR: scratch, NODE_OPTIONS: `--require=${preload}` }, stdio: 'ignore' });
+  t.after(() => { try { child.kill('SIGKILL'); } catch {} });
+  const done = new Promise((resolve) => child.on('close', (code, sig) => resolve({ code, sig })));
+  for (let n = 0; n < 100 && !fs.existsSync(ready); n++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(fs.existsSync(ready)); assert.ok(fs.readdirSync(scratch).some((n) => n.startsWith('code-scan-site-')));
+  child.kill(signal); const result = await done;
+  assert.equal(result.sig, null); assert.equal(result.code, signal === 'SIGINT' ? 130 : 143);
+  assert.deepEqual(fs.readdirSync(scratch).filter((n) => n.startsWith('code-scan-site-')), []);
+});
+
+async function renderStudy(rows, ids = ['tip', 'effort-body']) {
+  let count = 0;
+  class Element {
+    constructor() { assert.ok(++count < 10000, 'rendering created too many nodes'); this.children = []; this.style = {}; }
+    appendChild(child) { this.children.push(child); return child; }
+    setAttribute(name, value) { assert.ok(!/NaN|Infinity/.test(String(value)), `invalid ${name}: ${value}`); }
+    addEventListener() {}
+  }
+  const elements = Object.fromEntries(ids.map((id) => [id, new Element()]));
+  const study = { rows, basisKb: 100, basisFiles: 1, issues: 2, confirmedIssues: 2 };
+  const repo = { name: 'test', lang: 'js', scans: [], compares: [], inits: [], curves: [], triage: [], efforts: [study] };
+  const document = { getElementById: (id) => elements[id] || null, querySelector: () => null, querySelectorAll: () => [],
+    createElement: () => new Element(), createElementNS: () => new Element() };
+  await vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'docs/app.js'), 'utf8'), {
+    document, fetch: async () => ({ json: async () => ({ generated: 'fixture', repos: [repo] }) }), addEventListener() {}, window: { addEventListener() {} },
+  });
+  return elements;
+}
+const studyRow = { id: 1, model: 'codex:gpt-6.1-sol', effort: 'low', usdPer100Kb: 1, confirmedRecall: 0.5,
+  findings: 2, confirmed: 2, falsePositive: 0, precision: 1, usd: 1, unique: 2, agents: 1 };
+
+test('zero-price and unpriced study rows leave the log chart finite and keep tables (#55)', async () => {
+  const elements = await renderStudy([{ ...studyRow, usdPer100Kb: 0 }, { ...studyRow, id: 2, usdPer100Kb: null }]);
+  assert.ok(elements['effort-body'].children.length);
+});
+
+test('study evidence renders with any available model families (#56)', async () => {
+  for (const models of [['codex:gpt-6.1-sol'], ['claude-opus-5-5', 'claude-sonnet-5-5']]) {
+    const elements = await renderStudy(models.map((model, id) => ({ ...studyRow, model, id })), ['tip', 'lang-table']);
+    assert.match(elements['lang-table'].innerHTML, /JavaScript/);
+  }
+});
+
+test('study points with default effort render with an explicit label (#57)', async () => {
+  const elements = await renderStudy([{ ...studyRow, effort: null }]);
+  const texts = [];
+  const walk = (el) => { if (el.textContent) texts.push(el.textContent); for (const child of el.children) walk(child); };
+  walk(elements['effort-body']); assert.ok(texts.includes('default'));
+});
+
+function installRunner(f, name, script) {
+  const bin = path.join(f.dir, `fake-${name}`); fs.writeFileSync(bin, `#!${process.execPath}\n${script}`, { mode: 0o755 });
+  const key = `CODESCAN_${name.toUpperCase()}_BIN`, previous = process.env[key]; process.env[key] = bin; f.env[key] = bin;
+  return () => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; };
+}
+
+for (const detached of [false, true]) test(`timeout closes orphaned output pipes after the agent leader exits (detached=${detached}) (#61)`, async (t) => {
+  const f = fixture(t), pidFile = path.join(f.dir, 'child.pid');
+  t.after(installRunner(f, 'opencode', `const {spawn}=require('node:child_process'),fs=require('node:fs');
+    const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:${detached},stdio:['ignore',1,2]});
+    fs.writeFileSync(${JSON.stringify(pidFile)},String(c.pid));process.exit(0);`));
+  t.after(() => { RN.killAll('SIGKILL'); if (fs.existsSync(pidFile)) { try { process.kill(Number(fs.readFileSync(pidFile)), 'SIGKILL'); } catch {} } });
+  const promise = RN.runAgent({ runner: 'opencode', cwd: f.repo, prompt: 'fixture', full: true, timeoutMs: 300 });
+  let timer;
+  const result = await Promise.race([promise, new Promise((resolve) => { timer = setTimeout(() => resolve(null), 2000); })]); clearTimeout(timer);
+  assert.ok(result, 'timeout never resolved after its process exited'); assert.match(result.error, /timed out/);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8')), ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+  assert.ok(ps.status !== 0 || /^Z/.test(ps.stdout.trim()), `orphan still alive: ${ps.stdout}`);
+});
+
+for (const suppliedDir of [false, true]) test(`long prompt files stay private and synchronous exit cleans them (suppliedDir=${suppliedDir}) (#62, #63)`, async (t) => {
+  const f = fixture(t), ready = path.join(f.dir, 'ready'), tmp = path.join(f.dir, 'prompts'); fs.mkdirSync(tmp);
+  const runner = path.join(f.dir, 'prompt-runner.cjs');
+  fs.writeFileSync(runner, `const {runAgent,killAll}=require(${JSON.stringify(path.join(ROOT, 'bin/lib/runners'))});
+    process.on('SIGTERM',()=>{killAll('SIGKILL');process.exit(143)});
+    runAgent({runner:'opencode',cwd:${JSON.stringify(f.repo)},prompt:'private source '.repeat(9000),full:true${suppliedDir ? `,tmpDir:${JSON.stringify(tmp)}` : ''}});`);
+  installRunner(f, 'opencode', `const fs=require('node:fs');
+    const prompt=process.argv.at(-1),file=prompt.match(/^Read the file (.+) completely/)[1];
+    fs.writeFileSync(${JSON.stringify(ready)},file);setInterval(()=>{},1000);`)();
+  const child = spawn(process.execPath, [runner], { env: f.env, stdio: 'ignore' });
+  t.after(() => { try { child.kill('SIGKILL'); } catch {} });
+  const done = new Promise((resolve) => child.on('close', resolve));
+  for (let n = 0; n < 100 && !fs.existsSync(ready); n++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(fs.existsSync(ready)); const file = fs.readFileSync(ready, 'utf8');
+  assert.equal(fs.statSync(file).mode & 0o077, 0); assert.equal(fs.statSync(path.dirname(file)).mode & 0o077, 0);
+  child.kill('SIGTERM'); assert.equal(await done, 143); assert.ok(!fs.existsSync(file)); assert.ok(!fs.existsSync(path.dirname(file)));
+});
+
+test('stale or legacy runner records cannot stop unrelated processes (#75)', async (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start();
+  const innocent = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' });
+  t.after(() => { try { innocent.kill('SIGKILL'); } catch {} });
+  for (const task of [`pid:${innocent.pid}:00000000000000000000`, `pid:${innocent.pid}`]) {
+    const d = f.db(); d.prepare("UPDATE scans SET workflow_task=?,status='active' WHERE id=?").run(task, scan); d.close();
+    f.run(['stop', '--scan', scan, '--now']);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.ok(RN.processIdentity(innocent.pid), 'unrelated process was terminated');
+  }
+});
+
+for (const expire of [false, true]) test(`followers preserve unsettled plans and release runner records (expire=${expire}) (#75, #76)`, async (t) => {
+  const f = fixture(t); const preload = path.join(f.dir, 'fast-clock.cjs');
+  fs.writeFileSync(preload, 'const now=Date.now;let n=0;Date.now=()=>now()+7200000*n++;');
+  t.after(installRunner(f, 'claude', "if(process.argv.includes('--version'))console.log('fixture');else process.exit(1);"));
+  for (const name of ['a', 'b']) f.run(['profile', 'register', name, '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8']);
+  f.run(['start', '--profile', 'a,b']); if (expire) f.env.NODE_OPTIONS = `--require=${preload}`;
+  const running = asyncCommand(f, ['run', 2]); t.after(() => { try { running.child.kill('SIGKILL'); } catch {} });
+  for (let n = 0; n < 100 && !f.sql('SELECT workflow_task FROM scans WHERE id=2')[0].workflow_task; n++) await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const row = f.sql('SELECT options_json,workflow_task FROM scans WHERE id=2')[0];
+  assert.ok(!JSON.parse(row.options_json).planAdopted);
+  if (expire) {
+    assert.equal((await running.done).code, 0);
+    f.run(['apply-plan', 1], { units: [{ name: 'source', globs: ['src/'] }] });
+    assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=2')[0].options_json).planAdopted, 1);
+  } else {
+    assert.match(row.workflow_task, /^pid:\d+:[a-f0-9]{20}$/);
+    running.child.kill('SIGTERM'); assert.equal((await running.done).code, 130);
+  }
+  assert.equal(f.sql('SELECT workflow_task FROM scans WHERE id=2')[0].workflow_task, null);
+});
+
+test('export subprocesses leave shallow source checkouts untouched (#64)', (t) => {
+  const f = fixture(t); f.write('src/a.js', '// second commit\n'); f.commit();
+  const shallow = path.join(f.dir, 'shallow'), cache = path.join(f.dir, 'cache');
+  const clone = spawnSync('git', ['clone', '-q', '--depth', '1', `file://${f.repo}`, shallow], { encoding: 'utf8' });
+  assert.equal(clone.status, 0, clone.stderr);
+  const env = { CODESCAN_HOME: '', XDG_CACHE_HOME: cache };
+  f.run(['-C', shallow, 'profile', 'register', 'p', '--prompt', 'default', '--model', 'opus', '--no-plan'], undefined, env);
+  f.run(['-C', shallow, 'start', '--profile', 'p'], undefined, env);
+  f.run(['-C', shallow, 'scans', '--json'], undefined, env);
+  const marker = path.join(shallow, '.git/code-scan-store-key'), key = fs.readFileSync(marker, 'utf8').trim();
+  const d = new DatabaseSync(path.join(cache, 'code-scan', key, 'codescan.db'));
+  d.exec("UPDATE scans SET status='done'; UPDATE files SET state='reviewed'; UPDATE chunks SET state='done'");
+  d.prepare('INSERT INTO spend_files2(path,size,scan_key,usd) VALUES(?,0,?,1)').run('cached-review', `${shallow}||1`); d.close();
+  fs.unlinkSync(marker);
+  const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'export.json');
+  fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 0.001 }));
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', path.join(cache, 'code-scan'), '--config', config, '--out', out],
+    { cwd: shallow, env: { ...f.env, ...env }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr); assert.ok(!fs.existsSync(marker));
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).repos[0].scans[0].usd, 1);
+});
+
+test('parallel first access publishes one complete shallow repository key (#64)', async (t) => {
+  const f = fixture(t); const shallow = path.join(f.dir, 'shallow');
+  const clone = spawnSync('git', ['clone', '-q', '--depth', '1', `file://${f.repo}`, shallow], { encoding: 'utf8' });
+  assert.equal(clone.status, 0, clone.stderr);
+  f.env.CODESCAN_HOME = ''; f.env.XDG_CACHE_HOME = path.join(f.dir, 'cache');
+  const results = await Promise.all(Array.from({ length: 8 }, () => asyncCommand(f, ['-C', shallow, 'profile', 'list']).done));
+  for (const r of results) assert.equal(r.code, 0, r.err);
+  const key = fs.readFileSync(path.join(shallow, '.git/code-scan-store-key'), 'utf8').trim();
+  assert.match(key, /^[a-f0-9]{12}$/);
+  assert.deepEqual(fs.readdirSync(path.join(f.env.XDG_CACHE_HOME, 'code-scan')), [key]);
 });

@@ -458,10 +458,26 @@ function extractJson(text) {
 const live = new Set();
 const terminating = new Set();
 const networkScratchDirs = new Set();
+const promptDirs = new Set();
 // The runner exits synchronously on stop signals, before child close callbacks can clean up.
 process.once('exit', () => {
-  for (const dir of networkScratchDirs) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ } }
+  for (const dir of [...networkScratchDirs, ...promptDirs]) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ } }
 });
+
+/** Process birth identity, independent of a reusable numeric PID. */
+function processIdentity(pid) {
+  if (!(Number(pid) > 0)) return null;
+  try {
+    if (process.platform === 'linux') {
+      const stat = fs.readFileSync(`/proc/${Number(pid)}/stat`, 'utf8');
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
+      if (fields[0] === 'Z') return null;
+      return `${fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()}:${fields[19]}`;
+    }
+    const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
+    return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+  } catch (e) { return null; }
+}
 /** Kill every agent still running (on SIGTERM/SIGINT of the runner). */
 function killAll(sig = 'SIGTERM') {
   for (const c of new Set([...live, ...terminating])) {
@@ -473,12 +489,29 @@ function killAll(sig = 'SIGTERM') {
 /** Include descendants that created their own process groups (notably OpenCode's bash tool). */
 function killTree(child, sig) {
   const pids = child.killPids || (child.killPids = new Map());
-  const ps = spawnSync('ps', ['-eo', 'pid=,ppid=,lstart='], { encoding: 'utf8', timeout: 5000 });
+  const ps = spawnSync('ps', ['-eo', 'pid=,ppid=,pgid=,lstart='], { encoding: 'utf8', timeout: 5000 });
   if (ps.status === 0) {
-    const rows = ps.stdout.split('\n').map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean)
-      .map((m) => ({ pid: Number(m[1]), parent: Number(m[2]), start: m[3] }));
+    const rows = ps.stdout.split('\n').map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean)
+      .map((m) => ({ pid: Number(m[1]), parent: Number(m[2]), group: Number(m[3]), start: m[4] }));
     const current = new Map(rows.map((r) => [r.pid, r.start]));
     if (!child.killCaptured && current.has(child.pid)) pids.set(child.pid, current.get(child.pid));
+    // An exited group leader can leave descendants holding its output pipes. The surviving
+    // process group retains its ID even though the leader no longer appears in ps.
+    if (!child.killCaptured && (child.exitCode !== null || child.signalCode !== null) && !current.has(child.pid)) {
+      for (const r of rows) if (r.group === child.pid) pids.set(r.pid, r.start);
+    }
+    // Detached descendants can also outlive their parent in a different process group.
+    // Match the inherited output endpoints captured at spawn, even after reparenting.
+    if (process.platform === 'linux' && child.outputPipes && child.outputPipes.size) {
+      for (const r of rows) {
+        try {
+          const dir = `/proc/${r.pid}/fd`;
+          if (fs.readdirSync(dir).some((fd) => {
+            try { return child.outputPipes.has(fs.readlinkSync(`${dir}/${fd}`)); } catch (e) { return false; }
+          })) pids.set(r.pid, r.start);
+        } catch (e) { /* exited or inaccessible */ }
+      }
+    }
     child.killCaptured = true;
     // An escalation can run after the CLI exits. Never signal an unrelated reused PID.
     for (const [pid, start] of pids) if (current.get(pid) !== start) pids.delete(pid);
@@ -507,10 +540,12 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
   let p = prompt, promptFile = null, ownDir = null;
   if (!r.stdin && Buffer.byteLength(p) > ARG_PROMPT_MAX) {
     // too long for one argv string: hand it over as a file the agent reads first
-    const dir = tmpDir || (ownDir = fs.mkdtempSync(path.join(os.tmpdir(), 'code-scan-')));
-    fs.mkdirSync(dir, { recursive: true });
+    const base = tmpDir || os.tmpdir();
+    fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+    const dir = ownDir = fs.mkdtempSync(path.join(base, 'code-scan-prompt-'));
+    promptDirs.add(dir);
     const f = path.join(dir, `prompt-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.md`);
-    fs.writeFileSync(f, prompt);
+    fs.writeFileSync(f, prompt, { mode: 0o600 });
     promptFile = f;
     p = `Read the file ${f} completely (it is long; read all of it) and follow the instructions in it exactly. Your final reply is what that file asks for.`;
   }
@@ -523,7 +558,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
   const cleanup = () => {
     if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true }); } catch (e) { /* already gone */ } networkScratchDirs.delete(scratch); }
     if (promptFile) { try { fs.unlinkSync(promptFile); } catch (e) { /* already gone */ } }
-    if (ownDir) { try { fs.rmSync(ownDir, { recursive: true, force: true }); } catch (e) { /* already gone */ } }
+    if (ownDir) { try { fs.rmSync(ownDir, { recursive: true, force: true }); } catch (e) { /* already gone */ } promptDirs.delete(ownDir); }
   };
   const o = { prompt: p, model, effort, cwd, full, network, extra };
   const args = r.argv(o);
@@ -534,6 +569,12 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
     try {
       sin = r.stdin ? stdinFd(prompt) : null;
       child = spawn(bin, args, { cwd, env, detached: true, stdio: [sin ? sin.fd : 'ignore', 'pipe', 'pipe'] });
+      if (process.platform === 'linux') {
+        child.outputPipes = new Set();
+        for (const fd of [1, 2]) {
+          try { child.outputPipes.add(fs.readlinkSync(`/proc/${child.pid}/fd/${fd}`)); } catch (e) { /* already exited */ }
+        }
+      }
     } catch (e) {
       if (sin) sin.close();
       cleanup();
@@ -554,7 +595,11 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
       timedOut = true;
       terminating.add(child);
       kill('SIGTERM');
-      child.killTimer = killTimer = setTimeout(() => { kill('SIGKILL'); terminating.delete(child); }, 10000);
+      child.killTimer = killTimer = setTimeout(() => {
+        kill('SIGKILL'); terminating.delete(child);
+        child.stdout.destroy(); child.stderr.destroy();
+        done(-1, 'agent timed out'); // output pipes must not keep the promise pending forever
+      }, 10000);
     }, timeoutMs);
     let finished = false;
     const done = (code, errMsg) => {
@@ -591,4 +636,4 @@ function defaultModel(name) {
   return null;
 }
 
-module.exports = { EFFORT, effortLevels, effortError, stdinFd, spawnSyncIn, extraArgs, defaultModel, RUNNERS, ORDER, splitModel, joinModel, binOf, installed, version, detectHost, preferredRunner, resolve, extractJson, runAgent, killAll };
+module.exports = { EFFORT, effortLevels, effortError, stdinFd, spawnSyncIn, extraArgs, defaultModel, RUNNERS, ORDER, splitModel, joinModel, binOf, installed, version, detectHost, preferredRunner, resolve, extractJson, runAgent, killAll, processIdentity };

@@ -243,9 +243,8 @@
       for (const e of r.efforts || []) {
         compared = true;
         const best = (m) => e.rows.filter((x) => family(x.model) === m).sort((x, y) => y.confirmedRecall - x.confirmedRecall)[0];
-        const cx = best('Codex gpt-6.1-sol'), op = best('Opus 5.5');
-        const opHigh = op.effort !== 'high' && e.rows.find((x) => family(x.model) === 'Opus 5.5' && x.effort === 'high');
-        items.push(`${where(r, `effort study, ${e.rows.length} full scans of the same ${kb(e.basisKb)}`)}: recall — best ${sw(cx.model)} <code>${esc(cx.effort)}</code> <b>${f2(cx.confirmedRecall)}</b> at ${usd(cx.usdPer100Kb)}/100KB; best ${sw(op.model)} <code>${esc(op.effort)}</code> ${f2(op.confirmedRecall)} at ${usd(op.usdPer100Kb)}/100KB${opHigh ? ` (Opus <code>high</code>: ${f2(opHigh.confirmedRecall)} at ${usd(opHigh.usdPer100Kb)}/100KB)` : ''}`);
+        const leaders = [...new Set(e.rows.map((x) => family(x.model)))].map(best);
+        items.push(`${where(r, `effort study, ${e.rows.length} full scans of the same ${kb(e.basisKb)}`)}: recall — ${leaders.map((x) => `best ${sw(x.model)} <code>${esc(x.effort || 'default')}</code> <b>${f2(x.confirmedRecall)}</b> at ${usd(x.usdPer100Kb)}/100KB`).join('; ')}`);
       }
       // scans with no head-to-head partner; precision only when at least a fifth of the findings were triaged
       const paired = (s) => r.compares.some((c) => c.store === s.store && c.scans.some((x) => x.id === s.id)) || (r.efforts || []).some((e) => e.rows.some((x) => x.id === s.id));
@@ -602,12 +601,12 @@
       // a smaller canvas on phones, so axis and effort labels are not scaled down to unreadable
       const narrow = (host.clientWidth || 640) < 520;
       const W = narrow ? 400 : 640, H = narrow ? 300 : 320, L = 46, R = narrow ? 16 : 30, T = 12, B = 40;
-      const pts = rows.filter((r) => r.usdPer100Kb !== null && r.confirmedRecall !== null);
+      const pts = rows.filter((r) => Number.isFinite(r.usdPer100Kb) && r.usdPer100Kb > 0 && Number.isFinite(r.confirmedRecall));
       // log price axis: the cheap levels sit within a few cents of each other, the dearest is 25x the cheapest
       // left edge: the largest 1/2/5 step at or below the cheapest run, so the plot has no empty strip
-      const minP = Math.min(...pts.map((p) => p.usdPer100Kb)), dec = Math.pow(10, Math.floor(Math.log10(minP)));
-      const lo = [5, 2, 1].map((m) => m * dec).find((v) => v <= minP), hi = nice(Math.max(...pts.map((p) => p.usdPer100Kb)) * 1.2);
-      const yMax = Math.min(1, Math.ceil(Math.max(...pts.map((p) => p.confirmedRecall)) * 10 + 1) / 10);
+      const minP = pts.length ? Math.min(...pts.map((p) => p.usdPer100Kb)) : 1, dec = Math.pow(10, Math.floor(Math.log10(minP)));
+      const lo = [5, 2, 1].map((m) => m * dec).find((v) => v <= minP), hi = nice(Math.max(minP, ...pts.map((p) => p.usdPer100Kb)) * 1.2);
+      const yMax = Math.min(1, Math.ceil(Math.max(0, ...pts.map((p) => p.confirmedRecall)) * 10 + 1) / 10);
       const X = (v) => L + (Math.log10(v / lo) / Math.log10(hi / lo)) * (W - L - R), Y = (v) => T + (1 - v / yMax) * (H - T - B);
       const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'recall against price per 100KB by effort level' });
       for (let v = 0; v <= yMax + 1e-9; v += 0.1) {
@@ -638,13 +637,14 @@
         for (const p of ps) {
           const cx = X(p.usdPer100Kb), cy = Y(p.confirmedRecall);
           svgEl('circle', { cx, cy, r: 5, fill: modelInfo(m).color, stroke: 'var(--surface-1)', 'stroke-width': 2 }, svg);
-          const w = p.effort.length * 6.5 + 2, h = 13;
+          const effort = p.effort || 'default';
+          const w = effort.length * 6.5 + 2, h = 13;
           const spots = [[8, -h - 2], [8, 2], [-w - 8, -h - 2], [-w - 8, 2], [-w / 2, -h - 8], [-w / 2, 8], [8, -h - 14], [8, 14], [-w - 8, -h - 14], [-w - 8, 14]];
           const box = spots.map(([dx, dy]) => ({ x: cx + dx, y: cy + dy, w, h })).find((b) => !hits(b)) || { x: cx + 8, y: cy - h - 2, w, h };
           placed.push(box);
-          svgEl('text', { x: box.x + 1, y: box.y + h - 3, class: 'lbl' }, svg).textContent = p.effort;
+          svgEl('text', { x: box.x + 1, y: box.y + h - 3, class: 'lbl' }, svg).textContent = effort;
           bindTip(svgEl('circle', { cx, cy, r: 14, class: 'hit' }, svg),
-            `<b>${esc(modelInfo(m).name)} ${esc(p.effort)}</b><br>recall ${f2(p.confirmedRecall)} · ${p.confirmed} confirmed, ${p.falsePositive} false pos.<br>${usd(p.usdPer100Kb)}/100KB · ${usd(p.usd)} whole scan`);
+            `<b>${esc(modelInfo(m).name)} ${esc(effort)}</b><br>recall ${f2(p.confirmedRecall)} · ${p.confirmed} confirmed, ${p.falsePositive} false pos.<br>${usd(p.usdPer100Kb)}/100KB · ${usd(p.usd)} whole scan`);
         }
       }
       chart.appendChild(svg);
