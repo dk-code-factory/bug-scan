@@ -59,11 +59,21 @@ async function reviewRound(round, lanes) {
     let failures = 0
     while (started < round.workers + lanes * 2) {
       const n = ++started
-      const r = await run(`Run: ${CLI} claim --inline ${round.scanId}
+      const owner = `init-${args.initId}-${round.scanId}-${Date.now()}-${n}`
+      let r = null
+      try {
+        r = await run(`Run: ${CLI} claim --inline ${round.scanId} --owner ${owner}
 Then follow your instructions. Final reply: {"chunk": <id or null>, "files": <files submitted>, "findings": <findings submitted>}.`,
         { label: `${round.label || round.scanId}.${n}`, phase: 'Review', schema: WORKER_SCHEMA, agentType: 'code-scan:reviewer',
           ...(round.model ? { model: round.model } : {}), ...(round.effort ? { effort: round.effort } : {}) })
-      if (!r) { if (++failures >= 2) break; continue }
+      } catch (e) { log(`reviewer failed: ${String(e && e.message || e)}`) }
+      if (!r) {
+        const released = await agent(`Run exactly this command to release this failed reviewer's claim:\n  ${CLI} release ${round.scanId} --owner ${owner}\nReturn {"released": true} after the command succeeds.`,
+          { label: `release ${round.scanId}.${n}`, phase: 'Review', model: 'haiku', effort: 'low', schema: { type: 'object', properties: { released: { type: 'boolean' } }, required: ['released'] } })
+        if (!released || !released.released) { log('claim recovery failed; leave healthy claims intact and resume after their lease expires'); break }
+        if (++failures >= 2) break
+        continue
+      }
       failures = 0
       if (r.chunk === null) break
     }
@@ -72,7 +82,7 @@ Then follow your instructions. Final reply: {"chunk": <id or null>, "files": <fi
 
 let rounds = args.rounds || []
 let done = false
-for (let step = 1; step <= 16 && !done; step++) {
+for (let step = 1; !done; step++) {
   const work = rounds.filter((r) => r.workers > 0)
   const total = work.reduce((x, r) => x + r.workers, 0)
   if (work.length) {

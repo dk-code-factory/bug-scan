@@ -121,7 +121,9 @@ function exportStore(key) {
   // local checkouts that ran against this store (from the spend cache keys), plus configured ones
   const cands = new Set();
   for (const r of q(db, "SELECT DISTINCT substr(scan_key,1,instr(scan_key,'|')-1) p FROM spend_files2 WHERE usd>0 AND scan_key LIKE '/%'")) cands.add(r.p);
-  const paths = [...cands].filter((p) => fs.existsSync(p) && (!/^[0-9a-f]{12}$/.test(key) || repoKey(p) === key));
+  // Custom CODESCAN_HOME directories can also have 12-hex names. Keep their recorded checkout;
+  // cli() tests the actual root-commit key before choosing the XDG layout.
+  const paths = [...cands].filter((p) => fs.existsSync(p));
   db.close();
   if (!paths.length) paths.push(null);
 

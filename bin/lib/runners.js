@@ -456,6 +456,7 @@ function extractJson(text) {
 }
 
 const live = new Set();
+const terminating = new Set();
 const networkScratchDirs = new Set();
 // The runner exits synchronously on stop signals, before child close callbacks can clean up.
 process.once('exit', () => {
@@ -463,22 +464,33 @@ process.once('exit', () => {
 });
 /** Kill every agent still running (on SIGTERM/SIGINT of the runner). */
 function killAll(sig = 'SIGTERM') {
-  for (const c of live) killTree(c, sig);
+  for (const c of new Set([...live, ...terminating])) {
+    killTree(c, sig);
+    if (sig === 'SIGKILL') { clearTimeout(c.killTimer); terminating.delete(c); }
+  }
 }
 
 /** Include descendants that created their own process groups (notably OpenCode's bash tool). */
 function killTree(child, sig) {
-  const pids = child.killPids || (child.killPids = new Set([child.pid]));
-  const ps = spawnSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8', timeout: 5000 });
+  const pids = child.killPids || (child.killPids = new Map());
+  const ps = spawnSync('ps', ['-eo', 'pid=,ppid=,lstart='], { encoding: 'utf8', timeout: 5000 });
   if (ps.status === 0) {
-    const rows = ps.stdout.trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number));
+    const rows = ps.stdout.split('\n').map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean)
+      .map((m) => ({ pid: Number(m[1]), parent: Number(m[2]), start: m[3] }));
+    const current = new Map(rows.map((r) => [r.pid, r.start]));
+    if (!child.killCaptured && current.has(child.pid)) pids.set(child.pid, current.get(child.pid));
+    child.killCaptured = true;
+    // An escalation can run after the CLI exits. Never signal an unrelated reused PID.
+    for (const [pid, start] of pids) if (current.get(pid) !== start) pids.delete(pid);
     let changed;
     do {
       changed = false;
-      for (const [pid, parent] of rows) if (pids.has(parent) && !pids.has(pid)) { pids.add(pid); changed = true; }
+      for (const r of rows) if (pids.has(r.parent) && !pids.has(r.pid)) { pids.set(r.pid, r.start); changed = true; }
     } while (changed);
+  } else {
+    try { process.kill(-child.pid, sig); } catch (e) { try { child.kill(sig); } catch (e2) { /* gone */ } }
   }
-  for (const pid of [...pids].reverse()) {
+  for (const pid of [...pids.keys()].reverse()) {
     if (!(pid > 0)) continue;
     try { process.kill(-pid, sig); } catch (e) { /* not a group leader */ }
     try { process.kill(pid, sig); } catch (e) { /* gone */ }
@@ -538,7 +550,12 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
     let killTimer = null;
     let timedOut = false;
     // SIGTERM, then SIGKILL if the group (or a child holding our pipes) ignores it
-    const timer = setTimeout(() => { timedOut = true; kill('SIGTERM'); killTimer = setTimeout(() => kill('SIGKILL'), 10000); }, timeoutMs);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminating.add(child);
+      kill('SIGTERM');
+      child.killTimer = killTimer = setTimeout(() => { kill('SIGKILL'); terminating.delete(child); }, 10000);
+    }, timeoutMs);
     let finished = false;
     const done = (code, errMsg) => {
       if (finished) return;

@@ -13,10 +13,10 @@ const ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(ROOT, 'bin/code-scan.js');
 const bug = { line: 1, severity: 'high', type: 'logic', category: 'logic', title: 'missing validation allows invalid data' };
 
-function fixture(t, files = { 'src/a.js': 'function a() { return 1; }\n' }) {
+function fixture(t, files = { 'src/a.js': 'function a() { return 1; }\n' }, storeName = 'acme-private-project') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'code-scan-regression-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const repo = path.join(dir, 'repo'), store = path.join(dir, 'stores', 'acme-private-project');
+  const repo = path.join(dir, 'repo'), store = path.join(dir, 'stores', storeName);
   fs.mkdirSync(repo, { recursive: true });
   const env = { ...process.env, CODESCAN_HOME: store, CODESCAN_DETECT: 'env', CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
   for (const k of ['CODESCAN_RUNNER', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED',
@@ -151,10 +151,17 @@ test('fallback reviewer transcripts count toward spending limits (#31, #33, #46)
   const f = fixture(t); f.profile(); const scan = f.start('p', ['--max-usd', '1']);
   const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
   for (const [i, flags] of ['--inline --rules', '--rules --inline', '--rules'].entries()) {
-    const data = [{ type: 'user', message: { content: `Run: CODESCAN_HOME=${f.store} node x -C ${f.repo} claim ${flags} ${scan}` } },
+    const data = [{ type: 'user', message: { content: `Run: CODESCAN_HOME=${f.store} node x -C ${f.repo} claim ${flags} ${scan}\n${'padding'.repeat(3000)}` } },
       { type: 'assistant', message: { id: `m${i}`, model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } }];
     fs.writeFileSync(path.join(dir, `agent-${i}.jsonl`), data.map((x) => JSON.stringify(x)).join('\n') + '\n');
   }
+  const d = f.db();
+  d.exec('CREATE TABLE IF NOT EXISTS spend_files2(path TEXT PRIMARY KEY,size INTEGER NOT NULL,scan_key TEXT,usd REAL NOT NULL,last_id TEXT)');
+  for (const file of fs.readdirSync(dir)) {
+    const p = path.join(dir, file);
+    d.prepare('INSERT OR REPLACE INTO spend_files2(path,size,scan_key,usd,last_id) VALUES(?,?,?,0,NULL)').run(p, fs.statSync(p).size, '');
+  }
+  d.exec("DELETE FROM config WHERE key='_spend_owner_format'"); d.close();
   assert.match(f.run(['limits', '--scan', scan]), /spend: \$3\.60/);
   assert.match(f.run(['claim', scan]), /^NONE \(spend/);
 });
@@ -282,8 +289,8 @@ test('Workflow triage releases a failed owner before starting a replacement (#29
   assert.equal(r.groups, 1); assert.equal(r.failed_agents, 1);
 });
 
-test('exports preserve custom-store costs and anonymize all private identifiers (#23–#27)', (t) => {
-  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(11000) });
+for (const storeName of ['acme-private-project', 'abcdef012345']) test(`exports preserve ${storeName} costs and anonymize private identifiers (#23–#27)`, (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(11000) }, storeName);
   const name = 'acme-secret-profile'; f.profile(name); f.profile('other-profile', ['--model', 'sonnet']);
   const first = f.start(name); f.drain(first, [bug]);
   const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
@@ -293,13 +300,18 @@ test('exports preserve custom-store costs and anonymize all private identifiers 
   ].map(JSON.stringify).join('\n') + '\n');
   assert.equal(JSON.parse(f.run(['scans', '--json'])).find((s) => s.id === first).usd, 1.2);
   f.write('src/a.js', '// changed\n'.repeat(11000)); f.commit();
-  const second = f.start(name), third = f.start('other-profile'); f.drain(second, [bug]); f.drain(third, [bug]);
+  const second = f.start(name); f.drain(second, [bug]);
   const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
   const key = path.basename(f.store);
+  const exportData = () => spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', path.dirname(f.store), '--config', config, '--out', out],
+    { cwd: f.repo, env: f.env, encoding: 'utf8' });
+  fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1 }));
+  const lineageOnly = exportData(); assert.equal(lineageOnly.status, 0, lineageOnly.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).repos[0].scans.length, 2);
+  const third = f.start('other-profile'); f.drain(third, [bug]);
   fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1, stores: { [key]: { repo: 'acme/private-project' } },
     effortStudies: [{ store: key, scans: [second, third] }] }));
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', path.dirname(f.store), '--config', config, '--out', out],
-    { cwd: f.repo, env: f.env, encoding: 'utf8' });
+  const r = exportData();
   assert.equal(r.status, 0, r.stderr);
   const raw = fs.readFileSync(out, 'utf8'), data = JSON.parse(raw), repo = data.repos[0];
   assert.ok(repo); assert.equal(repo.scans.length, 3); assert.equal(repo.efforts.length, 1);
@@ -349,9 +361,16 @@ test('scan removal determines sole ownership inside its write transaction (#48)'
   const f = fixture(t); f.profile(); const scan = f.start(); f.drain(scan, [bug]);
   const preload = path.join(f.dir, 'assert-transaction.cjs');
   fs.writeFileSync(preload, `const {DatabaseSync}=require('node:sqlite'); const prepare=DatabaseSync.prototype.prepare;
+    const exec=DatabaseSync.prototype.exec, transactions=new WeakSet();
+    DatabaseSync.prototype.exec=function(sql) {
+      const result=exec.call(this,sql);
+      if (/^BEGIN/i.test(sql)) transactions.add(this);
+      if (/^(COMMIT|ROLLBACK)/i.test(sql)) transactions.delete(this);
+      return result;
+    };
     DatabaseSync.prototype.prepare=function(sql) {
       if (sql.includes('SELECT f.* FROM findings f WHERE f.id IN') && sql.includes('NOT EXISTS')) {
-        if (!this.isTransaction) throw new Error('ownership read outside transaction');
+        if (!transactions.has(this)) throw new Error('ownership read outside transaction');
       }
       return prepare.call(this,sql);
     };`);
@@ -377,7 +396,11 @@ test('init reviewer concurrency is shared across rounds (#53)', async (t) => {
   fs.writeFileSync(runner, `#!/bin/sh\nexec ${process.execPath} ${path.join(ROOT, 'test/fake-runners/fake-agent.js')} codex "$@"\n`, { mode: 0o755 });
   f.env.CODESCAN_CODEX_BIN = runner;
   f.run(['init', 'start', '--models', 'codex:m1', '--efforts', 'low', '--sizes', '8', '--medium', '8']);
+  // Simulate an abruptly killed runner with fresh outstanding claims in both rounds.
+  for (const s of f.sql("SELECT id FROM scans WHERE status='active'")) f.run(['claim', s.id]);
+  f.exec("INSERT OR REPLACE INTO config VALUES('init_runner:1','pid:2147483647')");
   const r = await asyncCommand(f, ['init', 'run', 1, '--concurrency', 1]).done; assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /DONE init 1/);
   const rows = f.sql('SELECT started,ended FROM agent_runs ORDER BY started'); assert.ok(rows.length >= 2);
   for (let i = 1; i < rows.length; i++) assert.ok(rows[i].started >= rows[i - 1].ended, 'reviewer lifetimes overlapped');
 });
@@ -396,6 +419,43 @@ test('cancellation kills detached descendant shell processes (#38)', async (t) =
   t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch {} });
   RN.killAll('SIGKILL'); assert.equal((await promise).ok, false);
   // A dead child can briefly remain as a zombie until PID 1 reaps it.
+  const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+  assert.ok(ps.status !== 0 || /^Z/.test(ps.stdout.trim()), `descendant still alive: ${ps.stdout}`);
+});
+
+test('Workflow init releases only its failed reviewer before retrying (#44)', async () => {
+  let calls = 0, released = false;
+  const r = await workflow('init', { cli: CLI, root: ROOT, initId: 1, rounds: [{ scanId: 1, workers: 1 }] }, async (prompt, opts) => {
+    if (opts.phase === 'Decide') return { done: true };
+    if (opts.label.startsWith('release')) { assert.match(prompt, /release 1 --owner init-1-1-/); released = true; return { released: true }; }
+    calls++;
+    if (calls === 1) return null;
+    assert.ok(released); return { chunk: null, files: 0, findings: 0 };
+  });
+  assert.equal(r.done, true); assert.ok(released);
+});
+
+test('releasing a failed reviewer preserves other reviewers claims (#44)', (t) => {
+  const f = fixture(t, { 'src/a.js': '// a\n'.repeat(2000), 'src/b.js': '// b\n'.repeat(2000) });
+  f.profile(); const scan = f.start(); f.run(['claim', scan, '--owner', 'failed']); f.run(['claim', scan, '--owner', 'healthy']);
+  f.run(['release', scan, '--owner', 'failed']);
+  assert.equal(f.sql("SELECT state FROM chunks WHERE owner='healthy'")[0].state, 'claimed');
+  assert.match(f.run(['claim', scan]), /^CHUNK/);
+});
+
+test('timeout failure and subsequent cancellation retain detached descendants (#38)', async (t) => {
+  const f = fixture(t), script = path.join(f.dir, 'timeout-opencode'), pidFile = path.join(f.dir, 'shell.pid');
+  fs.writeFileSync(script, `#!${process.execPath}\nconst {spawn}=require('node:child_process');const fs=require('node:fs');
+    const c=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],{detached:true,stdio:'ignore'});
+    fs.writeFileSync(${JSON.stringify(pidFile)},String(c.pid));process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000);`, { mode: 0o755 });
+  const previous = process.env.CODESCAN_OPENCODE_BIN; process.env.CODESCAN_OPENCODE_BIN = script;
+  t.after(() => { RN.killAll('SIGKILL'); if (previous === undefined) delete process.env.CODESCAN_OPENCODE_BIN; else process.env.CODESCAN_OPENCODE_BIN = previous; });
+  const result = await RN.runAgent({ runner: 'opencode', cwd: f.repo, prompt: 'fixture', full: true, timeoutMs: 300 });
+  assert.equal(result.ok, false); assert.match(result.error, /timed out/);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch {} });
+  RN.killAll('SIGKILL');
+  await new Promise((resolve) => setTimeout(resolve, 30));
   const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
   assert.ok(ps.status !== 0 || /^Z/.test(ps.stdout.trim()), `descendant still alive: ${ps.stdout}`);
 });

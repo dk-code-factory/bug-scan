@@ -457,7 +457,7 @@ function db() {
   addCols('scans', [['profile_id', 'INTEGER'], ['label', 'TEXT'], ['run_json', 'TEXT']]);
   addCols('findings', [['sync_triage', 'TEXT']]);
   addCols('triage_groups', [['owner', 'TEXT']]);
-  addCols('chunks', [['context_json', 'TEXT'], ['prompt_sha', 'TEXT']]);
+  addCols('chunks', [['context_json', 'TEXT'], ['prompt_sha', 'TEXT'], ['owner', 'TEXT']]);
   // what each scan itself reported for a finding (the findings row is the merged, triaged record)
   addCols('seen', [['profile_id', 'INTEGER'], ['severity', 'TEXT'], ['type', 'TEXT'], ['category', 'TEXT'], ['line', 'INTEGER'],
     ['end_line', 'INTEGER'], ['title', 'TEXT'], ['confidence', 'REAL']]);
@@ -1674,7 +1674,7 @@ function cmdClaim(a) {
     if (!scan || scan.status !== 'active') return null;
     const c = d.prepare("SELECT * FROM chunks WHERE scan_id=? AND state='pending' ORDER BY ord LIMIT 1").get(scanId);
     if (!c) return null;
-    d.prepare("UPDATE chunks SET state='claimed', claimed_at=? WHERE id=?").run(now(), c.id);
+    d.prepare("UPDATE chunks SET state='claimed', claimed_at=?, owner=? WHERE id=?").run(now(), a.f.owner ? String(a.f.owner) : null, c.id);
     const items = JSON.parse(c.items_json);
     const st = d.prepare("UPDATE files SET state='in_progress' WHERE scan_id=? AND path=? AND state IN ('pending','partial')");
     for (const it of items) st.run(scanId, it.path);
@@ -1841,6 +1841,17 @@ function similarFinding(d, f, snippet, scanId) {
     if ((jt >= 0.5 || ((sameLine || near) && jt >= 0.2) || (sameLine && c.category === f.category)) && score > bestScore) { best = c; bestScore = score; }
   }
   return best;
+}
+
+function cmdRelease(a) {
+  if (!a.pos[0] || !a.f.owner) die('usage: release <scan> --owner <claim owner>');
+  const scanId = Number(a.pos[0]);
+  const count = tx((d) => {
+    const rows = d.prepare("SELECT id FROM chunks WHERE scan_id=? AND owner=? AND state='claimed'").all(scanId, String(a.f.owner));
+    for (const r of rows) releaseChunk(scanId, r.id, new Map());
+    return rows.length;
+  });
+  out(`released ${count} chunk(s)`);
 }
 
 function cmdSubmit(a) {
@@ -2480,13 +2491,15 @@ function initNext(initId) {
   const io = JSON.parse(cals[0].init_opts);
   const retry = [];
   const waiting = [];
+  const owner = cfgGet(`init_runner:${initId}`);
+  const keepClaimedSince = /^pid:/.test(owner || '') && !pidAlive(owner) ? null : new Date(Date.now() - CLAIM_LIVE_MS).toISOString();
   for (const r of initScores(cals).rounds.filter((x) => x.status === 'active' && x.cal.status === 'running')) {
     tx(() => {
       const s = getScan(r.id);
       if (s.status !== 'active') return;
       const done = d.prepare("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='reviewed'").get(r.id).n;
       const previous = Number(cfgGet(`init_progress:${r.id}`, '0'));
-      const pk = pack(s, { keepClaimedSince: new Date(Date.now() - CLAIM_LIVE_MS).toISOString() });
+      const pk = pack(s, { keepClaimedSince });
       if (pk.keptClaims) { waiting.push(r.id); return; }
       if (!pk.chunks) { setScanStatus(r.id, 'done'); return; }
       if (r.retried && done <= previous) { setScanStatus(r.id, 'failed'); return; }
@@ -3087,13 +3100,19 @@ function transcriptSpendUsd(scan) {
   const d = db();
   d.exec(`CREATE TABLE IF NOT EXISTS spend_files2 (path TEXT PRIMARY KEY, size INTEGER NOT NULL, scan_key TEXT,
     usd REAL NOT NULL, last_id TEXT)`);
+  // Earlier ownership matchers cached fallback --rules reviewers as unrelated. Reclassify those
+  // unchanged transcripts once after upgrading, including heads too short to decide an owner.
+  if (cfgGet('_spend_owner_format') !== '2') tx(() => {
+    d.prepare("DELETE FROM spend_files2 WHERE scan_key='' OR scan_key IS NULL").run();
+    cfgSet('_spend_owner_format', '2');
+  });
   const home = process.env.CODESCAN_HOME ? path.resolve(process.env.CODESCAN_HOME) : null;
   const key = `${repoRoot()}|${home || ''}|${scan.id}`;
   // an agent belongs to this scan when its task command runs the CLI against this repo + state + scan;
   // the prefix is matched on the command itself (code under review may mention CODESCAN_HOME too)
   // The owner (repo, state dir, scan) is parsed from the task command itself — never judged against
   // the scan that happens to ask first, since other scans (calibration rounds) share the cache.
-  const owner = new RegExp(`(?:CODESCAN_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) (?:claim(?: --(?:inline|rules))*|plan-context|apply-plan) (\\d+)\\b`);
+  const owner = new RegExp(`(?:CODESCAN_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) (?:claim(?: --(?:inline|rules))*|release|plan-context|apply-plan) (\\d+)\\b`);
   const since = Date.parse(scan.created) - 60000;
   const get = d.prepare('SELECT size, scan_key, usd, last_id FROM spend_files2 WHERE path=?');
   const put = d.prepare(`INSERT INTO spend_files2(path,size,scan_key,usd,last_id) VALUES(?,?,?,?,?)
@@ -4936,7 +4955,7 @@ function cmdAutoTriage(a) {
   const sub = a.pos[0];
   const b = { pos: a.pos.slice(1), f: a.f };
   const fn = { plan: atPlan, start: atStart, claim: atClaim, release: atRelease, submit: atSubmit, status: atStatus, stop: atStop, continue: atContinue, 'set-run': atSetRun, run: atRunCmd }[sub];
-  if (!fn) die('usage: auto-triage plan|start|claim|submit|status|stop|continue|set-run|run ...');
+  if (!fn) die('usage: auto-triage plan|start|claim|release|submit|status|stop|continue|set-run|run ...');
   return fn(b);
 }
 
@@ -5339,7 +5358,7 @@ function releaseChunk(scanId, chunkId, attempts) {
     const c = d.prepare('SELECT * FROM chunks WHERE id=? AND scan_id=?').get(chunkId, scanId);
     if (!c || c.state !== 'claimed') return;
     // twice failed: leave it for `continue` (it repacks) instead of burning more agents on it now
-    d.prepare('UPDATE chunks SET state=?, claimed_at=NULL WHERE id=?').run(n >= 2 ? 'void' : 'pending', chunkId);
+    d.prepare('UPDATE chunks SET state=?, claimed_at=NULL, owner=NULL WHERE id=?').run(n >= 2 ? 'void' : 'pending', chunkId);
     const st = d.prepare("UPDATE files SET state=CASE WHEN slices_done='[]' THEN 'pending' ELSE 'partial' END WHERE scan_id=? AND path=? AND state='in_progress'");
     for (const it of JSON.parse(c.items_json)) st.run(scanId, it.path);
   });
@@ -5569,6 +5588,11 @@ async function cmdInitRun(a) {
   tx(() => {
     const owner = cfgGet(ownerKey);
     if (owner !== `pid:${process.pid}` && pidAlive(owner)) throw new Error(`init ${initId} already has a runner (${owner})`);
+    if (/^pid:/.test(owner || '') && !pidAlive(owner)) {
+      // The previous runner died before releasing its reviewers' work. Recover before recording
+      // our own live PID, so initNext cannot mistake those abandoned claims for healthy reviewers.
+      for (const c of cals) for (const s of db().prepare("SELECT * FROM scans WHERE cal_id=? AND status='active'").all(c.id)) pack(s);
+    }
     cfgSet(ownerKey, `pid:${process.pid}`);
   });
   try {
@@ -5579,7 +5603,7 @@ async function cmdInitRun(a) {
       // rounds left from `init start` (or an interrupted run) first, then one decision step after each batch of rounds
       let ids = cals.flatMap((c) => db().prepare("SELECT id FROM scans WHERE kind='cal' AND cal_id=? AND status='active'").all(c.id).map((r) => r.id))
         .filter((id) => pendingChunks(id));
-      for (let step = 0; step < 16 && !STOPPING; step++) {
+      while (!STOPPING) {
         if (ids.length) await initRunRounds(ids, lanes);
         if (STOPPING) break;
         const n = self(['init', 'next', String(initId)]);
@@ -5784,7 +5808,7 @@ runner:    run [scan] [--concurrency N] [--detach]     (runner, model and CLI ar
            auto-triage run [run] | calibrate run [id] | init run [id]   (same flags; agents are headless CLI processes)
 install:   install [--user|--project|--dir d] [--uninstall]   (render skills into ~/.agents/skills for non-Claude hosts)
 planner:   plan-context <scan> | apply-plan <scan> --file plan.json
-workers:   claim <scan> | submit <scan> <chunk> --file <path> [--slice k] < findings.json
+workers:   claim <scan> [--owner token] | release <scan> --owner token | submit <scan> <chunk> --file <path> [--slice k] < findings.json
 limits:    start/restart/continue/limits [--max-usd N] [--max-5h-pct P]; start/restart/continue [--concurrency 1-32, default 10; Workflow caps at 16]  | statusline [-- <wrapped status line cmd>]
 progress:  status [--scan s|--all] | files [--scan s] [--state s] [--path p] [--out f]
 findings:  query [--severity critical,high|high+] [--category c] [--type t1,t2] [--path p] [--triage t|all] [--confirmation c|all] [--reported|--unreported]
@@ -5808,14 +5832,15 @@ init:      init start [--models opus,sonnet,haiku,fable] [--efforts e1,e2] [--ma
 calibrate: calibrate start --model m [--only g] [--sample-kb 200] [--medium 40] | calibrate report [id] [--truth f.json] | calibrate next [id] | calibrate status | calibrate set <m> <kb>
 verify:    verify-prompt <id> --repo owner/name --base <sha> --worktree <dir>   (prompt for a fresh verifying agent)
 auto-triage: auto-triage plan|start [ids|filters] [--group-size 5] [--recheck] [--repo owner/name] [--jira PROJ] [--concurrency N] [--model m] [--effort e]
-           auto-triage claim <run> [--rules] | submit <run> <group> < results.json | status [run|--all] | stop|continue [run] [--effort e] | set-run <run> <task>
+           auto-triage claim <run> [--rules] [--owner token] | release <run> --owner token | submit <run> <group> < results.json
+           auto-triage status [run|--all] | stop|continue [run] [--effort e] [--reclaim] | set-run <run> <task>
 effort:    --effort: claude low|medium|high|xhigh|max; codex minimal|low|medium|high|xhigh|max|ultra (as the model lists them); opencode any --variant; others unsupported
 report:    report-config show|set <k> <v>|unset <k> | render [filters] [--target t] [--group-by g] [--max n] [--allow-unsearched]
            drafts | file-gh [--drafts d1,d2] [--dry-run] | record-filing <draft> <tracker> <key> [url]`;
 
 const COMMANDS = {
   start: cmdStart, continue: cmdContinue, restart: cmdRestart, stop: cmdStop, 'set-run': cmdSetRun,
-  'plan-context': cmdPlanContext, 'apply-plan': cmdApplyPlan, claim: cmdClaim, submit: cmdSubmit,
+  'plan-context': cmdPlanContext, 'apply-plan': cmdApplyPlan, claim: cmdClaim, release: cmdRelease, submit: cmdSubmit,
   status: cmdStatus, files: cmdFiles, query: cmdQuery, show: cmdShow, sql: cmdSql, triage: cmdTriage, confirm: cmdConfirm, retype: cmdRetype,
   profile: cmdProfile, prompt: cmdPrompt, scans: cmdScans, compare: cmdCompare, repeat: cmdRepeat, dupes: cmdDupes, 'tracker-sync': cmdTrackerSync, 'tracker-import': cmdTrackerImport,
   match: cmdMatch, link: cmdLink, unlink: cmdUnlink, 'issues-sync': cmdIssuesSync, 'report-config': cmdReportConfig, render: cmdRender,
@@ -5839,7 +5864,7 @@ function main() {
 
 try {
   const r = main();
-  if (r && typeof r.then === 'function') r.catch((e) => { RN.killAll(); die(e && e.message ? e.message : String(e)); });
+  if (r && typeof r.then === 'function') r.catch((e) => { RN.killAll('SIGKILL'); die(e && e.message ? e.message : String(e)); });
 } catch (e) {
   die(e && e.message ? e.message : String(e));
 }
