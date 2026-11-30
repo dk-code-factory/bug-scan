@@ -190,6 +190,33 @@ test('nested custom stores named after the repo key do not inherit default-store
   assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 0.6);
 });
 
+test('conflicting canonical and archived stores keep independently created scan costs separate', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) }); f.profile(); f.drain(f.start());
+  const key = require('../bin/lib/repository').repositoryKey(f.repo, false), cache = path.join(f.dir, 'cache');
+  const current = path.join(cache, 'bug-scan', key); fs.mkdirSync(path.dirname(current), { recursive: true }); fs.cpSync(f.store, current, { recursive: true });
+  const oldScan = f.start('p', ['--force']); f.drain(oldScan);
+  const old = path.join(cache, 'code-scan', key); fs.mkdirSync(path.dirname(old), { recursive: true }); fs.renameSync(f.store, old);
+  const result = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+  const archive = result.imported[0].destination, env = { BUGSCAN_HOME: '', XDG_CACHE_HOME: cache };
+  const scan = Number(f.run(['start', '--profile', 'p', '--force'], undefined, env).match(/^scan (\d+)/m)[1]); assert.equal(scan, oldScan);
+  const claim = f.run(['claim', scan], undefined, env); assert.ok(claim.includes(`BUGSCAN_HOME=${current} node`));
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  for (const [name, prefix, tokens] of [['legacy', '', 30000], ['canonical', `BUGSCAN_HOME=${current} `, 60000]]) {
+    fs.writeFileSync(path.join(dir, `agent-${name}.jsonl`), [
+      { type: 'user', message: { content: `Run: ${prefix}node old -C ${f.repo} claim --inline ${scan}` } },
+      { type: 'assistant', message: { id: name, model: 'claude-opus-5-5', usage: { output_tokens: tokens } } },
+    ].map(JSON.stringify).join('\n') + '\n');
+  }
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, env)).find((s) => s.id === scan).usd, 1.2);
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: archive })).find((s) => s.id === oldScan).usd, 0.6);
+  const chunk = Number(claim.match(/^CHUNK (\d+)/m)[1]); f.run(['submit', scan, chunk, '--file', 'src/a.js'], [], env); f.run(['claim', scan], undefined, env);
+  const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json'); fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1 }));
+  const exported = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out], { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache }, encoding: 'utf8' });
+  assert.equal(exported.status, 0, exported.stderr);
+  const scans = JSON.parse(fs.readFileSync(out, 'utf8')).repos.flatMap((r) => r.scans);
+  assert.equal(Math.round(scans.reduce((sum, s) => sum + (s.usd || 0), 0) * 100), 180);
+});
+
 test('custom homes and read-only exports do not trigger automatic cache import', (t) => {
   const f = fixture(t), cache = path.join(f.dir, 'cache'); f.profile();
   const old = path.join(cache, 'code-scan', 'other'); fs.mkdirSync(old, { recursive: true });

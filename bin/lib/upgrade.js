@@ -161,7 +161,7 @@ function removeStage(dir) {
 }
 
 /** Import complete legacy cache entries without overwriting a canonical store or changing its source. */
-function upgradeCache({ automatic = false, env = process.env } = {}) {
+function importCache({ automatic = false, env = process.env } = {}) {
   const [destination, source] = cacheRoots(env).map((dir) => path.resolve(dir));
   const result = { source, destination, imported: [], skipped: 0 };
   if (!fs.existsSync(source)) return result;
@@ -225,6 +225,13 @@ function upgradeCache({ automatic = false, env = process.env } = {}) {
     save(true);
     return result;
   } finally { lock.close(); }
+}
+
+function upgradeCache(options) {
+  for (let attempt = 0; ; attempt++) {
+    try { return importCache(options); }
+    catch (e) { if (e.code !== 'ENOENT' || attempt === 2) throw e; }
+  }
 }
 
 module.exports = { upgradeCache };

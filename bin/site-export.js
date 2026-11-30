@@ -76,10 +76,13 @@ function cli(st, cwd, key, a) {
   env.BUGSCAN_READONLY_REPO = '1'; // subprocesses may migrate the snapshot, never the source Git directory
   delete env.BUGSCAN_HOME;
   delete env.BUGSCAN_SPEND_HOME;
+  delete env.BUGSCAN_SPEND_DEFAULT_HOME;
   delete env.CODESCAN_HOME;
   delete env.CODESCAN_SPEND_HOME;
+  delete env.CODESCAN_SPEND_DEFAULT_HOME;
   if (/^[0-9a-f]{12}$/.test(key) && cwd && repoKey(cwd) === key) {
     env.XDG_CACHE_HOME = st.xdg;
+    env.BUGSCAN_SPEND_DEFAULT_HOME = path.join(st.home, key);
     if (st.imported) env.BUGSCAN_SPEND_HOME = path.join(st.home, key);
   }
   else {

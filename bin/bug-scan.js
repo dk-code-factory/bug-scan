@@ -484,6 +484,9 @@ function db() {
     DB.exec('BEGIN IMMEDIATE');
     try { for (const r of untyped) st.run(typeFromCategory(r.category, r.title), r.id); DB.exec('COMMIT'); } catch (e) { DB.exec('ROLLBACK'); throw e; }
   }
+  if (!process.env.BUGSCAN_HOME && process.env.BUGSCAN_READONLY_REPO !== '1') {
+    DB.exec("INSERT OR IGNORE INTO config(key,value) SELECT '_spend_scoped_from', CAST(COALESCE(MAX(id),0)+1 AS TEXT) FROM scans");
+  }
   return DB;
 }
 
@@ -1188,7 +1191,7 @@ function unshw(t) { return t.startsWith("'") ? t.slice(1, -1).replace(/'\\{1,2}'
 const SHW_RE = String.raw`(?:'(?:[^']|'\\{1,2}'')*'|\S+)`;
 
 function cliPrefix() {
-  const home = process.env.BUGSCAN_HOME || (JSON.parse(cfgGet('_upgrade_origins', '[]')).length ? stateDir() : null);
+  const home = process.env.BUGSCAN_HOME || stateDir();
   const h = home ? `BUGSCAN_HOME=${shw(path.resolve(home))} ` : '';
   return `${h}node ${shw(CLI)} -C ${shw(repoRoot())}`;
 }
@@ -3167,10 +3170,12 @@ function transcriptSpendUsd(scan) {
   });
   const spendHome = process.env.BUGSCAN_READONLY_REPO === '1' && process.env.BUGSCAN_SPEND_HOME || process.env.BUGSCAN_HOME;
   const origins = JSON.parse(cfgGet('_upgrade_origins', '[]'));
-  const home = spendHome ? path.resolve(spendHome) : origins.length ? path.resolve(stateDir()) : null;
-  const key = `${repoRoot()}|${home || ''}|${scan.id}`;
+  const defaultSpendHome = process.env.BUGSCAN_READONLY_REPO === '1' && process.env.BUGSCAN_SPEND_DEFAULT_HOME;
+  const home = path.resolve(spendHome || defaultSpendHome || stateDir());
+  const key = `${repoRoot()}|${home}|${scan.id}`;
   // Imported custom stores retain ownership of transcripts and cached costs from their old path.
   const keys = new Set([key]);
+  if (!spendHome && !origins.length && scan.id < Number(cfgGet('_spend_scoped_from', 'Infinity'))) keys.add(`${repoRoot()}||${scan.id}`);
   const defaultKey = origins.length ? repositoryKey(repoRoot(), false) : null;
   for (const origin of origins) {
     if (scan.id > origin.maxScanId) continue;

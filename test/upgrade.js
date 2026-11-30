@@ -206,6 +206,21 @@ test('upgrade detects later committed WAL data behind a database-file symlink', 
   } finally { db.close(); }
 });
 
+for (const method of ['statSync', 'lstatSync']) test(`upgrade retries WAL removal during ${method}`, (t) => {
+  const f = fixture(t), dir = f.store('live'), wal = path.join(dir, 'codescan.db-wal');
+  let db = new DatabaseSync(path.join(dir, 'codescan.db'));
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO data VALUES('committed')");
+  const original = fs[method]; let interrupted = false;
+  fs[method] = (file, ...args) => {
+    if (!interrupted && String(file) === wal) { interrupted = true; db.close(); db = null; }
+    return original(file, ...args);
+  };
+  try {
+    const result = f.upgrade(); assert.equal(result.imported.length, 1); assert.ok(interrupted);
+    assert.deepEqual(f.rows(path.join(f.dest, 'live')), ['saved', 'committed']);
+  } finally { fs[method] = original; if (db) db.close(); }
+});
+
 test('concurrent upgrades publish each entry once', async (t) => {
   const f = fixture(t); for (let i = 0; i < 8; i++) f.store(`store-${i}`);
   const modulePath = require.resolve('../bin/lib/upgrade');
