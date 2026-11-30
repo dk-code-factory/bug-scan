@@ -23,6 +23,7 @@ const { DatabaseSync } = require('node:sqlite');
 const RN = require('./lib/runners');
 const { repositoryKey } = require('./lib/repository');
 const { normalizeEnv, cacheRoots, storeDirectory } = require('./lib/identity');
+const { upgradeCache, importedHomes } = require('./lib/upgrade');
 normalizeEnv();
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); });
@@ -3166,6 +3167,8 @@ function transcriptSpendUsd(scan) {
   const spendHome = process.env.BUGSCAN_READONLY_REPO === '1' && process.env.BUGSCAN_SPEND_HOME || process.env.BUGSCAN_HOME;
   const home = spendHome ? path.resolve(spendHome) : null;
   const key = `${repoRoot()}|${home || ''}|${scan.id}`;
+  // Imported custom stores retain ownership of transcripts and cached costs from their old path.
+  const keys = new Set([key, ...importedHomes(spendHome || stateDir()).map((h) => `${repoRoot()}|${h}|${scan.id}`)]);
   // an agent belongs to this scan when its task command runs the CLI against this repo + state + scan;
   // the prefix is matched on the command itself (code under review may mention BUGSCAN_HOME too)
   // The owner (repo, state dir, scan) is parsed from the task command itself — never judged against
@@ -3178,11 +3181,11 @@ function transcriptSpendUsd(scan) {
   let total = 0;
   for (const { p, size } of recentAgentTranscripts(since)) {
     const c = get.get(p);
-    if (c && c.size === size) { if (c.scan_key === key) total += c.usd; continue; }
+    if (c && c.size === size) { if (keys.has(c.scan_key)) total += c.usd; continue; }
     // ownership is decided once, from the task at the top of the file
     // scan_key NULL: the head did not show an owner yet (file still short); decide again now
     const decided = c && c.scan_key !== null;
-    if (decided && c.scan_key !== key) continue; // not ours; its owner reads it when asked
+    if (decided && !keys.has(c.scan_key)) continue; // not ours; its owner reads it when asked
     let belongs = decided ? true : null;
     let from = c && belongs ? c.size : 0;
     let usd = c && belongs ? c.usd : 0;
@@ -3195,7 +3198,7 @@ function transcriptSpendUsd(scan) {
         fs.readSync(fd, head, 0, head.length, 0);
         const m = head.toString('utf8').match(owner);
         const ownerKey = m ? `${unshw(m[2])}|${m[1] ? path.resolve(unshw(m[1])) : ''}|${m[3]}` : null;
-        belongs = ownerKey === key;
+        belongs = keys.has(ownerKey);
         // another scan's agent: remember its owner (usage is counted when that scan asks)
         // ownerless with a full head: never a bug-scan agent (''); shorter: undecided (NULL), retried as it grows
         if (!belongs) { put.run(p, ownerKey ? 0 : size, ownerKey ?? (head.length >= 20000 ? '' : null), 0, null); continue; }
@@ -5944,6 +5947,7 @@ function cmdInstall(a) {
 // ---------------------------------------------------------------------- main
 
 const HELP = `bug-scan.js [-C repo] <command> [...]
+upgrade:   upgrade [--json]     (import all legacy code-scan cache data; source retained as backup)
 profiles:  profile register <name> --prompt p|--prompt-file f --model m|runner:m [--effort e] [--runner-args "…"] [--chunk-kb N] [--only g] [--include g] [--exclude g]
                  [--include-tests] [--no-plan] [--no-dismissed] [--note s]     (immutable; a changed spec is the next version name@N)
            profile list [--all-versions] [--retired] [--json] | show <ref> [--full] [--json] | diff <ref> <ref> | default [<ref>] | retire|unretire <ref>
@@ -6000,6 +6004,13 @@ const COMMANDS = {
   match: cmdMatch, link: cmdLink, unlink: cmdUnlink, 'issues-sync': cmdIssuesSync, 'report-config': cmdReportConfig, render: cmdRender,
   drafts: cmdDrafts, calibrate: cmdCalibrate, 'verify-prompt': cmdVerifyPrompt, 'auto-triage': cmdAutoTriage, init: cmdInit, statusline: cmdStatusline, limits: cmdLimits, 'statusline-path': () => out(rateLimitsPath()), 'file-gh': cmdFileGh, 'record-filing': cmdRecordFiling,
   run: cmdRun, runners: cmdRunners, 'run-prompt': cmdRunPrompt, install: cmdInstall,
+  upgrade: (a) => {
+    const result = upgradeCache();
+    if (a.f.json) { out(JSON.stringify(result, null, 2)); return; }
+    out(`imported ${result.imported.length} entries from ${result.source} into ${result.destination}; ${result.skipped} already imported`);
+    for (const entry of result.imported) out(`${entry.name} → ${entry.destination}${entry.archived ? ' (existing destination preserved)' : ''}`);
+    out('original code-scan data retained as backup');
+  },
 };
 
 function main() {
@@ -6013,6 +6024,9 @@ function main() {
   if (!cmd || cmd === 'help' || cmd === '--help') { out(HELP); return; }
   const fn = COMMANDS[cmd];
   if (!fn) die(`unknown command '${cmd}'\n${HELP}`);
+  if (cmd !== 'upgrade' && !process.env.BUGSCAN_HOME && process.env.BUGSCAN_READONLY_REPO !== '1') {
+    upgradeCache({ automatic: true });
+  }
   return fn(parseArgs(argv.slice(1)));
 }
 
