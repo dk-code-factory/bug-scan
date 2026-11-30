@@ -731,6 +731,10 @@ function optsFromProfile(p, f, base = {}) {
   checkRunnerLimits(o);
   o.force = !!f.force;
   o.forcePath = f['force-path'] || null;
+  o.incrementalFrom = f['incremental-from'] === undefined ? 'same-profile' : f['incremental-from'];
+  if (!['same-profile', 'any-profile'].includes(o.incrementalFrom)) {
+    die('--incremental-from must be same-profile or any-profile');
+  }
   return o;
 }
 
@@ -886,6 +890,13 @@ function shebang(sha) {
   return r.status === 0 && r.stdout.length > 2 && r.stdout[0] === 0x23 && r.stdout[1] === 0x21;
 }
 
+/** Latest actual review per path; profile hashes isolate review specs unless explicitly overridden. */
+function reviewedLookup(opts, profileHash) {
+  const any = opts.incrementalFrom === 'any-profile';
+  const q = db().prepare(`SELECT blob_sha FROM reviewed WHERE path=?${any ? '' : ' AND profile_hash=?'} ORDER BY scan_id DESC LIMIT 1`);
+  return (file) => q.get(file, ...(any ? [] : [profileHash]))?.blob_sha;
+}
+
 function inventory(scan, opts, profileHash) {
   const tree = lsTree(scan.commit_sha);
   const inc = pathMatcher(opts.include);
@@ -895,7 +906,7 @@ function inventory(scan, opts, profileHash) {
   const verdicts = tree.map((t) => ({ t, v: classifyPath(t.path, t.mode, t.size, opts) }));
   const codePaths = verdicts.filter((x) => x.v.code).map((x) => x.t.path);
   const ling = linguistFlags(scan.commit_sha, codePaths);
-  const reviewedQ = db().prepare('SELECT blob_sha FROM reviewed WHERE path=? AND profile_hash=? ORDER BY scan_id DESC LIMIT 1');
+  const reviewedBlob = reviewedLookup(opts, profileHash);
   const ins = db().prepare(`INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,unit,state,reason)
     VALUES(?,?,?,?,?,?,?,?,?)`);
   const stats = { code: 0, codeBytes: 0, unchanged: 0, excluded: {}, unknownExt: {} };
@@ -913,7 +924,7 @@ function inventory(scan, opts, profileHash) {
     let state = 'excluded';
     if (verdict.code) {
       const force = opts.force || (forced && forced(t.path));
-      state = !force && reviewedQ.get(t.path, profileHash)?.blob_sha === t.sha ? 'unchanged' : 'pending';
+      state = !force && reviewedBlob(t.path) === t.sha ? 'unchanged' : 'pending';
     }
     if (state === 'pending') { stats.code++; stats.codeBytes += t.size; }
     else if (state === 'unchanged') stats.unchanged++;
@@ -1259,6 +1270,7 @@ function createScan(f, opts, prof, { commit, label = null, planFrom = null, plan
     lines.push(`to review: ${pk.files} files, ${kb(pk.bytes)} in ${pk.chunks} chunks${pre}; unchanged (skipped): ${st.unchanged}`);
   }
   lines.push(`excluded: ${excl || 'none'}`);
+  lines.push(opts.force ? 'review mode: full (--force)' : `review mode: incremental; reuse from ${opts.incrementalFrom || 'same-profile'}`);
   lines.push(`chunk size: ${opts.chunkKb}KB; runner: ${opts.runner || 'none'}${opts.model ? ` model ${opts.model}` : ''}`);
   const rr = JSON.parse(getScan(scan.id).run_json);
   if (rr.runner && !rr.runner.bin) lines.push(`warning: the ${rr.runner.name} CLI is not on PATH here`);
@@ -1492,6 +1504,8 @@ function cmdRepeat(a) {
   const so = JSON.parse(src.options_json);
   const opts = optsFromProfile(prof, a.f, so);
   opts.force = true;
+  // Replays copy unchanged files too, so their inherited findings need the source reuse policy.
+  opts.incrementalFrom = so.incrementalFrom || 'same-profile';
   opts.repeatOf = src.id;
   const commit = !a.f.commit || a.f.commit === 'same' ? src.commit_sha : git(['rev-parse', a.f.commit]).trim();
   const label = (listFlag(a.f.label) || [])[0] || null;
@@ -1605,7 +1619,7 @@ function applyPlan(scan, plan) {
   if (bad.length) throw new PlanError(`globs match no tracked file: ${bad.slice(0, 20).join(', ')}`);
   const opts = JSON.parse(scan.options_json);
   const forced = pathMatcher(opts.forcePath);
-  const reviewedQ = d.prepare('SELECT blob_sha FROM reviewed WHERE path=? AND profile_hash=? ORDER BY scan_id DESC LIMIT 1');
+  const reviewedBlob = reviewedLookup(opts, scan.profile_hash);
   const upd = d.prepare('UPDATE files SET state=?, reason=?, unit=?, lang=COALESCE(lang,?) WHERE scan_id=? AND path=?');
   let added = 0, removed = 0;
   for (const r of all) {
@@ -1613,7 +1627,7 @@ function applyPlan(scan, plan) {
     if (state === 'excluded' && !['symlink', 'submodule', 'binary', 'user-exclude', 'out-of-scope'].includes(reason) &&
         incs.some((x) => x.m(r.path))) {
       const force = opts.force || (forced && forced(r.path));
-      state = !force && reviewedQ.get(r.path, scan.profile_hash)?.blob_sha === r.blob_sha ? 'unchanged' : 'pending';
+      state = !force && reviewedBlob(r.path) === r.blob_sha ? 'unchanged' : 'pending';
       reason = null;
     }
     const ex = excs.find((x) => x.m(r.path));
@@ -3928,6 +3942,7 @@ function cmdScans(a) {
     if (p) out(`profile: ${profileLabel(p)} #${p.id} ${p.hash} — ${specModel(p.spec)} via ${p.spec.runner || '-'}, chunk ${p.spec.chunkKb}KB, ${scopeText(p.spec.scope)}, planner ${p.spec.planner ? 'on' : 'off'}`);
     out(`commit: ${s.commit_sha}`);
     const rt = [o.lanes ? `lanes ${o.lanes}` : null, o.maxUsd ? `max $${o.maxUsd}` : null, o.max5hPct ? `max 5h ${o.max5hPct}%` : null, o.force ? 'forced (ledger ignored)' : null,
+      !o.force ? `incremental from ${o.incrementalFrom || 'same-profile'}` : null,
       o.forcePath ? `forced paths ${[].concat(o.forcePath).join(',')}` : null, o.repeatOf ? `repeat of scan ${o.repeatOf}` : null,
       o.planFrom ? `plan from scan ${o.planFrom}${o.planAdopted ? '' : ' (not adopted yet)'}` : null].filter(Boolean);
     if (rt.length) out(`run-time: ${rt.join('; ')}`);
@@ -4032,16 +4047,17 @@ function compareClusters(scans, paths, f, inherit = false) {
   let obs = d.prepare(`SELECT x.scan_id, ${columns}
     FROM seen x JOIN findings f ON f.id=x.finding_id WHERE x.scan_id IN (${ids.map(() => '?').join(',')})`).all(...ids)
     .filter((o) => !paths || paths.has(o.path));
-  // Unchanged files carry the latest prior review in this exact profile. Resolve history at
+  // Unchanged files carry the latest prior review allowed by this scan's reuse policy. Resolve history at
   // comparison time so `seen` continues to mean an actual reviewer observation.
   if (inherit) for (const scan of scans) {
+    const any = JSON.parse(scan.options_json).incrementalFrom === 'any-profile';
     const carried = d.prepare(`SELECT ? scan_id, ${columns}
       FROM files cur JOIN files prev ON prev.path=cur.path AND prev.blob_sha=cur.blob_sha
       JOIN seen x ON x.scan_id=prev.scan_id JOIN findings f ON f.id=x.finding_id AND f.path=cur.path
       WHERE cur.scan_id=? AND cur.state='unchanged' AND prev.scan_id=(
         SELECT MAX(p.scan_id) FROM files p JOIN scans s ON s.id=p.scan_id
-        WHERE p.path=cur.path AND p.state='reviewed' AND s.profile_hash=? AND p.scan_id<?)`)
-      .all(scan.id, scan.id, scan.profile_hash, scan.id);
+        WHERE p.path=cur.path AND p.state='reviewed' AND s.kind='scan'${any ? '' : ' AND s.profile_hash=?'} AND p.scan_id<?)`)
+      .all(scan.id, scan.id, ...(any ? [] : [scan.profile_hash]), scan.id);
     obs.push(...carried.filter((o) => !paths || paths.has(o.path)).map((o) => ({ ...o, inherited: true })));
   }
   const sevF = f.severity ? severityFilter(f.severity) : null;
@@ -5910,6 +5926,7 @@ scan:      start [--profile p1,p2,…] [--label l] [--force] [--force-path g] [-
            continue [--scan s] [--reclaim] | restart [--profile p,…|--all|--scan s] [--replan] | stop [--scan s|--all] [--now] [--close] | set-run <scan> <task>
            repeat <scan> [--commit same|rev] [--label l]     (same profile, commit, plan, chunks and context; reports drift)
            --scan / <scan>: id | label | profile (its latest scan); needed when several scans are open
+           start/restart: incremental by default; --incremental-from same-profile|any-profile (default same-profile); --force for a full scan
 store:     scans [list] [--profile p] [--model m] [--commit c] [--status s] [--label l] [--json] | scans show|label|rm <scan> [label] [--dry-run]
 compare:   compare <scan> <scan> […] [--severity s] [--type t] [--path p] [--list none|diff|all] [--limit n] [--json]
            (same commit: overlap, disagreements, quality vs cost; same profile at two commits: new / gone / still there)

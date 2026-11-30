@@ -1,6 +1,6 @@
 {
   "name": "code-scan",
-  "version": "2.1.4",
+  "version": "2.1.5",
   "description": "Repository-wide bug scanning: scan, status, findings, triage, auto-triage, dupes, report, profiles. Reviewer agents run as headless agent CLI processes (codex exec, …) started by bin/code-scan.js.",
   "author": { "name": "Dmitry Kropachev" },
   "license": "MIT",

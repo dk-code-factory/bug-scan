@@ -50,6 +50,86 @@ function fixture(t, files = { 'src/a.js': 'function a() { return 1; }\n' }, stor
   return { dir, repo, store, env, git, write, commit, cmd, run, sql, exec, db, profile, start, drain };
 }
 
+test('incremental scans default to matching profile hashes and allow explicit cross-profile reuse', (t) => {
+  const f = fixture(t); f.profile('p'); f.profile('other', ['--model', 'sonnet']);
+  f.drain(f.start('p'), [bug]);
+  const same = f.start('p');
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=?', same)[0].state, 'unchanged');
+  const other = f.start('other');
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=?', other)[0].state, 'pending');
+  f.run(['stop', '--scan', other, '--close']);
+  const reused = f.start('other', ['--incremental-from', 'any-profile']);
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=?', reused)[0].state, 'unchanged');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM seen WHERE scan_id=?', reused)[0].n, 0);
+  assert.match(f.run(['scans', 'show', reused]), /incremental from any-profile/);
+  const restarted = Number(f.run(['restart', '--profile', 'other']).match(/^scan (\d+)/m)[1]);
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=?', restarted)[0].state, 'pending');
+  assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=?', restarted)[0].options_json).incrementalFrom, 'same-profile');
+});
+
+test('changing a profile spec requires fresh review while identical specs share cached reviews', (t) => {
+  const f = fixture(t); f.profile('p'); f.drain(f.start('p'));
+  f.profile('alias');
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=?', f.start('alias'))[0].state, 'unchanged');
+  f.profile('p', ['--model', 'sonnet']);
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=?', f.start('p'))[0].state, 'pending');
+});
+
+for (const policy of ['same-profile', 'any-profile']) test(`planner inclusions honor ${policy} reuse and force overrides`, (t) => {
+  const f = fixture(t, { 'src/a.js': 'function a() {}\n', 'tests/a.js': 'function testA() {}\n' });
+  f.profile('donor', ['--include-tests']); f.drain(f.start('donor'));
+  f.profile('p');
+  const scan = f.start('p', ['--incremental-from', policy]);
+  f.run(['apply-plan', scan], { include: [{ glob: 'tests/' }] });
+  const states = f.sql('SELECT state FROM files WHERE scan_id=?', scan).map((r) => r.state);
+  assert.deepEqual(states, Array(2).fill(policy === 'any-profile' ? 'unchanged' : 'pending'));
+  f.run(['stop', '--scan', scan, '--close']);
+  const forced = f.start('p', ['--incremental-from', policy, '--force']);
+  f.run(['apply-plan', forced], { include: [{ glob: 'tests/' }] });
+  assert.deepEqual(f.sql('SELECT state FROM files WHERE scan_id=?', forced).map((r) => r.state), ['pending', 'pending']);
+});
+
+test('cross-profile reuse survives resume and allows forced paths', (t) => {
+  const f = fixture(t, { 'src/a.js': 'function a() {}\n', 'src/b.js': 'function b() {}\n' });
+  f.profile('donor'); f.drain(f.start('donor')); f.profile('p', ['--model', 'sonnet']);
+  const scan = f.start('p', ['--incremental-from', 'any-profile', '--force-path', 'src/a.js']);
+  f.run(['stop', '--scan', scan, '--now']); f.run(['continue', '--scan', scan]);
+  assert.deepEqual(f.sql('SELECT path,state FROM files WHERE scan_id=? ORDER BY path', scan).map((r) => [r.path, r.state]),
+    [['src/a.js', 'pending'], ['src/b.js', 'unchanged']]);
+  assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=?', scan)[0].options_json).incrementalFrom, 'any-profile');
+});
+
+test('cross-profile reuse checks the latest review instead of an older matching blob', (t) => {
+  const f = fixture(t); f.profile('p'); f.drain(f.start('p'));
+  f.write('src/a.js', 'function a() { return 2; }\n'); f.commit();
+  f.profile('other', ['--model', 'sonnet']); f.drain(f.start('other'));
+  f.git('checkout', 'HEAD~1', '--', 'src/a.js'); f.commit();
+  const scan = f.start('p', ['--incremental-from', 'any-profile']);
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=?', scan)[0].state, 'pending');
+});
+
+test('cross-profile incremental comparisons carry findings from the reused review', (t) => {
+  const f = fixture(t); f.profile('donor'); f.drain(f.start('donor'), [bug]);
+  f.profile('p', ['--model', 'sonnet']);
+  const first = f.start('p', ['--incremental-from', 'any-profile']);
+  const repeated = Number(f.run(['repeat', first]).match(/^scan (\d+)/m)[1]);
+  f.write('README.md', 'second commit\n'); f.commit();
+  const second = f.start('p', ['--incremental-from', 'any-profile']);
+  for (const previous of [first, repeated]) {
+    const result = JSON.parse(f.run(['compare', previous, second, '--json']))[0];
+    assert.equal(result.carried.length, 1); assert.deepEqual(result.carried[0].findings, [1]);
+    assert.equal(result.new.length, 0); assert.equal(result.gone.length, 0);
+  }
+});
+
+test('invalid incremental reuse policies fail before creating or superseding scans', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start();
+  const result = f.cmd(['restart', '--profile', 'p', '--incremental-from', 'typo']);
+  assert.notEqual(result.status, 0); assert.match(result.stderr, /--incremental-from must be/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM scans')[0].n, 1);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'active');
+});
+
 test('a reverted blob is reviewed again and its returning finding becomes visible (#40)', (t) => {
   const f = fixture(t); f.profile(); const first = f.start(); f.drain(first, [bug]);
   f.write('src/a.js', 'function a() { return 2; }\n'); f.commit();
