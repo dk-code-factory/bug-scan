@@ -239,14 +239,15 @@ test('failed triage claim owners can be released without disrupting other lanes 
   assert.match(f.run(['auto-triage', 'claim', 1]), /^GROUP 1/);
 });
 
-test('OpenCode uses an isolated agent and denies unknown shell commands before allowances (#35, #36)', () => {
+test('OpenCode uses an isolated agent and denies shell redirections and substitutions (#35, #36)', () => {
   const opts = { cwd: '/tmp/repo', prompt: 'review', full: false };
   const env = RN.RUNNERS.opencode.env(opts), config = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
   assert.equal(env.OPENCODE_DISABLE_PROJECT_CONFIG, 'true');
   assert.ok(RN.RUNNERS.opencode.argv(opts).includes('code-scan-review'));
   const permission = config.agent['code-scan-review'].permission;
   assert.equal(permission['*'], 'deny'); assert.equal(permission.read, 'allow');
-  assert.equal(Object.keys(permission.bash)[0], '*'); assert.equal(permission.bash['gh search *'], 'allow');
+  assert.equal(permission.bash, 'deny');
+  assert.equal(JSON.parse(env.OPENCODE_PERMISSION).bash, 'deny');
 });
 
 test('OpenCode terminal errors invalidate earlier assistant text (#37)', () => {
@@ -640,7 +641,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) test(`interrupted exports remove the
   assert.deepEqual(fs.readdirSync(scratch).filter((n) => n.startsWith('code-scan-site-')), []);
 });
 
-async function renderStudy(rows, ids = ['tip', 'effort-body']) {
+async function renderStudy(rows, ids = ['tip', 'effort-body'], extra = {}) {
   let count = 0;
   class Element {
     constructor() { assert.ok(++count < 10000, 'rendering created too many nodes'); this.children = []; this.style = {}; }
@@ -649,8 +650,9 @@ async function renderStudy(rows, ids = ['tip', 'effort-body']) {
     addEventListener() {}
   }
   const elements = Object.fromEntries(ids.map((id) => [id, new Element()]));
+  for (const [id, value] of Object.entries({ 'pick-lang': 'any', 'pick-goal': 'value', ...extra.values })) if (elements[id]) elements[id].value = value;
   const study = { rows, basisKb: 100, basisFiles: 1, issues: 2, confirmedIssues: 2 };
-  const repo = { name: 'test', lang: 'js', scans: [], compares: [], inits: [], curves: [], triage: [], efforts: [study] };
+  const repo = { name: 'test', lang: 'js', scans: [], compares: [], inits: [], curves: [], triage: [], efforts: [study], ...extra.repo };
   const document = { getElementById: (id) => elements[id] || null, querySelector: () => null, querySelectorAll: () => [],
     createElement: () => new Element(), createElementNS: () => new Element() };
   await vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'docs/app.js'), 'utf8'), {
@@ -660,6 +662,228 @@ async function renderStudy(rows, ids = ['tip', 'effort-body']) {
 }
 const studyRow = { id: 1, model: 'codex:gpt-6.1-sol', effort: 'low', usdPer100Kb: 1, confirmedRecall: 0.5,
   findings: 2, confirmed: 2, falsePositive: 0, precision: 1, usd: 1, unique: 2, agents: 1 };
+
+test('completed scans reactivate when a plan includes more files (#84)', (t) => {
+  const f = fixture(t, { 'src/a.js': 'const a = 1;\n', 'test/a.js': 'const test = 1;\n' });
+  f.profile(); const scan = f.start(); f.drain(scan);
+  f.run(['apply-plan', scan], { include: [{ glob: 'test/', reason: 'requested' }] });
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'active');
+  f.drain(scan);
+  assert.equal(f.sql("SELECT state FROM files WHERE scan_id=? AND path='test/a.js'", scan)[0].state, 'reviewed');
+});
+
+test('batch submission preserves literal #digits filename suffixes (#85)', (t) => {
+  const f = fixture(t, { 'scripts/tool#1': '#!/bin/sh\necho fixture\n' });
+  fs.chmodSync(path.join(f.repo, 'scripts/tool#1'), 0o755); f.commit(); f.profile(); const scan = f.start();
+  const chunk = Number(f.run(['claim', scan]).match(/^CHUNK (\d+)/)[1]);
+  f.run(['submit', scan, chunk], { './scripts/tool#1': [] });
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'done');
+});
+
+test('invalid init model lists preserve running benchmarks (#86)', (t) => {
+  const f = fixture(t); f.run(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8']);
+  const before = f.sql('SELECT * FROM calibrations');
+  const r = f.cmd(['init', 'start', '--models', ',']);
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /nonempty/);
+  assert.deepEqual(f.sql('SELECT * FROM calibrations'), before);
+});
+
+test('calibration rejects invalid sizes before changing state (#87)', (t) => {
+  const f = fixture(t); f.profile();
+  for (const [flag, value] of [['medium', '-1'], ['medium', '0'], ['medium', 'NaN'], ['medium', 'Infinity'], ['sample-kb', '-1'], ['sample-kb', '0']]) {
+    const r = f.cmd(['calibrate', 'start', '--model', 'opus', `--${flag}=${value}`]);
+    assert.notEqual(r.status, 0); assert.match(r.stderr, new RegExp(`--${flag}`));
+  }
+  assert.equal(f.sql('SELECT COUNT(*) n FROM calibrations')[0].n, 0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM config WHERE key LIKE 'chunk_kb:%'")[0].n, 0);
+});
+
+test('scan model filters apply before the requested limit (#88)', (t) => {
+  const f = fixture(t); f.profile(); const first = f.start(); f.drain(first);
+  f.run(['profile', 'register', 'q', '--prompt', 'default', '--model', 'sonnet', '--chunk-kb', '8', '--no-plan']);
+  f.drain(f.start('q'));
+  const rows = JSON.parse(f.run(['scans', '--model', 'opus', '--limit', '1', '--json']));
+  assert.deepEqual(rows.map((r) => r.id), [first]);
+});
+
+for (const planned of [false, true]) test(`scan removal preserves leaders until followers have their plans (planned=${planned}) (#89)`, (t) => {
+  const f = fixture(t);
+  for (const name of ['a', 'b']) f.run(['profile', 'register', name, '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8']);
+  f.run(['start', '--profile', 'a,b']); f.run(['stop', '--scan', 1]);
+  const r = f.cmd(['scans', 'rm', 1]); assert.notEqual(r.status, 0); assert.match(r.stderr, /pending plan/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM scans')[0].n, 2);
+  if (planned) f.run(['apply-plan', 1], {});
+  else { f.run(['claim', 2, '--owner', 'follower']); f.run(['release', 2, '--owner', 'follower']); }
+  f.run(['scans', 'rm', 1]); f.drain(2);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=2')[0].status, 'done');
+});
+
+for (const outcome of ['carried', 'gone', 'refound']) test(`incremental comparisons preserve inherited findings (${outcome}) (#90)`, (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]);
+  f.write('README.md', 'second commit\n'); f.commit(); const second = f.start();
+  assert.equal(f.sql('SELECT COUNT(*) n FROM seen WHERE scan_id=?', second)[0].n, 0);
+  f.write(outcome === 'carried' ? 'README.md' : 'src/a.js', outcome === 'carried' ? 'third commit\n' : 'function a() { return 2; }\n'); f.commit();
+  const third = f.start(); f.drain(third, outcome === 'refound' ? [bug] : []);
+  const result = JSON.parse(f.run(['compare', second, third, '--json']))[0];
+  assert.equal(result[outcome].length, 1); assert.equal(result.new.length, 0);
+  assert.deepEqual(result[outcome][0].findings, [1]);
+});
+
+test('nonexistent duplicate members cannot mutate existing groups (#91)', (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start(), [bug, { ...bug, category: 'leak', title: 'resource leak' }]);
+  f.run(['dupes', 'merge', 1, 2]); const before = f.sql('SELECT * FROM dupe_groups ORDER BY finding_id');
+  const r = f.cmd(['dupes', 'merge', 2, 999]); assert.notEqual(r.status, 0); assert.match(r.stderr, /no finding #999/);
+  assert.deepEqual(f.sql('SELECT * FROM dupe_groups ORDER BY finding_id'), before);
+});
+
+test('concurrent filing commands create one issue and keep the store available (#92)', async (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]);
+  f.run(['render', '--target', 'gh:acme/toy', '--triage', 'any', '--allow-unsearched']);
+  const log = path.join(f.dir, 'created');
+  fakeGh(f, `const fs=require('fs');fs.appendFileSync(${JSON.stringify(log)},'created\\n');
+    const {DatabaseSync}=require('node:sqlite'),d=new DatabaseSync(${JSON.stringify(path.join(f.store, 'codescan.db'))});
+    d.prepare("INSERT OR REPLACE INTO config VALUES('during_filing','available')").run();d.close();
+    setTimeout(()=>console.log('https://github.com/acme/toy/issues/1'),300);`);
+  const first = asyncCommand(f, ['file-gh']);
+  for (let n = 0; n < 100 && !fs.existsSync(log); n++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(fs.existsSync(log));
+  const second = await asyncCommand(f, ['file-gh']).done;
+  assert.notEqual(second.code, 0); assert.match(second.err, /filing already has a runner/);
+  const result = await first.done; assert.equal(result.code, 0, result.err);
+  f.run(['file-gh']);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM filings')[0].n, 1);
+  assert.equal(f.sql("SELECT value FROM config WHERE key='during_filing'")[0].value, 'available');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM config WHERE key='filing_runner'")[0].n, 0);
+});
+
+test('read-only exports never infer source visibility from a public issue target (#77)', (t) => {
+  const f = fixture(t); f.profile('secret-profile'); f.drain(f.start('secret-profile'), [bug]);
+  f.exec("INSERT OR REPLACE INTO config VALUES('target','gh:acme/public-project')");
+  const data = exportFixture(f, { public: ['acme/public-project'] }).run();
+  assert.equal(data.repos[0].public, false);
+  assert.ok(!JSON.stringify(data).includes('secret-profile'));
+  assert.ok(!JSON.stringify(data).includes('acme-private-project'));
+});
+
+test('custom-store exports discover uncached Workflow spend (#78)', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.drain(scan, [bug]);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  const transcript = (name, tokens) => fs.writeFileSync(path.join(dir, `agent-${name}.jsonl`), [
+    { type: 'user', message: { content: `Run: CODESCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${scan}` } },
+    { type: 'assistant', message: { id: name, model: 'claude-opus-5-5', usage: { output_tokens: tokens } } },
+  ].map(JSON.stringify).join('\n') + '\n');
+  transcript('cached', 150000); f.run(['scans', '--json']); transcript('uncached', 250000);
+  assert.equal(exportFixture(f).run().repos[0].scans[0].usd, 8);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM spend_files2')[0].n, 1);
+});
+
+test('comparisons and effort exports count manually fixed and wontfix findings (#79)', (t) => {
+  const f = fixture(t); f.profile('a'); f.profile('b');
+  const first = f.start('a'), second = f.start('b');
+  const findings = [bug, { ...bug, category: 'leak', title: 'resource leak' }];
+  f.drain(first, findings); f.drain(second, findings);
+  f.run(['triage', 1, '--set', 'fixed']); f.run(['triage', 2, '--set', 'wontfix', '--note', 'accepted']);
+  const comparison = JSON.parse(f.run(['compare', first, second, '--json']));
+  assert.ok(comparison.clusters.every((c) => c.confirmed));
+  assert.ok(comparison.scans.every((s) => s.confirmed === 2));
+  const data = exportFixture(f, { effortStudies: [{ store: path.basename(f.store), scans: [first, second] }] }).run();
+  const study = data.repos[0].efforts[0];
+  assert.equal(study.confirmedIssues, 2);
+  assert.ok(study.rows.every((r) => r.confirmed === 2 && r.confirmedRecall === 1 && r.untriaged === 0));
+});
+
+test('mixed-repository triage exports split verdicts and group spend (#80)', (t) => {
+  const f = fixture(t); f.profile('a'); f.profile('b');
+  const first = f.start('a'), second = f.start('b');
+  f.drain(first, [bug]); f.drain(second, [{ ...bug, category: 'leak', title: 'resource leak' }]);
+  f.run(['auto-triage', 'start', '--runner', 'claude']); f.run(['auto-triage', 'claim', 1]);
+  f.run(['auto-triage', 'submit', 1, 1], [
+    { id: 1, verdict: 'real', severity: 'medium', type: 'logic', fix_loc: 1, issue: null, note: 'checked' },
+    { id: 2, verdict: 'false_positive', severity: 'high', type: 'leak', fix_loc: 0, issue: null, note: 'guarded' },
+  ]);
+  f.exec("INSERT INTO agent_runs(triage_run_id,kind,runner,unit,started,usd) VALUES(1,'triage','claude','1','2026-01-01',4)");
+  const data = exportFixture(f, { public: ['acme/a', 'acme/b'], stores: { [path.basename(f.store)]: { scans: { [first]: 'acme/a', [second]: 'acme/b' } } } }).run();
+  for (const repo of data.repos) {
+    const row = repo.triage[0]; assert.equal(row.findings, 1); assert.equal(row.usd, 2); assert.equal(row.usdPerFinding, 2);
+    assert.deepEqual(row.verdicts, repo.name === 'acme/a' ? { real: 1 } : { false_positive: 1 });
+    assert.equal(row.severityChanged, repo.name === 'acme/a' ? 1 : 0);
+  }
+  assert.equal(data.repos.length, 2);
+});
+
+test('provider tables recognize additional OpenAI models (#81)', async () => {
+  const models = ['codex:gpt-6.2-sol', 'opencode:openai/gpt-6.2-sol', 'gpt-6.2-sol', 'claude-opus-5-5', 'gemini:gemini-model'];
+  const scans = models.map((model, id) => ({ ...studyRow, model, id, kb: 1, triaged: 2 }));
+  const elements = await renderStudy([], ['tip', 'prov-sum', 'prov-table'], { repo: { scans, efforts: [] } });
+  const html = elements['prov-sum'].innerHTML;
+  assert.equal((html.match(/<b>OpenAI<\/b>/g) || []).length, 1); // all spellings share one model family
+  assert.match(html, /gpt-6\.2-sol/); assert.match(html, /<b>Anthropic<\/b>/); assert.match(html, /<b>Other<\/b>/);
+});
+
+test('goal cards show unavailable metrics when effort studies are missing (#82)', async () => {
+  for (const goal of ['value', 'cheap', 'quick']) {
+    const elements = await renderStudy([], ['tip', 'pick-lang', 'pick-goal', 'pick-claude', 'pick-out'], { repo: { efforts: [] }, values: { 'pick-goal': goal } });
+    const html = elements['pick-out'].innerHTML;
+    assert.ok(html.includes('recall')); assert.doesNotMatch(html, /undefined|NaN/);
+  }
+});
+
+test('initial cancellation does not adopt an unrelated reused child PID (#83)', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8');
+  for (const exitCode of [null, 0]) for (const psOk of [true, false]) {
+    const signals = [], child = { pid: process.pid, exitCode, signalCode: null, birthIdentity: 'stale' };
+    vm.runInNewContext(source + '\nkillTree(child, "SIGTERM");', {
+      child, module: { exports: {} }, require: (name) => name === 'child_process' ? {
+        spawnSync: () => ({ status: psOk ? 0 : 1, stdout: `${process.pid} 1 ${process.pid} fixture` }),
+      } : require(name),
+      process: { platform: 'linux', env: {}, once() {}, kill: (...args) => signals.push(args) },
+    });
+    assert.deepEqual(signals, []);
+  }
+});
+
+test('standalone calibration preserves live claims across decision calls (#93)', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(6000) });
+  f.run(['calibrate', 'start', '--model', 'opus', '--medium', '8']);
+  const scan = f.sql('SELECT id FROM scans')[0].id;
+  const chunk = Number(f.run(['claim', scan]).match(/^CHUNK (\d+)/)[1]);
+  for (let n = 0; n < 2; n++) assert.match(f.run(['calibrate', 'next', 1]), /^WAIT/);
+  assert.equal(f.sql('SELECT state FROM chunks WHERE id=?', chunk)[0].state, 'claimed');
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'active');
+  f.drain(scan); assert.doesNotThrow(() => f.run(['calibrate', 'next', 1]));
+});
+
+for (const recover of [false, true]) test(`standalone calibration owns its runner and recovers dead claims (recover=${recover}) (#93)`, async (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(6000) });
+  t.after(installRunner(f, 'codex', `process.argv.splice(2,0,'codex');require(${JSON.stringify(path.join(ROOT, 'test/fake-runners/fake-agent.js'))});`));
+  f.env.FAKE_SLEEP_MS = '300';
+  f.run(['calibrate', 'start', '--model', 'codex:m1', '--medium', '8']);
+  if (recover) {
+    f.run(['claim', 1]); f.exec("INSERT OR REPLACE INTO config VALUES('calibration_runner:1','pid:2147483647')");
+  }
+  const running = asyncCommand(f, ['calibrate', 'run', 1, '--concurrency', '1']);
+  t.after(() => { try { running.child.kill('SIGTERM'); } catch {} });
+  const owned = () => f.sql("SELECT value FROM config WHERE key='calibration_runner:1'")[0]?.value.startsWith(`pid:${running.child.pid}:`);
+  for (let n = 0; n < 200 && !(owned() && f.sql("SELECT 1 FROM chunks WHERE state='claimed'").length); n++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(owned());
+  assert.ok(f.sql("SELECT 1 FROM chunks WHERE state='claimed'").length);
+  const second = f.cmd(['calibrate', 'run', 1]); assert.notEqual(second.status, 0); assert.match(second.stderr, /already has a runner/);
+  const result = await running.done; assert.equal(result.code, 0, result.err);
+  assert.equal(f.sql('SELECT status FROM calibrations')[0].status, 'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM config WHERE key='calibration_runner:1'")[0].n, 0);
+});
+
+test('detached calibration passes its reservation to its own runner (#93)', async (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(6000) });
+  t.after(installRunner(f, 'codex', `process.argv.splice(2,0,'codex');require(${JSON.stringify(path.join(ROOT, 'test/fake-runners/fake-agent.js'))});`));
+  f.run(['calibrate', 'start', '--model', 'codex:m1', '--medium', '8']);
+  const pid = Number(f.run(['calibrate', 'run', 1, '--detach']).match(/pid (\d+)/)[1]), identity = RN.processIdentity(pid);
+  t.after(() => { if (identity && RN.processIdentity(pid) === identity) { try { process.kill(pid, 'SIGTERM'); } catch {} } });
+  const finished = () => f.sql('SELECT status FROM calibrations')[0].status === 'done' && !f.sql("SELECT 1 FROM config WHERE key='calibration_runner:1'").length;
+  for (let n = 0; n < 200 && !finished(); n++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(finished());
+});
 
 test('zero-price and unpriced study rows leave the log chart finite and keep tables (#55)', async () => {
   const elements = await renderStudy([{ ...studyRow, usdPer100Kb: 0 }, { ...studyRow, id: 2, usdPer100Kb: null }]);

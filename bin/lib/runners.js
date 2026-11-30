@@ -253,8 +253,8 @@ const RUNNERS = {
       ...(!o.full ? ['--agent', 'code-scan-review'] : []), o.prompt],
     env: (o) => {
       if (o.full) return {};
-      const permission = { '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow', list: 'allow',
-        bash: Object.fromEntries([['*', 'deny'], ...RO_CMDS.map((c) => [`${c} *`, 'allow'])]) };
+      // Shell prefix permissions also allow redirections and command substitution.
+      const permission = { '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow', list: 'allow', bash: 'deny' };
       // Project agents override global permissions. Skip project config/plugins and select a
       // dedicated agent whose own permissions are supplied after all file-based configuration.
       const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
@@ -494,7 +494,8 @@ function killTree(child, sig) {
     const rows = ps.stdout.split('\n').map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean)
       .map((m) => ({ pid: Number(m[1]), parent: Number(m[2]), group: Number(m[3]), start: m[4] }));
     const current = new Map(rows.map((r) => [r.pid, r.start]));
-    if (!child.killCaptured && current.has(child.pid)) pids.set(child.pid, current.get(child.pid));
+    if (!child.killCaptured && child.exitCode === null && child.signalCode === null &&
+        child.birthIdentity && processIdentity(child.pid) === child.birthIdentity && current.has(child.pid)) pids.set(child.pid, current.get(child.pid));
     // An exited group leader can leave descendants holding its output pipes. The surviving
     // process group retains its ID even though the leader no longer appears in ps.
     if (!child.killCaptured && (child.exitCode !== null || child.signalCode !== null) && !current.has(child.pid)) {
@@ -520,7 +521,7 @@ function killTree(child, sig) {
       changed = false;
       for (const r of rows) if (pids.has(r.parent) && !pids.has(r.pid)) { pids.set(r.pid, r.start); changed = true; }
     } while (changed);
-  } else {
+  } else if (child.exitCode === null && child.signalCode === null && child.birthIdentity && processIdentity(child.pid) === child.birthIdentity) {
     try { process.kill(-child.pid, sig); } catch (e) { try { child.kill(sig); } catch (e2) { /* gone */ } }
   }
   for (const pid of [...pids.keys()].reverse()) {
@@ -569,6 +570,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
     try {
       sin = r.stdin ? stdinFd(prompt) : null;
       child = spawn(bin, args, { cwd, env, detached: true, stdio: [sin ? sin.fd : 'ignore', 'pipe', 'pipe'] });
+      child.birthIdentity = processIdentity(child.pid);
       if (process.platform === 'linux') {
         child.outputPipes = new Set();
         for (const fd of [1, 2]) {

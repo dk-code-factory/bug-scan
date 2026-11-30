@@ -67,23 +67,14 @@ function cli(st, cwd, key, a) {
   const env = { ...process.env };
   env.CODESCAN_READONLY_REPO = '1'; // subprocesses may migrate the snapshot, never the source Git directory
   delete env.CODESCAN_HOME;
+  delete env.CODESCAN_SPEND_HOME;
   if (/^[0-9a-f]{12}$/.test(key) && cwd && repoKey(cwd) === key) env.XDG_CACHE_HOME = st.xdg;
   else {
     env.CODESCAN_HOME = path.dirname(st.db);
     cwd = cwd || ROOT;
-    // Cached transcript ownership includes the original checkout and custom store path. Rebase
-    // those keys in the snapshot only; the source store and its cached costs stay untouched.
-    const d = new DatabaseSync(st.db);
-    try {
-      if (d.prepare("SELECT 1 FROM sqlite_master WHERE name='spend_files2'").get()) {
-        const rows = d.prepare('SELECT path,scan_key FROM spend_files2 WHERE scan_key IS NOT NULL').all();
-        for (const r of rows) {
-          const parts = r.scan_key.split('|');
-          if (parts.length === 3) d.prepare('UPDATE spend_files2 SET scan_key=? WHERE path=?')
-            .run(`${parts[0]}|${env.CODESCAN_HOME}|${parts[2]}`, r.path);
-        }
-      }
-    } finally { d.close(); }
+    // Match both cached and newly discovered transcripts to the original store. Writes still
+    // go exclusively to the snapshot selected by CODESCAN_HOME.
+    env.CODESCAN_SPEND_HOME = path.join(HOME, key);
   }
   const r = spawnSync(process.execPath, [CLI, '-C', cwd, ...a], { encoding: 'utf8', env, maxBuffer: 64 << 20, timeout: 300000 });
   if (r.status !== 0) { log(`  ${a.join(' ')}: ${(r.stderr || r.stdout || '').trim().split('\n').pop()}`); return null; }
@@ -156,7 +147,7 @@ function exportStore(key) {
     const o = JSON.parse(s.options_json || '{}');
     return { model: sp.model || o.model || null, effort: sp.effort || o.effort || null, chunkKb: sp.chunkKb || sp.chunk_kb || o.chunkKb || null };
   };
-  const repoOf = (id) => (cfg.scans && cfg.scans[id]) || cfg.repo || conf.code_repo || (conf.target || '').replace(/^gh:/, '') || null;
+  const repoOf = (id) => (cfg.scans && cfg.scans[id]) || cfg.repo || conf.code_repo || null;
   const langOf = (id) => (q(db, "SELECT lang, SUM(bytes) b FROM files WHERE scan_id=? AND state='reviewed' AND lang IS NOT NULL GROUP BY lang ORDER BY b DESC LIMIT 1", id)[0] || {}).lang || null;
 
   const byRepo = new Map();
@@ -319,16 +310,29 @@ function exportStore(key) {
 
   // auto-triage: verdict mix and price per finding, by triage model
   for (const t of q(db, 'SELECT * FROM triage_runs')) {
-    const v = Object.fromEntries(q(db, 'SELECT verdict, COUNT(*) n FROM triage_results WHERE run_id=? GROUP BY verdict', t.id).map((x) => [x.verdict, x.n]));
-    const n = Object.values(v).reduce((s, x) => s + x, 0);
-    if (!n) continue;
-    const u = (q(db, 'SELECT SUM(usd) u FROM agent_runs WHERE triage_run_id=?', t.id)[0] || {}).u;
-    const sevChanged = (q(db, 'SELECT COUNT(*) n FROM triage_results WHERE run_id=? AND severity_old IS NOT NULL AND severity_new IS NOT NULL AND severity_old!=severity_new', t.id)[0] || {}).n || 0;
-    const ids = q(db, 'SELECT finding_id FROM triage_results WHERE run_id=? LIMIT 1', t.id)[0];
-    const fs_ = ids && q(db, 'SELECT first_scan FROM findings WHERE id=?', ids.finding_id)[0];
-    const repo = repoOf(fs_ ? fs_.first_scan : null);
-    bucket(repo, null).triage.push({ model: t.model, runner: t.runner || null, effort: t.effort || null, groupSize: t.group_size, findings: n, verdicts: v,
-      severityChanged: sevChanged, usd: u ? round(u) : null, usdPerFinding: u ? round(u / n, 3) : null });
+    const results = q(db, `SELECT r.*, f.first_scan FROM triage_results r JOIN findings f ON f.id=r.finding_id WHERE r.run_id=?`, t.id);
+    if (!results.length) continue;
+    const parts = new Map(), repoById = new Map();
+    for (const r of results) {
+      const repo = repoOf(r.first_scan);
+      repoById.set(r.finding_id, repo);
+      if (!parts.has(repo)) parts.set(repo, { n: 0, verdicts: {}, changed: 0, usd: 0 });
+      const p = parts.get(repo);
+      p.n++; p.verdicts[r.verdict] = (p.verdicts[r.verdict] || 0) + 1;
+      if (r.severity_old != null && r.severity_new != null && r.severity_old !== r.severity_new) p.changed++;
+    }
+    const groups = new Map(q(db, 'SELECT gid, ids_json FROM triage_groups WHERE run_id=?', t.id)
+      .map((g) => [String(g.gid), JSON.parse(g.ids_json).filter((id) => repoById.has(id))]));
+    // Charge each agent to its group's repositories. A group spanning repositories shares its
+    // price by finding count; older ungrouped spend uses the whole run's result counts.
+    for (const a of q(db, 'SELECT unit, usd FROM agent_runs WHERE triage_run_id=?', t.id)) {
+      const ids = groups.get(a.unit);
+      const recipients = ids && ids.length ? ids : [...repoById.keys()];
+      for (const id of recipients) parts.get(repoById.get(id)).usd += (a.usd || 0) / recipients.length;
+    }
+    for (const [repo, p] of parts) bucket(repo, null).triage.push({ model: t.model, runner: t.runner || null, effort: t.effort || null,
+      groupSize: t.group_size, findings: p.n, verdicts: p.verdicts, severityChanged: p.changed,
+      usd: p.usd ? round(p.usd) : null, usdPerFinding: p.usd ? round(p.usd / p.n, 3) : null });
   }
   db.close();
   return [...byRepo.values()];
