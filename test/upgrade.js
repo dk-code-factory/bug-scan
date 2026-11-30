@@ -56,6 +56,12 @@ test('upgrade snapshots committed WAL data without copying SQLite sidecars', (t)
   } finally { db.close(); }
 });
 
+test('upgrade ignores empty SQLite sidecars created while reading a closed WAL store', (t) => {
+  const f = fixture(t), dir = f.store('closed');
+  const db = new DatabaseSync(path.join(dir, 'codescan.db')); db.exec('PRAGMA journal_mode=WAL'); db.close();
+  f.upgrade(); assert.equal(f.upgrade().imported.length, 0);
+});
+
 test('upgrade preserves conflicting stores and root files, then imports changed legacy data', (t) => {
   const f = fixture(t); f.store('shared'); f.store('shared', f.dest, 'current');
   fs.writeFileSync(path.join(f.source, 'limits.json'), 'old'); fs.writeFileSync(path.join(f.dest, 'limits.json'), 'new');
@@ -134,13 +140,25 @@ test('upgrade archives legal long ASCII and Unicode names within filesystem limi
   assert.equal(f.upgrade().imported.length, 0);
 });
 
-test('upgrade snapshots symlinked stores independently of their originals', (t) => {
+for (const name of ['linked', 'group/linked', 'db-link']) test(`upgrade snapshots ${name} independently of its original`, (t) => {
   const f = fixture(t), external = f.store('external', f.cache);
-  fs.symlinkSync(external, path.join(f.source, 'linked'));
-  f.upgrade(); assert.ok(fs.lstatSync(path.join(f.dest, 'linked')).isDirectory());
-  assert.deepEqual(f.rows(path.join(f.dest, 'linked')), ['saved']);
-  fs.writeFileSync(path.join(external, 'logs/agent.txt'), 'later');
-  assert.equal(fs.readFileSync(path.join(f.dest, 'linked/logs/agent.txt'), 'utf8'), 'saved');
+  const old = path.join(f.source, name); fs.mkdirSync(path.dirname(old), { recursive: true });
+  if (name === 'db-link') { fs.mkdirSync(old); fs.symlinkSync(path.join(external, 'codescan.db'), path.join(old, 'codescan.db')); }
+  else fs.symlinkSync(external, old);
+  f.upgrade(); const imported = path.join(f.dest, name);
+  assert.ok(fs.lstatSync(imported).isDirectory()); assert.ok(fs.lstatSync(path.join(imported, 'codescan.db')).isFile());
+  assert.deepEqual(f.rows(imported), ['saved']);
+  const db = new DatabaseSync(path.join(external, 'codescan.db')); db.exec("INSERT INTO data VALUES('later')"); db.close();
+  assert.deepEqual(f.rows(imported), ['saved']);
+});
+
+test('explicit upgrade detects changed contents with identical sizes and timestamps', (t) => {
+  const f = fixture(t), file = path.join(f.source, 'limits.json');
+  fs.writeFileSync(file, 'old'); fs.utimesSync(file, 1000000000, 1000000000); f.upgrade();
+  fs.writeFileSync(file, 'new'); fs.utimesSync(file, 1000000000, 1000000000);
+  const result = f.upgrade(); assert.equal(result.imported.length, 1); assert.ok(result.imported[0].archived);
+  assert.equal(fs.readFileSync(result.imported[0].destination, 'utf8'), 'new');
+  assert.equal(fs.readFileSync(path.join(f.dest, 'limits.json'), 'utf8'), 'old');
 });
 
 test('concurrent upgrades publish each entry once', async (t) => {

@@ -26,12 +26,25 @@ function writeJson(file, value) {
   fs.renameSync(tmp, file);
 }
 
-function walk(file, visit, relative = '') {
-  const stat = fs.lstatSync(file);
-  visit(file, relative, stat);
-  if (stat.isDirectory()) for (const name of fs.readdirSync(file).sort()) {
-    walk(path.join(file, name), visit, path.join(relative, name));
+function walk(file, visit, relative = '', ancestors = new Set()) {
+  let stat = fs.lstatSync(file);
+  if (stat.isSymbolicLink() && (path.basename(file) === 'codescan.db' || fs.existsSync(path.join(file, 'codescan.db')))) {
+    stat = fs.statSync(file);
   }
+  visit(file, relative, stat);
+  if (stat.isDirectory()) {
+    const real = fs.realpathSync(file);
+    if (ancestors.has(real)) throw new Error(`cyclic store directory: ${file}`);
+    const parents = new Set([...ancestors, real]);
+    for (const name of fs.readdirSync(file).sort()) walk(path.join(file, name), visit, path.join(relative, name), parents);
+  }
+}
+
+function hashFile(file, hash = crypto.createHash('sha256')) {
+  const fd = fs.openSync(file, 'r'), buffer = Buffer.alloc(65536);
+  try { let n; while ((n = fs.readSync(fd, buffer, 0, buffer.length, null))) hash.update(buffer.subarray(0, n)); }
+  finally { fs.closeSync(fd); }
+  return hash;
 }
 
 function databases(source) {
@@ -53,12 +66,16 @@ function signature(source) {
   const hash = crypto.createHash('sha256'), dbs = databases(source);
   walk(source, (file, relative, stat) => {
     if (file.endsWith('-shm') && dbs.has(file.slice(0, -4))) return;
+    if (file.endsWith('-wal') && stat.isFile() && stat.size === 0 && dbs.has(file.slice(0, -4))) return;
     hash.update(JSON.stringify([relative, stat.mode, stat.isDirectory() ? null : stat.size,
       stat.isDirectory() ? null : stat.mtimeMs, stat.isSymbolicLink() ? fs.readlinkSync(file) : null]));
+    if (stat.isFile()) hashFile(file, hash);
     if (relative === '' && stat.isFile() && path.basename(file) === 'codescan.db') {
       for (const suffix of ['-wal', '-journal']) if (exists(file + suffix)) {
         const sidecar = fs.statSync(file + suffix);
+        if (suffix === '-wal' && sidecar.size === 0) continue;
         hash.update(JSON.stringify([suffix, sidecar.size, sidecar.mtimeMs]));
+        hashFile(file + suffix, hash);
       }
     }
   });
@@ -67,9 +84,13 @@ function signature(source) {
 
 function snapshot(source, dest, logicalSource, stamp) {
   const dbs = databases(source);
-  fs.cpSync(source, dest, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true,
-    filter: (file) => !dbs.has(file) && !(SIDECAR.test(path.basename(file)) &&
-      !fs.lstatSync(file).isDirectory() && dbs.has(file.replace(/-(?:wal|shm|journal)$/, ''))) });
+  const dirs = [];
+  walk(source, (file, relative, stat) => {
+    if (dbs.has(file) || (stat.isFile() && SIDECAR.test(path.basename(file)) && dbs.has(file.replace(/-(?:wal|shm|journal)$/, '')))) return;
+    const target = path.join(dest, relative);
+    if (stat.isDirectory()) { fs.mkdirSync(target, { recursive: true }); dirs.push({ target, stat }); }
+    else fs.cpSync(file, target, { preserveTimestamps: true, verbatimSymlinks: true });
+  });
   walk(source, (file, relative, stat) => {
     if (!dbs.has(file)) return;
     const target = path.join(dest, relative);
@@ -94,13 +115,16 @@ function snapshot(source, dest, logicalSource, stamp) {
     } finally { copy.close(); }
     fs.chmodSync(target, stat.mode & 0o777);
   });
+  for (const { target, stat } of dirs.reverse()) {
+    fs.chmodSync(target, stat.mode & 0o777); fs.utimesSync(target, stat.atime, stat.mtime);
+  }
 }
 
 function sameFile(source, dest) {
   if (!exists(dest)) return false;
   const a = fs.lstatSync(source), b = fs.lstatSync(dest);
   if (a.isSymbolicLink() && b.isSymbolicLink()) return fs.readlinkSync(source) === fs.readlinkSync(dest);
-  return a.isFile() && b.isFile() && a.size === b.size && fs.readFileSync(source).equals(fs.readFileSync(dest));
+  return a.isFile() && b.isFile() && a.size === b.size && hashFile(source).digest('hex') === hashFile(dest).digest('hex');
 }
 
 function databaseImport(file, source, stamp) {

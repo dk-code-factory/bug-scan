@@ -59,9 +59,14 @@ function stage(key, home) {
   fs.mkdirSync(dir, { recursive: true });
   // SQLite reads one consistent snapshot, even if a writer checkpoints or resets its WAL.
   const source = new DatabaseSync(path.join(home, key, 'codescan.db'), { readOnly: true });
-  try { source.exec('PRAGMA busy_timeout=30000'); source.prepare('VACUUM INTO ?').run(path.join(dir, 'codescan.db')); }
+  let imported = false;
+  try {
+    source.exec('PRAGMA busy_timeout=30000');
+    imported = q(source, "SELECT value FROM config WHERE key='_upgrade_origins'").some((r) => JSON.parse(r.value).length > 0);
+    source.prepare('VACUUM INTO ?').run(path.join(dir, 'codescan.db'));
+  }
   finally { source.close(); }
-  return { xdg, db: path.join(dir, 'codescan.db'), home };
+  return { xdg, db: path.join(dir, 'codescan.db'), home, imported };
 }
 
 function cli(st, cwd, key, a) {
@@ -73,7 +78,10 @@ function cli(st, cwd, key, a) {
   delete env.BUGSCAN_SPEND_HOME;
   delete env.CODESCAN_HOME;
   delete env.CODESCAN_SPEND_HOME;
-  if (/^[0-9a-f]{12}$/.test(key) && cwd && repoKey(cwd) === key) env.XDG_CACHE_HOME = st.xdg;
+  if (/^[0-9a-f]{12}$/.test(key) && cwd && repoKey(cwd) === key) {
+    env.XDG_CACHE_HOME = st.xdg;
+    if (st.imported) env.BUGSCAN_SPEND_HOME = path.join(st.home, key);
+  }
   else {
     env.BUGSCAN_HOME = path.dirname(st.db);
     cwd = cwd || ROOT;

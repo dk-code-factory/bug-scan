@@ -144,6 +144,34 @@ test('upgrade preserves default-home transcript costs in conflicting archived st
   assert.equal(fs.readFileSync(path.join(current, 'keep'), 'utf8'), 'current');
 });
 
+test('upgraded default stores scope new task commands and reject future legacy costs', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) }); f.profile(); f.drain(f.start());
+  const key = require('../bin/lib/repository').repositoryKey(f.repo, false), cache = path.join(f.dir, 'cache');
+  const old = path.join(cache, 'code-scan', key); fs.mkdirSync(path.dirname(old), { recursive: true }); fs.renameSync(f.store, old);
+  f.run(['upgrade'], undefined, { XDG_CACHE_HOME: cache });
+  const env = { BUGSCAN_HOME: '', XDG_CACHE_HOME: cache }, home = path.join(cache, 'bug-scan', key);
+  const scan = Number(f.run(['start', '--profile', 'p', '--force'], undefined, env).match(/^scan (\d+)/m)[1]);
+  const claim = f.run(['claim', scan], undefined, env); assert.ok(claim.includes(`BUGSCAN_HOME=${home} node`));
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  for (const [name, prefix] of [['legacy', ''], ['current', `BUGSCAN_HOME=${home} `]]) {
+    fs.writeFileSync(path.join(dir, `agent-${name}.jsonl`), [
+      { type: 'user', message: { content: `Run: ${prefix}node old -C ${f.repo} claim --inline ${scan}` } },
+      { type: 'assistant', message: { id: name, model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } },
+    ].map(JSON.stringify).join('\n') + '\n');
+  }
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, env)).find((s) => s.id === scan).usd, 1.2);
+  const chunk = Number(claim.match(/^CHUNK (\d+)/m)[1]);
+  f.run(['submit', scan, chunk, '--file', 'src/a.js'], [], env); f.run(['claim', scan], undefined, env);
+  fs.appendFileSync(path.join(dir, 'agent-current.jsonl'), JSON.stringify({ type: 'assistant', message: { id: 'extra', model: 'claude-opus-5-5', usage: { output_tokens: 30000 } } }) + '\n');
+  const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1 }));
+  const exported = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out],
+    { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache }, encoding: 'utf8' });
+  assert.equal(exported.status, 0, exported.stderr);
+  const scans = JSON.parse(fs.readFileSync(out, 'utf8')).repos.flatMap((r) => r.scans);
+  assert.equal(scans.reduce((sum, s) => sum + (s.usd || 0), 0), 1.8);
+});
+
 test('custom homes and read-only exports do not trigger automatic cache import', (t) => {
   const f = fixture(t), cache = path.join(f.dir, 'cache'); f.profile();
   const old = path.join(cache, 'code-scan', 'other'); fs.mkdirSync(old, { recursive: true });

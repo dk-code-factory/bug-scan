@@ -1188,7 +1188,8 @@ function unshw(t) { return t.startsWith("'") ? t.slice(1, -1).replace(/'\\{1,2}'
 const SHW_RE = String.raw`(?:'(?:[^']|'\\{1,2}'')*'|\S+)`;
 
 function cliPrefix() {
-  const h = process.env.BUGSCAN_HOME ? `BUGSCAN_HOME=${shw(path.resolve(process.env.BUGSCAN_HOME))} ` : '';
+  const home = process.env.BUGSCAN_HOME || (JSON.parse(cfgGet('_upgrade_origins', '[]')).length ? stateDir() : null);
+  const h = home ? `BUGSCAN_HOME=${shw(path.resolve(home))} ` : '';
   return `${h}node ${shw(CLI)} -C ${shw(repoRoot())}`;
 }
 
@@ -3165,11 +3166,11 @@ function transcriptSpendUsd(scan) {
     cfgSet('_spend_owner_format', '3');
   });
   const spendHome = process.env.BUGSCAN_READONLY_REPO === '1' && process.env.BUGSCAN_SPEND_HOME || process.env.BUGSCAN_HOME;
-  const home = spendHome ? path.resolve(spendHome) : null;
+  const origins = JSON.parse(cfgGet('_upgrade_origins', '[]'));
+  const home = spendHome ? path.resolve(spendHome) : origins.length ? path.resolve(stateDir()) : null;
   const key = `${repoRoot()}|${home || ''}|${scan.id}`;
   // Imported custom stores retain ownership of transcripts and cached costs from their old path.
   const keys = new Set([key]);
-  const origins = JSON.parse(cfgGet('_upgrade_origins', '[]'));
   const defaultKey = origins.length ? repositoryKey(repoRoot(), false) : null;
   for (const origin of origins) {
     if (scan.id > origin.maxScanId) continue;
