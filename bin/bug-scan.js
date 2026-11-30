@@ -3168,7 +3168,8 @@ function transcriptSpendUsd(scan) {
   const home = spendHome ? path.resolve(spendHome) : null;
   const key = `${repoRoot()}|${home || ''}|${scan.id}`;
   // Imported custom stores retain ownership of transcripts and cached costs from their old path.
-  const keys = new Set([key, ...importedHomes(spendHome || stateDir()).map((h) => `${repoRoot()}|${h}|${scan.id}`)]);
+  const keys = new Set([key, ...importedHomes(spendHome || stateDir(), repositoryKey(repoRoot(), false))
+    .map((h) => `${repoRoot()}|${h}|${scan.id}`)]);
   // an agent belongs to this scan when its task command runs the CLI against this repo + state + scan;
   // the prefix is matched on the command itself (code under review may mention BUGSCAN_HOME too)
   // The owner (repo, state dir, scan) is parsed from the task command itself — never judged against

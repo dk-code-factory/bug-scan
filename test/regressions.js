@@ -93,9 +93,9 @@ test('bug-scan automatically imports legacy default stores on first use', (t) =>
   assert.equal(fs.existsSync(path.join(legacy, 'codescan.db')), true);
 });
 
-test('upgrade imports custom-store costs and retains old transcript ownership', (t) => {
+for (const name of ['custom', 'group/custom']) test(`upgrade retains old transcript ownership for ${name}`, (t) => {
   const f = fixture(t); f.profile(); const scan = f.start(); f.drain(scan, [bug]);
-  const cache = path.join(f.dir, 'cache'), old = path.join(cache, 'code-scan', 'custom');
+  const cache = path.join(f.dir, 'cache'), old = path.join(cache, 'code-scan', name);
   fs.mkdirSync(path.dirname(old), { recursive: true }); fs.renameSync(f.store, old);
   const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
   const transcript = path.join(dir, 'agent-old.jsonl');
@@ -104,11 +104,30 @@ test('upgrade imports custom-store costs and retains old transcript ownership', 
   assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: old }))[0].usd, 1.2);
   const upgraded = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
   assert.equal(upgraded.imported.length, 1);
-  const home = path.join(cache, 'bug-scan', 'custom');
+  const home = path.join(cache, 'bug-scan', name);
   assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 1.2);
   fs.appendFileSync(transcript, cost('later-cost'));
   assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 2.4);
   assert.match(f.run(['query'], undefined, { BUGSCAN_HOME: home }), /missing validation/);
+});
+
+test('upgrade preserves default-home transcript costs in conflicting archived stores', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.drain(scan);
+  const key = require('../bin/lib/repository').repositoryKey(f.repo, false), cache = path.join(f.dir, 'cache');
+  const old = path.join(cache, 'code-scan', key); fs.mkdirSync(path.dirname(old), { recursive: true }); fs.renameSync(f.store, old);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  const transcript = path.join(dir, 'agent-old.jsonl');
+  const cost = (id) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } }) + '\n';
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'user', message: { content: `Run: node old -C ${f.repo} claim --inline ${scan}` } }) + '\n' + cost('old-cost'));
+  const legacyEnv = { ...f.env, BUGSCAN_HOME: '', XDG_CACHE_HOME: cache, BUGSCAN_READONLY_REPO: '1' };
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, legacyEnv))[0].usd, 1.2);
+  const current = path.join(cache, 'bug-scan', key); fs.mkdirSync(current, { recursive: true }); fs.writeFileSync(path.join(current, 'keep'), 'current');
+  const result = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+  const home = result.imported[0].destination; assert.notEqual(home, current);
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 1.2);
+  fs.appendFileSync(transcript, cost('later-cost'));
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 2.4);
+  assert.equal(fs.readFileSync(path.join(current, 'keep'), 'utf8'), 'current');
 });
 
 test('custom homes and read-only exports do not trigger automatic cache import', (t) => {

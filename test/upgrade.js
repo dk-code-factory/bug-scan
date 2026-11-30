@@ -73,7 +73,7 @@ test('upgrade preserves conflicting stores and root files, then imports changed 
 
 test('upgrade recovers publication before journal update and cleans interrupted staging', (t) => {
   const f = fixture(t); f.store('one'); fs.writeFileSync(path.join(f.source, 'limits.json'), 'old'); f.upgrade();
-  fs.writeFileSync(path.join(f.dest, '.code-scan-upgrade.json'), JSON.stringify({ version: 1, complete: false, entries: [] }));
+  fs.writeFileSync(path.join(f.dest, '.code-scan-upgrade.json'), JSON.stringify({ version: 1, complete: false, entries: [], stage: '.code-scan-upgrade-stage-abandoned' }));
   fs.mkdirSync(path.join(f.dest, '.code-scan-upgrade-stage-abandoned'));
   const resumed = f.upgrade(); assert.equal(resumed.imported.length, 0); assert.equal(resumed.skipped, 2);
   assert.equal(fs.existsSync(path.join(f.dest, '.code-scan-upgrade-stage-abandoned')), false);
@@ -96,6 +96,32 @@ test('upgrade handles aliases of the same cache directory without self-importing
   assert.deepEqual(fs.readdirSync(f.source), ['one']);
 });
 
+test('upgrade preserves existing and imported stores whose names resemble staging directories', (t) => {
+  const f = fixture(t), name = '.code-scan-upgrade-stage-custom';
+  f.store(name, f.dest, 'current'); f.store(name); f.store('other');
+  const imported = f.upgrade().imported.find((e) => e.name === name);
+  assert.ok(imported.archived); assert.deepEqual(f.rows(path.join(f.dest, name)), ['current']);
+  assert.deepEqual(f.rows(imported.destination), ['saved']);
+  f.upgrade(); assert.deepEqual(f.rows(path.join(f.dest, name)), ['current']);
+  assert.deepEqual(f.rows(imported.destination), ['saved']);
+});
+
+test('upgrade distinguishes artifacts and directories from real SQLite files and sidecars', (t) => {
+  const f = fixture(t), dir = f.store('one'); f.store('codescan.db'); f.store('codescan.db-wal');
+  for (const name of ['codescan.db', 'codescan.db-wal', 'codescan.db-shm', 'codescan.db-journal']) {
+    const folder = path.join(dir, 'chunks/1', name); fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'source.js'), 'source artifact');
+    const file = path.join(dir, 'chunks/2', name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, 'text artifact');
+  }
+  f.upgrade();
+  for (const name of ['codescan.db', 'codescan.db-wal', 'codescan.db-shm', 'codescan.db-journal']) {
+    assert.equal(fs.readFileSync(path.join(f.dest, 'one/chunks/1', name, 'source.js'), 'utf8'), 'source artifact');
+    assert.equal(fs.readFileSync(path.join(f.dest, 'one/chunks/2', name), 'utf8'), 'text artifact');
+  }
+  assert.deepEqual(f.rows(path.join(f.dest, 'codescan.db')), ['saved']);
+  assert.deepEqual(f.rows(path.join(f.dest, 'codescan.db-wal')), ['saved']);
+});
+
 test('concurrent upgrades publish each entry once', async (t) => {
   const f = fixture(t); for (let i = 0; i < 8; i++) f.store(`store-${i}`);
   const modulePath = require.resolve('../bin/lib/upgrade');
@@ -104,7 +130,8 @@ test('concurrent upgrades publish each entry once', async (t) => {
     let out = '', err = ''; child.stdout.on('data', (s) => { out += s; }); child.stderr.on('data', (s) => { err += s; });
     child.on('error', reject); child.on('close', (code) => code === 0 ? resolve(JSON.parse(out)) : reject(new Error(err)));
   });
-  const results = await Promise.all([run(), run(), run()]);
+  const settled = await Promise.allSettled([run(), run(), run()]);
+  const results = settled.map((r) => { assert.equal(r.status, 'fulfilled', r.reason?.message); return r.value; });
   assert.equal(results.reduce((n, r) => n + r.imported.length, 0), 8);
   for (let i = 0; i < 8; i++) assert.deepEqual(f.rows(path.join(f.dest, `store-${i}`)), ['saved']);
   assert.equal(fs.readdirSync(f.dest).some((n) => n.startsWith('legacy-')), false);
