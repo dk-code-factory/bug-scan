@@ -3175,7 +3175,7 @@ function transcriptSpendUsd(scan) {
   for (const origin of origins) {
     if (scan.id > origin.maxScanId) continue;
     keys.add(`${repoRoot()}|${origin.home}|${scan.id}`);
-    if (path.basename(origin.home) === defaultKey) keys.add(`${repoRoot()}||${scan.id}`);
+    if (origin.defaultKey && origin.defaultKey === defaultKey) keys.add(`${repoRoot()}||${scan.id}`);
   }
   // an agent belongs to this scan when its task command runs the CLI against this repo + state + scan;
   // the prefix is matched on the command itself (code under review may mention BUGSCAN_HOME too)

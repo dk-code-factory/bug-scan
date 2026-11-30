@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { upgradeCache } = require('../bin/lib/upgrade');
 
@@ -78,11 +78,43 @@ test('upgrade preserves conflicting stores and root files, then imports changed 
 });
 
 test('upgrade recovers publication before journal update and cleans interrupted staging', (t) => {
-  const f = fixture(t); f.store('one'); fs.writeFileSync(path.join(f.source, 'limits.json'), 'old'); f.upgrade();
-  fs.writeFileSync(path.join(f.dest, '.code-scan-upgrade.json'), JSON.stringify({ version: 1, complete: false, entries: [], stage: '.code-scan-upgrade-stage-abandoned' }));
+  const f = fixture(t); f.store('one'); fs.writeFileSync(path.join(f.source, 'limits.json'), 'old');
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => { rename(from, to); if (to === path.join(f.dest, 'one')) throw new Error('interrupted after publication'); };
+  try { assert.throws(() => f.upgrade(), /interrupted after publication/); } finally { fs.renameSync = rename; }
+  const journal = path.join(f.dest, '.code-scan-upgrade.json'), saved = JSON.parse(fs.readFileSync(journal));
+  saved.stage = '.code-scan-upgrade-stage-abandoned'; fs.writeFileSync(journal, JSON.stringify(saved));
   fs.mkdirSync(path.join(f.dest, '.code-scan-upgrade-stage-abandoned'));
   const resumed = f.upgrade(); assert.equal(resumed.imported.length, 0); assert.equal(resumed.skipped, 2);
   assert.equal(fs.existsSync(path.join(f.dest, '.code-scan-upgrade-stage-abandoned')), false);
+});
+
+test('upgrade preserves legacy files and directories named like old import markers', (t) => {
+  const f = fixture(t); f.store('one'); f.store('two');
+  fs.writeFileSync(path.join(f.source, 'one/.code-scan-import.json'), 'original data');
+  fs.mkdirSync(path.join(f.source, 'two/.code-scan-import.json'));
+  fs.writeFileSync(path.join(f.source, 'two/.code-scan-import.json/keep'), 'original directory');
+  f.upgrade();
+  assert.equal(fs.readFileSync(path.join(f.dest, 'one/.code-scan-import.json'), 'utf8'), 'original data');
+  assert.equal(fs.readFileSync(path.join(f.dest, 'two/.code-scan-import.json/keep'), 'utf8'), 'original directory');
+});
+
+test('upgrade publishes readable non-writable source directories as a non-root user', { skip: process.platform === 'win32' }, (t) => {
+  const f = fixture(t), old = f.store('readonly'), target = path.join(f.dest, 'readonly');
+  fs.chmodSync(old, 0o555);
+  const helper = path.join(f.cache, 'helper'); fs.mkdirSync(helper);
+  for (const name of ['upgrade.js', 'identity.js']) fs.copyFileSync(path.join(__dirname, '../bin/lib', name), path.join(helper, name));
+  const root = process.getuid() === 0;
+  if (root) fs.chmodSync(f.cache, 0o777);
+  try {
+    const result = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(path.join(helper, 'upgrade.js'))}).upgradeCache({env:${JSON.stringify(f.env)}})`],
+      { encoding: 'utf8', timeout: 15000, ...(root ? { uid: 65534, gid: 65534 } : {}) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(f.rows(target), ['saved']); assert.equal(fs.statSync(target).mode & 0o777, 0o755);
+    assert.equal(fs.statSync(old).mode & 0o777, 0o555);
+  } finally {
+    fs.chmodSync(old, 0o755); if (fs.existsSync(target)) fs.chmodSync(target, 0o755);
+  }
 });
 
 test('upgrade keeps originals and prior imports when a corrupt database interrupts migration', (t) => {
@@ -159,6 +191,19 @@ test('explicit upgrade detects changed contents with identical sizes and timesta
   const result = f.upgrade(); assert.equal(result.imported.length, 1); assert.ok(result.imported[0].archived);
   assert.equal(fs.readFileSync(result.imported[0].destination, 'utf8'), 'new');
   assert.equal(fs.readFileSync(path.join(f.dest, 'limits.json'), 'utf8'), 'old');
+});
+
+test('upgrade detects later committed WAL data behind a database-file symlink', (t) => {
+  const f = fixture(t), external = f.store('external', f.cache), old = path.join(f.source, 'linked'); fs.mkdirSync(old);
+  fs.symlinkSync(path.join(external, 'codescan.db'), path.join(old, 'codescan.db'));
+  const db = new DatabaseSync(path.join(external, 'codescan.db'));
+  try {
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO data VALUES('first')");
+    f.upgrade(); db.exec("INSERT INTO data VALUES('later')");
+    const result = f.upgrade(); assert.equal(result.imported.length, 1);
+    assert.deepEqual(f.rows(result.imported[0].destination), ['saved', 'first', 'later']);
+    assert.deepEqual(f.rows(path.join(f.dest, 'linked')), ['saved', 'first']);
+  } finally { db.close(); }
 });
 
 test('concurrent upgrades publish each entry once', async (t) => {

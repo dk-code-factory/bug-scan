@@ -6,7 +6,6 @@ const { DatabaseSync } = require('node:sqlite');
 const { cacheRoots } = require('./identity');
 
 const JOURNAL = '.code-scan-upgrade.json';
-const ORIGIN = '.code-scan-import.json';
 const STAGE = '.code-scan-upgrade-stage-';
 const SIDECAR = /^codescan\.db-(?:wal|shm|journal)$/;
 
@@ -21,14 +20,14 @@ function readJson(file) {
 }
 
 function writeJson(file, value) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  const tmp = `${file}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  try { fs.renameSync(tmp, file); } finally { fs.rmSync(tmp, { force: true }); }
 }
 
 function walk(file, visit, relative = '', ancestors = new Set()) {
   let stat = fs.lstatSync(file);
-  if (stat.isSymbolicLink() && (path.basename(file) === 'codescan.db' || fs.existsSync(path.join(file, 'codescan.db')))) {
+  if (stat.isSymbolicLink() && fs.existsSync(file) && (path.basename(file) === 'codescan.db' || fs.existsSync(path.join(file, 'codescan.db')))) {
     stat = fs.statSync(file);
   }
   visit(file, relative, stat);
@@ -70,19 +69,20 @@ function signature(source) {
     hash.update(JSON.stringify([relative, stat.mode, stat.isDirectory() ? null : stat.size,
       stat.isDirectory() ? null : stat.mtimeMs, stat.isSymbolicLink() ? fs.readlinkSync(file) : null]));
     if (stat.isFile()) hashFile(file, hash);
-    if (relative === '' && stat.isFile() && path.basename(file) === 'codescan.db') {
-      for (const suffix of ['-wal', '-journal']) if (exists(file + suffix)) {
-        const sidecar = fs.statSync(file + suffix);
+    if (dbs.has(file)) {
+      const real = fs.realpathSync(file);
+      for (const suffix of ['-wal', '-journal']) if (exists(real + suffix)) {
+        const sidecar = fs.statSync(real + suffix);
         if (suffix === '-wal' && sidecar.size === 0) continue;
         hash.update(JSON.stringify([suffix, sidecar.size, sidecar.mtimeMs]));
-        hashFile(file + suffix, hash);
+        hashFile(real + suffix, hash);
       }
     }
   });
   return hash.digest('hex');
 }
 
-function snapshot(source, dest, logicalSource, stamp) {
+function snapshot(source, dest, logicalSource, stamp, legacyRoot) {
   const dbs = databases(source);
   const dirs = [];
   walk(source, (file, relative, stat) => {
@@ -107,7 +107,8 @@ function snapshot(source, dest, logicalSource, stamp) {
         const prior = copy.prepare("SELECT value FROM config WHERE key='_upgrade_origins'").get();
         const origins = prior ? JSON.parse(prior.value) : [];
         const homes = new Set([path.dirname(path.join(logicalSource, relative)), path.dirname(fs.realpathSync(file))]);
-        for (const home of homes) origins.push({ home, maxScanId });
+        for (const home of homes) origins.push({ home, maxScanId,
+          defaultKey: path.dirname(home) === legacyRoot && /^[0-9a-f]{12}$/.test(path.basename(home)) ? path.basename(home) : null });
         const put = copy.prepare('INSERT OR REPLACE INTO config(key,value) VALUES(?,?)');
         put.run('_upgrade_origins', JSON.stringify(origins));
         put.run('_upgrade_import', JSON.stringify({ source: logicalSource, stamp }));
@@ -116,7 +117,7 @@ function snapshot(source, dest, logicalSource, stamp) {
     fs.chmodSync(target, stat.mode & 0o777);
   });
   for (const { target, stat } of dirs.reverse()) {
-    fs.chmodSync(target, stat.mode & 0o777); fs.utimesSync(target, stat.atime, stat.mtime);
+    fs.chmodSync(target, (stat.mode & 0o777) | 0o700); fs.utimesSync(target, stat.atime, stat.mtime);
   }
 }
 
@@ -148,6 +149,17 @@ function archiveName(name, stamp) {
   return `legacy-${label}-${stamp.slice(0, 12)}`;
 }
 
+function removeStage(dir) {
+  if (!exists(dir)) return;
+  const writable = (file) => {
+    const stat = fs.lstatSync(file);
+    if (!stat.isDirectory()) return;
+    fs.chmodSync(file, (stat.mode & 0o777) | 0o700);
+    for (const name of fs.readdirSync(file)) writable(path.join(file, name));
+  };
+  writable(dir); fs.rmSync(dir, { recursive: true, force: true });
+}
+
 /** Import complete legacy cache entries without overwriting a canonical store or changing its source. */
 function upgradeCache({ automatic = false, env = process.env } = {}) {
   const [destination, source] = cacheRoots(env).map((dir) => path.resolve(dir));
@@ -166,11 +178,11 @@ function upgradeCache({ automatic = false, env = process.env } = {}) {
     if (saved && (saved.version !== 1 || !Array.isArray(saved.entries))) throw new Error(`invalid upgrade journal: ${journal}`);
     if (automatic && saved?.complete) return result;
     const entries = new Map((saved?.entries || []).map((entry) => [entry.name, entry]));
-    let stage = saved?.stage || null;
-    const save = (complete) => writeJson(journal, { version: 1, complete, stage, entries: [...entries.values()] });
+    let stage = saved?.stage || null, pending = saved?.pending || null;
+    const save = (complete) => writeJson(journal, { version: 1, complete, stage, pending, entries: [...entries.values()] });
     // Only remove the exact staging directory recorded by this import, never a name-prefix match.
     if (typeof stage === 'string' && path.basename(stage) === stage && stage.startsWith(STAGE)) {
-      fs.rmSync(path.join(destination, stage), { recursive: true, force: true });
+      removeStage(path.join(destination, stage));
     }
     stage = null; save(false);
     for (const name of fs.readdirSync(source).sort()) {
@@ -187,27 +199,28 @@ function upgradeCache({ automatic = false, env = process.env } = {}) {
       const ownImport = (entry) => {
         const dir = path.join(destination, entry);
         if (!exists(dir)) return false;
-        if (!fs.lstatSync(dir).isDirectory()) return (name === 'codescan.db' && databaseImport(dir, from, stamp)) || sameFile(from, dir);
-        const origin = readJson(path.join(dir, ORIGIN));
-        return origin?.source === from && origin.stamp === stamp;
+        if (pending?.name === name && pending.stamp === stamp && pending.dest === entry && signature(dir) === pending.targetStamp) return true;
+        if (!fs.lstatSync(dir).isDirectory()) return name === 'codescan.db' ? databaseImport(dir, from, stamp) : sameFile(from, dir);
+        return false;
       };
       if (exists(path.join(destination, dest)) && !ownImport(dest)) dest = archiveName(name, stamp);
       const target = path.join(destination, dest);
       if (ownImport(dest)) {
+        if (pending?.name === name) pending = null;
         entries.set(name, { name, stamp, dest }); save(false); result.skipped++; continue;
       }
       if (exists(target)) throw new Error(`upgrade destination already exists: ${target}`);
       const stageDir = fs.mkdtempSync(path.join(destination, STAGE)), staged = path.join(stageDir, 'entry');
       try {
         stage = path.basename(stageDir); save(false);
-        snapshot(content, staged, from, stamp);
-        if (fs.lstatSync(staged).isDirectory()) writeJson(path.join(staged, ORIGIN), { source: from, stamp });
+        snapshot(content, staged, from, stamp, source);
+        pending = { name, stamp, dest, targetStamp: signature(staged) }; save(false);
         // Directory publication is atomic; files use a no-replace link so a new destination is preserved.
         if (fs.lstatSync(staged).isDirectory()) fs.renameSync(staged, target);
         else fs.linkSync(staged, target);
-        entries.set(name, { name, stamp, dest }); save(false);
+        entries.set(name, { name, stamp, dest }); pending = null; save(false);
         result.imported.push({ name, destination: target, archived: dest !== name });
-      } finally { fs.rmSync(stageDir, { recursive: true, force: true }); stage = null; save(false); }
+      } finally { removeStage(stageDir); stage = null; save(false); }
     }
     save(true);
     return result;

@@ -107,9 +107,11 @@ for (const name of ['custom', 'group/custom', '', 'linked']) test(`upgrade retai
   assert.ok(upgraded.imported.length >= 1);
   if (!name) {
     const journal = path.join(cache, 'bug-scan', '.code-scan-upgrade.json');
-    const saved = JSON.parse(fs.readFileSync(journal, 'utf8')); saved.complete = false; saved.entries = [];
+    const saved = JSON.parse(fs.readFileSync(journal, 'utf8')); saved.complete = false;
+    saved.entries = saved.entries.filter((entry) => entry.name !== 'codescan.db');
     fs.writeFileSync(journal, JSON.stringify(saved));
-    assert.equal(JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache })).imported.length, 0);
+    const resumed = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+    assert.equal(resumed.imported.length, 0, JSON.stringify(resumed));
   }
   const home = path.join(cache, 'bug-scan', name);
   assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 1.2);
@@ -170,6 +172,22 @@ test('upgraded default stores scope new task commands and reject future legacy c
   assert.equal(exported.status, 0, exported.stderr);
   const scans = JSON.parse(fs.readFileSync(out, 'utf8')).repos.flatMap((r) => r.scans);
   assert.equal(scans.reduce((sum, s) => sum + (s.usd || 0), 0), 1.8);
+});
+
+test('nested custom stores named after the repo key do not inherit default-store costs', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.drain(scan);
+  const key = require('../bin/lib/repository').repositoryKey(f.repo, false), cache = path.join(f.dir, 'cache');
+  const old = path.join(cache, 'code-scan/group', key); fs.mkdirSync(path.dirname(old), { recursive: true }); fs.renameSync(f.store, old);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  for (const [name, prefix, tokens] of [['default', '', 60000], ['custom', `CODESCAN_HOME=${old} `, 30000]]) {
+    fs.writeFileSync(path.join(dir, `agent-${name}.jsonl`), [
+      { type: 'user', message: { content: `Run: ${prefix}node old -C ${f.repo} claim --inline ${scan}` } },
+      { type: 'assistant', message: { id: name, model: 'claude-opus-5-5', usage: { output_tokens: tokens } } },
+    ].map(JSON.stringify).join('\n') + '\n');
+  }
+  f.run(['upgrade'], undefined, { XDG_CACHE_HOME: cache });
+  const home = path.join(cache, 'bug-scan/group', key);
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 0.6);
 });
 
 test('custom homes and read-only exports do not trigger automatic cache import', (t) => {
