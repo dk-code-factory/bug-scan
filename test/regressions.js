@@ -82,14 +82,150 @@ test('bug-scan links issues carrying legacy fingerprint markers', (t) => {
   assert.equal(f.sql('SELECT key FROM filings')[0].key, '12');
 });
 
-test('bug-scan finds legacy default stores without creating a second store', (t) => {
+test('bug-scan automatically imports legacy default stores on first use', (t) => {
   const f = fixture(t); f.profile('saved');
   const key = require('../bin/lib/repository').repositoryKey(f.repo, false), cache = path.join(f.dir, 'cache');
   const legacy = path.join(cache, 'code-scan', key); fs.mkdirSync(path.dirname(legacy), { recursive: true });
   fs.renameSync(f.store, legacy);
   const env = { BUGSCAN_HOME: '', XDG_CACHE_HOME: cache };
   assert.match(f.run(['profile', 'list'], undefined, env), /saved@1/);
-  assert.equal(fs.existsSync(path.join(cache, 'bug-scan', key)), false);
+  assert.equal(fs.existsSync(path.join(cache, 'bug-scan', key, 'codescan.db')), true);
+  assert.equal(fs.existsSync(path.join(legacy, 'codescan.db')), true);
+});
+
+for (const name of ['custom', 'group/custom', '', 'linked']) test(`upgrade retains old transcript ownership for ${name || 'cache root'}`, (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.drain(scan, [bug]);
+  const cache = path.join(f.dir, 'cache'), old = path.join(cache, 'code-scan', name);
+  fs.mkdirSync(path.dirname(old), { recursive: true });
+  if (name === 'linked') fs.symlinkSync(f.store, old); else fs.renameSync(f.store, old);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  const transcript = path.join(dir, 'agent-old.jsonl');
+  const cost = (id) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } }) + '\n';
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'user', message: { content: `Run: CODESCAN_HOME=${old} node old -C ${f.repo} claim --inline ${scan}` } }) + '\n' + cost('old-cost'));
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: old }))[0].usd, 1.2);
+  const upgraded = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+  assert.ok(upgraded.imported.length >= 1);
+  if (!name) {
+    const journal = path.join(cache, 'bug-scan', '.code-scan-upgrade.json');
+    const saved = JSON.parse(fs.readFileSync(journal, 'utf8')); saved.complete = false;
+    saved.entries = saved.entries.filter((entry) => entry.name !== 'codescan.db');
+    fs.writeFileSync(journal, JSON.stringify(saved));
+    const resumed = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+    assert.equal(resumed.imported.length, 0, JSON.stringify(resumed));
+  }
+  const home = path.join(cache, 'bug-scan', name);
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 1.2);
+  fs.appendFileSync(transcript, cost('later-cost'));
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 2.4);
+  assert.match(f.run(['query'], undefined, { BUGSCAN_HOME: home }), /missing validation/);
+  if (name === 'custom') {
+    const fresh = Number(f.run(['start', '--profile', 'p'], undefined, { BUGSCAN_HOME: home }).match(/^scan (\d+)/m)[1]);
+    const oldFresh = Number(f.run(['start', '--profile', 'p'], undefined, { BUGSCAN_HOME: old }).match(/^scan (\d+)/m)[1]);
+    assert.equal(fresh, oldFresh);
+    fs.writeFileSync(path.join(dir, 'agent-independent.jsonl'), JSON.stringify({ type: 'user', message: { content: `Run: CODESCAN_HOME=${old} node old -C ${f.repo} claim --inline ${oldFresh}` } }) + '\n' + cost('independent-cost'));
+    assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home })).find((s) => s.id === fresh).usd, 0);
+  }
+});
+
+test('upgrade preserves default-home transcript costs in conflicting archived stores', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.drain(scan);
+  const key = require('../bin/lib/repository').repositoryKey(f.repo, false), cache = path.join(f.dir, 'cache');
+  const old = path.join(cache, 'code-scan', key); fs.mkdirSync(path.dirname(old), { recursive: true }); fs.renameSync(f.store, old);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  const transcript = path.join(dir, 'agent-old.jsonl');
+  const cost = (id) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } }) + '\n';
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'user', message: { content: `Run: node old -C ${f.repo} claim --inline ${scan}` } }) + '\n' + cost('old-cost'));
+  const legacyEnv = { ...f.env, BUGSCAN_HOME: '', XDG_CACHE_HOME: cache, BUGSCAN_READONLY_REPO: '1' };
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, legacyEnv))[0].usd, 1.2);
+  const current = path.join(cache, 'bug-scan', key); fs.mkdirSync(current, { recursive: true }); fs.writeFileSync(path.join(current, 'keep'), 'current');
+  const result = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+  const home = result.imported[0].destination; assert.notEqual(home, current);
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 1.2);
+  fs.appendFileSync(transcript, cost('later-cost'));
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 2.4);
+  assert.equal(fs.readFileSync(path.join(current, 'keep'), 'utf8'), 'current');
+});
+
+test('upgraded default stores scope new task commands and reject future legacy costs', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) }); f.profile(); f.drain(f.start());
+  const key = require('../bin/lib/repository').repositoryKey(f.repo, false), cache = path.join(f.dir, 'cache');
+  const old = path.join(cache, 'code-scan', key); fs.mkdirSync(path.dirname(old), { recursive: true }); fs.renameSync(f.store, old);
+  f.run(['upgrade'], undefined, { XDG_CACHE_HOME: cache });
+  const env = { BUGSCAN_HOME: '', XDG_CACHE_HOME: cache }, home = path.join(cache, 'bug-scan', key);
+  const scan = Number(f.run(['start', '--profile', 'p', '--force'], undefined, env).match(/^scan (\d+)/m)[1]);
+  const claim = f.run(['claim', scan], undefined, env); assert.ok(claim.includes(`BUGSCAN_HOME=${home} node`));
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  for (const [name, prefix] of [['legacy', ''], ['current', `BUGSCAN_HOME=${home} `]]) {
+    fs.writeFileSync(path.join(dir, `agent-${name}.jsonl`), [
+      { type: 'user', message: { content: `Run: ${prefix}node old -C ${f.repo} claim --inline ${scan}` } },
+      { type: 'assistant', message: { id: name, model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } },
+    ].map(JSON.stringify).join('\n') + '\n');
+  }
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, env)).find((s) => s.id === scan).usd, 1.2);
+  const chunk = Number(claim.match(/^CHUNK (\d+)/m)[1]);
+  f.run(['submit', scan, chunk, '--file', 'src/a.js'], [], env); f.run(['claim', scan], undefined, env);
+  fs.appendFileSync(path.join(dir, 'agent-current.jsonl'), JSON.stringify({ type: 'assistant', message: { id: 'extra', model: 'claude-opus-5-5', usage: { output_tokens: 30000 } } }) + '\n');
+  const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1 }));
+  const exported = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out],
+    { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache }, encoding: 'utf8' });
+  assert.equal(exported.status, 0, exported.stderr);
+  const scans = JSON.parse(fs.readFileSync(out, 'utf8')).repos.flatMap((r) => r.scans);
+  assert.equal(scans.reduce((sum, s) => sum + (s.usd || 0), 0), 1.8);
+});
+
+test('nested custom stores named after the repo key do not inherit default-store costs', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.drain(scan);
+  const key = require('../bin/lib/repository').repositoryKey(f.repo, false), cache = path.join(f.dir, 'cache');
+  const old = path.join(cache, 'code-scan/group', key); fs.mkdirSync(path.dirname(old), { recursive: true }); fs.renameSync(f.store, old);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  for (const [name, prefix, tokens] of [['default', '', 60000], ['custom', `CODESCAN_HOME=${old} `, 30000]]) {
+    fs.writeFileSync(path.join(dir, `agent-${name}.jsonl`), [
+      { type: 'user', message: { content: `Run: ${prefix}node old -C ${f.repo} claim --inline ${scan}` } },
+      { type: 'assistant', message: { id: name, model: 'claude-opus-5-5', usage: { output_tokens: tokens } } },
+    ].map(JSON.stringify).join('\n') + '\n');
+  }
+  f.run(['upgrade'], undefined, { XDG_CACHE_HOME: cache });
+  const home = path.join(cache, 'bug-scan/group', key);
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 0.6);
+});
+
+test('conflicting canonical and archived stores keep independently created scan costs separate', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) }); f.profile(); f.drain(f.start());
+  const key = require('../bin/lib/repository').repositoryKey(f.repo, false), cache = path.join(f.dir, 'cache');
+  const current = path.join(cache, 'bug-scan', key); fs.mkdirSync(path.dirname(current), { recursive: true }); fs.cpSync(f.store, current, { recursive: true });
+  const oldScan = f.start('p', ['--force']); f.drain(oldScan);
+  const old = path.join(cache, 'code-scan', key); fs.mkdirSync(path.dirname(old), { recursive: true }); fs.renameSync(f.store, old);
+  const result = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+  const archive = result.imported[0].destination, env = { BUGSCAN_HOME: '', XDG_CACHE_HOME: cache };
+  const scan = Number(f.run(['start', '--profile', 'p', '--force'], undefined, env).match(/^scan (\d+)/m)[1]); assert.equal(scan, oldScan);
+  const claim = f.run(['claim', scan], undefined, env); assert.ok(claim.includes(`BUGSCAN_HOME=${current} node`));
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  for (const [name, prefix, tokens] of [['legacy', '', 30000], ['canonical', `BUGSCAN_HOME=${current} `, 60000]]) {
+    fs.writeFileSync(path.join(dir, `agent-${name}.jsonl`), [
+      { type: 'user', message: { content: `Run: ${prefix}node old -C ${f.repo} claim --inline ${scan}` } },
+      { type: 'assistant', message: { id: name, model: 'claude-opus-5-5', usage: { output_tokens: tokens } } },
+    ].map(JSON.stringify).join('\n') + '\n');
+  }
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, env)).find((s) => s.id === scan).usd, 1.2);
+  assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: archive })).find((s) => s.id === oldScan).usd, 0.6);
+  const chunk = Number(claim.match(/^CHUNK (\d+)/m)[1]); f.run(['submit', scan, chunk, '--file', 'src/a.js'], [], env); f.run(['claim', scan], undefined, env);
+  const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json'); fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1 }));
+  const exported = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out], { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache }, encoding: 'utf8' });
+  assert.equal(exported.status, 0, exported.stderr);
+  const scans = JSON.parse(fs.readFileSync(out, 'utf8')).repos.flatMap((r) => r.scans);
+  assert.equal(Math.round(scans.reduce((sum, s) => sum + (s.usd || 0), 0) * 100), 180);
+});
+
+test('custom homes and read-only exports do not trigger automatic cache import', (t) => {
+  const f = fixture(t), cache = path.join(f.dir, 'cache'); f.profile();
+  const old = path.join(cache, 'code-scan', 'other'); fs.mkdirSync(old, { recursive: true });
+  fs.writeFileSync(path.join(old, 'keep'), 'old');
+  f.run(['profile', 'list'], undefined, { XDG_CACHE_HOME: cache });
+  f.run(['runners'], undefined, { BUGSCAN_HOME: '', BUGSCAN_READONLY_REPO: '1', XDG_CACHE_HOME: cache });
+  f.run(['help'], undefined, { BUGSCAN_HOME: '', XDG_CACHE_HOME: cache });
+  assert.equal(fs.existsSync(path.join(cache, 'bug-scan', 'other')), false);
+  assert.equal(fs.existsSync(path.join(cache, 'bug-scan', '.code-scan-upgrade.json')), false);
 });
 
 test('bug-scan preserves legacy shallow-clone store keys after deepening', (t) => {

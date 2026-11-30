@@ -1,7 +1,7 @@
 # bug-scan
 
 Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI, Gemini CLI,
-Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.2.0.
+Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.2.1.
 
 Almost all coordination is done by a deterministic CLI (`bin/bug-scan.js`, Node 22.5+, no
 dependencies, SQLite via `node:sqlite`), so tokens go to reviewing code rather than orchestrating it.
@@ -56,8 +56,27 @@ Outside Claude Code the skills are named `bug-scan-scan`, `bug-scan-findings`, â
 Install `bug-scan` from `dk-code-factory/bug-scan` to use the new plugin and skill namespace.
 The old `code-scan` CLI entry point and `CODESCAN_*` environment variables remain compatible;
 `BUGSCAN_*` settings take precedence when both names are set. New stores use `~/.cache/bug-scan`.
-Existing stores under `~/.cache/code-scan` remain in use when no matching new store exists, keeping
-their scans, findings, triage and costs accessible. The database filename remains `codescan.db`.
+On first use, commands automatically import all data from `~/.cache/code-scan` into
+`~/.cache/bug-scan`: repository stores, scans, findings, triage, costs, logs, artifacts and rate-limit
+snapshots. Run the import explicitly, or import later changes from the old installation, with:
+
+```sh
+bug-scan upgrade                 # or: node bin/bug-scan.js upgrade
+bug-scan upgrade --json          # import summary and destination paths
+```
+
+The import takes consistent SQLite snapshots, including committed WAL data, and keeps the originals
+as backups. Repeated imports skip unchanged entries; interrupted imports resume safely. Existing
+new-path data is preserved. Conflicting old entries are imported under
+`~/.cache/bug-scan/legacy-<name>-<signature>`; long names are shortened. The command prints each
+destination entry. Set `BUGSCAN_HOME` to the directory containing the imported store's `codescan.db`;
+for nested stores, retain the nested suffix beneath the printed directory. A conflicting database
+file imported directly from the cache root keeps its archived filename; copy it into a separate
+store directory as `codescan.db` to use it. Linked store directories are imported as independent
+snapshots. Transcript cost aliases apply only to scans present in each imported snapshot.
+`XDG_CACHE_HOME` changes the cache base for both paths. Automatic import runs once; explicit
+`BUGSCAN_HOME` (or `CODESCAN_HOME`) and read-only site exports bypass it. The explicit `upgrade`
+command imports both default cache paths even when a custom home is set.
 Site exports discover both cache roots and prefer a new-name store when the same key exists in both.
 Running `bug-scan.js install` replaces standalone skills owned by the old installer with
 `bug-scan-*` skills; unrelated skills are preserved. Existing issue fingerprint markers still link.
