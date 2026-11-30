@@ -306,7 +306,7 @@
     const rs = g.runs.map(rowOf).filter(Boolean);
     const one = g.runs.length === 1 ? rs[0] : null;
     const f = one ? { recall: f2(one.confirmedRecall), price: usd(one.usdPer100Kb), perBug: usd(one.usdPerConfirmed), time: (one.agentMinutes / study.e.basisKb * 100).toFixed(1), precision: f2(one.precision) }
-      : { recall: g.recall, price: g.price, perBug: g.perBug, time: g.time, precision: range(rs.map((x) => x.precision), f2) };
+      : { recall: g.recall ?? '–', price: g.price ?? '–', perBug: g.perBug ?? '–', time: g.time ?? '–', precision: range(rs.map((x) => x.precision), f2) };
     const wall = one ? ((study.r.scans.find((s) => s.id === one.id) || {}).wallMinutes ?? null) : null;
     const triager = study ? esc(String(study.e.triagedBy).replace(/\s*\((\d+) findings confirmed earlier by hand\)/, ', plus $1 confirmed by hand')) : '';
     const src = study ? `<p class="note"><b>Caveats:</b> Codex judged its own findings here, so Codex precision may be overstated. Wall clock is from this one run, whose <code>--concurrency</code> was not recorded; yours at the default of 10 may differ. Source: one effort study, ${study.e.rows.length} full scans of the same ${kb(study.e.basisKb)} of ${esc(langOf(study.r))}${g.runs.length > 1 ? ', both runs added together' : ''}.</p>
@@ -740,12 +740,13 @@
 
   // ---------- provider: OpenAI (Codex) vs Anthropic (Claude)
   if ($('prov-sum')) (function () {
-    const isOpenAI = (m) => family(m) === 'Codex gpt-6.1-sol';
-    const provOf = (m) => (isOpenAI(m) ? 'OpenAI' : 'Anthropic');
+    const isOpenAI = (m) => /^(?:codex:|(?:[^:]+:)?openai\/)/i.test(String(m || '')) ||
+      /^(?:gpt-|o\d)/i.test(String(m || '').replace(/^[^:]+:/, '').replace(/^.*\//, ''));
+    const provOf = (m) => isOpenAI(m) ? 'OpenAI' : /claude|anthropic/i.test(String(m || '')) ? 'Anthropic' : 'Other';
     const ssw = (m) => `<span class="swatch" style="background:${modelInfo(m).color}"></span>${esc(SHORT[family(m)] || family(m))}`;
     const sumOf = (xs, k) => xs.reduce((a, s) => a + (s[k] || 0), 0);
     // at a glance: one row per model
-    const fams = MODELS.map(([k, n]) => n).filter((n) => allScans.some((s) => family(s.model) === n)).sort((x, y) => (y === 'Codex gpt-6.1-sol') - (x === 'Codex gpt-6.1-sol'));
+    const fams = [...new Set(allScans.map((s) => family(s.model)))].sort((x, y) => (y === 'Codex gpt-6.1-sol') - (x === 'Codex gpt-6.1-sol'));
     $('prov-sum').innerHTML = `<tr><th class="l">provider</th><th class="l">model</th><th>full scans</th><th>code reviewed</th><th>$/100KB at default effort</th><th>precision</th><th>findings triaged</th></tr>` +
       fams.map((n) => {
         const ss = allScans.filter((s) => family(s.model) === n);
@@ -778,7 +779,7 @@
     const rows = [];
     for (const r of data.repos) {
       for (const c of r.compares) {
-        const o = c.scans.find((x) => isOpenAI(x.model)), a = c.scans.find((x) => !isOpenAI(x.model));
+        const o = c.scans.find((x) => isOpenAI(x.model)), a = c.scans.find((x) => provOf(x.model) === 'Anthropic');
         if (!o || !a) continue;
         const so = r.scans.find((s) => s.id === o.id && s.store === c.store) || {}, sa = r.scans.find((s) => s.id === a.id && s.store === c.store) || {};
         const eff = (s, d) => ` <span class="muted">${esc(s.effort || d)}</span>`;

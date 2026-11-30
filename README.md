@@ -1,7 +1,7 @@
 # code-scan
 
 Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI, Gemini CLI,
-Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.1.2.
+Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.1.3.
 
 Almost all coordination is done by a deterministic CLI (`bin/code-scan.js`, Node 22.5+, no
 dependencies, SQLite via `node:sqlite`), so tokens go to reviewing code rather than orchestrating it.
@@ -66,7 +66,7 @@ agents are read-only: they get the code and reply with JSON.
 | agy | `agy` | `agy -p --output-format json` | tokens |
 | copilot | `copilot` | `copilot -p --output-format=json`, read-only shell allowlist, writes denied | none reported |
 | cursor | `cursor-agent` / `agent` | `-p --output-format json` | tokens if reported |
-| opencode | `opencode` | `opencode run --format json`, edits denied, read-only bash allowlist | tokens + reported USD |
+| opencode | `opencode` | `opencode run --format json`, shell and edits denied; native read tools | tokens + reported USD |
 
 Which runner a scan uses is fixed by its review profile's model (see below): `<runner>:<model>` (e.g.
 `codex:gpt-6.2-sol`, `gemini:gemini-3.1-pro-preview`, `opencode:anthropic/claude-sonnet-5-5`) runs on that
@@ -108,6 +108,10 @@ Reasoning effort: `profile register --effort <level>` (frozen into the profile) 
 `-c model_reasoning_effort=minimal|low|medium|high|xhigh|max|ultra` (narrowed to what the model lists in Codex's
 `models_cache.json`, e.g. gpt-6.1-sol: low … ultra), opencode `--variant <any>`; Workflow agents get it as
 their `effort`. Other runners have no effort setting.
+
+OpenCode reviewers use native read tools with shell access disabled, since command-prefix permissions
+cannot block shell redirection. OpenCode auto-triage agents must report unavailable GitHub searches as
+failed; findings remain held until another runner completes those searches.
 
 Auto-triage claims stay assigned until the reviewer submits or releases them. If a Workflow stops
 without releasing its claims, stop it first, then use `auto-triage continue <run> --reclaim` to recover.
