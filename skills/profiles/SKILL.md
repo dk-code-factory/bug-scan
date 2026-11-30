@@ -1,17 +1,17 @@
 ---
 name: profiles
-description: Manage code-scan review profiles — the registered, versioned spec a scan runs (review prompt, model and runner, runner CLI args, chunk size, scope, planner) — and the prompt library they are made from (builtins default, security, memory, concurrency, or your own). Register, list, show, diff, set the default, retire; add/edit prompts. Use for "create a review profile for X", "security review on codex", "same review with gemini", "what does the security profile check", "what changed between profile versions", "make the scan look for Y".
+description: Manage bug-scan review profiles — the registered, versioned spec a scan runs (review prompt, model and runner, runner CLI args, chunk size, scope, planner) — and the prompt library they are made from (builtins default, security, memory, concurrency, or your own). Register, list, show, diff, set the default, retire; add/edit prompts. Use for "create a review profile for X", "security review on codex", "same review with gemini", "what does the security profile check", "what changed between profile versions", "make the scan look for Y".
 ---
 
-# code-scan: profiles
+# bug-scan: profiles
 
 ```bash
-CS="node ${CLAUDE_PLUGIN_ROOT}/bin/code-scan.js"
+CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
 ```
 
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
-**Codex:** `$CS` writes its store under `~/.cache/code-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/code-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
+**Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
 
 A scan only runs a **registered review profile**: an immutable spec of everything that shapes the
 review — the prompt text (frozen copy), the reviewer instructions of the plugin version that
@@ -40,11 +40,11 @@ Refs everywhere: `name` (latest version), `name@2`, `#12`, or a hash prefix.
      other runners have none. Omitted = the CLI's own default.
    - `--chunk-kb N` (default: this repo's calibration for that model, else 40), `--only <dir/|glob>`,
      `--include <glob>`, `--exclude <glob>`, `--include-tests`, `--no-plan`, `--no-dismissed`,
-     `--runner-args "…"` (default: `CODESCAN_<RUNNER>_ARGS` at registration), `--note "…"`.
+     `--runner-args "…"` (default: `BUGSCAN_<RUNNER>_ARGS` at registration), `--note "…"`.
 3. Relay the printed `name@N #id hash` line and the spec summary.
 
 "Same review on another model" = register a second profile with the same `--prompt` and another
-`--model`, then start both (`/code-scan:scan`) and compare (`/code-scan:compare`).
+`--model`, then start both (`/bug-scan:scan`) and compare (`/bug-scan:compare`).
 
 ## Other
 

@@ -1,6 +1,6 @@
 ---
 name: planner
-description: code-scan scan planner, started by the code-scan workflow.
+description: bug-scan scan planner, started by the bug-scan workflow.
 tools: Bash, Read
 ---
 

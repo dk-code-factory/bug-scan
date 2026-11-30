@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Export aggregate model-performance data from local code-scan stores for the GitHub Pages site.
+ * Export aggregate model-performance data from local bug-scan stores for the GitHub Pages site.
  *
- *   node bin/site-export.js [--home ~/.cache/code-scan] [--config docs/site-config.json] [--out docs/data.json]
+ *   node bin/site-export.js [--home ~/.cache/bug-scan] [--config docs/site-config.json] [--out docs/data.json]
  *
- * Read-only for the stores: each codescan.db is snapshotted to a temp dir and code-scan.js runs against the copy
+ * Read-only for the stores: each codescan.db is snapshotted to a temp dir and bug-scan.js runs against the copy
  * (its schema migrations and spend caches touch only the copy). Only counts, sizes, models and dollars are
  * exported — never finding titles, paths or code. Repos not listed as public in the config are anonymized.
  */
@@ -16,9 +16,11 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { repositoryKey } = require('./lib/repository');
+const { normalizeEnv, cacheRoots } = require('./lib/identity');
+normalizeEnv();
 
 const ROOT = path.resolve(__dirname, '..');
-const CLI = path.join(__dirname, 'code-scan.js');
+const CLI = path.join(__dirname, 'bug-scan.js');
 
 function args(argv) {
   const f = {};
@@ -29,10 +31,11 @@ function args(argv) {
   return f;
 }
 const F = args(process.argv.slice(2));
-const HOME = path.resolve(F.home || process.env.CODESCAN_STORES || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'code-scan'));
+const explicitHome = F.home || process.env.BUGSCAN_STORES;
+const HOMES = explicitHome ? [path.resolve(explicitHome)] : cacheRoots();
 const CONFIG = JSON.parse(fs.readFileSync(path.resolve(F.config || path.join(ROOT, 'docs/site-config.json')), 'utf8'));
 const OUT = path.resolve(F.out || path.join(ROOT, 'docs/data.json'));
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'code-scan-site-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-site-'));
 process.once('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 process.once('SIGINT', () => process.exit(130));
 process.once('SIGTERM', () => process.exit(143));
@@ -49,32 +52,34 @@ function repoKey(p) {
   return repositoryKey(p, false);
 }
 
-/** Copy a store so code-scan.js can run on it; XDG layout keeps the spend-cache keys (repo|''|scan) valid. */
-function stage(key) {
+/** Copy a store so bug-scan.js can run on it; XDG layout keeps the spend-cache keys (repo|''|scan) valid. */
+function stage(key, home) {
   const xdg = path.join(TMP, key);
-  const dir = path.join(xdg, 'code-scan', key);
+  const dir = path.join(xdg, 'bug-scan', key);
   fs.mkdirSync(dir, { recursive: true });
   // SQLite reads one consistent snapshot, even if a writer checkpoints or resets its WAL.
-  const source = new DatabaseSync(path.join(HOME, key, 'codescan.db'), { readOnly: true });
+  const source = new DatabaseSync(path.join(home, key, 'codescan.db'), { readOnly: true });
   try { source.exec('PRAGMA busy_timeout=30000'); source.prepare('VACUUM INTO ?').run(path.join(dir, 'codescan.db')); }
   finally { source.close(); }
-  return { xdg, db: path.join(dir, 'codescan.db') };
+  return { xdg, db: path.join(dir, 'codescan.db'), home };
 }
 
 function cli(st, cwd, key, a) {
   // a 12-hex store dir is keyed by the repo's root commit: run inside the repo so the store resolves itself;
-  // any other store (made with CODESCAN_HOME) is pointed at directly
+  // any other store (made with BUGSCAN_HOME) is pointed at directly
   const env = { ...process.env };
-  env.CODESCAN_READONLY_REPO = '1'; // subprocesses may migrate the snapshot, never the source Git directory
+  env.BUGSCAN_READONLY_REPO = '1'; // subprocesses may migrate the snapshot, never the source Git directory
+  delete env.BUGSCAN_HOME;
+  delete env.BUGSCAN_SPEND_HOME;
   delete env.CODESCAN_HOME;
   delete env.CODESCAN_SPEND_HOME;
   if (/^[0-9a-f]{12}$/.test(key) && cwd && repoKey(cwd) === key) env.XDG_CACHE_HOME = st.xdg;
   else {
-    env.CODESCAN_HOME = path.dirname(st.db);
+    env.BUGSCAN_HOME = path.dirname(st.db);
     cwd = cwd || ROOT;
     // Match both cached and newly discovered transcripts to the original store. Writes still
-    // go exclusively to the snapshot selected by CODESCAN_HOME.
-    env.CODESCAN_SPEND_HOME = path.join(HOME, key);
+    // go exclusively to the snapshot selected by BUGSCAN_HOME.
+    env.BUGSCAN_SPEND_HOME = path.join(st.home, key);
   }
   const r = spawnSync(process.execPath, [CLI, '-C', cwd, ...a], { encoding: 'utf8', env, maxBuffer: 64 << 20, timeout: 300000 });
   if (r.status !== 0) { log(`  ${a.join(' ')}: ${(r.stderr || r.stdout || '').trim().split('\n').pop()}`); return null; }
@@ -106,16 +111,16 @@ function displayName(repo, lang) {
   return { name: privNames.get(k), public: false };
 }
 
-function exportStore(key) {
+function exportStore(key, home) {
   const cfg = (CONFIG.stores || {})[key] || {};
   if (cfg.skip) return [];
-  const st = stage(key);
+  const st = stage(key, home);
   let db = new DatabaseSync(st.db, { readOnly: true });
   const conf = Object.fromEntries(q(db, 'SELECT key, value FROM config').map((r) => [r.key, r.value]));
   // local checkouts that ran against this store (from the spend cache keys), plus configured ones
   const cands = new Set();
   for (const r of q(db, "SELECT DISTINCT substr(scan_key,1,instr(scan_key,'|')-1) p FROM spend_files2 WHERE usd>0 AND scan_key LIKE '/%'")) cands.add(r.p);
-  // Custom CODESCAN_HOME directories can also have 12-hex names. Keep their recorded checkout;
+  // Custom BUGSCAN_HOME directories can also have 12-hex names. Keep their recorded checkout;
   // cli() tests the actual root-commit key before choosing the XDG layout.
   const paths = [...cands].filter((p) => fs.existsSync(p) && git(p, ['rev-parse', '--show-toplevel']));
   db.close();
@@ -352,11 +357,16 @@ function exportStore(key) {
 }
 
 async function main() {
-  const keys = fs.readdirSync(HOME).filter((k) => fs.existsSync(path.join(HOME, k, 'codescan.db')));
+  const stores = new Map();
+  for (const home of HOMES) {
+    if (!explicitHome && !fs.existsSync(home)) continue;
+    const keys = fs.readdirSync(home).filter((k) => fs.existsSync(path.join(home, k, 'codescan.db')));
+    for (const key of keys) if (!stores.has(key)) stores.set(key, home);
+  }
   const merged = new Map();
-  for (const key of keys) {
+  for (const [key, home] of stores) {
     log(`store ${key}`);
-    for (const b of exportStore(key)) {
+    for (const b of exportStore(key, home)) {
       if (!b.scans.length && !(b.efforts || []).length && !b.inits.length && !b.curves.length && !b.triage.length) continue;
       const k = b.repo || `?${key}`;
       if (!merged.has(k)) merged.set(k, { repo: b.repo, lang: b.lang, scans: [], compares: [], inits: [], curves: [], triage: [] });

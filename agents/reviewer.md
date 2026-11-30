@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: code-scan chunk reviewer, started by the code-scan workflows.
+description: bug-scan chunk reviewer, started by the bug-scan workflows.
 tools: Bash, Read
 ---
 

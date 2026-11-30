@@ -1,15 +1,15 @@
 {
-  "name": "code-scan",
+  "name": "bug-scan",
   "owner": {
     "name": "dk-code-factory"
   },
   "description": "Repository-wide bug scanning for Claude Code, Codex, Gemini CLI, Antigravity, Copilot CLI, Cursor and OpenCode.",
   "plugins": [
     {
-      "name": "code-scan",
+      "name": "bug-scan",
       "source": "./",
       "description": "Repository-wide bug scanning: scan, status, findings, triage, auto-triage, dupes, report, profiles.",
-      "version": "2.1.5"
+      "version": "2.2.0"
     }
   ]
 }

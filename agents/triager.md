@@ -1,6 +1,6 @@
 ---
 name: triager
-description: code-scan finding triager, started by the code-scan auto-triage workflow.
+description: bug-scan finding triager, started by the bug-scan auto-triage workflow.
 disallowedTools: Edit, Write, NotebookEdit, Agent
 ---
 

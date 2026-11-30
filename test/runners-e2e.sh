@@ -6,10 +6,10 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 W=${1:-$(mktemp -d)}
 rm -rf "$W"; mkdir -p "$W/repo" "$W/bin" "$W/home"
 export PATH=$W/bin:$PATH FAKE_LOG=$W/argv.log HOME=$W/home
-export CODESCAN_DETECT=env
-unset CODESCAN_RUNNER CLAUDECODE CLAUDE_CODE_ENTRYPOINT CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID
+export BUGSCAN_DETECT=env
+unset BUGSCAN_RUNNER CLAUDECODE CLAUDE_CODE_ENTRYPOINT CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID
 unset GEMINI_CLI ANTIGRAVITY_CLI ANTIGRAVITY_AGENT COPILOT_CLI COPILOT_AGENT CURSOR_AGENT CURSOR_CLI OPENCODE
-B() { node "$HERE/bin/code-scan.js" "$@"; }
+B() { node "$HERE/bin/bug-scan.js" "$@"; }
 FAILS=0
 ok()   { echo "PASS $1"; }
 bad()  { echo "FAIL $1"; FAILS=$((FAILS+1)); }
@@ -33,8 +33,8 @@ git add -A && git commit -qm init
 
 # --- runner choice
 o=$(B runners); has "$o" 'codex .*fake-codex' && has "$o" 'a new scan would use: claude' && ok runners-list || bad "runners-list: $o"
-o=$(CODESCAN_DETECT=env CODEX_SANDBOX=seatbelt B runners); has "$o" 'running inside codex' && has "$o" 'would use: codex' && ok detect-host-env || bad "detect-host-env: $o"
-o=$(CODESCAN_RUNNER=opencode B runners); has "$o" 'would use: opencode' && ok runner-env || bad "runner-env: $o"
+o=$(BUGSCAN_DETECT=env CODEX_SANDBOX=seatbelt B runners); has "$o" 'running inside codex' && has "$o" 'would use: codex' && ok detect-host-env || bad "detect-host-env: $o"
+o=$(BUGSCAN_RUNNER=opencode B runners); has "$o" 'would use: opencode' && ok runner-env || bad "runner-env: $o"
 o=$(B runners --model codex:gpt-6.2-sol); has "$o" 'would use: codex model codex:gpt-6.2-sol' && ok runner-from-model || bad "runner-from-model: $o"
 o=$(B runners --runner nope 2>&1); has "$o" "unknown runner 'nope'" && ok runner-unknown || bad "runner-unknown: $o"
 o=$(B runners --runner codex --model gemini:x 2>&1); has "$o" 'conflicts' && ok runner-conflict || bad "runner-conflict: $o"
@@ -42,12 +42,12 @@ o=$(B runners --runner codex --model gemini:x 2>&1); has "$o" 'conflicts' && ok 
 # --- host-native defaults, explicit overrides and one shared store
 CX() { CODEX_THREAD_ID=test-codex B "$@"; }
 CL() { CLAUDECODE=1 B "$@"; }
-export CODESCAN_HOME=$W/state-hosts CODEX_HOME=$W/codex-config
+export BUGSCAN_HOME=$W/state-hosts CODEX_HOME=$W/codex-config
 mkdir -p "$CODEX_HOME"
 printf 'model = "host-model"\n' > "$CODEX_HOME/config.toml"
 CL init pick opus --force >/dev/null
 # Old stores only have the global keys; match them to the host without moving any state.
-node -e 'const {DatabaseSync}=require("node:sqlite"); const d=new DatabaseSync(process.env.CODESCAN_HOME+"/codescan.db"); d.exec("DELETE FROM config WHERE key LIKE '\''default_%:%'\''")'
+node -e 'const {DatabaseSync}=require("node:sqlite"); const d=new DatabaseSync(process.env.BUGSCAN_HOME+"/codescan.db"); d.exec("DELETE FROM config WHERE key LIKE '\''default_%:%'\''")'
 o=$(CL init status); has "$o" 'default reviewer model: claude-opus-5-5' && ok legacy-default-matches-host || bad "legacy-default-matches-host: $o"
 o=$(CX init status); has "$o" 'not initialized' && ok host-ignores-foreign-model || bad "host-ignores-foreign-model: $o"
 o=$(CX runners); has "$o" 'would use: codex' && ! has "$o" 'would use: claude' && ok host-before-stored-default || bad "host-before-stored-default: $o"
@@ -81,12 +81,12 @@ has "$o" 'runner codex' && has "$(CX status --scan "$cx_id")" '\[done\]' && ok h
 CL triage --triage open --set confirmed >/dev/null
 has "$(CX query --triage confirmed)" 'src/net/buf.c' && ok hosts-share-triage || bad hosts-share-triage
 o=$(CX start --profile default --new); has "$o" 'runner: claude' && ok explicit-profile-cross-host || bad "explicit-profile-cross-host: $o"
-o=$(CODESCAN_RUNNER=claude CX runners); has "$o" 'would use: claude' && ok explicit-env-cross-host || bad "explicit-env-cross-host: $o"
+o=$(BUGSCAN_RUNNER=claude CX runners); has "$o" 'would use: claude' && ok explicit-env-cross-host || bad "explicit-env-cross-host: $o"
 CL init pick opus --name shared --force >/dev/null
 CX init pick codex:host-model --name shared --force --effort low >/dev/null
 has "$(CL profile default)" 'shared@1' && has "$(CX profile default)" 'shared@2' && ok host-default-version-pinned || bad host-default-version-pinned
 # Default state location also ignores host and plugin installation path.
-export CODESCAN_HOME= XDG_CACHE_HOME=$W/cache
+export BUGSCAN_HOME= XDG_CACHE_HOME=$W/cache
 CL init pick opus --force >/dev/null
 o=$(CX profile list); has "$o" 'default@1' && ok hosts-share-default-state-dir || bad "hosts-share-default-state-dir: $o"
 CL start >/dev/null
@@ -95,7 +95,7 @@ unset XDG_CACHE_HOME
 
 # --- a full scan per runner (planner + reviewers), usage and dollars recorded
 for r in claude codex gemini agy copilot cursor opencode; do
-  rm -rf "$W/state-$r"; export CODESCAN_HOME=$W/state-$r
+  rm -rf "$W/state-$r"; export BUGSCAN_HOME=$W/state-$r
   P "p-$r" --prompt default --model "$(M "$r")" --chunk-kb 8
   o=$(B start --profile "p-$r")
   has "$o" "runner: $r" && has "$o" "^RUN .* run 1 --detach" && has "$o" "\"runner\":\"$r\"" || bad "start-$r: $o"
@@ -114,21 +114,21 @@ has "$(grep '^claude ' "$FAKE_LOG" | head -1)" '--disallowedTools Edit,Write' &&
 has "$(grep '^copilot ' "$FAKE_LOG" | head -1)" '--deny-tool write' && ok copilot-read-only || bad copilot-read-only
 
 # --- invalid reply → one fix-up agent, then stored
-export CODESCAN_HOME=$W/state-fix; mkdir -p "$W/badonce"
+export BUGSCAN_HOME=$W/state-fix; mkdir -p "$W/badonce"
 P fix --prompt default --model codex:m1 --no-plan --chunk-kb 8; B start --profile fix >/dev/null
 o=$(FAKE_BAD_ONCE=$W/badonce B run 2>&1)
 k=$(Q "SELECT COUNT(*) FROM agent_runs WHERE kind='fix'")
 [ "$k" = 1 ] && has "$(B status)" '\[done\]' && ok reply-fixup || bad "reply-fixup: $k $o"
 
 # --- the agent CLI itself fails: stop after the planner instead of failing every chunk
-export CODESCAN_HOME=$W/state-cli-fail
+export BUGSCAN_HOME=$W/state-cli-fail
 P cf --prompt default --model codex:m1 --chunk-kb 8; B start --profile cf >/dev/null
 o=$(FAKE_FAIL='model not supported' B run 2>&1); n=$(Q "SELECT COUNT(*) FROM agent_runs")
 has "$o" 'stopped: the planner agent failed' && has "$o" 'model not supported' && [ "$n" = 1 ] && ok cli-fail-stops-early || bad "cli-fail-stops-early: $n $o"
 o=$(B run 2>&1); has "$o" 'planner: plan applied' && has "$(B status)" '\[done\]' && ok cli-fail-rerun || bad "cli-fail-rerun: $o"
 
 # --- limits
-export CODESCAN_HOME=$W/state-lim
+export BUGSCAN_HOME=$W/state-lim
 P cp --prompt default --model copilot:m1; P cx --prompt default --model codex:m1
 o=$(B start --profile cp --max-usd 5 2>&1); has "$o" 'cannot be enforced with the copilot runner' && ok copilot-max-usd-refused || bad "copilot-max-usd: $o"
 o=$(B start --profile cx --max-5h-pct 50 2>&1); has "$o" 'needs the claude runner' && ok 5h-needs-claude || bad "5h-needs-claude: $o"
@@ -137,7 +137,7 @@ o=$(B run --concurrency 1 2>&1); st=$(B status)
 has "$st" 'stopped by limit: spend' && has "$st" 'pending' && ok max-usd-stops || bad "max-usd-stops: $o // $st"
 
 # --- detach + stop --now
-export CODESCAN_HOME=$W/state-det
+export BUGSCAN_HOME=$W/state-det
 P gm --prompt default --model gemini:m1 --no-plan --chunk-kb 8; B start --profile gm >/dev/null
 o=$(FAKE_SLEEP_MS=20000 B run --detach); has "$o" 'RUNNING scan 1 on gemini' || bad "detach: $o"
 for i in $(seq 1 50); do [ "$(Q "SELECT COUNT(*) FROM chunks WHERE state='claimed'")" != 0 ] && break; sleep 0.2; done
@@ -149,8 +149,8 @@ st=$(B status); c=$(Q "SELECT COUNT(*) FROM chunks WHERE state='claimed'")
 o=$(B run 2>&1); has "$o" 'stopped' && ok run-needs-continue || bad "run-needs-continue: $o"
 
 # --- two review profiles on different runners side by side; frozen runner args; run record
-export CODESCAN_HOME=$W/state-par
-CODESCAN_CODEX_ARGS=--frozen-arg P par-cx --prompt security --model codex:m1 --chunk-kb 8
+export BUGSCAN_HOME=$W/state-par
+BUGSCAN_CODEX_ARGS=--frozen-arg P par-cx --prompt security --model codex:m1 --chunk-kb 8
 P par-gm --prompt security --model gemini:m1 --chunk-kb 8
 o=$(B start --profile par-cx,par-gm); has "$o" 'plans for the batch' && has "$o" 'waits for the plan of scan' && ok parallel-batch || bad "parallel-batch: $o"
 : > "$FAKE_LOG"
@@ -164,7 +164,7 @@ has "$(B scans show 2)" 'runner: gemini fake-gemini 1.0.0' && ok run-record || b
 has "$(B compare 1 2)" 'compare 2 scans' && ok compare-runners || bad compare-runners
 
 # --- reasoning effort: frozen in a profile, passed to the runner CLI and to Workflow agents
-export CODESCAN_HOME=$W/state-effort
+export BUGSCAN_HOME=$W/state-effort
 o=$(B profile register ef-gm --prompt security --model gemini:m1 --effort high 2>&1); has "$o" 'no reasoning-effort setting' && ok effort-unsupported || bad "effort-unsupported: $o"
 o=$(B profile register ef-cx --prompt security --model codex:m1 --effort turbo 2>&1); has "$o" 'accepts minimal' && ok effort-bad-level || bad "effort-bad-level: $o"
 # a model listed in Codex's own catalog is held to the levels it lists
@@ -182,7 +182,7 @@ o=$(B auto-triage start --group-size 5 --runner claude --effort low); has "$o" '
 o=$(B auto-triage start --group-size 5 --recheck --runner codex --effort turbo 2>&1); has "$o" 'accepts' && ok effort-triage-bad || bad "effort-triage-bad: $o"
 
 # --- auto-triage through a runner
-export CODESCAN_HOME=$W/state-codex
+export BUGSCAN_HOME=$W/state-codex
 o=$(B auto-triage start --group-size 1 --runner cursor); has "$o" 'RUN .*auto-triage run 1' && has "$o" '"runner":"cursor"' || bad "at-start: $o"
 o=$(B auto-triage run 2>&1); st=$(B auto-triage status)
 has "$st" 'groups: 1 done' && has "$st" 'real 1' && ok auto-triage-run || bad "auto-triage-run: $o // $st"
@@ -208,7 +208,7 @@ for i in $(seq 1 50); do [ -n "$net_scratch" ] && [ ! -d "$net_scratch" ] && bre
 [ -n "$net_scratch" ] && [ ! -d "$net_scratch" ] && has "$o" 'killed' && ok triage-stop-cleans-scratch || bad "triage-stop-cleans-scratch: $o $net_scratch"
 
 # --- calibration and a mixed-vendor init
-export CODESCAN_HOME=$W/state-init
+export BUGSCAN_HOME=$W/state-init
 o=$(B calibrate start --model codex:gpt-6.2-sol --sample-kb 200 --medium 8); has "$o" 'calibrate run' || bad "cal-start: $o"
 o=$(B calibrate run 2>&1); has "$o" 'DONE chunk_kb=' && has "$(B calibrate status)" 'codex:gpt-6.2-sol \[done\]' && ok calibrate-run || bad "calibrate-run: $o"
 o=$(B init start --models sonnet,codex:gpt-6.2-sol,gemini:gemini-3.1-pro-preview --sample-kb 40 --medium 8)
@@ -225,11 +225,11 @@ o=$(B run-prompt "$W/p.md" --runner opencode); [ "$o" = PONG ] && ok run-prompt 
 
 # --- install skills for other hosts
 o=$(B install --dir "$W/skills"); has "$o" 'installed 12 skills' || bad "install: $o"
-[ -f "$W/skills/code-scan-scan/SKILL.md" ] && ! grep -rq 'CLAUDE_PLUGIN_ROOT' "$W/skills" && grep -q '^name: code-scan-scan$' "$W/skills/code-scan-scan/SKILL.md" \
-  && grep -q "$HERE/bin/code-scan.js" "$W/skills/code-scan-scan/SKILL.md" && ok install-render || bad install-render
-mkdir -p "$W/skills2/code-scan-scan"; o=$(B install --dir "$W/skills2" 2>&1); has "$o" 'was not installed by code-scan' && ok install-no-clobber || bad "install-no-clobber: $o"
+[ -f "$W/skills/bug-scan-scan/SKILL.md" ] && ! grep -rq 'CLAUDE_PLUGIN_ROOT' "$W/skills" && grep -q '^name: bug-scan-scan$' "$W/skills/bug-scan-scan/SKILL.md" \
+  && grep -q "$HERE/bin/bug-scan.js" "$W/skills/bug-scan-scan/SKILL.md" && ok install-render || bad install-render
+mkdir -p "$W/skills2/bug-scan-scan"; o=$(B install --dir "$W/skills2" 2>&1); has "$o" 'was not installed by bug-scan' && ok install-no-clobber || bad "install-no-clobber: $o"
 o=$(B install --dir "$W/skills"); has "$o" 'installed 12' && ok install-idempotent || bad install-idempotent
-o=$(B install --dir "$W/skills" --uninstall); [ ! -e "$W/skills/code-scan-scan" ] && has "$o" 'removed 12' && ok uninstall || bad "uninstall: $o"
+o=$(B install --dir "$W/skills" --uninstall); [ ! -e "$W/skills/bug-scan-scan" ] && has "$o" 'removed 12' && ok uninstall || bad "uninstall: $o"
 
 # extractJson: a string ending in an escaped backslash must not flip string tracking
 o=$(node -e 'const {extractJson}=require(process.argv[1]); console.log(JSON.stringify(extractJson(process.argv[2])))' "$HERE/bin/lib/runners.js" 'reply: {"a":"x\\\\","b":{"c":1}} done')

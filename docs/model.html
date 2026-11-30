@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pick a model</title>
-<meta name="description" content="Which reviewer model to use with code-scan: recommendations by language, the gocql known-bug benchmark, cross-model calibration and chunk size.">
+<meta name="description" content="Which reviewer model to use with bug-scan: recommendations by language, the gocql known-bug benchmark, cross-model calibration and chunk size.">
 <link rel="stylesheet" href="style.css">
 <style>
 /* edge shadows show that a table scrolls sideways */
@@ -41,11 +41,11 @@
 </style>
 </head>
 <body>
-<nav class="site"><div class="in"><a class="brand" href="index.html">code-scan</a><a href="index.html">Overview</a><a href="compare.html">Compare configurations</a><a href="provider.html">Pick a provider</a><a href="model.html" aria-current="page">Pick a model</a><a href="effort.html">Pick effort</a><a href="method.html">Method & data</a></div></nav>
+<nav class="site"><div class="in"><a class="brand" href="index.html">bug-scan</a><a href="index.html">Overview</a><a href="compare.html">Compare configurations</a><a href="provider.html">Pick a provider</a><a href="model.html" aria-current="page">Pick a model</a><a href="effort.html">Pick effort</a><a href="method.html">Method & data</a></div></nav>
 <main>
 <header class="hero">
   <h1>Pick a model</h1>
-  <p class="lede">Codex <code>gpt-6.1-sol</code>, Opus 5.5, Fable 5.2, Sonnet 5.5 and Haiku 5.5 on real repositories. Run <code>/code-scan:init</code> to repeat this comparison on your own code.</p>
+  <p class="lede">Codex <code>gpt-6.1-sol</code>, Opus 5.5, Fable 5.2, Sonnet 5.5 and Haiku 5.5 on real repositories. Run <code>/bug-scan:init</code> to repeat this comparison on your own code.</p>
 </header>
 <nav class="toc"><a href="#scores">How to read the scores</a><a href="#pref">By preference</a><a href="#models">Recommendations</a><a href="#by-lang">By language</a><a href="#bench">Known-bug benchmark</a><a href="#init">Cross-model calibration</a><a href="#chunk">Chunk size</a><a href="#curves">Calibration curves</a></nav>
 <p class="scroll-hint muted">Wide tables scroll sideways.</p>
@@ -103,7 +103,7 @@ Haiku found 2 of 7 and scored 0.22–0.32; its C++ run failed with no result. It
 <div class="rec"><strong>For critical code, run two models side by side.</strong>
 <p>Different models find mostly different issues. On the Go driver, 25 issues were found by both Codex and Fable, while 74 were found only by Codex and 47 only by Fable.
 On the Rust driver: 12 by both, 35 only by Codex, 51 only by Fable. Fable found more there, but Codex's were more severe (22 critical or high vs Fable's 7), so its severity-weighted share is higher (0.59 vs 0.55). In the study above, Codex <code>xhigh</code> alone reached recall 0.40, and 0.66 together with Opus <code>max</code>.
-That pair cost $6.64/100KB in total. To do this, ask <code>/code-scan:scan</code> for "the default review on Codex at xhigh effort and on Opus at max effort": it registers a profile per model and runs both on the same commit and plan. The default efforts (Codex <code>high</code>, Opus unset) are cheaper but were not measured as a pair. Then <code>/code-scan:compare</code> shows what only one of them found.</p></div>
+That pair cost $6.64/100KB in total. To do this, ask <code>/bug-scan:scan</code> for "the default review on Codex at xhigh effort and on Opus at max effort": it registers a profile per model and runs both on the same commit and plan. The default efforts (Codex <code>high</code>, Opus unset) are cheaper but were not measured as a pair. Then <code>/bug-scan:compare</code> shows what only one of them found.</p></div>
 </section>
 <section id="by-lang">
 <h2>By language</h2>
@@ -148,8 +148,8 @@ The one outlier, Sonnet on the Go database driver (0.23 at 40KB, 0.69 at 60KB, s
 <div class="multiples" id="cal-charts"></div>
 </section>
 
-<footer>code-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
-  <a href="https://github.com/dk-code-factory/code-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/code-scan#readme">README</a></footer>
+<footer>bug-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
+  <a href="https://github.com/dk-code-factory/bug-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/bug-scan#readme">README</a></footer>
 </main>
 <div class="tip" id="tip"></div>
 <script src="app.js"></script>

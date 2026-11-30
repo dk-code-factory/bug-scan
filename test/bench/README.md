@@ -5,9 +5,9 @@
 For each model, calibrate on exactly that code and score every round against the known bugs:
 
 ```sh
-code-scan.js calibrate start --model claude-sonnet-5-5 --only serialization/duration/ --only serialization/decimal/ --only serialization/varint/
+bug-scan.js calibrate start --model claude-sonnet-5-5 --only serialization/duration/ --only serialization/decimal/ --only serialization/varint/
 # run workflows/calibrate.js with the printed NEXT args (+ scanScript), then:
-code-scan.js calibrate report --truth test/bench/gocql-serialization-truth.json
+bug-scan.js calibrate report --truth test/bench/gocql-serialization-truth.json
 ```
 
 ## Results (2026-11-23, gocql bf2fcd6, 107KB / 4,630 lines, default profile)

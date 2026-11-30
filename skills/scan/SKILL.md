@@ -1,29 +1,29 @@
 ---
 name: scan
-description: Scan a whole git repository for bugs with parallel reviewer agents — critical issues, vulnerabilities, memory handling, leaks, panics, correctness by default, or any review focus the user describes, on any model; several review profiles (types and/or models) can run side by side. Handles start, continue (same commit), restart (new HEAD, unchanged files skipped by content hash), repeat (rerun a past scan exactly), and stop. Use when asked to "scan the repo for bugs", "audit the codebase", "continue/restart/stop the bug scan". Results go to a persistent store read with the code-scan findings/report skills.
+description: Scan a whole git repository for bugs with parallel reviewer agents — critical issues, vulnerabilities, memory handling, leaks, panics, correctness by default, or any review focus the user describes, on any model; several review profiles (types and/or models) can run side by side. Handles start, continue (same commit), restart (new HEAD, unchanged files skipped by content hash), repeat (rerun a past scan exactly), and stop. Use when asked to "scan the repo for bugs", "audit the codebase", "continue/restart/stop the bug scan". Results go to a persistent store read with the bug-scan findings/report skills.
 ---
 
-# code-scan: scan
+# bug-scan: scan
 
 All bookkeeping is done by the CLI. Your job is ~3 tool calls; spend no tokens on coordination.
 
 ```bash
-CS="node ${CLAUDE_PLUGIN_ROOT}/bin/code-scan.js"
+CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
 ```
 
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
-**Codex:** `$CS` writes its store under `~/.cache/code-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/code-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
+**Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
 
 **Hard rules.** Do not read source files, chunk manifests, the database, `tree.txt`, or worker
 transcripts. Do not re-verify, summarize or list findings yourself (point the user to
-`/code-scan:findings`). Do not narrate. Invoking this skill is the user's explicit opt-in to the
+`/bug-scan:findings`). Do not narrate. Invoking this skill is the user's explicit opt-in to the
 agent fan-out it launches, at whatever size the repo needs.
 
 **Review profiles.** A scan runs a registered review profile (`$CS profile list`): prompt, model and
 runner, runner CLI args, chunk size, scope and planner, frozen under a version and hash so every result
 traces back to exactly how it ran. Scans never take `--model`, `--runner`, `--prompt-file`, `--chunk-kb`,
-`--only`, `--include`, `--exclude`, `--no-plan` — those go into a profile (`/code-scan:profiles`). Without
+`--only`, `--include`, `--exclude`, `--no-plan` — those go into a profile (`/bug-scan:profiles`). Without
 `--profile`, `start` uses this host's default profile (set by `init pick` or `$CS profile default <ref>`).
 Codex uses Codex models and Claude Code uses Claude agents unless the user explicitly selects another
 runner, model, profile or existing scan. A saved default from another host is not an override.
@@ -31,7 +31,7 @@ All hosts share the same repo store, scans, findings, triage and progress; never
 state directory. An explicitly selected existing scan keeps its frozen profile and runner.
 
 **Runner.** Reviewer agents are either Claude Code `Workflow` agents or headless agent CLI processes
-started by code-scan itself (`claude`, `codex`, `gemini`, `agy`, `copilot`, `cursor`, `opencode`); the
+started by bug-scan itself (`claude`, `codex`, `gemini`, `agy`, `copilot`, `cursor`, `opencode`); the
 profile's model decides which (`codex:…` runs on codex, a bare Claude model on claude). `$CS runners` shows
 what is installed.
 
@@ -60,7 +60,7 @@ Review profile — map the user's words to registered profiles (`$CS profile lis
 - a registered name → `--profile <name>`; several ("security on opus and on codex", "default and
   concurrency") → `--profile a,b` (one scan each, side by side, sharing one planner run)
 - a review focus, model, scope or chunk size with no matching profile ("security with gemini",
-  "only src/net", "look only for races in storage") → register one first as in `/code-scan:profiles`
+  "only src/net", "look only for races in storage") → register one first as in `/bug-scan:profiles`
   (prompt from `$CS prompt list` or written from the user's words; `--model`, `--only`, …), show the
   user the registered line, then `--profile <it>`
 - nothing said → no flag (the default profile)
@@ -74,7 +74,7 @@ reason in `$CS status`; `continue` resumes when it clears. Dollars are list-pric
 scan's own agents' token usage (the copilot runner reports none, so `--max-usd` is refused there).
 `--max-5h-pct` works only with the claude runner. The 5-hour percentage needs the Claude Code status
 line: if `$CS limits` reports it unknown, tell the user to set `statusLine` to
-`{"type":"command","command":"node ${CLAUDE_PLUGIN_ROOT}/bin/code-scan.js statusline","refreshInterval":30}`
+`{"type":"command","command":"node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js statusline","refreshInterval":30}`
 (or `... statusline -- <their existing command>` to keep their own line), and do not start without it.
 
 Concurrency: "run 4 at a time" → `--concurrency 4` (1–32 reviewers at once; default 10; the Workflow
@@ -92,8 +92,8 @@ Claude-model scans: `scanId` plus a `follow` list). If `workers` is 0, `plan` is
 ### 2.0 Initialize first (repo without a review profile)
 
 If `start` prints an `INIT` line (exit code 2; nothing was created) and the user named no model: run the
-`/code-scan:init` flow (benchmark models, user picks one; `init pick` registers the `default` profile),
-then run `start` again. If the user named a model, register a profile for it instead (`/code-scan:profiles`).
+`/bug-scan:init` flow (benchmark models, user picks one; `init pick` registers the `default` profile),
+then run `start` again. If the user named a model, register a profile for it instead (`/bug-scan:profiles`).
 
 ### 2a. Calibrate chunk size (a model not covered by init)
 
@@ -125,18 +125,18 @@ reviews NEXT's `scanId` and every scan in its `follow` list. Then also run the p
 every scan NOT covered by NEXT (non-Claude models), exactly as printed.
 
 **Anything else** (another agent CLI, no Workflow tool, or NEXT's runner is not claude): run every
-printed `RUN` command exactly as printed (each ends in `--detach`: code-scan starts that scan's reviewer
+printed `RUN` command exactly as printed (each ends in `--detach`: bug-scan starts that scan's reviewer
 processes in the background and returns at once with their pid and log file; a scan that adopts another
 scan's plan waits for it by itself). Do not start reviewer agents yourself.
 
-Tell the user in one line that the scan is running and that `/code-scan:status` shows progress. Do not
+Tell the user in one line that the scan is running and that `/bug-scan:status` shows progress. Do not
 poll. With Workflow, wait for the completion notification; with `RUN`, check `$CS status` when the user
 asks (it shows whether the runner process is still running).
 
 When it has finished: run `$CS status` (one block per open scan). If chunks are still pending and a scan
 is `[active]` (cap reached or agents failed), run `$CS continue --scan <id>` and launch again the same
 way (at most 3 rounds without progress). Finish with one line per scan: files reviewed, findings by
-severity, and "see /code-scan:findings"; with several scans, add "compare with /code-scan:compare".
+severity, and "see /bug-scan:findings"; with several scans, add "compare with /bug-scan:compare".
 
 ## 4. Stop
 

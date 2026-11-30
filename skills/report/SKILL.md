@@ -1,17 +1,17 @@
 ---
 name: report
-description: File code-scan findings as issues in GitHub or Jira, with tunable target, labels, grouping, severity threshold, triage requirement and templates, and persist what was filed so reported/unreported findings can be listed later. Checks for already-filed duplicates first. Use for "file the confirmed bugs to github", "report critical findings to jira project SCYLLADB", "configure bug reporting", "which findings are unreported".
+description: File bug-scan findings as issues in GitHub or Jira, with tunable target, labels, grouping, severity threshold, triage requirement and templates, and persist what was filed so reported/unreported findings can be listed later. Checks for already-filed duplicates first. Use for "file the confirmed bugs to github", "report critical findings to jira project SCYLLADB", "configure bug reporting", "which findings are unreported".
 ---
 
-# code-scan: report
+# bug-scan: report
 
 ```bash
-CS="node ${CLAUDE_PLUGIN_ROOT}/bin/code-scan.js"
+CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
 ```
 
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
-**Codex:** `$CS` writes its store under `~/.cache/code-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/code-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
+**Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
 
 Filing issues is outward-facing: always show what will be filed and get an explicit yes first.
 Never add Claude/Anthropic attribution to issue titles or bodies.
@@ -30,13 +30,13 @@ One-off overrides on render: `--target`, `--group-by`, `--min-severity`, `--tria
 
 ## File
 1. Avoid refiling: findings are checked for an existing report by the auto-triage agent that validates
-   them (`/code-scan:auto-triage --repo … [--jira …]`). `render` files only findings whose triager reported a
+   them (`/bug-scan:auto-triage --repo … [--jira …]`). `render` files only findings whose triager reported a
    successful (`done`) search of every tracker in `dedupe_trackers` (default: the target); the rest are listed
    as HELD. Run `$CS dupes` if `group_by` is dupe-group.
 2. `$CS render [overrides]` → prints draft count, HELD findings, warnings (e.g. commit not pushed — tell the
    user; permalinks need it on the remote) and a manifest path. HELD findings: re-triage them with the command
    it prints; never pass `--allow-unsearched` unless the user explicitly says to file without a duplicate check.
-   0 drafts → say why (no confirmed findings? use `/code-scan:triage`, or `--triage any`).
+   0 drafts → say why (no confirmed findings? use `/bug-scan:triage`, or `--triage any`).
 3. `$CS drafts` and show the user: target, the draft list (titles), and the full body of the first
    draft (read that one body file only). Ask for confirmation — every time, even if the user asked earlier
    to "publish" or "file": filing is public and hard to undo, and the drafts are what they approve.

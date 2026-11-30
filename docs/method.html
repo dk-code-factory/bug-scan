@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Method and data</title>
-<meta name="description" content="How the code-scan model guide data was collected: stores, pricing, triage and caveats.">
+<meta name="description" content="How the bug-scan model guide data was collected: stores, pricing, triage and caveats.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<nav class="site"><div class="in"><a class="brand" href="index.html">code-scan</a><a href="index.html">Overview</a><a href="compare.html">Compare configurations</a><a href="provider.html">Pick a provider</a><a href="model.html">Pick a model</a><a href="effort.html">Pick effort</a><a href="method.html" aria-current="page">Method & data</a></div></nav>
+<nav class="site"><div class="in"><a class="brand" href="index.html">bug-scan</a><a href="index.html">Overview</a><a href="compare.html">Compare configurations</a><a href="provider.html">Pick a provider</a><a href="model.html">Pick a model</a><a href="effort.html">Pick effort</a><a href="method.html" aria-current="page">Method & data</a></div></nav>
 <main>
 <header class="hero">
   <h1>Method & data</h1>
@@ -20,7 +20,7 @@
   <li><b>Corpus:</b> <span id="method-scope">…</span> Private repositories are anonymized; only counts, sizes, models and dollars are published.</li>
   <li><b>Verdict coverage:</b> <span id="method-verdicts">…</span></li>
   <li><b>Scans per model:</b> <span id="method-permodel">…</span></li>
-  <li><b>Full scans vs samples.</b> Overview, Compare, Pick a provider and Pick effort use full scans. The benchmark and chunk-size curves on Pick a model come from <code>code-scan init</code>, which reviews a small code sample (one repository per benchmark), so they generalise less than full scans.</li>
+  <li><b>Full scans vs samples.</b> Overview, Compare, Pick a provider and Pick effort use full scans. The benchmark and chunk-size curves on Pick a model come from <code>bug-scan init</code>, which reviews a small code sample (one repository per benchmark), so they generalise less than full scans.</li>
   <li><b>One run per configuration.</b> No configuration was repeated, so run-to-run noise is not measured: treat small gaps (a few findings, a few cents) as possibly noise.</li>
 </ul>
 <h2 id="metrics">Metrics</h2>
@@ -51,8 +51,8 @@
 <div class="table-wrap"><table id="triage-table" class="stack"></table></div>
 </section>
 
-<footer>code-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
-  <a href="https://github.com/dk-code-factory/code-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/code-scan#readme">README</a></footer>
+<footer>bug-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
+  <a href="https://github.com/dk-code-factory/bug-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/bug-scan#readme">README</a></footer>
 </main>
 <div class="tip" id="tip"></div>
 <script src="app.js"></script>

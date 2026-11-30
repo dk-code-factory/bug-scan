@@ -14,14 +14,17 @@ function repositoryKey(cwd, remember = true) {
     return r.status === 0 ? r.stdout.trim() : null;
   };
   const common = git(['rev-parse', '--git-common-dir']);
-  const marker = common && path.resolve(cwd, common, 'code-scan-store-key');
+  const marker = common && path.resolve(cwd, common, 'bug-scan-store-key');
   const saved = () => {
     if (!marker) return null;
-    try {
-      const key = fs.readFileSync(marker, 'utf8').trim();
-      if (!/^[0-9a-f]{12}$/.test(key)) throw new Error(`invalid repository store key in ${marker}`);
-      return key;
-    } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+    for (const file of [marker, path.resolve(cwd, common, 'code-scan-store-key')]) {
+      try {
+        const key = fs.readFileSync(file, 'utf8').trim();
+        if (!/^[0-9a-f]{12}$/.test(key)) throw new Error(`invalid repository store key in ${file}`);
+        return key;
+      } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+    return null;
   };
   const existing = saved();
   if (existing) return existing;
