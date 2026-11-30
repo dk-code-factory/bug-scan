@@ -108,6 +108,20 @@ test('cross-profile reuse checks the latest review instead of an older matching 
   assert.equal(f.sql('SELECT state FROM files WHERE scan_id=?', scan)[0].state, 'pending');
 });
 
+for (const policy of ['same-profile', 'any-profile']) test(`${policy} reuse keeps latest per-path history when files share a blob`, (t) => {
+  const f = fixture(t); f.profile('p'); f.drain(f.start('p'));
+  const newer = 'function a() { return 2; }\n';
+  f.write('src/a.js', newer); f.commit();
+  const donor = policy === 'same-profile' ? 'p' : 'other';
+  if (donor !== 'p') f.profile(donor, ['--model', 'sonnet']);
+  f.drain(f.start(donor));
+  f.write('src/b.js', newer); f.commit(); f.drain(f.start(donor));
+  f.git('checkout', 'HEAD~2', '--', 'src/a.js'); f.commit();
+  const scan = f.start('p', ['--incremental-from', policy]);
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=? AND path=?', scan, 'src/a.js')[0].state, 'pending');
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=? AND path=?', scan, 'src/b.js')[0].state, 'unchanged');
+});
+
 test('cross-profile incremental comparisons carry findings from the reused review', (t) => {
   const f = fixture(t); f.profile('donor'); f.drain(f.start('donor'), [bug]);
   f.profile('p', ['--model', 'sonnet']);

@@ -313,6 +313,7 @@ CREATE TABLE IF NOT EXISTS files (
   slices_json TEXT, slices_done TEXT NOT NULL DEFAULT '[]', findings_n INTEGER NOT NULL DEFAULT 0,
   reviewed_at TEXT, PRIMARY KEY (scan_id, path));
 CREATE INDEX IF NOT EXISTS files_state ON files(scan_id, state);
+CREATE INDEX IF NOT EXISTS files_reviewed_path ON files(path, scan_id DESC) WHERE state='reviewed';
 CREATE TABLE IF NOT EXISTS chunks (
   id INTEGER PRIMARY KEY AUTOINCREMENT, scan_id INTEGER NOT NULL, ord INTEGER NOT NULL,
   unit TEXT, items_json TEXT NOT NULL, bytes INTEGER NOT NULL, state TEXT NOT NULL,
@@ -893,7 +894,9 @@ function shebang(sha) {
 /** Latest actual review per path; profile hashes isolate review specs unless explicitly overridden. */
 function reviewedLookup(opts, profileHash) {
   const any = opts.incrementalFrom === 'any-profile';
-  const q = db().prepare(`SELECT blob_sha FROM reviewed WHERE path=?${any ? '' : ' AND profile_hash=?'} ORDER BY scan_id DESC LIMIT 1`);
+  const q = db().prepare(`SELECT f.blob_sha FROM files f JOIN scans s ON s.id=f.scan_id
+    WHERE f.path=? AND f.state='reviewed' AND s.kind='scan'${any ? '' : ' AND s.profile_hash=?'}
+    ORDER BY f.scan_id DESC LIMIT 1`);
   return (file) => q.get(file, ...(any ? [] : [profileHash]))?.blob_sha;
 }
 
