@@ -363,7 +363,16 @@ function db() {
   try {
     DB = new DatabaseSync(p, { timeout: 30000 });
     DB.exec('PRAGMA busy_timeout=30000;');
-    if (DB.prepare('PRAGMA journal_mode').get().journal_mode !== 'wal') DB.exec('PRAGMA journal_mode=WAL;');
+    // A simultaneous first opener can make the journal-mode upgrade return BUSY immediately,
+    // even with busy_timeout set. Retry the idempotent upgrade after its lock is released.
+    const deadline = Date.now() + 30000;
+    for (;;) {
+      try { DB.exec('PRAGMA journal_mode=WAL;'); break; }
+      catch (e) {
+        if (!/database (?:table )?is locked/i.test(e.message) || Date.now() >= deadline) throw e;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    }
   } catch (e) {
     DB = null;
     if (process.env.CODEX_SANDBOX || process.env.CODEX_SANDBOX_NETWORK_DISABLED) {
@@ -1757,7 +1766,7 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
         emitL(`Reply with exactly one JSON object, nothing before or after it, every key present:\n${keys}`);
       } else {
         emitL('== SUBMIT (once, after reviewing everything) ==');
-        emitL(`${cliPrefix()} submit ${scanId} ${c.id} <<'EOF'\n${keys}\nEOF`);
+        emitL(`${cliPrefix()} submit ${scanId} ${c.id}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''} <<'EOF'\n${keys}\nEOF`);
       }
       emitL('Each key maps to that file\'s confirmed findings: [] if none, else objects {"line":N,"end_line":N,"severity":"critical|high|medium|low","type":"<type>","category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0}.');
       emitL(`type: exactly one of\n${typeList()}\ncategory: your own short free-form tag (e.g. "nil-deref", "fd-leak").`);
@@ -1799,7 +1808,7 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
     emitL(`- ${it.path}${rng}\n    read: ${how}`);
   }
   emitL('== SUBMIT (once per file/slice above, as soon as you finish it) ==');
-  emitL(`${cliPrefix()} submit ${scanId} ${c.id} --file <path> [--slice <k>] <<'EOF'\n[ {"path":"...","line":N,"end_line":N,"severity":"critical|high|medium|low","type":"<type>","category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0} ]\nEOF`);
+  emitL(`${cliPrefix()} submit ${scanId} ${c.id}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''} --file <path> [--slice <k>] <<'EOF'\n[ {"path":"...","line":N,"end_line":N,"severity":"critical|high|medium|low","type":"<type>","category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0} ]\nEOF`);
   emitL('Submit [] for a file with no confirmed issues.');
   emitL(`type: exactly one of\n${typeList()}\ncategory: your own short free-form tag (e.g. "nil-deref", "fd-leak").`);
 }
@@ -1890,7 +1899,7 @@ function cmdSubmit(a) {
     tx(() => {
       for (const [k, v] of Object.entries(arr)) {
         const it = itemsByKey.get(k) || itemsByKey.get(k.replace(/^\.\//, ''));
-        cmdSubmit({ pos: [String(scanId), String(chunkId)], f: { file: it.path, slice: it.slice }, arr: v });
+        cmdSubmit({ pos: [String(scanId), String(chunkId)], f: { file: it.path, slice: it.slice, owner: a.f.owner }, arr: v });
       }
     });
     if (missing.length) out(`note: not submitted yet: ${missing.join(', ')}`);
@@ -1933,9 +1942,12 @@ function cmdSubmit(a) {
   if (errs.length) die(`invalid findings:\n  ${errs.join('\n  ')}`);
   const res = tx(() => {
     const current = getScan(scanId);
-    const currentChunk = d.prepare('SELECT state FROM chunks WHERE id=?').get(chunkId);
+    const currentChunk = d.prepare('SELECT state,owner FROM chunks WHERE id=?').get(chunkId);
     if (!['active', 'stopped', 'done'].includes(current.status) || currentChunk.state === 'void') {
       throw new Error(`scan ${scanId} or chunk ${chunkId} no longer accepts submissions`);
+    }
+    if ((currentChunk.owner || a.f.owner) && (currentChunk.state !== 'claimed' || currentChunk.owner !== String(a.f.owner || ''))) {
+      throw new Error(`chunk ${chunkId} is no longer owned by this reviewer`);
     }
     const blobQ = d.prepare('SELECT blob_sha, unit FROM files WHERE scan_id=? AND path=?');
     // what this scan itself reported; the findings row is the merged record across scans
@@ -3445,7 +3457,7 @@ function loadFindings(f, { defaultTriage = ['open', 'confirmed'] } = {}) {
   }
   if (f['seen-by-all']) for (const id of scanIds(f['seen-by-all'])) { where.push('id IN (SELECT finding_id FROM seen WHERE scan_id=?)'); params.push(id); }
   if (f['not-seen-by']) for (const id of scanIds(f['not-seen-by'])) { where.push('id NOT IN (SELECT finding_id FROM seen WHERE scan_id=?)'); params.push(id); }
-  if (f.scan) { /* handled above */ } else if (f.latest) { where.push('id IN (SELECT finding_id FROM seen WHERE scan_id=(SELECT MAX(id) FROM scans WHERE kind=\'scan\'))'); }
+  if (f.scan) { /* handled above */ } else if (f.latest) { where.push('id IN (SELECT finding_id FROM seen WHERE scan_id=(SELECT MAX(id) FROM scans WHERE kind=\'scan\' AND status!=\'deleted\'))'); }
   if (f.gone) where.push('gone_scan IS NOT NULL');
   else if (!f['include-gone'] && !f.ids) where.push('gone_scan IS NULL');
   if (f['min-confidence']) { where.push('COALESCE(confidence,1) >= ?'); params.push(Number(f['min-confidence'])); }
@@ -4167,17 +4179,19 @@ function compareAcrossCommits(scans, f) {
     const cat = { new: [], gone: [], refound: [], carried: [], outOfScope: [] };
     for (const c of clusters) {
       const p = c.head.path;
-      const inA = c.by.has(A.id), seenB = c.by.has(B.id) && !c.by.get(B.id).inherited;
+      const inA = c.by.has(A.id), seenB = c.by.has(B.id);
       if (seenB && !inA) {
         const af = aFiles.get(p);
         // B reports it on a file A also reviewed unchanged: a finding A missed, not new code
         cat.new.push(c);
         c.newCode = !(af && ['reviewed', 'unchanged'].includes(af.state) && af.blob_sha === bFiles.get(p)?.blob_sha);
-      } else if (inA && seenB) cat.refound.push(c);
+      } else if (inA && seenB) {
+        if (c.by.get(B.id).inherited) cat.carried.push(c);
+        else cat.refound.push(c);
+      }
       else if (inA) {
         const st = inB(p);
-        if (st === 'unchanged') cat.carried.push(c);
-        else if (st === 'reviewed') cat.gone.push(c);
+        if (st === 'unchanged' || st === 'reviewed') cat.gone.push(c);
         else cat.outOfScope.push(c);
       }
     }
@@ -5453,13 +5467,14 @@ async function reviewLanes(scanId, ctx, lanes) {
     let failures = 0;
     while (started < MAX_WORKERS_PER_RUN && !STOPPING) {
       started++;
-      const c = self(['claim', '--inline', '--rules', '--reply', String(scanId)]);
+      const owner = `${runnerTask()}:review:${scanId}:${started}`;
+      const c = self(['claim', '--inline', '--rules', '--reply', String(scanId), '--owner', owner]);
       if (!c.ok) { log(`claim failed: ${c.err}`); if (++failures >= 2) break; continue; }
       if (/^NONE/.test(c.out.trim())) { const why = c.out.trim().match(/^NONE \((.*)\)/); if (why) log(`no more chunks: ${why[1]}`); break; }
       const chunkId = Number((c.out.match(/^CHUNK (\d+)/m) || [])[1]);
       INFLIGHT.chunks.set(chunkId, scanId);
       const keys = Object.keys(RN.extractJson((c.out.match(/^Reply with exactly one JSON object[^\n]*\n(.*)$/m) || [])[1] || '{}') || {});
-      const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'review', unit: chunkId, submitArgs: ['submit', String(scanId), String(chunkId)],
+      const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'review', unit: chunkId, submitArgs: ['submit', String(scanId), String(chunkId), '--owner', owner],
         shape: 'object {"<path>": [findings], ...}',
         check: (j) => (typeof j !== 'object' || Array.isArray(j) ? 'expected a JSON object keyed by file path'
           : keys.filter((k) => !(k in j)).length ? `missing keys: ${keys.filter((k) => !(k in j)).join(', ')} (give [] for a clean file)` : null) });
@@ -5507,6 +5522,7 @@ function detachSelf(logPath) {
   fs.mkdirSync(path.dirname(logPath), { recursive: true });
   const fd = fs.openSync(logPath, 'a');
   const child = spawn(process.execPath, [CLI, ...argv], { cwd: process.cwd(), detached: true, stdio: ['ignore', fd, fd], env: process.env });
+  fs.closeSync(fd);
   child.unref();
   return child.pid;
 }
@@ -5556,16 +5572,20 @@ async function cmdRun(a) {
     }
   }
   const lanesMax = a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : so.lanes || 10;
-  if (scan.workflow_task !== runnerTask() && pidAlive(scan.workflow_task)) die(`scan ${scan.id} already has a runner (${scan.workflow_task}); \`stop\` it first`);
+  const logPath = path.join(scanDir(scan.id), 'run.log');
+  const pid = tx((d) => {
+    const current = getScan(scan.id);
+    if (current.status !== 'active') throw new Error(`scan ${scan.id} is ${current.status} — \`continue\` it first`);
+    if (current.workflow_task !== runnerTask() && pidAlive(current.workflow_task)) throw new Error(`scan ${scan.id} already has a runner (${current.workflow_task}); \`stop\` it first`);
+    const pid = a.f.detach ? detachSelf(logPath) : process.pid;
+    d.prepare('UPDATE scans SET workflow_task=?, updated=? WHERE id=?').run(runnerTask(pid), now(), scan.id);
+    return pid;
+  });
   if (a.f.detach) {
-    const logPath = path.join(scanDir(scan.id), 'run.log');
-    const pid = detachSelf(logPath);
-    db().prepare('UPDATE scans SET workflow_task=?, updated=? WHERE id=?').run(runnerTask(pid), now(), scan.id);
     out(`RUNNING scan ${scan.id} on ${ctx.runner}${ctx.model ? ` (${ctx.model})` : ''}, ${lanesMax} lane(s): pid ${pid}, log ${logPath}`);
     out('progress: `status`; stop: `stop` (finish in-flight chunks) or `stop --now`');
     return;
   }
-  db().prepare('UPDATE scans SET workflow_task=?, updated=? WHERE id=?').run(runnerTask(), now(), scan.id);
   onStopSignals();
   log(`scan ${scan.id}: runner ${ctx.runner}${ctx.model ? ` model ${ctx.model}` : ' (default model)'} — ${ctx.why}`);
   if (so.planFrom && !so.planAdopted) {
@@ -5735,7 +5755,6 @@ async function atRunCmd(a) {
   const run = atRun(a.pos[0]);
   if (run.status !== 'active') die(`auto-triage run ${run.id} is ${run.status} — \`auto-triage continue\` it first`);
   const ctx = runnerFor(a.f, { model: run.model, runner: run.runner });
-  if (ctx.runner !== run.runner || ctx.model !== run.model) db().prepare('UPDATE triage_runs SET runner=?, model=? WHERE id=?').run(ctx.runner, ctx.model, run.id);
   if (run.effort) {
     const effErr = RN.effortError(ctx.runner, run.effort, ctx.model);
     if (effErr) die(`auto-triage run ${run.id}: ${effErr} — \`auto-triage continue ${run.id} --effort <level>\` (empty to clear)`);
@@ -5743,17 +5762,22 @@ async function atRunCmd(a) {
   }
   // triagers search trackers: their sandbox must allow network (codex read-only has none)
   if (runTrackers(run).length) ctx.network = true;
-  if (run.task_id !== runnerTask() && pidAlive(run.task_id)) die(`auto-triage run ${run.id} already has a runner (${run.task_id})`);
   const pending = db().prepare("SELECT COUNT(*) n FROM triage_groups WHERE run_id=? AND state!='done'").get(run.id).n;
   const lanes = Math.min(a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : run.lanes || 10, Math.max(1, pending));
+  const logPath = path.join(stateDir(), 'runs', `auto-triage-${run.id}.log`);
+  const pid = tx((d) => {
+    const current = atRun(run.id);
+    if (current.status !== 'active') throw new Error(`auto-triage run ${run.id} is ${current.status}`);
+    if (current.task_id !== runnerTask() && pidAlive(current.task_id)) throw new Error(`auto-triage run ${run.id} already has a runner (${current.task_id})`);
+    if (ctx.runner !== run.runner || ctx.model !== run.model) d.prepare('UPDATE triage_runs SET runner=?, model=? WHERE id=?').run(ctx.runner, ctx.model, run.id);
+    const pid = a.f.detach ? detachSelf(logPath) : process.pid;
+    d.prepare('UPDATE triage_runs SET task_id=? WHERE id=?').run(runnerTask(pid), run.id);
+    return pid;
+  });
   if (a.f.detach) {
-    const logPath = path.join(stateDir(), 'runs', `auto-triage-${run.id}.log`);
-    const pid = detachSelf(logPath);
-    db().prepare('UPDATE triage_runs SET task_id=? WHERE id=?').run(runnerTask(pid), run.id);
     out(`RUNNING auto-triage run ${run.id} on ${ctx.runner}${ctx.model ? ` (${ctx.model})` : ''}${ctx.effort ? ` effort ${ctx.effort}` : ''}, ${lanes} lane(s): pid ${pid}, log ${logPath}`);
     return;
   }
-  db().prepare('UPDATE triage_runs SET task_id=? WHERE id=?').run(runnerTask(), run.id);
   onStopSignals();
   const c0 = { ...ctx, triageRunId: run.id };
   log(`auto-triage run ${run.id}: ${pending} group(s), runner ${ctx.runner} — ${ctx.why}`);

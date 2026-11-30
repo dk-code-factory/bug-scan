@@ -22,7 +22,7 @@ If apply-plan rejects it, fix the plan and rerun until it succeeds. Return the c
 
 // The reviewer's standing instructions live in agents/reviewer.md (a minimal-tool agent, so each
 // turn re-reads a small preamble); the per-run prompt only carries the command.
-const workerPrompt = (scanId) => `Run: ${CLI} claim --inline ${scanId}
+const workerPrompt = (scanId, owner) => `Run: ${CLI} claim --inline ${scanId} --owner ${owner}
 Then follow your instructions. Final reply: {"chunk": <id or null>, "files": <files submitted>, "findings": <findings submitted>}.`
 
 const WORKER_SCHEMA = {
@@ -86,9 +86,19 @@ await parallel(scans.flatMap((sc) => {
     let failures = 0
     while (started < 900) {
       const n = ++started
-      const r = await run(workerPrompt(sc.scanId), { label: `scan ${sc.scanId} review ${n}`, phase: 'Review', schema: WORKER_SCHEMA, agentType: args.agentType || 'code-scan:reviewer', ...(sc.model ? { model: sc.model } : {}), ...(sc.effort ? { effort: sc.effort } : {}) })
+      const owner = `scan-${sc.scanId}-${Date.now()}-${n}-${Math.random().toString(36).slice(2)}`
+      let r = null
+      try {
+        r = await run(workerPrompt(sc.scanId, owner), { label: `scan ${sc.scanId} review ${n}`, phase: 'Review', schema: WORKER_SCHEMA, agentType: args.agentType || 'code-scan:reviewer', ...(sc.model ? { model: sc.model } : {}), ...(sc.effort ? { effort: sc.effort } : {}) })
+      } catch (e) { log(`reviewer failed: ${String(e && e.message || e)}`) }
       results.push(r)
-      if (!r) { if (++failures >= 2) break; continue }
+      if (!r) {
+        const released = await agent(`Run exactly this command to release this failed reviewer's claim:\n  ${CLI} release ${sc.scanId} --owner ${owner}\nReturn {"released": true} after the command succeeds.`,
+          { label: `release ${sc.scanId}.${n}`, phase: 'Review', model: 'haiku', effort: 'low', schema: { type: 'object', properties: { released: { type: 'boolean' } }, required: ['released'] } })
+        if (!released || !released.released) { log('claim recovery failed; resume after stopping the failed reviewer'); break }
+        if (++failures >= 2) break
+        continue
+      }
       failures = 0
       if (r.chunk === null) break
     }

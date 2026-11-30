@@ -656,7 +656,7 @@ async function renderStudy(rows, ids = ['tip', 'effort-body'], extra = {}) {
   const document = { getElementById: (id) => elements[id] || null, querySelector: () => null, querySelectorAll: () => [],
     createElement: () => new Element(), createElementNS: () => new Element() };
   await vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'docs/app.js'), 'utf8'), {
-    document, fetch: async () => ({ json: async () => ({ generated: 'fixture', repos: [repo] }) }), addEventListener() {}, window: { addEventListener() {} },
+    document, fetch: async () => ({ json: async () => ({ generated: 'fixture', repos: extra.repos || [repo] }) }), addEventListener() {}, window: { addEventListener() {} },
   });
   return elements;
 }
@@ -1008,4 +1008,235 @@ test('parallel first access publishes one complete shallow repository key (#64)'
   const key = fs.readFileSync(path.join(shallow, '.git/code-scan-store-key'), 'utf8').trim();
   assert.match(key, /^[a-f0-9]{12}$/);
   assert.deepEqual(fs.readdirSync(path.join(f.env.XDG_CACHE_HOME, 'code-scan')), [key]);
+});
+
+test('released reviewers cannot submit into replacement claims (#103)', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start();
+  const claim = f.run(['claim', scan, '--inline', '--owner', 'old']);
+  const chunk = Number(claim.match(/^CHUNK (\d+)/)[1]);
+  assert.match(claim, /submit \d+ \d+ --owner 'old'/);
+  f.run(['release', scan, '--owner', 'old']);
+  for (const reclaimed of [false, true]) {
+    if (reclaimed) f.run(['claim', scan, '--owner', 'new']);
+    const late = f.cmd(['submit', scan, chunk, '--owner', 'old'], { 'src/a.js': [bug] });
+    assert.notEqual(late.status, 0); assert.match(late.stderr, /no longer owned/);
+    assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n, 0);
+  }
+  assert.notEqual(f.cmd(['submit', scan, chunk, '--file', 'src/a.js'], [bug]).status, 0);
+  f.run(['submit', scan, chunk, '--owner', 'new'], { 'src/a.js': [bug] });
+  assert.equal(f.sql('SELECT status FROM scans')[0].status, 'done');
+  assert.notEqual(f.cmd(['submit', scan, chunk, '--owner', 'old'], { 'src/a.js': [] }).status, 0);
+});
+
+for (const throws of [false, true]) test(`Workflow scan releases failed reviewers before calibration retry (throws=${throws}) (#104)`, async (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(6000) });
+  f.run(['calibrate', 'start', '--model', 'opus', '--medium', '8']);
+  const scan = f.sql('SELECT id FROM scans')[0].id;
+  let calls = 0, released = false;
+  const r = await workflow('scan', { cli: CLI, root: f.repo, home: f.store, scanId: scan, workers: 1, lanes: 1 }, async (prompt, opts) => {
+    const owner = prompt.match(/--owner (\S+)/)[1];
+    if (opts.label.startsWith('release')) {
+      f.run(['release', scan, '--owner', owner]); released = true; return { released: true };
+    }
+    const out = f.run(['claim', scan, '--owner', owner]);
+    if (++calls === 1) { if (throws) throw new Error('reviewer failed'); return null; }
+    assert.ok(released);
+    if (out.startsWith('NONE')) return { chunk: null, files: 0, findings: 0 };
+    const chunk = Number(out.match(/^CHUNK (\d+)/)[1]);
+    f.run(['submit', scan, chunk, '--owner', owner, '--file', 'src/a.js'], []);
+    return { chunk, files: 1, findings: 0 };
+  });
+  assert.equal(r.failed_agents, 1); assert.equal(r.chunks_reviewed, 1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE state='claimed'")[0].n, 0);
+  assert.doesNotMatch(f.run(['calibrate', 'next', 1]), /^WAIT/);
+});
+
+test('latest finding filters skip deleted scan stubs (#105)', (t) => {
+  const f = fixture(t); f.profile('a'); f.profile('b', ['--model', 'sonnet']);
+  const first = f.start('a'); f.drain(first, [bug]);
+  const second = f.start('b'); f.drain(second, [{ ...bug, title: 'independent resource leak', category: 'leak' }]);
+  f.run(['triage', 2, '--set', 'confirmed']); f.run(['scans', 'rm', second]);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', second)[0].status, 'deleted');
+  const rows = JSON.parse(f.run(['query', '--latest', '--format', 'json']));
+  assert.deepEqual(rows.map((r) => r.id), [1]);
+  f.run(['triage', '--latest', '--set', 'fixed']);
+  assert.equal(f.sql('SELECT triage FROM findings WHERE id=1')[0].triage, 'fixed');
+  assert.equal(f.sql('SELECT triage FROM findings WHERE id=2')[0].triage, 'confirmed');
+});
+
+for (const added of [false, true]) test(`nonadjacent comparisons retain intervening changes (added=${added}) (#106)`, (t) => {
+  const f = fixture(t, { 'src/a.js': 'const a=1;\n', 'src/b.js': 'const b=1;\n' }); f.profile();
+  const first = f.start(); f.drain(first, added ? [] : [bug]);
+  f.write('src/a.js', 'const a=2;\n'); f.commit(); f.drain(f.start(), added ? [bug] : []);
+  f.write('src/b.js', 'const b=2;\n'); f.commit(); const third = f.start(); f.drain(third);
+  const result = JSON.parse(f.run(['compare', first, third, '--json']))[0];
+  assert.equal(result[added ? 'new' : 'gone'].filter((x) => x.path === 'src/a.js').length, 1);
+  assert.equal(result.carried.length, 0); assert.equal(result.refound.length, 0);
+});
+
+test('relative binary overrides resolve before changing network workspaces (#102)', async (t) => {
+  const f = fixture(t);
+  t.after(installRunner(f, 'codex', `console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'ready'}}));`));
+  process.env.CODESCAN_CODEX_BIN = path.relative(process.cwd(), process.env.CODESCAN_CODEX_BIN);
+  assert.ok(path.isAbsolute(RN.binOf('codex')));
+  const result = await RN.runAgent({ runner: 'codex', prompt: 'fixture', cwd: f.repo, network: true });
+  assert.equal(result.ok, true, result.error); assert.equal(result.text, 'ready');
+});
+
+test('OpenCode can read external cached sources and spilled prompts without shell or write access (#101)', () => {
+  const env = RN.RUNNERS.opencode.env({ full: false });
+  for (const p of [JSON.parse(env.OPENCODE_PERMISSION), JSON.parse(env.OPENCODE_CONFIG_CONTENT).agent['code-scan-review'].permission]) {
+    assert.equal(p.external_directory, 'allow'); assert.equal(p.read, 'allow');
+    assert.equal(p['*'], 'deny'); assert.equal(p.bash, 'deny');
+  }
+});
+
+test('exports recover stale checkout paths and retain scan data (#97)', (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]);
+  const stale = path.join(f.dir, 'removed-checkout'); fs.mkdirSync(stale);
+  f.run(['scans', '--json']);
+  const d = f.db(); d.prepare('INSERT INTO spend_files2(path,size,scan_key,usd) VALUES(?,0,?,1)').run('cached-review', `${stale}||1`); d.close();
+  const data = exportFixture(f).run();
+  assert.equal(data.repos[0].scans.length, 1); assert.equal(data.repos[0].scans[0].usd, 1);
+});
+
+test('failed scan enumeration preserves the previous export (#97)', (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start()); const ex = exportFixture(f);
+  fs.writeFileSync(ex.out, 'previous export');
+  const preload = path.join(f.dir, 'fail-enumeration.cjs');
+  fs.writeFileSync(preload, `const cp=require('node:child_process'),original=cp.spawnSync;
+    cp.spawnSync=function(cmd,args,opts){return args.includes('scans')?{status:1,stderr:'enumeration failed'}:original.call(this,cmd,args,opts)};`);
+  const r = spawnSync(process.execPath, ex.argv, { env: { ...f.env, NODE_OPTIONS: `--require=${preload}` }, encoding: 'utf8' });
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /cannot enumerate scans/);
+  assert.equal(fs.readFileSync(ex.out, 'utf8'), 'previous export');
+});
+
+test('study severity counts use confirmed clusters on the common comparison basis (#98)', (t) => {
+  const f = fixture(t, { 'src/a.js': 'const a=1;\n', 'other/b.js': 'const b=1;\n' });
+  f.profile('all'); f.profile('subset', ['--only', 'src/']);
+  const first = f.start('all'); f.drain(first, [bug]);
+  const second = f.start('subset'); f.drain(second, [bug]);
+  f.run(['triage', 1, 2, '--set', 'confirmed']);
+  const data = exportFixture(f, { effortStudies: [{ store: path.basename(f.store), scans: [first, second] }] }).run();
+  for (const row of data.repos[0].efforts[0].rows) {
+    assert.equal(row.confirmed, 1); assert.deepEqual(row.confirmedSeverity, { high: 1 });
+    assert.equal(row.wallMinutes, data.repos[0].scans.find((s) => s.id === row.id).wallMinutes);
+  }
+});
+
+test('failed triage groups retain costs in their own repository (#99)', (t) => {
+  const f = fixture(t); f.profile('a'); f.profile('b', ['--model', 'sonnet']);
+  const first = f.start('a'); f.drain(first, [bug]);
+  const second = f.start('b'); f.drain(second, [{ ...bug, title: 'independent resource leak', category: 'leak' }]);
+  f.run(['auto-triage', 'start', '--runner', 'claude']);
+  f.exec("UPDATE triage_groups SET ids_json='[1]' WHERE gid=1; INSERT INTO triage_groups(run_id,gid,ids_json,state) VALUES(1,2,'[2]','pending')");
+  f.run(['auto-triage', 'claim', 1]);
+  f.run(['auto-triage', 'submit', 1, 1], [{ id: 1, verdict: 'real', severity: 'high', type: 'logic', fix_loc: 1, issue: null, note: 'checked' }]);
+  f.exec("INSERT INTO agent_runs(triage_run_id,kind,runner,unit,started,usd) VALUES(1,'triage','claude','1','2026-01-01',2),(1,'triage','claude','2','2026-01-01',5)");
+  const data = exportFixture(f, { public: ['acme/a', 'acme/b'], stores: { [path.basename(f.store)]: { scans: { [first]: 'acme/a', [second]: 'acme/b' } } } }).run();
+  assert.ok(data.repos.find((r) => r.name === 'acme/b'), JSON.stringify(data));
+  const a = data.repos.find((r) => r.name === 'acme/a').triage[0], b = data.repos.find((r) => r.name === 'acme/b').triage[0];
+  assert.equal(a.usd, 2); assert.equal(a.findings, 1);
+  assert.equal(b.usd, 5); assert.equal(b.findings, 0); assert.equal(b.usdPerFinding, null);
+});
+
+test('overview escapes custom model names from scans and calibration (#94)', async () => {
+  const injected = '<img src=x onerror=alert(1)>';
+  const scans = [{ ...studyRow, model: injected, kb: 1, triaged: 2 }];
+  const elements = await renderStudy([], ['tip', 'headline'], { repo: { scans, inits: [{ rows: [{ model: 'other' + injected }] }] } });
+  assert.doesNotMatch(elements.headline.innerHTML, /<img/); assert.match(elements.headline.innerHTML, /&lt;img/);
+});
+
+test('configuration explorer renders an empty export (#95)', async () => {
+  const ids = ['tip', 'headline', 'triage-table', 'triage-summary', 'ex-table', 'ex-repo', 'ex-lang', 'ex-model', 'ex-effort', 'ex-view', 'ex-x', 'ex-y', 'ex-chart-repo', 'ex-chart', 'ex-cap', 'ex-note'];
+  // Match the minimal DOM methods used by the explorer.
+  const source = fs.readFileSync(path.join(ROOT, 'docs/app.js'), 'utf8');
+  class Element {
+    constructor() { this.value = ''; this.style = {}; this.parentElement = {}; this.children = []; }
+    appendChild(x) { this.children.push(x); } setAttribute() {} addEventListener() {} querySelectorAll() { return []; }
+  }
+  const els = Object.fromEntries(ids.map((id) => [id, new Element()])); els['ex-view'].value = 'overview';
+  await vm.runInNewContext(source, { document: { getElementById: (id) => els[id] || null, querySelector: () => null, querySelectorAll: () => [], createElementNS: () => new Element() },
+    fetch: async () => ({ json: async () => ({ generated: 'fixture', repos: [] }) }), addEventListener() {}, window: { addEventListener() {} } });
+  assert.equal(els['ex-chart-repo'].value, 'any'); assert.doesNotMatch(els.headline.innerHTML, /NaN|Infinity/);
+  assert.doesNotMatch(els['triage-summary'].innerHTML, /NaN|Infinity/);
+});
+
+test('triage pages display costs when every group failed (#99)', async () => {
+  const triage = [{ model: 'codex:m1', runner: 'codex', groupSize: 5, findings: 0, verdicts: {}, severityChanged: 0, usd: 5 }];
+  const els = await renderStudy([], ['tip', 'triage-table', 'triage-summary'], { repo: { triage } });
+  assert.match(els['triage-summary'].innerHTML, /\$5\.00/);
+  assert.doesNotMatch(els['triage-summary'].innerHTML + els['triage-table'].innerHTML, /NaN|Infinity/);
+});
+
+test('study timing stays attached to its own store when scan IDs collide (#96)', async () => {
+  const row = { ...studyRow, wallMinutes: 7 };
+  const scans = [{ ...studyRow, wallMinutes: 99, kb: 100 }, { ...studyRow, wallMinutes: 7, kb: 100 }];
+  const els = await renderStudy([row], ['tip', 'effort-body'], { repo: { scans } });
+  const html = [];
+  const walk = (e) => { if (e.innerHTML) html.push(e.innerHTML); for (const c of e.children) walk(c); };
+  walk(els['effort-body']);
+  assert.match(html.join(''), /<td>7<\/td>/); assert.doesNotMatch(html.join(''), /<td>99<\/td>/);
+});
+
+test('cancellation never adopts unrelated processes sharing redirected stdio (#100)', async () => {
+  const { EventEmitter } = require('node:events');
+  const signals = [], module = { exports: {} };
+  const child = Object.assign(new EventEmitter(), { pid: process.pid, exitCode: null, signalCode: null,
+    stdout: new EventEmitter(), stderr: new EventEmitter() });
+  const unrelated = 2147483000;
+  const mockFs = Object.create(fs);
+  mockFs.readlinkSync = (p) => p.endsWith('/fd/1') ? 'socket:[12345]' : '/dev/null';
+  mockFs.readdirSync = (p) => p === `/proc/${process.pid}/fd` ? ['1', '2'] : ['0'];
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
+    module, Buffer, setTimeout, clearTimeout,
+    require: (name) => name === 'fs' ? mockFs : name === 'child_process' ? {
+      spawn: () => child,
+      spawnSync: () => ({ status: 0, stdout: `${process.pid} 1 ${process.pid} child\n${unrelated} 1 ${unrelated} unrelated` }),
+    } : require(name),
+    process: { platform: 'linux', env: { CODESCAN_OPENCODE_BIN: process.execPath }, once() {}, kill: (pid) => signals.push(pid) },
+  });
+  const pending = module.exports.runAgent({ runner: 'opencode', cwd: ROOT, prompt: 'fixture' });
+  module.exports.killAll('SIGTERM'); child.emit('close', 0); await pending;
+  assert.ok(signals.includes(process.pid));
+  assert.ok(!signals.includes(unrelated) && !signals.includes(-unrelated));
+});
+
+for (const triage of [false, true]) for (const detach of [false, true]) test(`concurrent ${triage ? 'triage' : 'scan'} launches reserve one runner (detach=${detach}) (#107)`, async (t) => {
+  const f = fixture(t);
+  t.after(installRunner(f, 'codex', `if(process.argv.includes('--version')){console.log('fixture 1');process.exit(0)}setInterval(()=>{},1000);`));
+  f.profile('p', ['--model', 'codex:m1']); const scan = f.start();
+  if (triage) { f.drain(scan, [bug]); f.run(['auto-triage', 'start', '--runner', 'codex']); }
+  const barrier = path.join(f.dir, 'barrier'); fs.mkdirSync(barrier);
+  const preload = path.join(f.dir, 'synchronize-launches.cjs');
+  const sql = `SELECT * FROM ${triage ? 'triage_runs' : 'scans'} WHERE id=?`;
+  fs.writeFileSync(preload, `const {DatabaseSync}=require('node:sqlite'),fs=require('node:fs'),path=require('node:path');
+    const original=DatabaseSync.prototype.prepare;let waited=false;
+    DatabaseSync.prototype.prepare=function(sql){const st=original.call(this,sql);
+      if(sql!==${JSON.stringify(sql)})return st;
+      const get=st.get.bind(st);st.get=(...args)=>{const r=get(...args);
+        if(!waited){waited=true;fs.writeFileSync(path.join(${JSON.stringify(barrier)},String(process.pid)),'ready');
+          const deadline=Date.now()+5000;while(fs.readdirSync(${JSON.stringify(barrier)}).length<2){
+            if(Date.now()>deadline)throw Error('launch barrier timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)}}return r};return st};`);
+  f.env.NODE_OPTIONS = `--require=${preload}`;
+  const args = triage ? ['auto-triage', 'run', 1] : ['run', scan]; if (detach) args.push('--detach');
+  const running = [asyncCommand(f, args), asyncCommand(f, args)];
+  delete f.env.NODE_OPTIONS;
+  t.after(() => { for (const r of running) { try { r.child.kill('SIGTERM'); } catch {} } });
+  let timer;
+  const first = await Promise.race([...running.map((r) => r.done), new Promise((resolve) => { timer = setTimeout(() => resolve(null), 7000); })]); clearTimeout(timer);
+  assert.ok(first, 'neither runner rejected the competing launch');
+  if (!detach) { assert.equal(first.code, 1, first.err); assert.match(first.err, /already has a runner/); }
+  if (detach) {
+    const results = await Promise.all(running.map((r) => r.done));
+    assert.deepEqual(results.map((r) => r.code).sort(), [0, 1]);
+    assert.match(results.find((r) => r.code === 1).err, /already has a runner/);
+  }
+  // Cancellation must be able to find and stop the sole successful runner.
+  const task = triage ? f.sql('SELECT task_id t FROM triage_runs')[0].t : f.sql('SELECT workflow_task t FROM scans WHERE id=?', scan)[0].t;
+  assert.match(task, /^pid:\d+:[a-f0-9]{20}$/);
+  const pid = Number(task.split(':')[1]), identity = RN.processIdentity(pid);
+  t.after(() => { if (identity && RN.processIdentity(pid) === identity) { try { process.kill(pid, 'SIGTERM'); } catch {} } });
+  if (triage) f.run(['auto-triage', 'stop', 1, '--now']); else f.run(['stop', '--scan', scan, '--now']);
+  if (!detach) await Promise.all(running.map((r) => r.done));
 });

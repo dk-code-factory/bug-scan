@@ -11,6 +11,12 @@
   const f2 = (v) => (v === null || v === undefined ? '–' : v.toFixed(2));
   const usd = (v) => (v === null || v === undefined ? '–' : '$' + v.toFixed(2));
   const kb = (v) => (v >= 1024 ? (v / 1024).toFixed(1) + 'MB' : v + 'KB');
+  const studyWall = (repo, row) => {
+    if ('wallMinutes' in row) return row.wallMinutes;
+    // Older exports need a lookup; colliding store-local IDs are ambiguous.
+    const matches = repo.scans.filter((s) => s.id === row.id);
+    return matches.length === 1 ? matches[0].wallMinutes ?? null : null;
+  };
 
   // fixed model → categorical slot; color follows the model everywhere
   const MODELS = [
@@ -67,12 +73,12 @@
   const confirmedAll = allScans.reduce((s, x) => s + x.confirmed, 0), fpAll = allScans.reduce((s, x) => s + x.falsePositive, 0);
   if ($('headline')) $('headline').innerHTML = [
     ['repositories', data.repos.length, 'open-source and private'],
-    ['full scans', allScans.length, `${kb(Math.min(...allScans.map((x) => x.kb)))}–${kb(Math.max(...allScans.map((x) => x.kb)))} of code each; the same code is often rescanned with another model or effort level to compare them`],
-    ['triaged findings that were real', Math.round((100 * confirmedAll) / (confirmedAll + fpAll)) + '%', `${confirmedAll.toLocaleString()} of ${(confirmedAll + fpAll).toLocaleString()} triaged findings (out of ${totalFindings.toLocaleString()}). Mostly checked by Codex auto-triage, not by hand, so Codex findings may be judged leniently`],
+    ['full scans', allScans.length, allScans.length ? `${kb(Math.min(...allScans.map((x) => x.kb)))}–${kb(Math.max(...allScans.map((x) => x.kb)))} of code each; the same code is often rescanned with another model or effort level to compare them` : 'No full scans yet'],
+    ['triaged findings that were real', confirmedAll + fpAll ? Math.round((100 * confirmedAll) / (confirmedAll + fpAll)) + '%' : '–', `${confirmedAll.toLocaleString()} of ${(confirmedAll + fpAll).toLocaleString()} triaged findings (out of ${totalFindings.toLocaleString()}). Mostly checked by Codex auto-triage, not by hand, so Codex findings may be judged leniently`],
     ...(() => {
       const full = new Set(allScans.map((s) => modelInfo(s.model).name));
       const calOnly = [...new Set(data.repos.flatMap((r) => r.inits.flatMap((i) => i.rows.map((x) => modelInfo(x.model).name))))].filter((m) => !full.has(m));
-      return [['models compared', full.size + calOnly.length, `${[...full].join(', ')} in full scans${calOnly.length ? `; ${calOnly.join(' and ')} only on small calibration samples` : ''}`]];
+      return [['models compared', full.size + calOnly.length, `${[...full].map(esc).join(', ')} in full scans${calOnly.length ? `; ${calOnly.map(esc).join(' and ')} only on small calibration samples` : ''}`]];
     })(),
   ].map(([k, v, p]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div><p>${p}</p></div>`).join('');
 
@@ -187,11 +193,11 @@
       if (t.usd !== null) { g.usd += t.usd; g.priced += t.findings; }
     }
     const rows = [...groups.values()].sort((a, b) => (a.model ? 0 : 1) - (b.model ? 0 : 1) || b.findings - a.findings);
-    const share = (n, of, pct = true) => (pct ? `${n} <span class="muted">${Math.round((100 * n) / of)}%</span>` : `${n}`);
+    const share = (n, of, pct = true) => (pct && of ? `${n} <span class="muted">${Math.round((100 * n) / of)}%</span>` : `${n}`);
     $('triage-table').innerHTML = `<tr><th class="l">triage model, effort</th><th>per agent</th><th>findings</th><th>real</th><th>false pos.</th><th>unsure</th><th>sev. changed</th><th>$/finding</th></tr>` +
       rows.map((g) => `<tr${g.model ? '' : ' class="muted"'}><td class="l">${g.model ? `${esc(modelInfo(g.model).name)} <span class="muted">${esc(g.eff + (g.dflt ? ' (default)' : ''))}</span>` : '<span class="muted">model not recorded</span>'}</td><td data-l="per agent">${g.groupSize}</td><td data-l="findings">${g.findings}</td><td data-l="real">${share((g.v.real || 0) + (g.v.wontfix || 0), g.findings, !!g.model)}</td><td data-l="false pos.">${g.v.false_positive || 0}</td><td data-l="unsure">${g.v.unsure || 0}</td><td data-l="sev. changed">${share(g.sev, g.findings, !!g.model)}</td><td data-l="$/finding">${g.priced ? '$' + (g.usd / g.priced).toFixed(3) : '–'}</td></tr>`).join('');
     const all = rows.reduce((a, g) => ({ n: a.n + g.findings, real: a.real + (g.v.real || 0) + (g.v.wontfix || 0), fp: a.fp + (g.v.false_positive || 0), usd: a.usd + g.usd, priced: a.priced + g.priced }), { n: 0, real: 0, fp: 0, usd: 0, priced: 0 });
-    if ($('triage-summary')) $('triage-summary').innerHTML = `Agents triaged ${all.n.toLocaleString()} distinct findings (each once, however many scans reported it) and rejected only ${all.fp} as false positives (${Math.round((100 * all.real) / all.n)}% judged real). <b>Triage rarely rejects anything, so this ${Math.round((100 * all.real) / all.n)}% and the precision on other pages are upper bounds, not measured false-positive rates.</b> Severity changed on ${Math.round((100 * rows.reduce((n, g) => n + g.sev, 0)) / all.n)}%. Triage cost about $${(all.usd / all.priced).toFixed(3)} per finding where cost was recorded. Verdicts are an agent's judgement after reading the code, not reproduced bugs.`;
+    if ($('triage-summary')) $('triage-summary').innerHTML = all.n ? `Agents triaged ${all.n.toLocaleString()} distinct findings (each once, however many scans reported it) and rejected only ${all.fp} as false positives (${Math.round((100 * all.real) / all.n)}% judged real). <b>Triage rarely rejects anything, so this ${Math.round((100 * all.real) / all.n)}% and the precision on other pages are upper bounds, not measured false-positive rates.</b> Severity changed on ${Math.round((100 * rows.reduce((n, g) => n + g.sev, 0)) / all.n)}%. Triage cost about ${all.priced ? '$' + (all.usd / all.priced).toFixed(3) : '–'} per finding where cost was recorded. Verdicts are an agent's judgement after reading the code, not reproduced bugs.` : `No findings have completed triage yet. Recorded triage cost: $${all.usd.toFixed(2)}.`;
   }
 
   // ---------- languages
@@ -307,7 +313,7 @@
     const one = g.runs.length === 1 ? rs[0] : null;
     const f = one ? { recall: f2(one.confirmedRecall), price: usd(one.usdPer100Kb), perBug: usd(one.usdPerConfirmed), time: (one.agentMinutes / study.e.basisKb * 100).toFixed(1), precision: f2(one.precision) }
       : { recall: g.recall ?? '–', price: g.price ?? '–', perBug: g.perBug ?? '–', time: g.time ?? '–', precision: range(rs.map((x) => x.precision), f2) };
-    const wall = one ? ((study.r.scans.find((s) => s.id === one.id) || {}).wallMinutes ?? null) : null;
+    const wall = one ? studyWall(study.r, one) : null;
     const triager = study ? esc(String(study.e.triagedBy).replace(/\s*\((\d+) findings confirmed earlier by hand\)/, ', plus $1 confirmed by hand')) : '';
     const src = study ? `<p class="note"><b>Caveats:</b> Codex judged its own findings here, so Codex precision may be overstated. Wall clock is from this one run, whose <code>--concurrency</code> was not recorded; yours at the default of 10 may differ. Source: one effort study, ${study.e.rows.length} full scans of the same ${kb(study.e.basisKb)} of ${esc(langOf(study.r))}${g.runs.length > 1 ? ', both runs added together' : ''}.</p>
       <details class="defs note"><summary>What each figure means</summary><dl>
@@ -423,7 +429,7 @@
     fill('ex-y', plot.map((c) => [c[0], c[1]]));
     $('ex-x').value = 'usd100'; $('ex-y').value = 'confPer100';
     fill('ex-chart-repo', [...repoOrder.map((r) => [r.name, `${exName(r)} (${r.scans.length} scan${r.scans.length > 1 ? 's' : ''})`]), ['any', 'All repositories (not comparable)']]);
-    $('ex-chart-repo').value = repoOrder[0].name;
+    $('ex-chart-repo').value = repoOrder[0]?.name || 'any';
     let sortK = 'natural', asc = true;
     // natural order: model, then effort low→ultra (unset effort last)
     const natural = (a, b) => family(a.s.model).localeCompare(family(b.s.model)) || ((ORD.indexOf(a.s.effort) + 1 || 99) - (ORD.indexOf(b.s.effort) + 1 || 99));
@@ -590,8 +596,7 @@
     for (const st of studies) {
       const rows = st.rows.slice().sort((a, b) => modelInfo(a.model).name.localeCompare(modelInfo(b.model).name) || ORDER.indexOf(a.effort) - ORDER.indexOf(b.effort));
       const sec = document.createElement('div');
-      // wall clock lives on the scan record, not the study row
-      const wallOf = (r) => (st.repo.scans.find((s) => s.id === r.id) || {}).wallMinutes ?? null;
+      const wallOf = (r) => studyWall(st.repo, r);
       const judge = st.triagedBy ? `the judge (${esc(st.triagedBy.replace(/\s*\(.*\)\s*$/, '').replace(/ auto-triage at (\w+) effort$/, ', $1 effort'))})` : 'the judge';
       sec.innerHTML = `<p>The codebase: ${kb(st.basisKb)} in ${st.basisFiles} files.
         Together the ${rows.length} runs reported ${st.issues} distinct issues; ${judge} confirmed ${st.confirmedIssues} and rejected ${st.issues - st.confirmedIssues}. Those ${st.confirmedIssues} are the ground truth for recall.</p>`;
@@ -764,7 +769,7 @@
     if (st && $('prov-effort')) {
       const ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
       const rows = st.rows.slice().sort((a, b) => (isOpenAI(b.model) - isOpenAI(a.model)) || ORDER.indexOf(a.effort) - ORDER.indexOf(b.effort));
-      const wall = (x) => (st.repo.scans.find((s) => s.id === x.id && s.model === x.model && s.effort === x.effort) || {}).wallMinutes;
+      const wall = (x) => studyWall(st.repo, x);
       const mins = (v) => (v === null || v === undefined ? '–' : Math.round(v));
       $('prov-effort-desc').innerHTML = `${kb(st.basisKb)} of ${esc(langsOf(st.repo).join(' + '))} in ${st.basisFiles} files (${repoLink(st.repo)}), every run on the same commit and the same ${esc([...new Set(st.repo.scans.filter((s) => st.rows.some((x) => x.id === s.id && x.model === s.model && x.effort === s.effort)).map((s) => s.chunkKb))].join('/'))}KB chunks (KB of code per reviewer agent).
         Together the runs found ${st.issues} distinct issues; triage (${esc(String(st.triagedBy).replace(/\s*\((\d+) findings confirmed earlier by hand\)/, ', plus $1 confirmed by hand'))}) confirmed ${st.confirmedIssues}, so rejected almost none (see the <a href="#prov-prec-note">precision caveat</a>). Recall = share of those ${st.confirmedIssues} a run found, weighting critical 4, high 3, medium 2, low 1 by the highest label any reviewer gave the issue, so Codex's harsher labelling raises its recall too. $/confirmed bug = the run's total price ÷ the number of its findings triage confirmed, unweighted.`;

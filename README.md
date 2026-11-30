@@ -1,7 +1,7 @@
 # code-scan
 
 Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI, Gemini CLI,
-Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.1.3.
+Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.1.4.
 
 Almost all coordination is done by a deterministic CLI (`bin/code-scan.js`, Node 22.5+, no
 dependencies, SQLite via `node:sqlite`), so tokens go to reviewing code rather than orchestrating it.
@@ -112,6 +112,10 @@ their `effort`. Other runners have no effort setting.
 OpenCode reviewers use native read tools with shell access disabled, since command-prefix permissions
 cannot block shell redirection. OpenCode auto-triage agents must report unavailable GitHub searches as
 failed; findings remain held until another runner completes those searches.
+
+Owned review submissions must pass the same `--owner` token as their claim; released reviewers cannot
+submit into replacement claims. Workflow scan and calibration reviewers release failed claims before retrying.
+Concurrent scan and auto-triage launches reserve one runner, including detached launches.
 
 Auto-triage claims stay assigned until the reviewer submits or releases them. If a Workflow stops
 without releasing its claims, stop it first, then use `auto-triage continue <run> --reclaim` to recover.

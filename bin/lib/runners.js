@@ -254,7 +254,7 @@ const RUNNERS = {
     env: (o) => {
       if (o.full) return {};
       // Shell prefix permissions also allow redirections and command substitution.
-      const permission = { '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow', list: 'allow', bash: 'deny' };
+      const permission = { '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow', list: 'allow', external_directory: 'allow', bash: 'deny' };
       // Project agents override global permissions. Skip project config/plugins and select a
       // dedicated agent whose own permissions are supplied after all file-based configuration.
       const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
@@ -299,10 +299,10 @@ function joinModel(runner, model) {
 }
 
 function onPath(bin) {
-  if (bin.includes('/')) return fs.existsSync(bin) ? bin : null;
+  if (bin.includes('/')) return fs.existsSync(bin) ? path.resolve(bin) : null;
   for (const d of String(process.env.PATH || '').split(path.delimiter)) {
     if (!d) continue;
-    const p = path.join(d, bin);
+    const p = path.resolve(d, bin);
     try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch (e) { /* next */ }
   }
   return null;
@@ -574,7 +574,10 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
       if (process.platform === 'linux') {
         child.outputPipes = new Set();
         for (const fd of [1, 2]) {
-          try { child.outputPipes.add(fs.readlinkSync(`/proc/${child.pid}/fd/${fd}`)); } catch (e) { /* already exited */ }
+          try {
+            const target = fs.readlinkSync(`/proc/${child.pid}/fd/${fd}`);
+            if (/^(?:pipe|socket):\[\d+\]$/.test(target)) child.outputPipes.add(target);
+          } catch (e) { /* already exited */ }
         }
       }
     } catch (e) {
