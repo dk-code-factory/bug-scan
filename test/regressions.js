@@ -706,13 +706,15 @@ test('scan model filters apply before the requested limit (#88)', (t) => {
   assert.deepEqual(rows.map((r) => r.id), [first]);
 });
 
-test('scan removal preserves leaders until followers have their plans (#89)', (t) => {
+for (const planned of [false, true]) test(`scan removal preserves leaders until followers have their plans (planned=${planned}) (#89)`, (t) => {
   const f = fixture(t);
   for (const name of ['a', 'b']) f.run(['profile', 'register', name, '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8']);
   f.run(['start', '--profile', 'a,b']); f.run(['stop', '--scan', 1]);
   const r = f.cmd(['scans', 'rm', 1]); assert.notEqual(r.status, 0); assert.match(r.stderr, /pending plan/);
   assert.equal(f.sql('SELECT COUNT(*) n FROM scans')[0].n, 2);
-  f.run(['apply-plan', 1], {}); f.run(['scans', 'rm', 1]); f.drain(2);
+  if (planned) f.run(['apply-plan', 1], {});
+  else { f.run(['claim', 2, '--owner', 'follower']); f.run(['release', 2, '--owner', 'follower']); }
+  f.run(['scans', 'rm', 1]); f.drain(2);
   assert.equal(f.sql('SELECT status FROM scans WHERE id=2')[0].status, 'done');
 });
 
@@ -862,12 +864,25 @@ for (const recover of [false, true]) test(`standalone calibration owns its runne
   }
   const running = asyncCommand(f, ['calibrate', 'run', 1, '--concurrency', '1']);
   t.after(() => { try { running.child.kill('SIGTERM'); } catch {} });
-  for (let n = 0; n < 100 && !f.sql("SELECT 1 FROM chunks WHERE state='claimed'").length; n++) await new Promise((r) => setTimeout(r, 10));
+  const owned = () => f.sql("SELECT value FROM config WHERE key='calibration_runner:1'")[0]?.value.startsWith(`pid:${running.child.pid}:`);
+  for (let n = 0; n < 200 && !(owned() && f.sql("SELECT 1 FROM chunks WHERE state='claimed'").length); n++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(owned());
   assert.ok(f.sql("SELECT 1 FROM chunks WHERE state='claimed'").length);
   const second = f.cmd(['calibrate', 'run', 1]); assert.notEqual(second.status, 0); assert.match(second.stderr, /already has a runner/);
   const result = await running.done; assert.equal(result.code, 0, result.err);
   assert.equal(f.sql('SELECT status FROM calibrations')[0].status, 'done');
   assert.equal(f.sql("SELECT COUNT(*) n FROM config WHERE key='calibration_runner:1'")[0].n, 0);
+});
+
+test('detached calibration passes its reservation to its own runner (#93)', async (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(6000) });
+  t.after(installRunner(f, 'codex', `process.argv.splice(2,0,'codex');require(${JSON.stringify(path.join(ROOT, 'test/fake-runners/fake-agent.js'))});`));
+  f.run(['calibrate', 'start', '--model', 'codex:m1', '--medium', '8']);
+  const pid = Number(f.run(['calibrate', 'run', 1, '--detach']).match(/pid (\d+)/)[1]), identity = RN.processIdentity(pid);
+  t.after(() => { if (identity && RN.processIdentity(pid) === identity) { try { process.kill(pid, 'SIGTERM'); } catch {} } });
+  const finished = () => f.sql('SELECT status FROM calibrations')[0].status === 'done' && !f.sql("SELECT 1 FROM config WHERE key='calibration_runner:1'").length;
+  for (let n = 0; n < 200 && !finished(); n++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(finished());
 });
 
 test('zero-price and unpriced study rows leave the log chart finite and keep tables (#55)', async () => {
