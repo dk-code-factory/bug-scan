@@ -286,7 +286,7 @@
   // the same goals when only Claude models may be used
   const CLAUDE = {
     value: { title: 'Opus 5.5 at <code>medium</code>', runs: [['opus-medium', OP, 'medium']],
-      why: 'Opus at low, medium and high found about the same (recall 0.12–0.17); medium costs $0.28 per confirmed bug, about the same as <code>low</code> ($0.27), and finds a little more. Fable 5.2 scored higher on 2 of 3 small samples (not on the private Go one) at ~2× Opus\'s price; run <code>/code-scan:init</code> to compare them on your code.' },
+      why: 'Opus at low, medium and high found about the same (recall 0.12–0.17); medium costs $0.28 per confirmed bug, about the same as <code>low</code> ($0.27), and finds a little more. Fable 5.2 scored higher on 2 of 3 small samples (not on the private Go one) at ~2× Opus\'s price; run <code>/bug-scan:init</code> to compare them on your code.' },
     most: { title: 'Opus 5.5 at <code>max</code>', runs: [['opus-max', OP, 'max']],
       why: 'The most any single Claude run found (recall 0.35), at about 5× the price of <code>high</code> ($5.89 vs $1.20/100KB).' },
     cheap: { title: 'Opus 5.5 at <code>low</code>', runs: [['opus-low', OP, 'low']],
@@ -327,21 +327,21 @@
     const studyLangs = study ? langsOf(study.r) : [];
     const offLang = study && L !== 'any' && !studyLangs.includes(L)
       ? `<p class="warn">These figures were measured on ${esc(langOf(study.r))} code; there is no effort study on ${L === 'other' ? 'other languages' : esc(L)}.</p>` : '';
-    const note = NOTES[`${L}|${claudeOnly ? 'claude' : G}`] || (L !== 'any' && !ev.compared ? `No two models were compared on ${esc(L)} yet, so this is the general recommendation. Run <code>/code-scan:init</code> to compare models on your own repository.` : '');
+    const note = NOTES[`${L}|${claudeOnly ? 'claude' : G}`] || (L !== 'any' && !ev.compared ? `No two models were compared on ${esc(L)} yet, so this is the general recommendation. Run <code>/bug-scan:init</code> to compare models on your own repository.` : '');
     const chunks = g.runs.map(([, m]) => {
       if (m.startsWith('codex:')) return `${sw(m)}: 40KB, set by <code>--chunk-kb 40</code> below. Every Codex scan here used it; other sizes are untested`;
       const c = chunkFor(L, m) || chunkFor('any', m);
-      return `${sw(m)}: <code>/code-scan:scan</code> calibrates it on the first scan of a repository; the bare CLI uses 40KB${c ? ` (calibrated before: ${esc(c)})` : ''}`;
+      return `${sw(m)}: <code>/bug-scan:scan</code> calibrates it on the first scan of a repository; the bare CLI uses 40KB${c ? ` (calibrated before: ${esc(c)})` : ''}`;
     });
-    const cmds = g.runs.map(([n, m, e]) => `code-scan.js profile register ${n} --prompt default --model ${m} --effort ${e}${m.startsWith('codex:') ? ' --chunk-kb 40' : ''}`).join('\n') +
-      `\ncode-scan.js start --profile ${g.runs.map(([n]) => n).join(',')}\n# start only plans the scan; run the RUN line it prints to launch the reviewers`;
+    const cmds = g.runs.map(([n, m, e]) => `bug-scan.js profile register ${n} --prompt default --model ${m} --effort ${e}${m.startsWith('codex:') ? ' --chunk-kb 40' : ''}`).join('\n') +
+      `\nbug-scan.js start --profile ${g.runs.map(([n]) => n).join(',')}\n# start only plans the scan; run the RUN line it prints to launch the reviewers`;
     $('pick-out').innerHTML = `<div class="setup">
       <h3>${g.title}${L === 'any' ? '' : ev.compared ? '<span class="badge strong">models compared on this language</span>' : '<span class="badge">general recommendation</span>'}</h3>
       ${offLang}<p>${g.why}</p>${note ? `<p>${note}</p>` : ''}
       <div class="facts"><div><b>${f.recall}</b>recall</div><div><b>${f.price}</b>per 100KB of code</div><div><b>${f.perBug}</b>per confirmed bug</div>${wall !== null ? `<div><b>${wall} min</b>wall clock for the whole ${kb(study.e.basisKb)} scan (≈${Math.round(one.agentMinutes / wall)} reviewers busy on average)</div>` : ''}<div><b>${f.time}</b>agent-minutes per 100KB (summed over reviewers)</div><div><b>${f.precision}</b>precision</div></div>
       ${src}
       <p class="muted" style="margin:4px 0">Chunk size</p><ul>${chunks.map((c) => `<li>${c}</li>`).join('')}</ul>
-      <p class="muted" style="margin:4px 0">Commands: run in the repository you scan; <code>code-scan.js</code> is <code>node &lt;code-scan dir&gt;/bin/code-scan.js</code> (the plugin's or your clone's). Or ask <code>/code-scan:scan</code> in Claude Code to run this setup for you.</p>
+      <p class="muted" style="margin:4px 0">Commands: run in the repository you scan; <code>bug-scan.js</code> is <code>node &lt;bug-scan dir&gt;/bin/bug-scan.js</code> (the plugin's or your clone's). Or ask <code>/bug-scan:scan</code> in Claude Code to run this setup for you.</p>
       <pre><code>${esc(cmds)}</code></pre>
       <h4>Codex vs Claude, full scans compared on the code both covered — ${L === 'any' ? 'all languages' : esc(L)}</h4>
       <p class="note"><b>Compare models within a row, not across rows:</b> each row uses its own severity-weighted measure.</p>
@@ -352,7 +352,7 @@
         <dt>$/100KB</dt><dd>API list price of all agent tokens, same basis for every model</dd>
       </dl></details>
       <ul>${ev.items.map((x) => `<li>${x}</li>`).join('') || '<li class="muted">No Codex-vs-Claude full scans on this language yet.</li>'}</ul>
-      ${ev.cals.length ? `<h4>Claude models against each other, small samples</h4><ul>${ev.cals.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}${ev.cal ? '<p class="note">The Claude order changes from one codebase to another, so run <code>/code-scan:init</code> on your own repository to pick a Claude model.</p>' : ''}
+      ${ev.cals.length ? `<h4>Claude models against each other, small samples</h4><ul>${ev.cals.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}${ev.cal ? '<p class="note">The Claude order changes from one codebase to another, so run <code>/bug-scan:init</code> on your own repository to pick a Claude model.</p>' : ''}
       ${ev.single.length ? `<details><summary class="muted">Scans without a head-to-head comparison (${ev.single.length})</summary><ul>${ev.single.map((x) => `<li>${x}</li>`).join('')}</ul></details>` : ''}</div>`;
   }
   if ($('pick-lang')) {

@@ -1,4 +1,4 @@
-Check a small group of suspected bugs from an automated review and give a verdict for each. code-scan has
+Check a small group of suspected bugs from an automated review and give a verdict for each. bug-scan has
 already claimed this group for you and will store your answer: you only read code, search issues and reply.
 Use as few turns as possible: put independent tool calls in the same turn.
 
@@ -7,7 +7,7 @@ Use as few turns as possible: put independent tool calls in the same turn.
 2. For each finding, read the cited code in the current checkout and trace the path that triggers it:
    callers, guards, caller contracts, comments and `git blame -L` for intent. Batch lookups (`grep -rn`,
    `git ls-files`, `head`/`tail`). Never build, run, test, edit or create files, never create, edit or comment
-   on issues, and never run code-scan commands.
+   on issues, and never run bug-scan commands.
 3. Decide per finding: verdict (real | false_positive | wontfix | unsure), the correct severity
    (critical|high|medium|low: impact × how reachable the trigger is), the correct type (one of the types
    listed: what the bug actually is once traced, not what the title says), and fix_loc — the production

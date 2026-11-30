@@ -1,9 +1,9 @@
 {
-  "name": "code-scan",
-  "version": "2.1.5",
-  "description": "Repository-wide bug scanning: scan, status, findings, triage, auto-triage, dupes, report, profiles. Reviewer agents run as headless agent CLI processes (codex exec, …) started by bin/code-scan.js.",
+  "name": "bug-scan",
+  "version": "2.2.0",
+  "description": "Repository-wide bug scanning: scan, status, findings, triage, auto-triage, dupes, report, profiles. Reviewer agents run as headless agent CLI processes (codex exec, …) started by bin/bug-scan.js.",
   "author": { "name": "Dmitry Kropachev" },
   "license": "MIT",
-  "repository": "https://github.com/dk-code-factory/code-scan",
+  "repository": "https://github.com/dk-code-factory/bug-scan",
   "skills": "./skills/"
 }

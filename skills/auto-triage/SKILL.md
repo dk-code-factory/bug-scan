@@ -1,17 +1,17 @@
 ---
 name: auto-triage
-description: Triage code-scan findings with agents — split the chosen findings into groups of N (default 5), one agent per group checks each finding against the current checkout, decides real / false positive / wontfix / unsure, corrects the severity and type, estimates the production LOC of a fix and looks for an existing GitHub issue or PR, then records it all in the store. The user picks which findings (ids or filters). Use for "auto-triage the high findings", "validate findings 12 15 18", "triage everything unchecked in src/net in groups of 3". For marking states by hand use /code-scan:triage; for reproducing and filing one finding use /code-scan:verify.
+description: Triage bug-scan findings with agents — split the chosen findings into groups of N (default 5), one agent per group checks each finding against the current checkout, decides real / false positive / wontfix / unsure, corrects the severity and type, estimates the production LOC of a fix and looks for an existing GitHub issue or PR, then records it all in the store. The user picks which findings (ids or filters). Use for "auto-triage the high findings", "validate findings 12 15 18", "triage everything unchecked in src/net in groups of 3". For marking states by hand use /bug-scan:triage; for reproducing and filing one finding use /bug-scan:verify.
 ---
 
-# code-scan: auto-triage
+# bug-scan: auto-triage
 
 ```bash
-CS="node ${CLAUDE_PLUGIN_ROOT}/bin/code-scan.js"
+CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
 ```
 
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
-**Codex:** `$CS` writes its store under `~/.cache/code-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/code-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
+**Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
 
 Agents only read code and search GitHub; nothing is built, run or filed. Invoking this skill is the user's
 opt-in to the agent fan-out it launches. Do not read source files or findings yourself.
@@ -40,7 +40,7 @@ nameWithOwner,parent` in the repo: the upstream is `parent` (owner/name) if the 
 `report-config dedupe_trackers` lists a `jira:` tracker) add `--jira <PROJ>`; agents search it with their Jira tool.
 `start` checks that `gh` reaches the repo and refuses otherwise. Each agent reports per finding and tracker whether
 its search ran (`done` with the queries) or `failed`; `render` will not file a finding without a `done` search of
-every dedupe tracker. The named `code-scan:triager` Workflow agent inherits the Claude session's
+every dedupe tracker. The named `bug-scan:triager` Workflow agent inherits the Claude session's
 configured MCP tools, with `Edit`, `Write`, `NotebookEdit` and `Agent` denied; use Jira tools only to
 search and read issues. If the plugin agent is unavailable, Workflow uses the default agent with the
 host's tool permissions and the same read-only triage instructions. A printed `RUN` command
@@ -70,7 +70,7 @@ command (it detaches and returns at once). Tell the user in one line which run i
 When the completion notification arrives: `$CS auto-triage status <runId>`. If groups are still pending
 (agents failed), `$CS auto-triage continue <runId>` and launch again the same way (at most 2 more rounds). Finish with the status output's verdict line and its `duplicate search` lines — if any search FAILED or is missing,
 say so prominently: those findings cannot be filed until re-triaged — plus the per-finding lines for `real` ones, and
-point to `$CS query --ids <ids> --triage all --sort fix_loc` / `/code-scan:report` for filing.
+point to `$CS query --ids <ids> --triage all --sort fix_loc` / `/bug-scan:report` for filing.
 
 ## Stop
 

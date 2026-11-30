@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# CLI regression: exercises every code-scan.js command against a throwaway repo, with a fake `gh`.
+# CLI regression: exercises every bug-scan.js command against a throwaway repo, with a fake `gh`.
 # No LLM involved: reviewer submissions are simulated. Usage: test/cli-e2e.sh [workdir]
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 W=${1:-$(mktemp -d)}
 rm -rf "$W"; mkdir -p "$W/repo" "$W/bin"
-export CODESCAN_HOME=$W/state PATH=$W/bin:$PATH FAKEGH_LOG=$W/gh.log FAKEGH_ISSUES=$W/issues.json
-export CODESCAN_DETECT=env
-unset CODESCAN_RUNNER CLAUDECODE CLAUDE_CODE_ENTRYPOINT CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID
+export BUGSCAN_HOME=$W/state PATH=$W/bin:$PATH FAKEGH_LOG=$W/gh.log FAKEGH_ISSUES=$W/issues.json
+export BUGSCAN_DETECT=env
+unset BUGSCAN_RUNNER CLAUDECODE CLAUDE_CODE_ENTRYPOINT CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID
 unset GEMINI_CLI ANTIGRAVITY_CLI ANTIGRAVITY_AGENT COPILOT_CLI COPILOT_AGENT CURSOR_AGENT CURSOR_CLI OPENCODE
-B() { node "$HERE/bin/code-scan.js" "$@"; }
+B() { node "$HERE/bin/bug-scan.js" "$@"; }
 FAILS=0
 ok()   { echo "PASS $1"; }
 bad()  { echo "FAIL $1"; FAILS=$((FAILS+1)); }
@@ -56,13 +56,13 @@ st=$(B files)
 has "$st" 'excluded	vendor/v.c' && has "$st" 'excluded	tests/test_x.py' && ! has "$st" untracked && ok classification || bad classification
 big=$(B sql "select count(*) || ' ' || max(json_array_length(items_json)) from chunks where scan_id=1 and state='pending' and items_json like '%src/store/big.c%'" | tail -1)
 [ "$big" = "1 1" ] && ! has "$(B sql "select items_json from chunks where scan_id=1" )" '"slice"' && ok whole-file-own-chunk || bad "whole-file-own-chunk: $big"
-check "start refuses when open" bash -c "! node '$HERE/bin/code-scan.js' start"
+check "start refuses when open" bash -c "! node '$HERE/bin/bug-scan.js' start"
 
 # --- planner apply
 echo '{"exclude":[{"glob":"tools/gen/","reason":"generated"}],"units":[{"name":"net","globs":["src/net/"],"priority":9,"hint":"bounds"}]}' > "$W/plan.json"
 has "$(B apply-plan 1 --file "$W/plan.json")" 'chunks=' && ok apply-plan || bad apply-plan
 echo '{"exclude":[{"glob":"nope/"}]}' > "$W/bad.json"
-check "apply-plan rejects bad glob" bash -c "! node '$HERE/bin/code-scan.js' apply-plan 1 --file '$W/bad.json'"
+check "apply-plan rejects bad glob" bash -c "! node '$HERE/bin/bug-scan.js' apply-plan 1 --file '$W/bad.json'"
 has "$(B files --path tools/gen/)" 'plan: generated' && ok plan-exclude || bad plan-exclude
 has "$(B claim 1)" 'SUBSYSTEM FOCUS' && ok claim-priority-unit || bad claim-priority-unit
 
@@ -85,7 +85,7 @@ has "$(B continue)" '"workers":' && ok continue || bad continue
 # --- drain with workers in parallel; planted findings for buf.c, db.py, kv.go
 worker() {
   while true; do
-    o=$(node "$HERE/bin/code-scan.js" claim 1); [ "$o" = NONE ] && break
+    o=$(node "$HERE/bin/bug-scan.js" claim 1); [ "$o" = NONE ] && break
     c=$(sed -n 's/^CHUNK \([0-9]*\).*/\1/p' <<<"$o")
     sed -n 's/^- \([^ ]*\)\( lines.*slice \([0-9]*\).*\)\{0,1\}$/\1 \3/p' <<<"$o" | while read -r p k; do
       case $p in
@@ -94,8 +94,8 @@ worker() {
         src/store/kv.go) f='[{"line":2,"severity":"high","category":"panic","title":"nil pointer dereference in G for missing key"}]';;
         *) f='[]';;
       esac
-      if [ -n "$k" ]; then node "$HERE/bin/code-scan.js" submit 1 "$c" --file "$p" --slice "$k" <<<"$f" >/dev/null || echo "SUBMITFAIL $p"
-      else node "$HERE/bin/code-scan.js" submit 1 "$c" --file "$p" <<<"$f" >/dev/null || echo "SUBMITFAIL $p"; fi
+      if [ -n "$k" ]; then node "$HERE/bin/bug-scan.js" submit 1 "$c" --file "$p" --slice "$k" <<<"$f" >/dev/null || echo "SUBMITFAIL $p"
+      else node "$HERE/bin/bug-scan.js" submit 1 "$c" --file "$p" <<<"$f" >/dev/null || echo "SUBMITFAIL $p"; fi
     done
   done
 }
@@ -113,7 +113,7 @@ v=$(B submit 1 "$bc" --file src/net/buf.c <<<'[{"severity":"bad"}]' 2>&1); rc=$?
 has "$(B query --severity high+ --path src/store/ --sort -severity,path)" 'db.py' && ok query-filters || bad query-filters
 B query --format csv --out "$W/f.csv" >/dev/null && [ "$(wc -l < "$W/f.csv")" -ge 5 ] && ok csv || bad csv
 has "$(B show 1)" 'line: ' && ok show || bad show
-check "sql read-only" bash -c "! node '$HERE/bin/code-scan.js' sql 'delete from findings'"
+check "sql read-only" bash -c "! node '$HERE/bin/bug-scan.js' sql 'delete from findings'"
 has "$(B sql 'select count(*) n from findings')" 4 && ok sql || bad sql
 ids=$(B query --format json | python3 -c 'import json,sys; print(",".join(str(r["id"]) for r in json.load(sys.stdin) if r["path"]!="src/store/kv.go"))')
 has "$(B triage "$ids" --set confirmed --note checked)" confirmed && ok triage || bad triage
@@ -124,10 +124,10 @@ B confirm 2 --set not_confirmed --note 'could not reproduce' >/dev/null
 has "$(B show 1)" 'confirmation=confirmed' && has "$(B show 2)" 'could not reproduce' && ok confirm-show || bad confirm-show
 [ "$(B query --confirmation confirmed --format json | python3 -c 'import json,sys; print([r["id"] for r in json.load(sys.stdin)])')" = '[1]' ] && ok confirm-filter || bad confirm-filter
 [ "$(B query --confirmation not_confirmed,unchecked | head -1)" = '3 finding(s)' ] && ok confirm-filter-multi || bad confirm-filter-multi
-check "confirm bad state" bash -c "! node '$HERE/bin/code-scan.js' confirm 1 --set maybe"
+check "confirm bad state" bash -c "! node '$HERE/bin/bug-scan.js' confirm 1 --set maybe"
 sev1=$(B query --ids 1 --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["severity"])')
 has "$(B confirm 1 --set confirmed --set-severity low)" 'severity: #1' && has "$(B show 1)" '→ low' && ok confirm-severity || bad confirm-severity
-check "confirm bad severity" bash -c "! node '$HERE/bin/code-scan.js' confirm 1 --set confirmed --set-severity huge"
+check "confirm bad severity" bash -c "! node '$HERE/bin/bug-scan.js' confirm 1 --set confirmed --set-severity huge"
 B confirm 1 --set confirmed --set-severity "$sev1" >/dev/null
 B confirm 2 --set unchecked >/dev/null; [ "$(B query --confirmation unchecked | head -1)" = '3 finding(s)' ] && ok confirm-reset || bad confirm-reset
 
@@ -136,7 +136,7 @@ has "$(B dupes)" '1 duplicate group' && ok dupes || bad "dupes: $(B dupes)"
 [ "$(B query --primary-only --triage all | head -1)" = '3 finding(s)' ] && ok primary-only || bad primary-only
 # merging one member of a 2-member group away must not leave a 1-member group behind (on a copy of the store)
 rm -rf "$W/state-dm"; cp -r "$W/state" "$W/state-dm"
-DM() { CODESCAN_HOME=$W/state-dm B "$@"; }
+DM() { BUGSCAN_HOME=$W/state-dm B "$@"; }
 gm=$(DM sql "select finding_id from dupe_groups order by finding_id limit 1" | tail -1)
 nx=$(DM sql "select id from findings where id not in (select finding_id from dupe_groups) order by id limit 1" | tail -1)
 DM dupes merge "$gm" "$nx" >/dev/null
@@ -164,14 +164,14 @@ echo '[{"key":"PROJ-1","fields":{"summary":"x","status":{"name":"Open"},"descrip
   has "$(B sql "select key from tracker_issues where tracker='jira:PROJ'")" PROJ-1 && ok jira-import || bad jira-import
 
 # --- report: render, file, idempotence, marker roundtrip
-B report-config set labels code-scan >/dev/null
+B report-config set labels bug-scan >/dev/null
 git -C "$W/repo" remote set-url origin https://github.com/acme/toy.js.git   # dotted repo name
 r=$(B render)
 has "$r" 'HELD 3 finding(s): no successful duplicate search in gh:acme/toy' && has "$r" '0 draft' && ok render-holds-unsearched || bad "render-holds-unsearched: $r"
 r=$(B render --allow-unsearched)
 git -C "$W/repo" remote set-url origin https://github.com/acme/toy.git
 has "$r" '2 draft(s)' && ok render || bad "render: $r"
-body=$(B drafts | sed -n 2p | cut -f5); grep -q 'github.com/acme/toy.js/blob/' "$body" && grep -q 'code-scan:fp=' "$body" && ok permalinks-marker || bad permalinks-marker
+body=$(B drafts | sed -n 2p | cut -f5); grep -q 'github.com/acme/toy.js/blob/' "$body" && grep -q 'bug-scan:fp=' "$body" && ok permalinks-marker || bad permalinks-marker
 python3 - "$body" <<'PY' && ok permalink-own-paragraph || bad permalink-own-paragraph
 import sys, re
 lines = open(sys.argv[1]).read().split('\n')
@@ -179,7 +179,7 @@ idx = [i for i, l in enumerate(lines) if 'github.com/acme/toy.js/blob/' in l]
 assert idx and all(lines[i].startswith('https://') and lines[i-1] == '' and lines[i+1] == '' for i in idx), lines
 PY
 has "$(B file-gh)" 'filed 2' && ok file-gh || bad file-gh
-grep -q -- '--label code-scan' "$FAKEGH_LOG" && ok labels || bad labels
+grep -q -- '--label bug-scan' "$FAKEGH_LOG" && ok labels || bad labels
 has "$(B render --allow-unsearched)" '0 draft' && ok no-refile || bad no-refile
 [ "$(B query --unreported | head -1)" = 'no findings match' ] && ok all-reported || bad all-reported
 
@@ -315,13 +315,13 @@ after=$(B sql "select count(*) from findings" | tail -1)
 [ "$before" = "$after" ] && ok refound-range-shift || bad "refound-range-shift: $before -> $after"
 
 # --- preserving claims also covers limit stops, stale/dead claims, and all-held scans
-cp -r "$CODESCAN_HOME" "$W/state-claims"
+cp -r "$BUGSCAN_HOME" "$W/state-claims"
 (
   claim_failures=$FAILS
-  export CODESCAN_HOME=$W/state-claims
+  export BUGSCAN_HOME=$W/state-claims
   fresh; B restart --profile net40 --force >/dev/null; live=$(sidof)
   held=$(B claim "$live" | sed -n 's/^CHUNK \([0-9]*\).*/\1/p')
-  B stop >/dev/null; node -e "const {DatabaseSync}=require('node:sqlite');new DatabaseSync(process.env.CODESCAN_HOME+'/codescan.db').exec(\"insert or replace into config(key,value) values('stop_reason:$live','test limit')\")"
+  B stop >/dev/null; node -e "const {DatabaseSync}=require('node:sqlite');new DatabaseSync(process.env.BUGSCAN_HOME+'/codescan.db').exec(\"insert or replace into config(key,value) values('stop_reason:$live','test limit')\")"
   o=$(B continue)
   has "$o" '"workers":0' && has "$(B status)" '\[active\]' && has "$o" 'still claimed' \
     && [ "$(B sql "select state from chunks where id=$held" | tail -1)" = claimed ] \
@@ -336,7 +336,7 @@ cp -r "$CODESCAN_HOME" "$W/state-claims"
     && has "$o" 'still claimed' && ok continue-active-live-runner || bad "continue-active-live-runner: $o"
   B set-run "$live" workflow-test >/dev/null
   B stop >/dev/null
-  node -e "const {DatabaseSync}=require('node:sqlite');new DatabaseSync(process.env.CODESCAN_HOME+'/codescan.db').exec(\"update chunks set claimed_at='2000-01-01T00:00:00.000Z' where id=$held\")"
+  node -e "const {DatabaseSync}=require('node:sqlite');new DatabaseSync(process.env.BUGSCAN_HOME+'/codescan.db').exec(\"update chunks set claimed_at='2000-01-01T00:00:00.000Z' where id=$held\")"
   B continue >/dev/null
   [ "$(B sql "select state from chunks where id=$held" | tail -1)" = void ] && ok continue-stale-claim || bad continue-stale-claim
   fresh; B restart --profile net40 --force >/dev/null; live=$(sidof)
@@ -348,7 +348,7 @@ cp -r "$CODESCAN_HOME" "$W/state-claims"
   fresh; B restart --profile legacy --force >/dev/null; live=$(sidof)
   legacy_chunks() { node - "$1" "${2:-mixed}" <<'JS'
 const {DatabaseSync}=require('node:sqlite');
-const d=new DatabaseSync(process.env.CODESCAN_HOME+'/codescan.db'), sid=Number(process.argv[2]);
+const d=new DatabaseSync(process.env.BUGSCAN_HOME+'/codescan.db'), sid=Number(process.argv[2]);
 const c=d.prepare("select * from chunks where scan_id=? and state='pending' order by ord limit 1").get(sid);
 const base=JSON.parse(c.items_json)[0], slices=[0,1,2].map(slice=>({...base,slice,start:slice*500+1,end:(slice+1)*500,bytes:Math.ceil(base.bytes/3)}));
 d.prepare('update files set slices_json=?, slices_done=? where scan_id=? and path=?').run(JSON.stringify(slices),'[]',sid,base.path);
@@ -377,7 +377,7 @@ JS
     && ok continue-legacy-completes || bad continue-legacy-completes
   # A manual reviewer holds one slice while a real runner fails its sibling twice.
   printf '#!/bin/sh\nexec node "%s" codex "$@"\n' "$HERE/test/fake-runners/fake-agent.js" > "$W/bin/legacy-codex"
-  chmod +x "$W/bin/legacy-codex"; export CODESCAN_CODEX_BIN=$W/bin/legacy-codex
+  chmod +x "$W/bin/legacy-codex"; export BUGSCAN_CODEX_BIN=$W/bin/legacy-codex
   P legacy-fail --prompt default --model codex:m1 --no-plan --only src/store/big.c --chunk-kb 40
   fresh; B start --profile legacy-fail --force >/dev/null; live=$(sidof)
   read -r held failed pending < <(legacy_chunks "$live" failed)
@@ -433,7 +433,7 @@ P pat1 --prompt default --model opus --no-plan --only src/pat/ --chunk-kb 1
 fresh; B restart --profile pat1 --force --max-usd 1 >/dev/null; sid=$(sidof)
 has "$(B claim --inline "$sid")" '^CHUNK' && ok usd-under-limit || bad usd-under-limit
 mkdir -p "$W/claude/projects/p/s/subagents/workflows/wf_x"
-{ printf '{"type":"user","message":{"role":"user","content":"Run: CODESCAN_HOME=%s node x -C %s claim --inline %s"}}\n' "$CODESCAN_HOME" "$W/repo" "$sid"
+{ printf '{"type":"user","message":{"role":"user","content":"Run: BUGSCAN_HOME=%s node x -C %s claim --inline %s"}}\n' "$BUGSCAN_HOME" "$W/repo" "$sid"
   printf '{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":60000}}}\n'
   printf '{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":60000}}}\n'
 } > "$W/claude/projects/p/s/subagents/workflows/wf_x/agent-a.jsonl"
@@ -466,10 +466,10 @@ o=$(B continue 2>&1); has "$o" 'not resuming' && has "$o" '"workers":0' && has "
 o=$(B limits --max-usd abc 2>&1); has "$o" 'needs a number' && ok bad-limit-rejected || bad "bad-limit-rejected: $o"
 o=$(B limits --max-usd '' 2>&1); has "$o" 'needs a number' && ok empty-limit-rejected || bad "empty-limit-rejected: $o"
 has "$(echo '{"cost":{"total_cost_usd":null},"rate_limits":{"five_hour":{"used_percentage":1}}}' | B statusline)" '5h 1%' && ok statusline-null-cost || bad statusline-null-cost
-# pricing: older models priced by id, fast mode from usage, transcript mentioning CODESCAN_HOME in code still counts
+# pricing: older models priced by id, fast mode from usage, transcript mentioning BUGSCAN_HOME in code still counts
 B limits --max-5h-pct 0 >/dev/null; B limits --max-usd 1000 >/dev/null
-{ printf '{"type":"user","message":{"role":"user","content":"Run: CODESCAN_HOME=%s node x -C %s claim --inline %s"}}\n' "$CODESCAN_HOME" "$W/repo" "$sid"
-  printf '{"type":"user","message":{"content":"code mentions CODESCAN_HOME=/elsewhere here"}}\n'
+{ printf '{"type":"user","message":{"role":"user","content":"Run: BUGSCAN_HOME=%s node x -C %s claim --inline %s"}}\n' "$BUGSCAN_HOME" "$W/repo" "$sid"
+  printf '{"type":"user","message":{"content":"code mentions BUGSCAN_HOME=/elsewhere here"}}\n'
   printf '{"type":"assistant","message":{"id":"h1","model":"claude-haiku-4-5","usage":{"output_tokens":1000000}}}\n'
   printf '{"type":"assistant","message":{"id":"f1","model":"claude-opus-5-5","usage":{"output_tokens":100000,"speed":"fast"}}}\n'
   printf '{"type":"assistant","message":{"id":"u1","model":"claude-mythos-1","usage":{"output_tokens":100000}}}\n'
@@ -481,7 +481,7 @@ has "$(B limits)" 'spend: \$16.20 of' && ok spend-incremental || bad "spend-incr
 # spend of one scan's agents is still counted after another scan looked at the same transcripts first
 o_sid=$sid; B stop >/dev/null 2>&1; B restart --force --max-usd 1000 >/dev/null; sid2=$(sidof)
 B limits --scan "$sid2" >/dev/null   # the new scan scans the transcripts first: none are its own
-{ printf '{"type":"user","message":{"role":"user","content":"Run: CODESCAN_HOME=%s node x -C %s claim --inline %s"}}\n' "$CODESCAN_HOME" "$W/repo" "$sid2"
+{ printf '{"type":"user","message":{"role":"user","content":"Run: BUGSCAN_HOME=%s node x -C %s claim --inline %s"}}\n' "$BUGSCAN_HOME" "$W/repo" "$sid2"
   printf '{"type":"assistant","message":{"id":"n1","model":"claude-opus-5-5","usage":{"output_tokens":50000}}}\n'
 } > "$W/claude/projects/p/s/subagents/workflows/wf_x/agent-d.jsonl"
 first=$(B limits --scan "$o_sid"); has "$first" 'spend: \$16.20 of' && has "$(B limits --scan "$sid2")" 'spend: \$1.00 of' && ok spend-owner-per-scan || bad "spend-owner-per-scan: $(B limits --scan "$sid2") / $(B limits --scan "$o_sid")"
@@ -520,7 +520,7 @@ has "$r" 'good-model' && has "$r" '\$/1kLOC' && has "$r" 'qA' && [ "$(sed -n 3p 
 o=$(B init pick good-model); has "$o" 'default reviewer model: good-model effort high' && has "$o" 'review profile default@1' && ok init-pick || bad "init-pick: $o"
 fresh; o=$(B start --force)
 has "$o" 'profile=default@1' && has "$o" 'model good-model' && ! has "$o" '^INIT' && ok init-default-used || bad "init-default-used: $o"
-node -e "const {DatabaseSync}=require('node:sqlite');new DatabaseSync(process.env.CODESCAN_HOME+'/codescan.db').exec(\"delete from config where key='default_profile'\")"
+node -e "const {DatabaseSync}=require('node:sqlite');new DatabaseSync(process.env.BUGSCAN_HOME+'/codescan.db').exec(\"delete from config where key='default_profile'\")"
 has "$(B start --new --force)" '^INIT' && ok init-hint || bad init-hint
 
 # --- review fixes for init
@@ -532,7 +532,7 @@ has "$o" '"model":"weak-model"' && ok model-id-passthrough || bad "model-id-pass
 P son --prompt default --model sonnet --no-plan
 fresh; o=$(B start --profile son --force); has "$o" '"model":"sonnet"' && has "$o" 'chunk size: 24KB' && ok model-alias-current || bad "model-alias-current: $o"
 sid=$(sidof); o=$(B claim --inline --rules "$sid"); has "$o" '== REVIEWER INSTRUCTIONS ==' && has "$o" 'Submit once' && ok claim-rules || bad "claim-rules: $(head -c 300 <<<"$o")"
-node -e "const {DatabaseSync}=require('node:sqlite');new DatabaseSync(process.env.CODESCAN_HOME+'/codescan.db').exec(\"update calibrations set status='failed', result_kb=null where model='weak-model'\")"
+node -e "const {DatabaseSync}=require('node:sqlite');new DatabaseSync(process.env.BUGSCAN_HOME+'/codescan.db').exec(\"update calibrations set status='failed', result_kb=null where model='weak-model'\")"
 has "$(B init pick weak-model)" 'default reviewer model: weak-model' && ok pick-unfinished-calibration || bad pick-unfinished-calibration
 
 o=$(B start --new --profile son --force --concurrency 4); has "$o" '"lanes":4' && ok concurrency-flag || bad "concurrency-flag: $o"
@@ -699,7 +699,7 @@ B stop --scan "$r" >/dev/null; B continue --scan "$r" --reclaim >/dev/null
   && [ "$(B sql "select items_json from chunks where id=$replay_held" | tail -1)" = "$replay_items" ] \
   && ok repeat-continue-reclaims-same-chunk || bad repeat-continue-reclaims-same-chunk
 B stop --scan "$r" --close >/dev/null
-o=$(CODESCAN_CLAUDE_BIN=/bin/true B repeat "$sa" 2>&1); has "$o" 'drift: runner binary' && ok repeat-drift || bad "repeat-drift: $o"
+o=$(BUGSCAN_CLAUDE_BIN=/bin/true B repeat "$sa" 2>&1); has "$o" 'drift: runner binary' && ok repeat-drift || bad "repeat-drift: $o"
 B stop --scan again --close >/dev/null 2>&1; B stop --all --close >/dev/null 2>&1
 # another review type re-reviewing a changed file leaves the first type's findings alone
 printf '// touch\n' >> src/net/buf.c; git commit -qam touch
@@ -717,7 +717,7 @@ B scans rm keep >/dev/null; ! has "$(B scans)" 'keep' && has "$(B show "$uaf")" 
 has "$(B run "$s2" --model opus 2>&1)" 'belong to a profile' && ok run-locked-to-profile || bad run-locked-to-profile
 
 # --- init with effort: bracket + refine, grow-first for efforts that hold up, A round reuse, matrix, pick --effort (own store)
-export CODESCAN_HOME=$W/state-init
+export BUGSCAN_HOME=$W/state-init
 # low effort loses all but 2 files per chunk above 16KB; high/max hold up at every size; medium in between
 efr() { case $2 in low) { [ "$3" -le 16 ] || [ "$5" -le 2 ]; } && echo 1 || echo 0;; medium) { [ "$3" -le 16 ] || [ "$5" -le 6 ]; } && echo 1 || echo 0;; *) echo 1;; esac; }
 o=$(B init start --models eff-model --sample-kb 40 --medium 16)
@@ -738,20 +738,20 @@ o=$(B init start --models eff-model --matrix --sizes 16 --sample-kb 40 --medium 
 has "$o" '5 candidate(s)' && has "$o" 'every candidate runs 16KB (no search)' && ok init-matrix-start || bad "init-matrix-start: $o"
 initsim 2 efr
 has "$INITOUT" '^DONE init 2' && ! has "$INITOUT" 'pruned' && [ "$(grep -o 'done 16KB' <<<"$INITOUT" | wc -l)" = 5 ] && ok init-matrix || bad "init-matrix: $INITOUT"
-export CODESCAN_HOME=$W/state
+export BUGSCAN_HOME=$W/state
 
 # --- upgrade: a store made by the previous release gets legacy profiles, keeps its ledger
 OLD=2faaeaa270ecbe8a689c2a67403b2e36389fcf2b   # 1.7.0, the last release before registered profiles
 if git -C "$HERE" cat-file -e "$OLD:bin/code-scan.js" 2>/dev/null; then
   mkdir -p "$W/old" && git -C "$HERE" archive "$OLD" bin profiles agents prompts package.json | tar -x -C "$W/old"
-  O() { node "$W/old/bin/code-scan.js" "$@"; }
-  export CODESCAN_HOME=$W/state-old
+  O() { CODESCAN_HOME=$BUGSCAN_HOME node "$W/old/bin/code-scan.js" "$@"; }
+  export BUGSCAN_HOME=$W/state-old
   O start --chunk-kb 8 --no-plan --model opus >/dev/null; c=$(O claim 1 | sed -n 's/^CHUNK \([0-9]*\).*/\1/p')
   while [ -n "$c" ]; do o=$(O claim 1); c=$(sed -n 's/^CHUNK \([0-9]*\).*/\1/p' <<<"$o"); for p in $(sed -n 's/^- \([^ ]*\)$/\1/p' <<<"$o"); do O submit 1 "$c" --file "$p" <<<'[]' >/dev/null; done; done
   O sql "select count(*) from reviewed" >/dev/null
   o=$(B profile list); has "$o" 'legacy-default@1' && has "$(B scans show 1)" 'legacy-default@1' && ok upgrade-legacy-profile || bad "upgrade-legacy-profile: $o"
   o=$(B restart); has "$o" 'profile=legacy-default@1' && has "$o" 'unchanged (skipped): [1-9]' && ok upgrade-ledger-kept || bad "upgrade-ledger-kept: $o"
-  export CODESCAN_HOME=$W/state
+  export BUGSCAN_HOME=$W/state
 else ok "upgrade (skipped: 1.7.0 not in this checkout)"; fi
 
 echo "---"; [ $FAILS = 0 ] && echo "ALL PASS" || echo "$FAILS FAILED"; exit $FAILS

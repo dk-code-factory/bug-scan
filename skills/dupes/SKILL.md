@@ -1,17 +1,17 @@
 ---
 name: dupes
-description: Find duplicate code-scan findings (same bug reported twice, or the same bug pattern repeated across files) and match findings against existing GitHub or Jira issues so already-known bugs are linked rather than refiled. Also finds findings in a given directory or file. Use for "dedupe findings", "group duplicates", "which findings are already filed", "match against jira", "is this already reported".
+description: Find duplicate bug-scan findings (same bug reported twice, or the same bug pattern repeated across files) and match findings against existing GitHub or Jira issues so already-known bugs are linked rather than refiled. Also finds findings in a given directory or file. Use for "dedupe findings", "group duplicates", "which findings are already filed", "match against jira", "is this already reported".
 ---
 
-# code-scan: dupes
+# bug-scan: dupes
 
 ```bash
-CS="node ${CLAUDE_PLUGIN_ROOT}/bin/code-scan.js"
+CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
 ```
 
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
-**Codex:** `$CS` writes its store under `~/.cache/code-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/code-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
+**Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
 
 ## Local duplicates (deterministic, no agents)
 - `$CS dupes [filters]` → clusters open/confirmed findings (same file + nearby lines + similar
@@ -23,10 +23,10 @@ If the plugin root above was not filled in by your agent CLI (Codex, Copilot, �
 ## Match against tracker issues
 1. Refresh the cache:
    - GitHub: `$CS tracker-sync gh [--repo owner/name] [--search "label:bug"]`
-   - Jira: search with the Atlassian MCP tool (JQL such as `project = PROJ AND (labels = code-scan OR text ~ "<keywords>")`,
+   - Jira: search with the Atlassian MCP tool (JQL such as `project = PROJ AND (labels = bug-scan OR text ~ "<keywords>")`,
      fields key, summary, status, description); write the returned issues as a JSON array of
      `{key, summary, status, description, url}` to a temp file and run `$CS tracker-import jira --file <f>`.
-   Issues created by `/code-scan:report` carry a `code-scan:fp=` marker and are linked automatically on sync.
+   Issues created by `/bug-scan:report` carry a `bug-scan:fp=` marker and are linked automatically on sync.
 2. `$CS match [filters]` → scores unreported findings against cached issues.
 3. `$CS match export --out <f>` → candidates with score ≥ 3. If it has entries, spawn ONE agent per
    20 entries (model `haiku` is enough) with: "For each finding in <f> entries [i..j], decide whether

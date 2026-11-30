@@ -1,11 +1,11 @@
 {
-  "name": "code-scan",
+  "name": "bug-scan",
   "interface": {
-    "displayName": "code-scan"
+    "displayName": "bug-scan"
   },
   "plugins": [
     {
-      "name": "code-scan",
+      "name": "bug-scan",
       "source": {
         "source": "local",
         "path": "./"

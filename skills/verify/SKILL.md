@@ -1,17 +1,17 @@
 ---
 name: verify
-description: Double-check a single code-scan finding (or each of several, separately) against the upstream repository's default branch in a fresh agent with no inherited context — reproduce it if possible, search for existing GitHub issues/PRs, file an issue only if it is real and new, and record the outcome (confirmed + issue link, linked to an existing report, false_positive or wontfix with the reason) so it is never investigated again. Use for "verify finding 12", "is #8 real? file it if so", "double check the high findings and open issues".
+description: Double-check a single bug-scan finding (or each of several, separately) against the upstream repository's default branch in a fresh agent with no inherited context — reproduce it if possible, search for existing GitHub issues/PRs, file an issue only if it is real and new, and record the outcome (confirmed + issue link, linked to an existing report, false_positive or wontfix with the reason) so it is never investigated again. Use for "verify finding 12", "is #8 real? file it if so", "double check the high findings and open issues".
 ---
 
-# code-scan: verify
+# bug-scan: verify
 
 ```bash
-CS="node ${CLAUDE_PLUGIN_ROOT}/bin/code-scan.js"
+CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
 ```
 
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
-**Codex:** `$CS` writes its store under `~/.cache/code-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/code-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
+**Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
 
 For each finding id the user gives (one agent per finding, never batched into one agent):
 

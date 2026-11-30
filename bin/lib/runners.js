@@ -4,7 +4,7 @@
  * non-interactive, in the repo root, and parses its machine-readable output into the final text,
  * token usage and (when the CLI reports it) cost. No dependencies.
  *
- * Agents started for review/triage/planning are read-only: code-scan itself claims work and stores
+ * Agents started for review/triage/planning are read-only: bug-scan itself claims work and stores
  * results, so the agent only reads code (and, for triage, searches GitHub with `gh`). `full: true`
  * (verify) gives the agent the host's unattended full-access mode instead.
  */
@@ -13,6 +13,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { envValue } = require('./identity');
 
 // Read-only shell command prefixes reviewers may run; `gh` read subcommands for issue search during triage.
 // Prefix rules cannot constrain flags, so every command listed must be safe with ANY arguments: no
@@ -32,7 +33,7 @@ const ARG_PROMPT_MAX = 96 * 1024; // one argv string is capped at 128KB on Linux
  * unlinked at once; the open fd keeps it readable until close().
  */
 function stdinFd(data) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'code-scan-in-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-in-'));
   const f = path.join(dir, 'stdin');
   fs.writeFileSync(f, data ?? '', { mode: 0o600 });
   const fd = fs.openSync(f, 'r');
@@ -49,10 +50,10 @@ function spawnSyncIn(cmd, args, opts = {}) {
   try { return spawnSync(cmd, args, { ...rest, stdio: [s.fd, 'pipe', 'pipe'] }); } finally { s.close(); }
 }
 
-/** Extra CLI arguments: the list a review profile froze (o.extra), else CODESCAN_<RUNNER>_ARGS. */
+/** Extra CLI arguments: the list a review profile froze (o.extra), else BUGSCAN_<RUNNER>_ARGS. */
 function extraArgs(name, o) {
   if (o && Array.isArray(o.extra)) return o.extra;
-  const v = process.env[`CODESCAN_${name.toUpperCase()}_ARGS`];
+  const v = envValue(`${name.toUpperCase()}_ARGS`, process.env);
   return v ? v.split(/\s+/).filter(Boolean) : [];
 }
 
@@ -250,7 +251,7 @@ const RUNNERS = {
   opencode: {
     bins: ['opencode'], vendor: null, stdin: false,
     argv: (o) => ['run', '--format', 'json', '--dir', o.cwd, ...(o.model ? ['-m', o.model] : []), ...effortArgs('opencode', o), ...extraArgs('opencode', o),
-      ...(!o.full ? ['--agent', 'code-scan-review'] : []), o.prompt],
+      ...(!o.full ? ['--agent', 'bug-scan-review'] : []), o.prompt],
     env: (o) => {
       if (o.full) return {};
       // Shell prefix permissions also allow redirections and command substitution.
@@ -260,7 +261,7 @@ const RUNNERS = {
       const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
       return { OPENCODE_DISABLE_PROJECT_CONFIG: 'true', OPENCODE_PERMISSION: JSON.stringify(permission),
         OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, agent: { ...config.agent,
-          'code-scan-review': { mode: 'primary', permission } } }) };
+          'bug-scan-review': { mode: 'primary', permission } } }) };
     },
     parse(stdout) {
       let text = '', cost = 0, sawCost = false, err = null;
@@ -307,11 +308,11 @@ function onPath(bin) {
   }
   return null;
 }
-/** Absolute path of the runner's binary, or null. CODESCAN_<RUNNER>_BIN overrides. */
+/** Absolute path of the runner's binary, or null. BUGSCAN_<RUNNER>_BIN overrides. */
 function binOf(name) {
   const r = RUNNERS[name];
   if (!r) return null;
-  const o = process.env[`CODESCAN_${name.toUpperCase()}_BIN`];
+  const o = envValue(`${name.toUpperCase()}_BIN`, process.env);
   if (o) return onPath(o);
   for (const b of r.bins) { const p = onPath(b); if (p) return p; }
   return null;
@@ -373,8 +374,8 @@ function ancestors() {
   return res;
 }
 function detectHost(env = process.env) {
-  // CODESCAN_DETECT=env skips the process walk (tests run inside some agent CLI themselves)
-  for (const argv of env.CODESCAN_DETECT === 'env' ? [] : ancestors()) {
+  // BUGSCAN_DETECT=env skips the process walk (tests run inside some agent CLI themselves)
+  for (const argv of envValue('DETECT', env) === 'env' ? [] : ancestors()) {
     for (const [name, re] of ANCESTOR_PATS) {
       if (argv.some((a) => re.test(a))) return { runner: name, why: `running inside ${name} (${path.basename(argv[0])} process)` };
     }
@@ -388,10 +389,10 @@ function detectHost(env = process.env) {
 
 /** Explicit runner preference, else the CLI hosting this invocation; no PATH fallback. */
 function preferredRunner() {
-  const pref = process.env.CODESCAN_RUNNER;
+  const pref = envValue('RUNNER', process.env);
   if (pref) {
-    if (!RUNNERS[pref]) throw new Error(`CODESCAN_RUNNER=${pref} is not a runner (one of ${ORDER.join(', ')})`);
-    return { runner: pref, why: '$CODESCAN_RUNNER' };
+    if (!RUNNERS[pref]) throw new Error(`BUGSCAN_RUNNER=${pref} is not a runner (one of ${ORDER.join(', ')})`);
+    return { runner: pref, why: '$BUGSCAN_RUNNER' };
   }
   return detectHost();
 }
@@ -543,7 +544,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
     // too long for one argv string: hand it over as a file the agent reads first
     const base = tmpDir || os.tmpdir();
     fs.mkdirSync(base, { recursive: true, mode: 0o700 });
-    const dir = ownDir = fs.mkdtempSync(path.join(base, 'code-scan-prompt-'));
+    const dir = ownDir = fs.mkdtempSync(path.join(base, 'bug-scan-prompt-'));
     promptDirs.add(dir);
     const f = path.join(dir, `prompt-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.md`);
     fs.writeFileSync(f, prompt, { mode: 0o600 });
@@ -552,7 +553,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
   }
   let scratch = null;
   if (network && !full && r.networkScratchCwd) {
-    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'code-scan-net-'));
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-net-'));
     networkScratchDirs.add(scratch);
     cwd = scratch;
   }

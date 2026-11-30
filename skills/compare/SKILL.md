@@ -1,17 +1,17 @@
 ---
 name: compare
-description: Compare code-scan scans — different review profiles or models on the same commit (what each found, what only one found, severity/type disagreements, quality vs cost), or the same profile at two commits (new, gone, still there); list, show, label, repeat and remove stored scans. Use for "compare opus and codex", "which model found more", "what did the security scan find that the default didn't", "what changed since last week's scan", "rerun scan 12 exactly", "list past scans", "delete scan 7".
+description: Compare bug-scan scans — different review profiles or models on the same commit (what each found, what only one found, severity/type disagreements, quality vs cost), or the same profile at two commits (new, gone, still there); list, show, label, repeat and remove stored scans. Use for "compare opus and codex", "which model found more", "what did the security scan find that the default didn't", "what changed since last week's scan", "rerun scan 12 exactly", "list past scans", "delete scan 7".
 ---
 
-# code-scan: compare
+# bug-scan: compare
 
 ```bash
-CS="node ${CLAUDE_PLUGIN_ROOT}/bin/code-scan.js"
+CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
 ```
 
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
-**Codex:** `$CS` writes its store under `~/.cache/code-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/code-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
+**Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
 
 Do not read source files or the database; relay CLI output.
 
@@ -37,14 +37,14 @@ knobs, run record (plugin version/commit, node, runner binary + version + exact 
   (on re-reviewed changed files), still there (found again, or on unchanged files that were skipped).
 
 Show the summary and table as printed; for long lists use `--limit` or `--json --out`-style redirection
-and give the user counts. Precision needs triage — suggest `/code-scan:auto-triage` on the
+and give the user counts. Precision needs triage — suggest `/bug-scan:auto-triage` on the
 `only X` findings (`$CS query --scan A --not-seen-by B`) when the user wants to know who is right.
 
 ## Store
 
 - `$CS scans label <ref> <label>` · `$CS repeat <ref> [--commit same|<rev>] [--label l]` — same profile,
   commit, plan, chunks and dismissed-findings context; prints any drift in runner/plugin versions, then
-  `RUN`/`NEXT`: launch as in `/code-scan:scan` §3.
+  `RUN`/`NEXT`: launch as in `/bug-scan:scan` §3.
 - `$CS scans rm <ref> [--dry-run]` — ask first. Deletes findings only that scan reported unless they were
   triaged, confirmed or filed (those stay).
 

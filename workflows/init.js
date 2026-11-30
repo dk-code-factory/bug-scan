@@ -1,10 +1,10 @@
 export const meta = {
-  name: 'code-scan-init',
+  name: 'bug-scan-init',
   description: 'Repo initialization: benchmark reviewer models and reasoning efforts on two code batches (biggest files, small files) to compare quality, price and chunk size',
-  whenToUse: 'Started by the code-scan:init skill with the NEXT args printed by `code-scan.js init start`',
+  whenToUse: 'Started by the bug-scan:init skill with the NEXT args printed by `bug-scan.js init start`',
   phases: [
     { title: 'Review', detail: 'every round of the step at once: one candidate (model + effort), one batch, one chunk size' },
-    { title: 'Decide', detail: 'code-scan.js init next: screen → effort refine → prune → size search, and the next rounds' },
+    { title: 'Decide', detail: 'bug-scan.js init next: screen → effort refine → prune → size search, and the next rounds' },
   ],
 }
 
@@ -13,7 +13,7 @@ export const meta = {
 // agent runs `init next`, which scores them and creates the next step's rounds.
 // shell word: bare when plainly safe, single-quoted otherwise (same rule as the CLI's own command lines)
 const shw = (t) => (/^[\w@%+=:,./-]+$/.test(String(t)) ? String(t) : `'${String(t).replace(/'/g, `'\\''`)}'`)
-const CLI = `${args.home ? `CODESCAN_HOME=${shw(args.home)} ` : ''}node ${shw(args.cli)} -C ${shw(args.root)}`
+const CLI = `${args.home ? `BUGSCAN_HOME=${shw(args.home)} ` : ''}node ${shw(args.cli)} -C ${shw(args.root)}`
 // reviewer agents at once in one step, shared among its rounds by size
 const LANES = 16
 const WORKER_SCHEMA = {
@@ -64,7 +64,7 @@ async function reviewRound(round, lanes) {
       try {
         r = await run(`Run: ${CLI} claim --inline ${round.scanId} --owner ${owner}
 Then follow your instructions. Final reply: {"chunk": <id or null>, "files": <files submitted>, "findings": <findings submitted>}.`,
-        { label: `${round.label || round.scanId}.${n}`, phase: 'Review', schema: WORKER_SCHEMA, agentType: 'code-scan:reviewer',
+        { label: `${round.label || round.scanId}.${n}`, phase: 'Review', schema: WORKER_SCHEMA, agentType: 'bug-scan:reviewer',
           ...(round.model ? { model: round.model } : {}), ...(round.effort ? { effort: round.effort } : {}) })
       } catch (e) { log(`reviewer failed: ${String(e && e.message || e)}`) }
       if (!r) {

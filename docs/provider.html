@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pick a provider</title>
-<meta name="description" content="Codex (OpenAI) against Claude (Anthropic) as code-scan reviewers: share of issues found on the same code, price and precision.">
+<meta name="description" content="Codex (OpenAI) against Claude (Anthropic) as bug-scan reviewers: share of issues found on the same code, price and precision.">
 <link rel="stylesheet" href="style.css">
 <style>
 @media (max-width: 600px) {
@@ -23,7 +23,7 @@
 </style>
 </head>
 <body>
-<nav class="site"><div class="in"><a class="brand" href="index.html">code-scan</a><a href="index.html">Overview</a><a href="compare.html">Compare configurations</a><a href="provider.html" aria-current="page">Pick a provider</a><a href="model.html">Pick a model</a><a href="effort.html">Pick effort</a><a href="method.html">Method & data</a></div></nav>
+<nav class="site"><div class="in"><a class="brand" href="index.html">bug-scan</a><a href="index.html">Overview</a><a href="compare.html">Compare configurations</a><a href="provider.html" aria-current="page">Pick a provider</a><a href="model.html">Pick a model</a><a href="effort.html">Pick effort</a><a href="method.html">Method & data</a></div></nav>
 <main>
 <header class="hero">
   <h1>Pick a provider</h1>
@@ -44,13 +44,13 @@
 <div class="rec"><strong>Pick Anthropic when you need a Claude-only pipeline: Opus 5.5.</strong>
 <p>On a small benchmark (107KB of Go, 7 known bugs) Opus at default effort found all 7 (Fable 6, Sonnet 4, Haiku 2). That sample is small: on the 995KB effort test Opus found only 0.12–0.17 of the confirmed issues (severity-weighted) below <code>max</code>, no more than Codex <code>low</code> (0.17). So run Opus at <code>max</code>: it doubles recall (0.35 vs 0.17 at <code>high</code>) for about 5x the price ($5.89 vs $1.20 per 100KB) and 80 minutes wall clock. Fable 5.2 costs more: $1.93 per 100KB in its one priced full scan, against $0.38–$0.73 for Opus at default effort on other repositories (<a href="#prov-summary">All full scans</a>). Sonnet and Haiku are cheaper but missed most of the known bugs. See <a href="model.html">Pick a model</a>.</p></div>
 <div class="rec"><strong>For critical code, use both.</strong>
-<p>The two providers mostly find different issues: Codex <code>xhigh</code> alone found 0.40 of the confirmed issues (severity-weighted), merged with Opus <code>max</code> 0.66, at $6.64 instead of $0.75 per 100KB. Register one profile per configuration, then start both on the same commit (<code>code-scan.js</code> commands; the <code>/code-scan:profiles</code> and <code>/code-scan:scan</code> skills do the same):</p>
-<pre class="cmd"><code>code-scan.js profile register codex-xhigh \
+<p>The two providers mostly find different issues: Codex <code>xhigh</code> alone found 0.40 of the confirmed issues (severity-weighted), merged with Opus <code>max</code> 0.66, at $6.64 instead of $0.75 per 100KB. Register one profile per configuration, then start both on the same commit (<code>bug-scan.js</code> commands; the <code>/bug-scan:profiles</code> and <code>/bug-scan:scan</code> skills do the same):</p>
+<pre class="cmd"><code>bug-scan.js profile register codex-xhigh \
   --prompt default --model codex:gpt-6.1-sol --effort xhigh --chunk-kb 40
-code-scan.js profile register opus-max \
+bug-scan.js profile register opus-max \
   --prompt default --model opus --effort max --chunk-kb 40
-code-scan.js start --profile codex-xhigh,opus-max</code></pre>
-<p>A bare model name such as <code>opus</code> runs on Claude Code (<code>opus</code> = Opus 5.5; a full id like <code>claude-opus-5-5</code> also works); a <code>runner:</code> prefix such as <code>codex:</code> picks another CLI. <code>--chunk-kb 40</code> (KB of code per reviewer agent) matches the effort test; other chunk sizes were not tested for this pair. <code>code-scan.js compare</code> then shows what only one of them found.</p></div>
+bug-scan.js start --profile codex-xhigh,opus-max</code></pre>
+<p>A bare model name such as <code>opus</code> runs on Claude Code (<code>opus</code> = Opus 5.5; a full id like <code>claude-opus-5-5</code> also works); a <code>runner:</code> prefix such as <code>codex:</code> picks another CLI. <code>--chunk-kb 40</code> (KB of code per reviewer agent) matches the effort test; other chunk sizes were not tested for this pair. <code>bug-scan.js compare</code> then shows what only one of them found.</p></div>
 </section>
 <section id="prov-effort-sec">
 <h2>Codex vs Opus, every effort level</h2>
@@ -78,8 +78,8 @@ code-scan.js start --profile codex-xhigh,opus-max</code></pre>
 <p class="note" id="prov-prec-note"></p>
 </section>
 
-<footer>code-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
-  <a href="https://github.com/dk-code-factory/code-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/code-scan#readme">README</a></footer>
+<footer>bug-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
+  <a href="https://github.com/dk-code-factory/bug-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/bug-scan#readme">README</a></footer>
 </main>
 <div class="tip" id="tip"></div>
 <script src="app.js"></script>

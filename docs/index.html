@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>code-scan model guide</title>
-<meta name="description" content="How reviewer models perform in code-scan on real repositories, and which provider, model and effort level to pick.">
+<title>bug-scan model guide</title>
+<meta name="description" content="How reviewer models perform in bug-scan on real repositories, and which provider, model and effort level to pick.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<nav class="site"><div class="in"><a class="brand" href="index.html">code-scan</a><a href="index.html" aria-current="page">Overview</a><a href="compare.html">Compare configurations</a><a href="provider.html">Pick a provider</a><a href="model.html">Pick a model</a><a href="effort.html">Pick effort</a><a href="method.html">Method & data</a></div></nav>
+<nav class="site"><div class="in"><a class="brand" href="index.html">bug-scan</a><a href="index.html" aria-current="page">Overview</a><a href="compare.html">Compare configurations</a><a href="provider.html">Pick a provider</a><a href="model.html">Pick a model</a><a href="effort.html">Pick effort</a><a href="method.html">Method & data</a></div></nav>
 <main>
 <header class="hero">
-  <h1>code-scan</h1>
+  <h1>bug-scan</h1>
   <p class="lede">Repository-wide bug scanning with parallel reviewer agents from Claude Code, Codex, Gemini, Antigravity, Copilot, Cursor or OpenCode. These pages show how reviewer models performed on real repositories and which to pick. Only Claude and Codex models have been benchmarked so far.</p>
 </header>
 <div class="cards" id="headline"></div>
@@ -42,20 +42,20 @@
 <section id="install">
 <h2>Install</h2>
 <pre><code># Claude Code
-/plugin marketplace add dk-code-factory/code-scan
-/plugin install code-scan@code-scan
+/plugin marketplace add dk-code-factory/bug-scan
+/plugin install bug-scan@bug-scan
 
 # Codex CLI
-codex plugin marketplace add dk-code-factory/code-scan
-codex plugin add code-scan@code-scan
+codex plugin marketplace add dk-code-factory/bug-scan
+codex plugin add bug-scan@bug-scan
 
 # Any Agent Skills host
-git clone https://github.com/dk-code-factory/code-scan &amp;&amp; node code-scan/bin/code-scan.js install</code></pre>
-<p>Then either use the setup from the card above, or run <code>/code-scan:init</code> in your repository to benchmark Claude models on a sample of your own code and pick one there. The card's CLI commands need no <code>init</code> and use a fixed 40KB chunk; only <code>/code-scan:scan</code> or <code>/code-scan:init</code> calibrates the chunk size for a Claude model.</p>
+git clone https://github.com/dk-code-factory/bug-scan &amp;&amp; node bug-scan/bin/bug-scan.js install</code></pre>
+<p>Then either use the setup from the card above, or run <code>/bug-scan:init</code> in your repository to benchmark Claude models on a sample of your own code and pick one there. The card's CLI commands need no <code>init</code> and use a fixed 40KB chunk; only <code>/bug-scan:scan</code> or <code>/bug-scan:init</code> calibrates the chunk size for a Claude model.</p>
 </section>
 
-<footer>code-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
-  <a href="https://github.com/dk-code-factory/code-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/code-scan#readme">README</a></footer>
+<footer>bug-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
+  <a href="https://github.com/dk-code-factory/bug-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/bug-scan#readme">README</a></footer>
 </main>
 <div class="tip" id="tip"></div>
 <script src="app.js"></script>

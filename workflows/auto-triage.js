@@ -1,7 +1,7 @@
 export const meta = {
-  name: 'code-scan-auto-triage',
-  description: 'Triage code-scan findings in groups: one agent per group checks each finding, corrects severity, estimates fix size, links existing GitHub or Jira issues',
-  whenToUse: 'Started by the code-scan:auto-triage skill with the NEXT args printed by `code-scan.js auto-triage start`',
+  name: 'bug-scan-auto-triage',
+  description: 'Triage bug-scan findings in groups: one agent per group checks each finding, corrects severity, estimates fix size, links existing GitHub or Jira issues',
+  whenToUse: 'Started by the bug-scan:auto-triage skill with the NEXT args printed by `bug-scan.js auto-triage start`',
   phases: [
     { title: 'Triage', detail: 'one agent per group of findings; each claims, checks, searches issues and submits' },
   ],
@@ -9,7 +9,7 @@ export const meta = {
 
 // shell word: bare when plainly safe, single-quoted otherwise (same rule as the CLI's own command lines)
 const shw = (t) => (/^[\w@%+=:,./-]+$/.test(String(t)) ? String(t) : `'${String(t).replace(/'/g, `'\\''`)}'`)
-const CLI = `${args.home ? `CODESCAN_HOME=${shw(args.home)} ` : ''}node ${shw(args.cli)} -C ${shw(args.root)}`
+const CLI = `${args.home ? `BUGSCAN_HOME=${shw(args.home)} ` : ''}node ${shw(args.cli)} -C ${shw(args.root)}`
 
 // Standing instructions live in agents/triager.md; host MCP tools stay available for tracker searches.
 const PROMPT = `Run: ${CLI} auto-triage claim ${args.runId}
@@ -27,10 +27,10 @@ let pluginAgents = true
 async function run(prompt, opts) {
   if (pluginAgents) {
     try {
-      return await agent(prompt, { ...opts, agentType: args.agentType || 'code-scan:triager' })
+      return await agent(prompt, { ...opts, agentType: args.agentType || 'bug-scan:triager' })
     } catch (e) {
       if (!/agent type .* not found/i.test(String(e && e.message || e))) throw e
-      log('code-scan:triager is not loaded in this session (restart Claude Code to use it); using the default agent')
+      log('bug-scan:triager is not loaded in this session (restart Claude Code to use it); using the default agent')
       pluginAgents = false
     }
   }

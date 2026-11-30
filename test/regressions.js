@@ -10,16 +10,17 @@ const { spawn, spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const RN = require('../bin/lib/runners');
 const ROOT = path.resolve(__dirname, '..');
-const CLI = path.join(ROOT, 'bin/code-scan.js');
+const CLI = path.join(ROOT, 'bin/bug-scan.js');
 const bug = { line: 1, severity: 'high', type: 'logic', category: 'logic', title: 'missing validation allows invalid data' };
 
 function fixture(t, files = { 'src/a.js': 'function a() { return 1; }\n' }, storeName = 'acme-private-project') {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'code-scan-regression-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-regression-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo'), store = path.join(dir, 'stores', storeName);
   fs.mkdirSync(repo, { recursive: true });
-  const env = { ...process.env, CODESCAN_HOME: store, CODESCAN_DETECT: 'env', CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
-  for (const k of ['CODESCAN_RUNNER', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED',
+  const env = { ...process.env, BUGSCAN_HOME: store, BUGSCAN_DETECT: 'env', CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
+  for (const k of Object.keys(env)) if (k.startsWith('CODESCAN_')) delete env[k];
+  for (const k of ['BUGSCAN_RUNNER', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED',
     'CODEX_THREAD_ID', 'GEMINI_CLI', 'ANTIGRAVITY_CLI', 'ANTIGRAVITY_AGENT', 'COPILOT_CLI', 'COPILOT_AGENT', 'CURSOR_AGENT', 'CURSOR_CLI', 'OPENCODE']) delete env[k];
   const git = (...args) => {
     const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8' });
@@ -49,6 +50,111 @@ function fixture(t, files = { 'src/a.js': 'function a() { return 1; }\n' }, stor
   };
   return { dir, repo, store, env, git, write, commit, cmd, run, sql, exec, db, profile, start, drain };
 }
+
+test('bug-scan accepts legacy settings and CLI while canonical settings take precedence', (t) => {
+  const f = fixture(t); f.profile('saved');
+  const env = { ...f.env, CODESCAN_HOME: f.store }; delete env.BUGSCAN_HOME;
+  const result = spawnSync(process.execPath, [path.join(ROOT, 'bin/code-scan.js'), 'profile', 'list'], { cwd: f.repo, env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /saved@1/);
+  const unused = path.join(f.dir, 'unused');
+  assert.match(f.run(['profile', 'list'], undefined, { CODESCAN_HOME: unused }), /saved@1/);
+  assert.equal(fs.existsSync(unused), false);
+});
+
+test('bug-scan runners accept legacy binary and argument overrides', (t) => {
+  const f = fixture(t), keys = ['BUGSCAN_OPENCODE_BIN', 'CODESCAN_OPENCODE_BIN', 'BUGSCAN_OPENCODE_ARGS', 'CODESCAN_OPENCODE_ARGS'];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  t.after(() => { for (const key of keys) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; } });
+  delete process.env.BUGSCAN_OPENCODE_BIN; delete process.env.BUGSCAN_OPENCODE_ARGS;
+  process.env.CODESCAN_OPENCODE_BIN = process.execPath; process.env.CODESCAN_OPENCODE_ARGS = '--variant legacy';
+  assert.equal(RN.binOf('opencode'), process.execPath); assert.deepEqual(RN.extraArgs('opencode'), ['--variant', 'legacy']);
+  const runner = path.join(f.dir, 'runner'); fs.writeFileSync(runner, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  process.env.BUGSCAN_OPENCODE_BIN = runner; process.env.BUGSCAN_OPENCODE_ARGS = '--variant canonical';
+  assert.equal(RN.binOf('opencode'), runner); assert.deepEqual(RN.extraArgs('opencode'), ['--variant', 'canonical']);
+});
+
+test('bug-scan links issues carrying legacy fingerprint markers', (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]);
+  const fp = f.sql('SELECT fingerprint FROM findings')[0].fingerprint;
+  const issues = [{ number: 12, title: 'existing issue', state: 'OPEN', body: `<!-- code-scan:fp=${fp} -->`, url: 'https://github.com/acme/toy/issues/12' }];
+  fakeGh(f, `console.log(${JSON.stringify(JSON.stringify(issues))});`);
+  assert.match(f.run(['tracker-sync', 'gh', '--repo', 'acme/toy']), /1 finding\(s\) linked/);
+  assert.equal(f.sql('SELECT key FROM filings')[0].key, '12');
+});
+
+test('bug-scan finds legacy default stores without creating a second store', (t) => {
+  const f = fixture(t); f.profile('saved');
+  const key = require('../bin/lib/repository').repositoryKey(f.repo, false), cache = path.join(f.dir, 'cache');
+  const legacy = path.join(cache, 'code-scan', key); fs.mkdirSync(path.dirname(legacy), { recursive: true });
+  fs.renameSync(f.store, legacy);
+  const env = { BUGSCAN_HOME: '', XDG_CACHE_HOME: cache };
+  assert.match(f.run(['profile', 'list'], undefined, env), /saved@1/);
+  assert.equal(fs.existsSync(path.join(cache, 'bug-scan', key)), false);
+});
+
+test('bug-scan preserves legacy shallow-clone store keys after deepening', (t) => {
+  const f = fixture(t); f.write('src/a.js', '// second commit\n'); f.commit();
+  const shallow = path.join(f.dir, 'shallow');
+  const result = spawnSync('git', ['clone', '-q', '--depth', '1', `file://${f.repo}`, shallow], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const { repositoryKey } = require('../bin/lib/repository'); const saved = repositoryKey(shallow);
+  fs.renameSync(path.join(shallow, '.git/bug-scan-store-key'), path.join(shallow, '.git/code-scan-store-key'));
+  const fetch = spawnSync('git', ['-C', shallow, 'fetch', '-q', '--unshallow'], { encoding: 'utf8' });
+  assert.equal(fetch.status, 0, fetch.stderr); assert.equal(repositoryKey(shallow), saved);
+  assert.equal(fs.existsSync(path.join(shallow, '.git/bug-scan-store-key')), false);
+});
+
+test('bug-scan migrates owned standalone skills while preserving unrelated skills', (t) => {
+  const f = fixture(t), dir = path.join(f.dir, 'skills');
+  fs.mkdirSync(path.join(dir, 'code-scan-scan'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'code-scan-scan/SKILL.md'), 'legacy');
+  fs.mkdirSync(path.join(dir, 'my-skill')); fs.writeFileSync(path.join(dir, 'my-skill/SKILL.md'), 'keep');
+  fs.writeFileSync(path.join(dir, '.code-scan-installed.json'), JSON.stringify({ skills: ['code-scan-scan', '../my-skill'] }));
+  f.run(['install', '--dir', dir]);
+  assert.equal(fs.existsSync(path.join(dir, 'code-scan-scan')), false);
+  assert.equal(fs.existsSync(path.join(dir, '.code-scan-installed.json')), false);
+  assert.match(fs.readFileSync(path.join(dir, 'bug-scan-scan/SKILL.md'), 'utf8'), /^name: bug-scan-scan$/m);
+  assert.equal(fs.readFileSync(path.join(dir, 'my-skill/SKILL.md'), 'utf8'), 'keep');
+  f.run(['install', '--dir', dir, '--uninstall']);
+  assert.equal(fs.existsSync(path.join(dir, 'bug-scan-scan')), false);
+  assert.equal(fs.readFileSync(path.join(dir, 'my-skill/SKILL.md'), 'utf8'), 'keep');
+});
+
+test('bug-scan skill migration preserves the old installation on a destination collision', (t) => {
+  const f = fixture(t), dir = path.join(f.dir, 'skills');
+  for (const name of ['code-scan-scan', 'bug-scan-scan']) {
+    fs.mkdirSync(path.join(dir, name), { recursive: true }); fs.writeFileSync(path.join(dir, name, 'SKILL.md'), name);
+  }
+  fs.writeFileSync(path.join(dir, '.code-scan-installed.json'), JSON.stringify({ skills: ['code-scan-scan'] }));
+  const result = f.cmd(['install', '--dir', dir]); assert.notEqual(result.status, 0);
+  for (const name of ['code-scan-scan', 'bug-scan-scan']) assert.equal(fs.readFileSync(path.join(dir, name, 'SKILL.md'), 'utf8'), name);
+  assert.ok(fs.existsSync(path.join(dir, '.code-scan-installed.json')));
+});
+
+test('bug-scan retains costs from legacy transcript command prefixes', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.drain(scan);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'agent-old.jsonl'), [
+    { type: 'user', message: { content: `Run: CODESCAN_HOME=${f.store} node old -C ${f.repo} claim --inline ${scan}` } },
+    { type: 'assistant', message: { id: 'old-cost', model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } },
+  ].map(JSON.stringify).join('\n') + '\n');
+  assert.equal(JSON.parse(f.run(['scans', '--json']))[0].usd, 1.2);
+});
+
+test('bug-scan exports both cache roots and prefers canonical stores for duplicate keys', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) }); f.profile(); f.drain(f.start());
+  const cache = path.join(f.dir, 'cache');
+  for (const [root, key] of [['code-scan', 'legacy-only'], ['code-scan', 'shared'], ['bug-scan', 'fresh'], ['bug-scan', 'shared']]) {
+    const dest = path.join(cache, root, key); fs.mkdirSync(dest, { recursive: true });
+    fs.copyFileSync(path.join(f.store, 'codescan.db'), path.join(dest, 'codescan.db'));
+  }
+  const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1 }));
+  const result = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out],
+    { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache, BUGSCAN_STORES: '', CODESCAN_HOME: f.store }, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).repos.reduce((n, r) => n + r.scans.length, 0), 3);
+});
 
 test('incremental scans default to matching profile hashes and allow explicit cross-profile reuse', (t) => {
   const f = fixture(t); f.profile('p'); f.profile('other', ['--model', 'sonnet']);
@@ -280,7 +386,7 @@ test('fallback reviewer transcripts count toward spending limits (#31, #33, #46)
   const f = fixture(t); f.profile(); const scan = f.start('p', ['--max-usd', '1']);
   const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
   for (const [i, flags] of ['--inline --rules', '--rules --inline', '--rules'].entries()) {
-    const data = [{ type: 'user', message: { content: `Run: CODESCAN_HOME=${f.store} node x -C ${f.repo} claim ${flags} ${scan}\n${'padding'.repeat(3000)}` } },
+    const data = [{ type: 'user', message: { content: `Run: BUGSCAN_HOME=${f.store} node x -C ${f.repo} claim ${flags} ${scan}\n${'padding'.repeat(3000)}` } },
       { type: 'assistant', message: { id: `m${i}`, model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } }];
     fs.writeFileSync(path.join(dir, `agent-${i}.jsonl`), data.map((x) => JSON.stringify(x)).join('\n') + '\n');
   }
@@ -372,8 +478,8 @@ test('OpenCode uses an isolated agent and denies shell redirections and substitu
   const opts = { cwd: '/tmp/repo', prompt: 'review', full: false };
   const env = RN.RUNNERS.opencode.env(opts), config = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
   assert.equal(env.OPENCODE_DISABLE_PROJECT_CONFIG, 'true');
-  assert.ok(RN.RUNNERS.opencode.argv(opts).includes('code-scan-review'));
-  const permission = config.agent['code-scan-review'].permission;
+  assert.ok(RN.RUNNERS.opencode.argv(opts).includes('bug-scan-review'));
+  const permission = config.agent['bug-scan-review'].permission;
   assert.equal(permission['*'], 'deny'); assert.equal(permission.read, 'allow');
   assert.equal(permission.bash, 'deny');
   assert.equal(JSON.parse(env.OPENCODE_PERMISSION).bash, 'deny');
@@ -425,7 +531,7 @@ for (const storeName of ['acme-private-project', 'abcdef012345']) test(`exports 
   const first = f.start(name); f.drain(first, [bug]);
   const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'agent-review.jsonl'), [
-    { type: 'user', message: { content: `Run: CODESCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${first}` } },
+    { type: 'user', message: { content: `Run: BUGSCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${first}` } },
     { type: 'assistant', message: { id: 'cost', model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } },
   ].map(JSON.stringify).join('\n') + '\n');
   assert.equal(JSON.parse(f.run(['scans', '--json'])).find((s) => s.id === first).usd, 1.2);
@@ -453,11 +559,11 @@ for (const storeName of ['acme-private-project', 'abcdef012345']) test(`exports 
 test('failed exports remove staged database snapshots (#28)', (t) => {
   const f = fixture(t); f.profile(); f.drain(f.start());
   const config = path.join(f.dir, 'site.json'); fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1 }));
-  const before = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('code-scan-site-')));
+  const before = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('bug-scan-site-')));
   const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', path.dirname(f.store), '--config', config,
     '--out', path.join(f.dir, 'missing', 'out.json')], { env: f.env, encoding: 'utf8' });
   assert.notEqual(r.status, 0);
-  assert.deepEqual(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('code-scan-site-') && !before.has(n)), []);
+  assert.deepEqual(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('bug-scan-site-') && !before.has(n)), []);
 });
 
 test('unique findings can be selected on either scatter axis (#54)', async () => {
@@ -524,7 +630,7 @@ test('init reviewer concurrency is shared across rounds (#53)', async (t) => {
   const f = fixture(t, { 'src/a.js': '// big\n'.repeat(9000), 'src/b.js': '// small\n' });
   const runner = path.join(f.dir, 'fake-codex');
   fs.writeFileSync(runner, `#!/bin/sh\nexec ${process.execPath} ${path.join(ROOT, 'test/fake-runners/fake-agent.js')} codex "$@"\n`, { mode: 0o755 });
-  f.env.CODESCAN_CODEX_BIN = runner;
+  f.env.BUGSCAN_CODEX_BIN = runner;
   f.run(['init', 'start', '--models', 'codex:m1', '--efforts', 'low', '--sizes', '8', '--medium', '8']);
   // Simulate an abruptly killed runner with fresh outstanding claims in both rounds.
   for (const s of f.sql("SELECT id FROM scans WHERE status='active'")) f.run(['claim', s.id]);
@@ -541,8 +647,8 @@ test('cancellation kills detached descendant shell processes (#38)', async (t) =
   fs.writeFileSync(script, `#!${process.execPath}\nconst {spawn}=require('node:child_process');const fs=require('node:fs');
     const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});
     fs.writeFileSync(${JSON.stringify(pidFile)},String(c.pid));setInterval(()=>{},1000);`, { mode: 0o755 });
-  const previous = process.env.CODESCAN_OPENCODE_BIN; process.env.CODESCAN_OPENCODE_BIN = script;
-  t.after(() => { if (previous === undefined) delete process.env.CODESCAN_OPENCODE_BIN; else process.env.CODESCAN_OPENCODE_BIN = previous; });
+  const previous = process.env.BUGSCAN_OPENCODE_BIN; process.env.BUGSCAN_OPENCODE_BIN = script;
+  t.after(() => { if (previous === undefined) delete process.env.BUGSCAN_OPENCODE_BIN; else process.env.BUGSCAN_OPENCODE_BIN = previous; });
   const promise = RN.runAgent({ runner: 'opencode', cwd: f.repo, prompt: 'fixture', full: true });
   for (let i = 0; i < 100 && !fs.existsSync(pidFile); i++) await new Promise((resolve) => setTimeout(resolve, 20));
   assert.ok(fs.existsSync(pidFile)); const pid = Number(fs.readFileSync(pidFile, 'utf8'));
@@ -578,8 +684,8 @@ test('timeout failure and subsequent cancellation retain detached descendants (#
   fs.writeFileSync(script, `#!${process.execPath}\nconst {spawn}=require('node:child_process');const fs=require('node:fs');
     const c=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],{detached:true,stdio:'ignore'});
     fs.writeFileSync(${JSON.stringify(pidFile)},String(c.pid));process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000);`, { mode: 0o755 });
-  const previous = process.env.CODESCAN_OPENCODE_BIN; process.env.CODESCAN_OPENCODE_BIN = script;
-  t.after(() => { RN.killAll('SIGKILL'); if (previous === undefined) delete process.env.CODESCAN_OPENCODE_BIN; else process.env.CODESCAN_OPENCODE_BIN = previous; });
+  const previous = process.env.BUGSCAN_OPENCODE_BIN; process.env.BUGSCAN_OPENCODE_BIN = script;
+  t.after(() => { RN.killAll('SIGKILL'); if (previous === undefined) delete process.env.BUGSCAN_OPENCODE_BIN; else process.env.BUGSCAN_OPENCODE_BIN = previous; });
   const result = await RN.runAgent({ runner: 'opencode', cwd: f.repo, prompt: 'fixture', full: true, timeoutMs: 300 });
   assert.equal(result.ok, false); assert.match(result.error, /timed out/);
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));
@@ -595,7 +701,7 @@ test('deepening a shallow clone preserves its store across linked worktrees (#64
   const shallow = path.join(f.dir, 'shallow'), checkout = path.join(f.dir, 'worktree');
   let r = spawnSync('git', ['clone', '-q', '--depth', '1', `file://${f.repo}`, shallow], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  const env = { CODESCAN_HOME: '', XDG_CACHE_HOME: path.join(f.dir, 'cache') };
+  const env = { BUGSCAN_HOME: '', XDG_CACHE_HOME: path.join(f.dir, 'cache') };
   f.run(['-C', shallow, 'profile', 'register', 'saved', '--prompt', 'default', '--model', 'opus', '--no-plan'], undefined, env);
   r = spawnSync('git', ['-C', shallow, 'fetch', '-q', '--unshallow'], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr);
   assert.match(f.run(['-C', shallow, 'profile', 'list'], undefined, env), /saved@1/);
@@ -730,7 +836,7 @@ test('exports add Workflow spend across checkouts and count shared runner spend 
   const other = path.join(f.dir, 'other'); f.git('worktree', 'add', '-q', '--detach', other);
   const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
   for (const [repo, tokens] of [[f.repo, 150000], [other, 250000]]) fs.writeFileSync(path.join(dir, `agent-${tokens}.jsonl`), [
-    { type: 'user', message: { content: `Run: CODESCAN_HOME=${f.store} node x -C ${repo} claim --inline ${scan}` } },
+    { type: 'user', message: { content: `Run: BUGSCAN_HOME=${f.store} node x -C ${repo} claim --inline ${scan}` } },
     { type: 'assistant', message: { id: `cost-${tokens}`, model: 'claude-opus-5-5', usage: { output_tokens: tokens } } },
   ].map(JSON.stringify).join('\n') + '\n');
   f.exec(`INSERT INTO agent_runs(scan_id,kind,runner,started,usd) VALUES(${scan},'review','codex','2026-01-01',2)`);
@@ -764,10 +870,10 @@ for (const signal of ['SIGINT', 'SIGTERM']) test(`interrupted exports remove the
   t.after(() => { try { child.kill('SIGKILL'); } catch {} });
   const done = new Promise((resolve) => child.on('close', (code, sig) => resolve({ code, sig })));
   for (let n = 0; n < 100 && !fs.existsSync(ready); n++) await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.ok(fs.existsSync(ready)); assert.ok(fs.readdirSync(scratch).some((n) => n.startsWith('code-scan-site-')));
+  assert.ok(fs.existsSync(ready)); assert.ok(fs.readdirSync(scratch).some((n) => n.startsWith('bug-scan-site-')));
   child.kill(signal); const result = await done;
   assert.equal(result.sig, null); assert.equal(result.code, signal === 'SIGINT' ? 130 : 143);
-  assert.deepEqual(fs.readdirSync(scratch).filter((n) => n.startsWith('code-scan-site-')), []);
+  assert.deepEqual(fs.readdirSync(scratch).filter((n) => n.startsWith('bug-scan-site-')), []);
 });
 
 async function renderStudy(rows, ids = ['tip', 'effort-body'], extra = {}) {
@@ -899,7 +1005,7 @@ test('custom-store exports discover uncached Workflow spend (#78)', (t) => {
   const f = fixture(t); f.profile(); const scan = f.start(); f.drain(scan, [bug]);
   const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
   const transcript = (name, tokens) => fs.writeFileSync(path.join(dir, `agent-${name}.jsonl`), [
-    { type: 'user', message: { content: `Run: CODESCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${scan}` } },
+    { type: 'user', message: { content: `Run: BUGSCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${scan}` } },
     { type: 'assistant', message: { id: name, model: 'claude-opus-5-5', usage: { output_tokens: tokens } } },
   ].map(JSON.stringify).join('\n') + '\n');
   transcript('cached', 150000); f.run(['scans', '--json']); transcript('uncached', 250000);
@@ -965,7 +1071,7 @@ test('initial cancellation does not adopt an unrelated reused child PID (#83)', 
     vm.runInNewContext(source + '\nkillTree(child, "SIGTERM");', {
       child, module: { exports: {} }, require: (name) => name === 'child_process' ? {
         spawnSync: () => ({ status: psOk ? 0 : 1, stdout: `${process.pid} 1 ${process.pid} fixture` }),
-      } : require(name),
+      } : name === './identity' ? require('../bin/lib/identity') : require(name),
       process: { platform: 'linux', env: {}, once() {}, kill: (...args) => signals.push(args) },
     });
     assert.deepEqual(signals, []);
@@ -1035,7 +1141,7 @@ test('study points with default effort render with an explicit label (#57)', asy
 
 function installRunner(f, name, script) {
   const bin = path.join(f.dir, `fake-${name}`); fs.writeFileSync(bin, `#!${process.execPath}\n${script}`, { mode: 0o755 });
-  const key = `CODESCAN_${name.toUpperCase()}_BIN`, previous = process.env[key]; process.env[key] = bin; f.env[key] = bin;
+  const key = `BUGSCAN_${name.toUpperCase()}_BIN`, previous = process.env[key]; process.env[key] = bin; f.env[key] = bin;
   return () => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; };
 }
 
@@ -1110,18 +1216,18 @@ test('export subprocesses leave shallow source checkouts untouched (#64)', (t) =
   const shallow = path.join(f.dir, 'shallow'), cache = path.join(f.dir, 'cache');
   const clone = spawnSync('git', ['clone', '-q', '--depth', '1', `file://${f.repo}`, shallow], { encoding: 'utf8' });
   assert.equal(clone.status, 0, clone.stderr);
-  const env = { CODESCAN_HOME: '', XDG_CACHE_HOME: cache };
+  const env = { BUGSCAN_HOME: '', XDG_CACHE_HOME: cache };
   f.run(['-C', shallow, 'profile', 'register', 'p', '--prompt', 'default', '--model', 'opus', '--no-plan'], undefined, env);
   f.run(['-C', shallow, 'start', '--profile', 'p'], undefined, env);
   f.run(['-C', shallow, 'scans', '--json'], undefined, env);
-  const marker = path.join(shallow, '.git/code-scan-store-key'), key = fs.readFileSync(marker, 'utf8').trim();
-  const d = new DatabaseSync(path.join(cache, 'code-scan', key, 'codescan.db'));
+  const marker = path.join(shallow, '.git/bug-scan-store-key'), key = fs.readFileSync(marker, 'utf8').trim();
+  const d = new DatabaseSync(path.join(cache, 'bug-scan', key, 'codescan.db'));
   d.exec("UPDATE scans SET status='done'; UPDATE files SET state='reviewed'; UPDATE chunks SET state='done'");
   d.prepare('INSERT INTO spend_files2(path,size,scan_key,usd) VALUES(?,0,?,1)').run('cached-review', `${shallow}||1`); d.close();
   fs.unlinkSync(marker);
   const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'export.json');
   fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 0.001 }));
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', path.join(cache, 'code-scan'), '--config', config, '--out', out],
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', path.join(cache, 'bug-scan'), '--config', config, '--out', out],
     { cwd: shallow, env: { ...f.env, ...env }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr); assert.ok(!fs.existsSync(marker));
   assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).repos[0].scans[0].usd, 1);
@@ -1131,12 +1237,12 @@ test('parallel first access publishes one complete shallow repository key (#64)'
   const f = fixture(t); const shallow = path.join(f.dir, 'shallow');
   const clone = spawnSync('git', ['clone', '-q', '--depth', '1', `file://${f.repo}`, shallow], { encoding: 'utf8' });
   assert.equal(clone.status, 0, clone.stderr);
-  f.env.CODESCAN_HOME = ''; f.env.XDG_CACHE_HOME = path.join(f.dir, 'cache');
+  f.env.BUGSCAN_HOME = ''; f.env.XDG_CACHE_HOME = path.join(f.dir, 'cache');
   const results = await Promise.all(Array.from({ length: 8 }, () => asyncCommand(f, ['-C', shallow, 'profile', 'list']).done));
   for (const r of results) assert.equal(r.code, 0, r.err);
-  const key = fs.readFileSync(path.join(shallow, '.git/code-scan-store-key'), 'utf8').trim();
+  const key = fs.readFileSync(path.join(shallow, '.git/bug-scan-store-key'), 'utf8').trim();
   assert.match(key, /^[a-f0-9]{12}$/);
-  assert.deepEqual(fs.readdirSync(path.join(f.env.XDG_CACHE_HOME, 'code-scan')), [key]);
+  assert.deepEqual(fs.readdirSync(path.join(f.env.XDG_CACHE_HOME, 'bug-scan')), [key]);
 });
 
 test('released reviewers cannot submit into replacement claims (#103)', (t) => {
@@ -1206,7 +1312,7 @@ for (const added of [false, true]) test(`nonadjacent comparisons retain interven
 test('relative binary overrides resolve before changing network workspaces (#102)', async (t) => {
   const f = fixture(t);
   t.after(installRunner(f, 'codex', `console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'ready'}}));`));
-  process.env.CODESCAN_CODEX_BIN = path.relative(process.cwd(), process.env.CODESCAN_CODEX_BIN);
+  process.env.BUGSCAN_CODEX_BIN = path.relative(process.cwd(), process.env.BUGSCAN_CODEX_BIN);
   assert.ok(path.isAbsolute(RN.binOf('codex')));
   const result = await RN.runAgent({ runner: 'codex', prompt: 'fixture', cwd: f.repo, network: true });
   assert.equal(result.ok, true, result.error); assert.equal(result.text, 'ready');
@@ -1214,7 +1320,7 @@ test('relative binary overrides resolve before changing network workspaces (#102
 
 test('OpenCode can read external cached sources and spilled prompts without shell or write access (#101)', () => {
   const env = RN.RUNNERS.opencode.env({ full: false });
-  for (const p of [JSON.parse(env.OPENCODE_PERMISSION), JSON.parse(env.OPENCODE_CONFIG_CONTENT).agent['code-scan-review'].permission]) {
+  for (const p of [JSON.parse(env.OPENCODE_PERMISSION), JSON.parse(env.OPENCODE_CONFIG_CONTENT).agent['bug-scan-review'].permission]) {
     assert.equal(p.external_directory, 'allow'); assert.equal(p.read, 'allow');
     assert.equal(p['*'], 'deny'); assert.equal(p.bash, 'deny');
   }
@@ -1322,8 +1428,8 @@ test('cancellation never adopts unrelated processes sharing redirected stdio (#1
     require: (name) => name === 'fs' ? mockFs : name === 'child_process' ? {
       spawn: () => child,
       spawnSync: () => ({ status: 0, stdout: `${process.pid} 1 ${process.pid} child\n${unrelated} 1 ${unrelated} unrelated` }),
-    } : require(name),
-    process: { platform: 'linux', env: { CODESCAN_OPENCODE_BIN: process.execPath }, once() {}, kill: (pid) => signals.push(pid) },
+    } : name === './identity' ? require('../bin/lib/identity') : require(name),
+    process: { platform: 'linux', env: { BUGSCAN_OPENCODE_BIN: process.execPath }, once() {}, kill: (pid) => signals.push(pid) },
   });
   const pending = module.exports.runAgent({ runner: 'opencode', cwd: ROOT, prompt: 'fixture' });
   module.exports.killAll('SIGTERM'); child.emit('close', 0); await pending;

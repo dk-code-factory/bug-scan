@@ -1,7 +1,7 @@
 export const meta = {
-  name: 'code-scan',
-  description: 'Repo-wide bug scan: optional planner agent, then reviewer agents that each claim one chunk from code-scan.js',
-  whenToUse: 'Started by the code-scan:scan skill with the NEXT args printed by code-scan.js',
+  name: 'bug-scan',
+  description: 'Repo-wide bug scan: optional planner agent, then reviewer agents that each claim one chunk from bug-scan.js',
+  whenToUse: 'Started by the bug-scan:scan skill with the NEXT args printed by bug-scan.js',
   phases: [
     { title: 'Plan', detail: 'one agent: classify code and group it into review units from the directory digest' },
     { title: 'Review', detail: 'one agent per chunk; each claims, reviews, verifies and submits per file' },
@@ -10,7 +10,7 @@ export const meta = {
 
 // shell word: bare when plainly safe, single-quoted otherwise (same rule as the CLI's own command lines)
 const shw = (t) => (/^[\w@%+=:,./-]+$/.test(String(t)) ? String(t) : `'${String(t).replace(/'/g, `'\\''`)}'`)
-const CLI = `${args.home ? `CODESCAN_HOME=${shw(args.home)} ` : ''}node ${shw(args.cli)} -C ${shw(args.root)}`
+const CLI = `${args.home ? `BUGSCAN_HOME=${shw(args.home)} ` : ''}node ${shw(args.cli)} -C ${shw(args.root)}`
 
 const PLAN_PROMPT = `You plan a repository bug scan. Run:
   ${CLI} plan-context ${args.scanId}
@@ -58,7 +58,7 @@ if (args.plan) {
   phase('Plan')
   const r = await run(PLAN_PROMPT, {
     label: 'planner',
-    agentType: args.plannerType || 'code-scan:planner',
+    agentType: args.plannerType || 'bug-scan:planner',
     ...(args.model ? { model: args.model } : {}),
     ...(args.effort ? { effort: args.effort } : {}),
     phase: 'Plan',
@@ -89,7 +89,7 @@ await parallel(scans.flatMap((sc) => {
       const owner = `scan-${sc.scanId}-${Date.now()}-${n}-${Math.random().toString(36).slice(2)}`
       let r = null
       try {
-        r = await run(workerPrompt(sc.scanId, owner), { label: `scan ${sc.scanId} review ${n}`, phase: 'Review', schema: WORKER_SCHEMA, agentType: args.agentType || 'code-scan:reviewer', ...(sc.model ? { model: sc.model } : {}), ...(sc.effort ? { effort: sc.effort } : {}) })
+        r = await run(workerPrompt(sc.scanId, owner), { label: `scan ${sc.scanId} review ${n}`, phase: 'Review', schema: WORKER_SCHEMA, agentType: args.agentType || 'bug-scan:reviewer', ...(sc.model ? { model: sc.model } : {}), ...(sc.effort ? { effort: sc.effort } : {}) })
       } catch (e) { log(`reviewer failed: ${String(e && e.message || e)}`) }
       results.push(r)
       if (!r) {

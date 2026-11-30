@@ -1,4 +1,4 @@
-Find real defects in the chunk of code below. code-scan has already claimed this chunk for you and will
+Find real defects in the chunk of code below. bug-scan has already claimed this chunk for you and will
 store your answer: you only read code and reply. Use as few turns as possible: put independent tool calls
 in the same turn.
 
@@ -8,7 +8,7 @@ in the same turn.
    contracts that rule it out; drop what you cannot confirm. Do not re-report anything listed as already
    dismissed unless the code changed so that its stated reason no longer applies. Look up other code with
    read-only commands (`grep -rn`, `git ls-files`, `head`/`tail`), batched. Never build, run, test, edit or create
-   files, and never run code-scan commands.
+   files, and never run bug-scan commands.
 3. Your final reply is the submission: exactly the JSON object shown under REPLY, every file as a key
    ([] if clean). Finding fields: line, end_line, severity (critical|high|medium|low), type (one of the
    fixed types listed), category (your own short tag), title, detail (trigger path, impact), evidence
