@@ -144,6 +144,41 @@ test('invalid incremental reuse policies fail before creating or superseding sca
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'active');
 });
 
+test('delayed planner inclusions retain findings from a newer donor scan', (t) => {
+  const f = fixture(t, { 'src/a.js': 'function a() {}\n', 'tests/a.js': 'function testA() {}\n' });
+  f.profile('p'); const first = f.start('p', ['--incremental-from', 'any-profile']);
+  f.profile('donor', ['--include-tests']); const donor = f.start('donor'); f.drain(donor, [bug]);
+  f.run(['apply-plan', first], { include: [{ glob: 'tests/' }] }); f.drain(first);
+  f.write('README.md', 'next commit\n'); f.commit();
+  const second = f.start('p', ['--incremental-from', 'any-profile']);
+  f.run(['apply-plan', second], { include: [{ glob: 'tests/' }] }); f.drain(second);
+  const result = JSON.parse(f.run(['compare', first, second, '--path', 'tests/', '--json']))[0];
+  assert.equal(result.carried.length, 1); assert.equal(result.new.length, 0); assert.equal(result.gone.length, 0);
+});
+
+test('exact replays retain the original donor after another review changes its findings', (t) => {
+  const f = fixture(t); f.profile('donor'); f.drain(f.start('donor'), [bug]);
+  f.profile('p', ['--model', 'sonnet']);
+  const first = f.start('p', ['--incremental-from', 'any-profile']);
+  f.drain(f.start('donor', ['--force']));
+  const repeated = Number(f.run(['repeat', first]).match(/^scan (\d+)/m)[1]);
+  f.write('README.md', 'next commit\n'); f.commit();
+  const second = f.start('p', ['--force']); f.drain(second, [bug]);
+  for (const previous of [first, repeated]) {
+    const result = JSON.parse(f.run(['compare', previous, second, '--json']))[0];
+    assert.equal(result.refound.length, 1); assert.equal(result.new.length, 0);
+  }
+});
+
+test('older stores gain donor metadata without losing historical comparison findings', (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]); const first = f.start();
+  f.exec('ALTER TABLE files DROP COLUMN reuse_scan_id');
+  f.write('README.md', 'next commit\n'); f.commit(); const second = f.start();
+  const result = JSON.parse(f.run(['compare', first, second, '--json']))[0];
+  assert.equal(result.carried.length, 1); assert.equal(result.new.length, 0);
+  assert.ok(f.sql('PRAGMA table_info(files)').some((r) => r.name === 'reuse_scan_id'));
+});
+
 test('a reverted blob is reviewed again and its returning finding becomes visible (#40)', (t) => {
   const f = fixture(t); f.profile(); const first = f.start(); f.drain(first, [bug]);
   f.write('src/a.js', 'function a() { return 2; }\n'); f.commit();
