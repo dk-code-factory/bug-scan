@@ -117,7 +117,7 @@ function exportStore(key) {
   for (const r of q(db, "SELECT DISTINCT substr(scan_key,1,instr(scan_key,'|')-1) p FROM spend_files2 WHERE usd>0 AND scan_key LIKE '/%'")) cands.add(r.p);
   // Custom CODESCAN_HOME directories can also have 12-hex names. Keep their recorded checkout;
   // cli() tests the actual root-commit key before choosing the XDG layout.
-  const paths = [...cands].filter((p) => fs.existsSync(p));
+  const paths = [...cands].filter((p) => fs.existsSync(p) && git(p, ['rev-parse', '--show-toplevel']));
   db.close();
   if (!paths.length) paths.push(null);
 
@@ -127,7 +127,7 @@ function exportStore(key) {
   let scanList = [];
   for (const p of paths) {
     const o = cli(st, p, key, ['scans', '--json', '--limit', '1000']);
-    if (!o || !o.trim().startsWith('[')) continue;
+    if (!o || !o.trim().startsWith('[')) throw new Error(`cannot enumerate scans in store ${key}`);
     const rows = JSON.parse(o);
     scanList = rows;
   }
@@ -271,6 +271,8 @@ function exportStore(key) {
     const all = [...byRepo.values()].flatMap((b) => b.scans);
     const clusters = c.clusters || [];
     const sevW = { critical: 4, high: 3, medium: 2, low: 1 };
+    const settledSeverity = new Map(q(db, `SELECT id,severity FROM findings
+      WHERE triage IN ('confirmed','fixed','wontfix') OR confirmation='confirmed'`).map((r) => [r.id, r.severity]));
     const rows = c.scans.map((x) => {
       const sc = all.find((y) => y.id === x.id) || {};
       const tok = q(db, `SELECT COUNT(*) agents, SUM(input_tokens) i, SUM(output_tokens) o, SUM(cache_read) cr, SUM(cache_write) cw, SUM(1 - ok) failed,
@@ -279,8 +281,12 @@ function exportStore(key) {
       const severity = {};
       for (const k of mine) { const v = k.seenBy[x.id].severity; severity[v] = (severity[v] || 0) + 1; }
       // confirmed findings at the severity triage settled on (reviewers grade severity differently)
-      const confirmedSeverity = Object.fromEntries(q(db, `SELECT f.severity s, COUNT(DISTINCT f.id) n FROM seen x JOIN findings f ON f.id=x.finding_id
-        WHERE x.scan_id=? AND (f.triage IN ('confirmed','fixed','wontfix') OR f.confirmation='confirmed') GROUP BY 1`, x.id).map((r) => [r.s, r.n]));
+      const confirmedSeverity = {};
+      for (const k of mine.filter((k) => k.confirmed)) {
+        const settled = k.findings.map((id) => settledSeverity.get(id))
+          .filter(Boolean).sort((a, b) => sevW[b] - sevW[a])[0] || k.severity;
+        confirmedSeverity[settled] = (confirmedSeverity[settled] || 0) + 1;
+      }
       // severity-weighted share of the confirmed issues any effort level found: recall against the pooled truth
       const realW = clusters.filter((k) => k.confirmed).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
       const gotW = mine.filter((k) => k.confirmed).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
@@ -291,7 +297,7 @@ function exportStore(key) {
         highPlus: mine.filter((k) => k.severity === 'critical' || k.severity === 'high').length,
         usd: sc.usd, usdPer100Kb: sc.usdPer100Kb, usdPerConfirmed: sc.usd && x.confirmed ? round(sc.usd / x.confirmed) : null,
         agents: tok.agents || 0, failedAgents: tok.failed || 0, outputTokens: tok.o || null, inputTokens: (tok.i || 0) + (tok.cr || 0) + (tok.cw || 0) || null,
-        agentMinutes: tok.secs ? round(tok.secs / 60, 1) : null,
+        agentMinutes: tok.secs ? round(tok.secs / 60, 1) : null, wallMinutes: sc.wallMinutes ?? null,
       };
     });
     // two or more runs together: recall of their union against the same pooled confirmed issues, and summed price
@@ -311,8 +317,13 @@ function exportStore(key) {
   // auto-triage: verdict mix and price per finding, by triage model
   for (const t of q(db, 'SELECT * FROM triage_runs')) {
     const results = q(db, `SELECT r.*, f.first_scan FROM triage_results r JOIN findings f ON f.id=r.finding_id WHERE r.run_id=?`, t.id);
-    if (!results.length) continue;
+    const groups = new Map(q(db, 'SELECT gid, ids_json FROM triage_groups WHERE run_id=?', t.id)
+      .map((g) => [String(g.gid), JSON.parse(g.ids_json)]));
     const parts = new Map(), repoById = new Map();
+    for (const ids of groups.values()) for (const id of ids) {
+      const f = q(db, 'SELECT first_scan FROM findings WHERE id=?', id)[0];
+      if (f) repoById.set(id, repoOf(f.first_scan));
+    }
     for (const r of results) {
       const repo = repoOf(r.first_scan);
       repoById.set(r.finding_id, repo);
@@ -321,18 +332,20 @@ function exportStore(key) {
       p.n++; p.verdicts[r.verdict] = (p.verdicts[r.verdict] || 0) + 1;
       if (r.severity_old != null && r.severity_new != null && r.severity_old !== r.severity_new) p.changed++;
     }
-    const groups = new Map(q(db, 'SELECT gid, ids_json FROM triage_groups WHERE run_id=?', t.id)
-      .map((g) => [String(g.gid), JSON.parse(g.ids_json).filter((id) => repoById.has(id))]));
     // Charge each agent to its group's repositories. A group spanning repositories shares its
     // price by finding count; older ungrouped spend uses the whole run's result counts.
     for (const a of q(db, 'SELECT unit, usd FROM agent_runs WHERE triage_run_id=?', t.id)) {
       const ids = groups.get(a.unit);
-      const recipients = ids && ids.length ? ids : [...repoById.keys()];
-      for (const id of recipients) parts.get(repoById.get(id)).usd += (a.usd || 0) / recipients.length;
+      const recipients = (ids || results.map((r) => r.finding_id)).filter((id) => repoById.has(id));
+      for (const id of recipients) {
+        const repo = repoById.get(id);
+        if (!parts.has(repo)) parts.set(repo, { n: 0, verdicts: {}, changed: 0, usd: 0 });
+        parts.get(repo).usd += (a.usd || 0) / recipients.length;
+      }
     }
     for (const [repo, p] of parts) bucket(repo, null).triage.push({ model: t.model, runner: t.runner || null, effort: t.effort || null,
       groupSize: t.group_size, findings: p.n, verdicts: p.verdicts, severityChanged: p.changed,
-      usd: p.usd ? round(p.usd) : null, usdPerFinding: p.usd ? round(p.usd / p.n, 3) : null });
+      usd: p.usd ? round(p.usd) : null, usdPerFinding: p.usd && p.n ? round(p.usd / p.n, 3) : null });
   }
   db.close();
   return [...byRepo.values()];

@@ -1,6 +1,6 @@
 {
   "name": "code-scan",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "description": "Repository-wide bug scanning with parallel reviewer agents from any agentic coding CLI (Claude Code, Codex, Gemini, Antigravity, Copilot, Cursor, OpenCode).",
   "license": "MIT",
   "repository": "github:dk-code-factory/code-scan",
