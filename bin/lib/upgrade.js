@@ -65,7 +65,7 @@ function signature(source) {
   return hash.digest('hex');
 }
 
-function snapshot(source, dest) {
+function snapshot(source, dest, logicalSource, stamp) {
   const dbs = databases(source);
   fs.cpSync(source, dest, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true,
     filter: (file) => !dbs.has(file) && !(SIDECAR.test(path.basename(file)) &&
@@ -77,8 +77,22 @@ function snapshot(source, dest) {
     try {
       db.exec('PRAGMA busy_timeout=30000');
       db.prepare('VACUUM INTO ?').run(target);
-      fs.chmodSync(target, stat.mode & 0o777);
     } finally { db.close(); }
+    const copy = new DatabaseSync(target);
+    try {
+      const tables = new Set(copy.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name));
+      if (tables.has('scans') && tables.has('config')) {
+        const maxScanId = copy.prepare('SELECT MAX(id) n FROM scans').get().n || 0;
+        const prior = copy.prepare("SELECT value FROM config WHERE key='_upgrade_origins'").get();
+        const origins = prior ? JSON.parse(prior.value) : [];
+        const homes = new Set([path.dirname(path.join(logicalSource, relative)), path.dirname(fs.realpathSync(file))]);
+        for (const home of homes) origins.push({ home, maxScanId });
+        const put = copy.prepare('INSERT OR REPLACE INTO config(key,value) VALUES(?,?)');
+        put.run('_upgrade_origins', JSON.stringify(origins));
+        put.run('_upgrade_import', JSON.stringify({ source: logicalSource, stamp }));
+      }
+    } finally { copy.close(); }
+    fs.chmodSync(target, stat.mode & 0o777);
   });
 }
 
@@ -89,21 +103,30 @@ function sameFile(source, dest) {
   return a.isFile() && b.isFile() && a.size === b.size && fs.readFileSync(source).equals(fs.readFileSync(dest));
 }
 
-function importedHomes(dir, defaultKey) {
-  const home = path.resolve(dir);
-  for (let parent = home; ; parent = path.dirname(parent)) {
-    const origin = readJson(path.join(parent, ORIGIN));
-    if (origin?.source) {
-      const old = path.resolve(origin.source, path.relative(parent, home));
-      return [home, old, ...(defaultKey && path.basename(old) === defaultKey ? [''] : [])];
-    }
-    if (path.dirname(parent) === parent) return [];
+function databaseImport(file, source, stamp) {
+  let db;
+  try {
+    db = new DatabaseSync(file, { readOnly: true, timeout: 30000 });
+    const row = db.prepare("SELECT value FROM config WHERE key='_upgrade_import'").get();
+    const origin = row && JSON.parse(row.value);
+    return origin?.source === source && origin.stamp === stamp;
+  } catch { return false; }
+  finally { if (db) db.close(); }
+}
+
+function archiveName(name, stamp) {
+  let label = name;
+  if (Buffer.byteLength(label) > 235) {
+    label = '';
+    for (const char of name) { if (Buffer.byteLength(label + char) > 220) break; label += char; }
+    label += '-' + crypto.createHash('sha256').update(name).digest('hex').slice(0, 10);
   }
+  return `legacy-${label}-${stamp.slice(0, 12)}`;
 }
 
 /** Import complete legacy cache entries without overwriting a canonical store or changing its source. */
 function upgradeCache({ automatic = false, env = process.env } = {}) {
-  const [destination, source] = cacheRoots(env);
+  const [destination, source] = cacheRoots(env).map((dir) => path.resolve(dir));
   const result = { source, destination, imported: [], skipped: 0 };
   if (!fs.existsSync(source)) return result;
   if (fs.existsSync(destination) && fs.realpathSync(source) === fs.realpathSync(destination)) return result;
@@ -129,7 +152,10 @@ function upgradeCache({ automatic = false, env = process.env } = {}) {
     for (const name of fs.readdirSync(source).sort()) {
       if (SIDECAR.test(name) && !fs.lstatSync(path.join(source, name)).isDirectory() &&
           exists(path.join(source, 'codescan.db')) && fs.lstatSync(path.join(source, 'codescan.db')).isFile()) continue;
-      const from = path.join(source, name), stamp = signature(from), prior = entries.get(name);
+      const from = path.join(source, name);
+      const content = fs.lstatSync(from).isSymbolicLink() && fs.existsSync(path.join(from, 'codescan.db'))
+        ? fs.realpathSync(from) : from;
+      const stamp = signature(content), prior = entries.get(name);
       if (prior?.stamp === stamp && typeof prior.dest === 'string' && path.basename(prior.dest) === prior.dest && exists(path.join(destination, prior.dest))) {
         result.skipped++; continue;
       }
@@ -137,11 +163,11 @@ function upgradeCache({ automatic = false, env = process.env } = {}) {
       const ownImport = (entry) => {
         const dir = path.join(destination, entry);
         if (!exists(dir)) return false;
-        if (!fs.lstatSync(dir).isDirectory()) return sameFile(from, dir);
+        if (!fs.lstatSync(dir).isDirectory()) return (name === 'codescan.db' && databaseImport(dir, from, stamp)) || sameFile(from, dir);
         const origin = readJson(path.join(dir, ORIGIN));
         return origin?.source === from && origin.stamp === stamp;
       };
-      if (exists(path.join(destination, dest)) && !ownImport(dest)) dest = `legacy-${name}-${stamp.slice(0, 12)}`;
+      if (exists(path.join(destination, dest)) && !ownImport(dest)) dest = archiveName(name, stamp);
       const target = path.join(destination, dest);
       if (ownImport(dest)) {
         entries.set(name, { name, stamp, dest }); save(false); result.skipped++; continue;
@@ -150,7 +176,7 @@ function upgradeCache({ automatic = false, env = process.env } = {}) {
       const stageDir = fs.mkdtempSync(path.join(destination, STAGE)), staged = path.join(stageDir, 'entry');
       try {
         stage = path.basename(stageDir); save(false);
-        snapshot(from, staged);
+        snapshot(content, staged, from, stamp);
         if (fs.lstatSync(staged).isDirectory()) writeJson(path.join(staged, ORIGIN), { source: from, stamp });
         // Directory publication is atomic; files use a no-replace link so a new destination is preserved.
         if (fs.lstatSync(staged).isDirectory()) fs.renameSync(staged, target);
@@ -164,4 +190,4 @@ function upgradeCache({ automatic = false, env = process.env } = {}) {
   } finally { lock.close(); }
 }
 
-module.exports = { upgradeCache, importedHomes };
+module.exports = { upgradeCache };

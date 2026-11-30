@@ -93,22 +93,36 @@ test('bug-scan automatically imports legacy default stores on first use', (t) =>
   assert.equal(fs.existsSync(path.join(legacy, 'codescan.db')), true);
 });
 
-for (const name of ['custom', 'group/custom']) test(`upgrade retains old transcript ownership for ${name}`, (t) => {
+for (const name of ['custom', 'group/custom', '', 'linked']) test(`upgrade retains old transcript ownership for ${name || 'cache root'}`, (t) => {
   const f = fixture(t); f.profile(); const scan = f.start(); f.drain(scan, [bug]);
   const cache = path.join(f.dir, 'cache'), old = path.join(cache, 'code-scan', name);
-  fs.mkdirSync(path.dirname(old), { recursive: true }); fs.renameSync(f.store, old);
+  fs.mkdirSync(path.dirname(old), { recursive: true });
+  if (name === 'linked') fs.symlinkSync(f.store, old); else fs.renameSync(f.store, old);
   const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
   const transcript = path.join(dir, 'agent-old.jsonl');
   const cost = (id) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } }) + '\n';
   fs.writeFileSync(transcript, JSON.stringify({ type: 'user', message: { content: `Run: CODESCAN_HOME=${old} node old -C ${f.repo} claim --inline ${scan}` } }) + '\n' + cost('old-cost'));
   assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: old }))[0].usd, 1.2);
   const upgraded = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
-  assert.equal(upgraded.imported.length, 1);
+  assert.ok(upgraded.imported.length >= 1);
+  if (!name) {
+    const journal = path.join(cache, 'bug-scan', '.code-scan-upgrade.json');
+    const saved = JSON.parse(fs.readFileSync(journal, 'utf8')); saved.complete = false; saved.entries = [];
+    fs.writeFileSync(journal, JSON.stringify(saved));
+    assert.equal(JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache })).imported.length, 0);
+  }
   const home = path.join(cache, 'bug-scan', name);
   assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 1.2);
   fs.appendFileSync(transcript, cost('later-cost'));
   assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home }))[0].usd, 2.4);
   assert.match(f.run(['query'], undefined, { BUGSCAN_HOME: home }), /missing validation/);
+  if (name === 'custom') {
+    const fresh = Number(f.run(['start', '--profile', 'p'], undefined, { BUGSCAN_HOME: home }).match(/^scan (\d+)/m)[1]);
+    const oldFresh = Number(f.run(['start', '--profile', 'p'], undefined, { BUGSCAN_HOME: old }).match(/^scan (\d+)/m)[1]);
+    assert.equal(fresh, oldFresh);
+    fs.writeFileSync(path.join(dir, 'agent-independent.jsonl'), JSON.stringify({ type: 'user', message: { content: `Run: CODESCAN_HOME=${old} node old -C ${f.repo} claim --inline ${oldFresh}` } }) + '\n' + cost('independent-cost'));
+    assert.equal(JSON.parse(f.run(['scans', '--json'], undefined, { BUGSCAN_HOME: home })).find((s) => s.id === fresh).usd, 0);
+  }
 });
 
 test('upgrade preserves default-home transcript costs in conflicting archived stores', (t) => {

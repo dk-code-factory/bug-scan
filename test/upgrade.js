@@ -122,6 +122,27 @@ test('upgrade distinguishes artifacts and directories from real SQLite files and
   assert.deepEqual(f.rows(path.join(f.dest, 'codescan.db-wal')), ['saved']);
 });
 
+test('upgrade archives legal long ASCII and Unicode names within filesystem limits', (t) => {
+  const f = fixture(t);
+  for (const name of ['a'.repeat(240), '界'.repeat(80)]) { f.store(name); f.store(name, f.dest, 'current'); }
+  const result = f.upgrade(); assert.equal(result.imported.length, 2);
+  for (const entry of result.imported) {
+    assert.ok(Buffer.byteLength(path.basename(entry.destination)) <= 255);
+    assert.deepEqual(f.rows(entry.destination), ['saved']);
+    assert.deepEqual(f.rows(path.join(f.dest, entry.name)), ['current']);
+  }
+  assert.equal(f.upgrade().imported.length, 0);
+});
+
+test('upgrade snapshots symlinked stores independently of their originals', (t) => {
+  const f = fixture(t), external = f.store('external', f.cache);
+  fs.symlinkSync(external, path.join(f.source, 'linked'));
+  f.upgrade(); assert.ok(fs.lstatSync(path.join(f.dest, 'linked')).isDirectory());
+  assert.deepEqual(f.rows(path.join(f.dest, 'linked')), ['saved']);
+  fs.writeFileSync(path.join(external, 'logs/agent.txt'), 'later');
+  assert.equal(fs.readFileSync(path.join(f.dest, 'linked/logs/agent.txt'), 'utf8'), 'saved');
+});
+
 test('concurrent upgrades publish each entry once', async (t) => {
   const f = fixture(t); for (let i = 0; i < 8; i++) f.store(`store-${i}`);
   const modulePath = require.resolve('../bin/lib/upgrade');

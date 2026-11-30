@@ -68,8 +68,12 @@ bug-scan upgrade --json          # import summary and destination paths
 The import takes consistent SQLite snapshots, including committed WAL data, and keeps the originals
 as backups. Repeated imports skip unchanged entries; interrupted imports resume safely. Existing
 new-path data is preserved. Conflicting old entries are imported under
-`~/.cache/bug-scan/legacy-<name>-<signature>`; the command prints each destination. To use an archived
-store, set `BUGSCAN_HOME` to its printed directory. Databases keep the filename `codescan.db`.
+`~/.cache/bug-scan/legacy-<name>-<signature>`; long names are shortened. The command prints each
+destination entry. Set `BUGSCAN_HOME` to the directory containing the imported store's `codescan.db`;
+for nested stores, retain the nested suffix beneath the printed directory. A conflicting database
+file imported directly from the cache root keeps its archived filename; copy it into a separate
+store directory as `codescan.db` to use it. Linked store directories are imported as independent
+snapshots. Transcript cost aliases apply only to scans present in each imported snapshot.
 `XDG_CACHE_HOME` changes the cache base for both paths. Automatic import runs once; explicit
 `BUGSCAN_HOME` (or `CODESCAN_HOME`) and read-only site exports bypass it. The explicit `upgrade`
 command imports both default cache paths even when a custom home is set.

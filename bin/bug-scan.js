@@ -23,7 +23,7 @@ const { DatabaseSync } = require('node:sqlite');
 const RN = require('./lib/runners');
 const { repositoryKey } = require('./lib/repository');
 const { normalizeEnv, cacheRoots, storeDirectory } = require('./lib/identity');
-const { upgradeCache, importedHomes } = require('./lib/upgrade');
+const { upgradeCache } = require('./lib/upgrade');
 normalizeEnv();
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); });
@@ -3168,8 +3168,14 @@ function transcriptSpendUsd(scan) {
   const home = spendHome ? path.resolve(spendHome) : null;
   const key = `${repoRoot()}|${home || ''}|${scan.id}`;
   // Imported custom stores retain ownership of transcripts and cached costs from their old path.
-  const keys = new Set([key, ...importedHomes(spendHome || stateDir(), repositoryKey(repoRoot(), false))
-    .map((h) => `${repoRoot()}|${h}|${scan.id}`)]);
+  const keys = new Set([key]);
+  const origins = JSON.parse(cfgGet('_upgrade_origins', '[]'));
+  const defaultKey = origins.length ? repositoryKey(repoRoot(), false) : null;
+  for (const origin of origins) {
+    if (scan.id > origin.maxScanId) continue;
+    keys.add(`${repoRoot()}|${origin.home}|${scan.id}`);
+    if (path.basename(origin.home) === defaultKey) keys.add(`${repoRoot()}||${scan.id}`);
+  }
   // an agent belongs to this scan when its task command runs the CLI against this repo + state + scan;
   // the prefix is matched on the command itself (code under review may mention BUGSCAN_HOME too)
   // The owner (repo, state dir, scan) is parsed from the task command itself — never judged against
