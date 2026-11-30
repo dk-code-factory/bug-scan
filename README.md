@@ -1,7 +1,7 @@
 # code-scan
 
 Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI, Gemini CLI,
-Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.1.4.
+Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.1.5.
 
 Almost all coordination is done by a deterministic CLI (`bin/code-scan.js`, Node 22.5+, no
 dependencies, SQLite via `node:sqlite`), so tokens go to reviewing code rather than orchestrating it.
@@ -182,6 +182,23 @@ re-reviews everything; the same profile skips unchanged files). `init pick` regi
 profile for Claude, or `default-<runner>` for another runner, and saves the default for that runner.
 Run-time knobs (lanes, `--max-usd`, `--max-5h-pct`, commit) stay on the scan. Stores made by
 1.x get `legacy-<prompt>@N` profiles for their past scans on first use.
+
+`start` and `restart` are incremental by default: a file is skipped only when its Git blob hash
+matches its latest completed file review under the same profile hash. Profiles with identical specs
+share that hash, even under different names; changing the model, prompt or another spec field requires
+a fresh review. `restart` scans current HEAD; `continue` resumes the original commit.
+
+Override reuse for one new scan with `--incremental-from any-profile` to consider the latest file
+review across all profiles. `--incremental-from same-profile` explicitly selects the default.
+Use `--force` for a full scan within the profile's scope, or `--force-path src/x/` to force selected
+paths. Force flags take precedence over reuse. `continue` preserves the scan's policy; a new `start`
+or `restart` defaults to `same-profile` again unless overridden.
+
+```text
+code-scan.js restart --profile security                                # incremental, same profile hash
+code-scan.js restart --profile security --incremental-from any-profile  # reuse reviews across profiles
+code-scan.js restart --profile security --force                         # full review within scope
+```
 
 ## Parallel scans, repeating, comparing
 

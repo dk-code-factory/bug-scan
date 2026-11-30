@@ -49,6 +49,13 @@ what is installed.
 - "stop"/"pause" → see §4
 - "rescan everything"/"ignore cache" → add `--force`; "re-review src/x" → `--force-path src/x/`
 
+`start` and `restart` are incremental by default: skip files whose blob hashes match their latest
+completed file review under the same profile hash (identical specs share a hash, even under different
+names). Do not add `--force` unless requested. "Reuse reviews from any profile" → add
+`--incremental-from any-profile`; "same profile only" → `--incremental-from same-profile` (the default).
+This override applies to the new scan; `continue` preserves it, while a new `start` or `restart`
+defaults to same-profile reuse again. `--force` and `--force-path` take precedence over reuse.
+
 Review profile — map the user's words to registered profiles (`$CS profile list`):
 - a registered name → `--profile <name>`; several ("security on opus and on codex", "default and
   concurrency") → `--profile a,b` (one scan each, side by side, sharing one planner run)

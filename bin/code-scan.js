@@ -311,8 +311,9 @@ CREATE TABLE IF NOT EXISTS files (
   scan_id INTEGER NOT NULL, path TEXT NOT NULL, blob_sha TEXT NOT NULL, mode TEXT NOT NULL,
   bytes INTEGER NOT NULL, lang TEXT, unit TEXT, state TEXT NOT NULL, reason TEXT,
   slices_json TEXT, slices_done TEXT NOT NULL DEFAULT '[]', findings_n INTEGER NOT NULL DEFAULT 0,
-  reviewed_at TEXT, PRIMARY KEY (scan_id, path));
+  reviewed_at TEXT, reuse_scan_id INTEGER, PRIMARY KEY (scan_id, path));
 CREATE INDEX IF NOT EXISTS files_state ON files(scan_id, state);
+CREATE INDEX IF NOT EXISTS files_reviewed_path ON files(path, scan_id DESC) WHERE state='reviewed';
 CREATE TABLE IF NOT EXISTS chunks (
   id INTEGER PRIMARY KEY AUTOINCREMENT, scan_id INTEGER NOT NULL, ord INTEGER NOT NULL,
   unit TEXT, items_json TEXT NOT NULL, bytes INTEGER NOT NULL, state TEXT NOT NULL,
@@ -386,6 +387,9 @@ function db() {
   const alter = (sql) => { try { DB.exec(sql); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; } };
   if (!scanCols.includes('kind')) alter("ALTER TABLE scans ADD COLUMN kind TEXT NOT NULL DEFAULT 'scan'");
   if (!scanCols.includes('cal_id')) alter('ALTER TABLE scans ADD COLUMN cal_id INTEGER');
+  if (!DB.prepare('PRAGMA table_info(files)').all().some((c) => c.name === 'reuse_scan_id')) {
+    alter('ALTER TABLE files ADD COLUMN reuse_scan_id INTEGER');
+  }
   if (!DB.prepare('PRAGMA table_info(cal_findings)').all().some((c) => c.name === 'end_line')) alter('ALTER TABLE cal_findings ADD COLUMN end_line INTEGER');
   // each column on its own and tolerant of a concurrent process adding it first (parallel reviewers
   // open the database at once after an upgrade) or of an earlier run that stopped halfway
@@ -731,6 +735,10 @@ function optsFromProfile(p, f, base = {}) {
   checkRunnerLimits(o);
   o.force = !!f.force;
   o.forcePath = f['force-path'] || null;
+  o.incrementalFrom = f['incremental-from'] === undefined ? 'same-profile' : f['incremental-from'];
+  if (!['same-profile', 'any-profile'].includes(o.incrementalFrom)) {
+    die('--incremental-from must be same-profile or any-profile');
+  }
   return o;
 }
 
@@ -886,6 +894,15 @@ function shebang(sha) {
   return r.status === 0 && r.stdout.length > 2 && r.stdout[0] === 0x23 && r.stdout[1] === 0x21;
 }
 
+/** Latest actual review per path; profile hashes isolate review specs unless explicitly overridden. */
+function reviewedLookup(opts, profileHash) {
+  const any = opts.incrementalFrom === 'any-profile';
+  const q = db().prepare(`SELECT f.blob_sha, f.scan_id FROM files f JOIN scans s ON s.id=f.scan_id
+    WHERE f.path=? AND f.state='reviewed' AND s.kind='scan'${any ? '' : ' AND s.profile_hash=?'}
+    ORDER BY f.scan_id DESC LIMIT 1`);
+  return (file) => q.get(file, ...(any ? [] : [profileHash]));
+}
+
 function inventory(scan, opts, profileHash) {
   const tree = lsTree(scan.commit_sha);
   const inc = pathMatcher(opts.include);
@@ -895,9 +912,9 @@ function inventory(scan, opts, profileHash) {
   const verdicts = tree.map((t) => ({ t, v: classifyPath(t.path, t.mode, t.size, opts) }));
   const codePaths = verdicts.filter((x) => x.v.code).map((x) => x.t.path);
   const ling = linguistFlags(scan.commit_sha, codePaths);
-  const reviewedQ = db().prepare('SELECT blob_sha FROM reviewed WHERE path=? AND profile_hash=? ORDER BY scan_id DESC LIMIT 1');
-  const ins = db().prepare(`INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,unit,state,reason)
-    VALUES(?,?,?,?,?,?,?,?,?)`);
+  const reviewedFile = reviewedLookup(opts, profileHash);
+  const ins = db().prepare(`INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,unit,state,reason,reuse_scan_id)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`);
   const stats = { code: 0, codeBytes: 0, unchanged: 0, excluded: {}, unknownExt: {} };
   for (const { t, v } of verdicts) {
     let verdict = { ...v };
@@ -911,9 +928,12 @@ function inventory(scan, opts, profileHash) {
     if (exc && exc(t.path)) verdict = { code: false, reason: 'user-exclude' };
     if (only && !only(t.path)) verdict = { code: false, reason: 'out-of-scope' };
     let state = 'excluded';
+    let reuseScan = null;
     if (verdict.code) {
       const force = opts.force || (forced && forced(t.path));
-      state = !force && reviewedQ.get(t.path, profileHash)?.blob_sha === t.sha ? 'unchanged' : 'pending';
+      const prior = force ? null : reviewedFile(t.path);
+      state = prior?.blob_sha === t.sha ? 'unchanged' : 'pending';
+      if (state === 'unchanged') reuseScan = prior.scan_id;
     }
     if (state === 'pending') { stats.code++; stats.codeBytes += t.size; }
     else if (state === 'unchanged') stats.unchanged++;
@@ -925,7 +945,7 @@ function inventory(scan, opts, profileHash) {
       }
     }
     ins.run(scan.id, t.path, t.sha, t.mode, t.size, verdict.lang || null, defaultUnit(t.path),
-      state, verdict.code ? null : verdict.reason);
+      state, verdict.code ? null : verdict.reason, reuseScan);
   }
   return stats;
 }
@@ -1259,6 +1279,7 @@ function createScan(f, opts, prof, { commit, label = null, planFrom = null, plan
     lines.push(`to review: ${pk.files} files, ${kb(pk.bytes)} in ${pk.chunks} chunks${pre}; unchanged (skipped): ${st.unchanged}`);
   }
   lines.push(`excluded: ${excl || 'none'}`);
+  lines.push(opts.force ? 'review mode: full (--force)' : `review mode: incremental; reuse from ${opts.incrementalFrom || 'same-profile'}`);
   lines.push(`chunk size: ${opts.chunkKb}KB; runner: ${opts.runner || 'none'}${opts.model ? ` model ${opts.model}` : ''}`);
   const rr = JSON.parse(getScan(scan.id).run_json);
   if (rr.runner && !rr.runner.bin) lines.push(`warning: the ${rr.runner.name} CLI is not on PATH here`);
@@ -1492,6 +1513,8 @@ function cmdRepeat(a) {
   const so = JSON.parse(src.options_json);
   const opts = optsFromProfile(prof, a.f, so);
   opts.force = true;
+  // Replays copy unchanged files too, so their inherited findings need the source reuse policy.
+  opts.incrementalFrom = so.incrementalFrom || 'same-profile';
   opts.repeatOf = src.id;
   const commit = !a.f.commit || a.f.commit === 'same' ? src.commit_sha : git(['rev-parse', a.f.commit]).trim();
   const label = (listFlag(a.f.label) || [])[0] || null;
@@ -1510,8 +1533,9 @@ function cmdRepeat(a) {
       for (const f of d.prepare('SELECT * FROM files WHERE scan_id=?').all(src.id)) {
         const state = inChunk.has(f.path) ? 'pending' : f.state === 'unchanged' || f.state === 'excluded' ? f.state : 'excluded';
         const reason = inChunk.has(f.path) ? null : state === 'excluded' && f.state !== 'excluded' ? `repeat: not reviewed in scan ${src.id}` : f.reason;
-        d.prepare('INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,unit,state,reason,slices_json) VALUES(?,?,?,?,?,?,?,?,?,?)')
-          .run(id, f.path, f.blob_sha, f.mode, f.bytes, f.lang, f.unit, state, reason, f.slices_json);
+        d.prepare('INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,unit,state,reason,slices_json,reuse_scan_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+          .run(id, f.path, f.blob_sha, f.mode, f.bytes, f.lang, f.unit, state, reason, f.slices_json,
+            state === 'unchanged' ? f.reuse_scan_id : null);
       }
       const ins = d.prepare("INSERT INTO chunks(scan_id,ord,unit,items_json,bytes,state,context_json) VALUES(?,?,?,?,?,'pending',?)");
       chunks.forEach((c, i) => ins.run(id, i, c.unit, c.items_json, c.bytes, c.context_json));
@@ -1595,7 +1619,7 @@ function cmdPlanContext(a) {
 function applyPlan(scan, plan) {
   if (hasClaimedChunks(scan.id)) throw new PlanError(`scan ${scan.id} has claimed chunks — finish or release them before applying a plan`);
   const d = db();
-  const all = d.prepare('SELECT path,state,reason,blob_sha FROM files WHERE scan_id=?').all(scan.id);
+  const all = d.prepare('SELECT path,state,reason,blob_sha,reuse_scan_id FROM files WHERE scan_id=?').all(scan.id);
   const bad = [];
   const check = (g) => { const m = pathMatcher(g); if (!all.some((r) => m(r.path))) bad.push(g); return m; };
   const incs = (plan.include || []).map((x) => ({ m: check(x.glob), reason: x.reason }));
@@ -1605,15 +1629,18 @@ function applyPlan(scan, plan) {
   if (bad.length) throw new PlanError(`globs match no tracked file: ${bad.slice(0, 20).join(', ')}`);
   const opts = JSON.parse(scan.options_json);
   const forced = pathMatcher(opts.forcePath);
-  const reviewedQ = d.prepare('SELECT blob_sha FROM reviewed WHERE path=? AND profile_hash=? ORDER BY scan_id DESC LIMIT 1');
-  const upd = d.prepare('UPDATE files SET state=?, reason=?, unit=?, lang=COALESCE(lang,?) WHERE scan_id=? AND path=?');
+  const reviewedFile = reviewedLookup(opts, scan.profile_hash);
+  const upd = d.prepare('UPDATE files SET state=?, reason=?, unit=?, lang=COALESCE(lang,?), reuse_scan_id=? WHERE scan_id=? AND path=?');
   let added = 0, removed = 0;
   for (const r of all) {
     let { state, reason } = r;
+    let reuseScan = r.reuse_scan_id;
     if (state === 'excluded' && !['symlink', 'submodule', 'binary', 'user-exclude', 'out-of-scope'].includes(reason) &&
         incs.some((x) => x.m(r.path))) {
       const force = opts.force || (forced && forced(r.path));
-      state = !force && reviewedQ.get(r.path, scan.profile_hash)?.blob_sha === r.blob_sha ? 'unchanged' : 'pending';
+      const prior = force ? null : reviewedFile(r.path);
+      state = prior?.blob_sha === r.blob_sha ? 'unchanged' : 'pending';
+      reuseScan = state === 'unchanged' ? prior.scan_id : null;
       reason = null;
     }
     const ex = excs.find((x) => x.m(r.path));
@@ -1624,7 +1651,8 @@ function applyPlan(scan, plan) {
     if (r.state === 'excluded' && state !== 'excluded') added++;
     else if (r.state !== 'excluded' && state === 'excluded') removed++;
     const u = units.find((x) => x.ms.some((m) => m(r.path)));
-    upd.run(state, reason, u ? u.name : defaultUnit(r.path), extOf(r.path).slice(1) || 'other', scan.id, r.path);
+    upd.run(state, reason, u ? u.name : defaultUnit(r.path), extOf(r.path).slice(1) || 'other',
+      state === 'unchanged' ? reuseScan : null, scan.id, r.path);
   }
   d.prepare('UPDATE scans SET plan_json=?, updated=? WHERE id=?').run(JSON.stringify(plan), now(), scan.id);
   return { added, removed };
@@ -3928,6 +3956,7 @@ function cmdScans(a) {
     if (p) out(`profile: ${profileLabel(p)} #${p.id} ${p.hash} — ${specModel(p.spec)} via ${p.spec.runner || '-'}, chunk ${p.spec.chunkKb}KB, ${scopeText(p.spec.scope)}, planner ${p.spec.planner ? 'on' : 'off'}`);
     out(`commit: ${s.commit_sha}`);
     const rt = [o.lanes ? `lanes ${o.lanes}` : null, o.maxUsd ? `max $${o.maxUsd}` : null, o.max5hPct ? `max 5h ${o.max5hPct}%` : null, o.force ? 'forced (ledger ignored)' : null,
+      !o.force ? `incremental from ${o.incrementalFrom || 'same-profile'}` : null,
       o.forcePath ? `forced paths ${[].concat(o.forcePath).join(',')}` : null, o.repeatOf ? `repeat of scan ${o.repeatOf}` : null,
       o.planFrom ? `plan from scan ${o.planFrom}${o.planAdopted ? '' : ' (not adopted yet)'}` : null].filter(Boolean);
     if (rt.length) out(`run-time: ${rt.join('; ')}`);
@@ -4032,16 +4061,17 @@ function compareClusters(scans, paths, f, inherit = false) {
   let obs = d.prepare(`SELECT x.scan_id, ${columns}
     FROM seen x JOIN findings f ON f.id=x.finding_id WHERE x.scan_id IN (${ids.map(() => '?').join(',')})`).all(...ids)
     .filter((o) => !paths || paths.has(o.path));
-  // Unchanged files carry the latest prior review in this exact profile. Resolve history at
-  // comparison time so `seen` continues to mean an actual reviewer observation.
+  // Keep skipped files tied to their donor through delayed planning and replays. Older scans without
+  // donor metadata use historical lookup; `seen` still means an actual reviewer observation.
   if (inherit) for (const scan of scans) {
+    const any = JSON.parse(scan.options_json).incrementalFrom === 'any-profile';
     const carried = d.prepare(`SELECT ? scan_id, ${columns}
       FROM files cur JOIN files prev ON prev.path=cur.path AND prev.blob_sha=cur.blob_sha
       JOIN seen x ON x.scan_id=prev.scan_id JOIN findings f ON f.id=x.finding_id AND f.path=cur.path
-      WHERE cur.scan_id=? AND cur.state='unchanged' AND prev.scan_id=(
+      WHERE cur.scan_id=? AND cur.state='unchanged' AND prev.scan_id=COALESCE(cur.reuse_scan_id, (
         SELECT MAX(p.scan_id) FROM files p JOIN scans s ON s.id=p.scan_id
-        WHERE p.path=cur.path AND p.state='reviewed' AND s.profile_hash=? AND p.scan_id<?)`)
-      .all(scan.id, scan.id, scan.profile_hash, scan.id);
+        WHERE p.path=cur.path AND p.state='reviewed' AND s.kind='scan'${any ? '' : ' AND s.profile_hash=?'} AND p.scan_id<?))`)
+      .all(scan.id, scan.id, ...(any ? [] : [scan.profile_hash]), scan.id);
     obs.push(...carried.filter((o) => !paths || paths.has(o.path)).map((o) => ({ ...o, inherited: true })));
   }
   const sevF = f.severity ? severityFilter(f.severity) : null;
@@ -5910,6 +5940,7 @@ scan:      start [--profile p1,p2,…] [--label l] [--force] [--force-path g] [-
            continue [--scan s] [--reclaim] | restart [--profile p,…|--all|--scan s] [--replan] | stop [--scan s|--all] [--now] [--close] | set-run <scan> <task>
            repeat <scan> [--commit same|rev] [--label l]     (same profile, commit, plan, chunks and context; reports drift)
            --scan / <scan>: id | label | profile (its latest scan); needed when several scans are open
+           start/restart: incremental by default; --incremental-from same-profile|any-profile (default same-profile); --force for a full scan
 store:     scans [list] [--profile p] [--model m] [--commit c] [--status s] [--label l] [--json] | scans show|label|rm <scan> [label] [--dry-run]
 compare:   compare <scan> <scan> […] [--severity s] [--type t] [--path p] [--list none|diff|all] [--limit n] [--json]
            (same commit: overlap, disagreements, quality vs cost; same profile at two commits: new / gone / still there)
