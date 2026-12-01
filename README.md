@@ -170,7 +170,7 @@ pushing `docs/` to `main` publishes it.
 - `/bug-scan:status` — progress, per-file state.
 - `/bug-scan:findings` — filter/sort/export findings (severity, type, category, path, triage, reported, …), read-only SQL.
 - `/bug-scan:triage` — confirmed / false_positive / fixed / wontfix / duplicate, with notes; set or classify finding types.
-- `/bug-scan:confirm` — confirmation status (confirmed / not_confirmed / unchecked), separate from triage.
+- `/bug-scan:configure` — confirmation status (confirmed / not_confirmed / unchecked), separate from triage.
 - `/bug-scan:dupes` — duplicate groups and matching against existing GitHub/Jira issues.
 - `/bug-scan:auto-triage` — agent-driven triage of chosen findings (ids or filters) in groups of N
   (default 5): each agent checks its findings against the checkout, sets real / false positive / wontfix /

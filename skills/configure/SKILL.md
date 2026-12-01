@@ -1,9 +1,9 @@
 ---
-name: confirm
+name: configure
 description: Set the confirmation status of bug-scan findings — confirmed (checked and real), not_confirmed (checked, could not confirm) or unchecked — by id or by filter, with a note. Independent of triage (open/fixed/wontfix/duplicate/...). Use for "mark #12 as confirmed", "#3 and #5 not confirmed", "reset confirmation of 7", "which findings are confirmed".
 ---
 
-# bug-scan: confirm
+# bug-scan: configure
 
 ```bash
 CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
