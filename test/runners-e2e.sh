@@ -224,12 +224,12 @@ echo 'PING' > "$W/p.md"
 o=$(B run-prompt "$W/p.md" --runner opencode); [ "$o" = PONG ] && ok run-prompt || bad "run-prompt: $o"
 
 # --- install skills for other hosts
-o=$(B install --dir "$W/skills"); has "$o" 'installed 12 skills' || bad "install: $o"
+o=$(B install --dir "$W/skills"); has "$o" 'installed 13 skills' || bad "install: $o"
 [ -f "$W/skills/bug-scan-scan/SKILL.md" ] && ! grep -rq 'CLAUDE_PLUGIN_ROOT' "$W/skills" && grep -q '^name: bug-scan-scan$' "$W/skills/bug-scan-scan/SKILL.md" \
   && grep -q "$HERE/bin/bug-scan.js" "$W/skills/bug-scan-scan/SKILL.md" && ok install-render || bad install-render
 mkdir -p "$W/skills2/bug-scan-scan"; o=$(B install --dir "$W/skills2" 2>&1); has "$o" 'was not installed by bug-scan' && ok install-no-clobber || bad "install-no-clobber: $o"
-o=$(B install --dir "$W/skills"); has "$o" 'installed 12' && ok install-idempotent || bad install-idempotent
-o=$(B install --dir "$W/skills" --uninstall); [ ! -e "$W/skills/bug-scan-scan" ] && has "$o" 'removed 12' && ok uninstall || bad "uninstall: $o"
+o=$(B install --dir "$W/skills"); has "$o" 'installed 13' && ok install-idempotent || bad install-idempotent
+o=$(B install --dir "$W/skills" --uninstall); [ ! -e "$W/skills/bug-scan-scan" ] && has "$o" 'removed 13' && ok uninstall || bad "uninstall: $o"
 
 # extractJson: a string ending in an escaped backslash must not flip string tracking
 o=$(node -e 'const {extractJson}=require(process.argv[1]); console.log(JSON.stringify(extractJson(process.argv[2])))' "$HERE/bin/lib/runners.js" 'reply: {"a":"x\\\\","b":{"c":1}} done')

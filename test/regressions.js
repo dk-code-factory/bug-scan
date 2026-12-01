@@ -256,6 +256,22 @@ test('bug-scan migrates owned standalone skills while preserving unrelated skill
   assert.equal(fs.readFileSync(path.join(dir, 'my-skill/SKILL.md'), 'utf8'), 'keep');
 });
 
+test('standalone installation preserves internal skill policy through reinstall and uninstall', (t) => {
+  const f = fixture(t), dir = path.join(f.dir, 'skills');
+  const internal = path.join(dir, 'bug-scan-report-issue');
+  const policy = path.join(internal, 'agents', 'openai.yaml');
+  f.run(['install', '--dir', dir]);
+  assert.match(fs.readFileSync(path.join(internal, 'SKILL.md'), 'utf8'), /^user-invocable: false$/m);
+  assert.match(fs.readFileSync(policy, 'utf8'), /allow_implicit_invocation: false/);
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, '.bug-scan-installed.json'), 'utf8'));
+  assert.ok(manifest.skills.includes('bug-scan-report-issue'));
+  fs.writeFileSync(policy, 'stale policy\n');
+  f.run(['install', '--dir', dir]);
+  assert.equal(fs.readFileSync(policy, 'utf8'), fs.readFileSync(path.join(ROOT, 'skills/report-issue/agents/openai.yaml'), 'utf8'));
+  f.run(['install', '--dir', dir, '--uninstall']);
+  assert.equal(fs.existsSync(internal), false);
+});
+
 test('bug-scan skill migration preserves the old installation on a destination collision', (t) => {
   const f = fixture(t), dir = path.join(f.dir, 'skills');
   for (const name of ['code-scan-scan', 'bug-scan-scan']) {
