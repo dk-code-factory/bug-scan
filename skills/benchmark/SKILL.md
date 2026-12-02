@@ -1,9 +1,9 @@
 ---
-name: init
-description: Initialize bug-scan for a repository — benchmark reviewer models (Opus, Sonnet, Haiku, Fable) and reasoning efforts on two batches of the repo's code (its biggest files, and small files), find each candidate's best chunk size, compare quality against all-in price ($ per 100KB / per 1k lines, including every agent's preamble and coordination tokens), and let the user pick the model and effort scans will use. Use for "init bug-scan", "set up the bug scanner for this repo", "which model should scan this repo", "re-benchmark models"; /bug-scan:scan runs it first on a repo that has no model chosen.
+name: benchmark
+description: Benchmark bug-scan reviewer models (Opus, Sonnet, Haiku, Fable) and reasoning efforts on two batches of the repo's code (its biggest files, and small files), find each candidate's best chunk size, compare quality against all-in price ($ per 100KB / per 1k lines, including every agent's preamble and coordination tokens), and let the user pick the model and effort scans will use. Use for "benchmark models", "init bug-scan", "set up the bug scanner for this repo", "which model should scan this repo", "re-benchmark models"; /bug-scan:scan runs it first on a repo that has no model chosen.
 ---
 
-# bug-scan: init
+# bug-scan: benchmark
 
 ```bash
 CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"

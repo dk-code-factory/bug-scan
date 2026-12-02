@@ -286,7 +286,7 @@
   // the same goals when only Claude models may be used
   const CLAUDE = {
     value: { title: 'Opus 5.5 at <code>medium</code>', runs: [['opus-medium', OP, 'medium']],
-      why: 'Opus at low, medium and high found about the same (recall 0.12–0.17); medium costs $0.28 per confirmed bug, about the same as <code>low</code> ($0.27), and finds a little more. Fable 5.2 scored higher on 2 of 3 small samples (not on the private Go one) at ~2× Opus\'s price; run <code>/bug-scan:init</code> to compare them on your code.' },
+      why: 'Opus at low, medium and high found about the same (recall 0.12–0.17); medium costs $0.28 per confirmed bug, about the same as <code>low</code> ($0.27), and finds a little more. Fable 5.2 scored higher on 2 of 3 small samples (not on the private Go one) at ~2× Opus\'s price; run <code>/bug-scan:benchmark</code> to compare them on your code.' },
     most: { title: 'Opus 5.5 at <code>max</code>', runs: [['opus-max', OP, 'max']],
       why: 'The most any single Claude run found (recall 0.35), at about 5× the price of <code>high</code> ($5.89 vs $1.20/100KB).' },
     cheap: { title: 'Opus 5.5 at <code>low</code>', runs: [['opus-low', OP, 'low']],
@@ -327,7 +327,7 @@
     const studyLangs = study ? langsOf(study.r) : [];
     const offLang = study && L !== 'any' && !studyLangs.includes(L)
       ? `<p class="warn">These figures were measured on ${esc(langOf(study.r))} code; there is no effort study on ${L === 'other' ? 'other languages' : esc(L)}.</p>` : '';
-    const note = NOTES[`${L}|${claudeOnly ? 'claude' : G}`] || (L !== 'any' && !ev.compared ? `No two models were compared on ${esc(L)} yet, so this is the general recommendation. Run <code>/bug-scan:init</code> to compare models on your own repository.` : '');
+    const note = NOTES[`${L}|${claudeOnly ? 'claude' : G}`] || (L !== 'any' && !ev.compared ? `No two models were compared on ${esc(L)} yet, so this is the general recommendation. Run <code>/bug-scan:benchmark</code> to compare models on your own repository.` : '');
     const chunks = g.runs.map(([, m]) => {
       if (m.startsWith('codex:')) return `${sw(m)}: 40KB, set by <code>--chunk-kb 40</code> below. Every Codex scan here used it; other sizes are untested`;
       const c = chunkFor(L, m) || chunkFor('any', m);
@@ -352,7 +352,7 @@
         <dt>$/100KB</dt><dd>API list price of all agent tokens, same basis for every model</dd>
       </dl></details>
       <ul>${ev.items.map((x) => `<li>${x}</li>`).join('') || '<li class="muted">No Codex-vs-Claude full scans on this language yet.</li>'}</ul>
-      ${ev.cals.length ? `<h4>Claude models against each other, small samples</h4><ul>${ev.cals.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}${ev.cal ? '<p class="note">The Claude order changes from one codebase to another, so run <code>/bug-scan:init</code> on your own repository to pick a Claude model.</p>' : ''}
+      ${ev.cals.length ? `<h4>Claude models against each other, small samples</h4><ul>${ev.cals.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}${ev.cal ? '<p class="note">The Claude order changes from one codebase to another, so run <code>/bug-scan:benchmark</code> on your own repository to pick a Claude model.</p>' : ''}
       ${ev.single.length ? `<details><summary class="muted">Scans without a head-to-head comparison (${ev.single.length})</summary><ul>${ev.single.map((x) => `<li>${x}</li>`).join('')}</ul></details>` : ''}</div>`;
   }
   if ($('pick-lang')) {

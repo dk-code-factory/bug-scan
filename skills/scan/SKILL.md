@@ -92,7 +92,7 @@ Claude-model scans: `scanId` plus a `follow` list). If `workers` is 0, `plan` is
 ### 2.0 Initialize first (repo without a review profile)
 
 If `start` prints an `INIT` line (exit code 2; nothing was created) and the user named no model: run the
-`/bug-scan:init` flow (benchmark models, user picks one; `init pick` registers the `default` profile),
+`/bug-scan:benchmark` flow (benchmark models, user picks one; `init pick` registers the `default` profile),
 then run `start` again. If the user named a model, register a profile for it instead (`/bug-scan:profiles`).
 
 ### 2a. Calibrate chunk size (a model not covered by init)
