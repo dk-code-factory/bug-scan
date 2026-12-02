@@ -162,7 +162,7 @@ pushing `docs/` to `main` publishes it.
 
 ## Skills
 
-- `/bug-scan:init` — benchmark reviewer models and reasoning efforts on two batches of the repo's code
+- `/bug-scan:benchmark` — benchmark reviewer models and reasoning efforts on two batches of the repo's code
   (its biggest files, and small files of one area) — quality, all-in $/100KB and $/1k lines, best chunk
   size per model and effort — and pick what scans use. Runs automatically before the first scan.
 - `/bug-scan:scan` — start, continue (same commit), restart (new HEAD; unchanged files skipped by

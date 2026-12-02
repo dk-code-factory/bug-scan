@@ -1,7 +1,7 @@
 export const meta = {
   name: 'bug-scan-init',
   description: 'Repo initialization: benchmark reviewer models and reasoning efforts on two code batches (biggest files, small files) to compare quality, price and chunk size',
-  whenToUse: 'Started by the bug-scan:init skill with the NEXT args printed by `bug-scan.js init start`',
+  whenToUse: 'Started by the bug-scan:benchmark skill with the NEXT args printed by `bug-scan.js init start`',
   phases: [
     { title: 'Review', detail: 'every round of the step at once: one candidate (model + effort), one batch, one chunk size' },
     { title: 'Decide', detail: 'bug-scan.js init next: screen → effort refine → prune → size search, and the next rounds' },
