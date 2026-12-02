@@ -304,6 +304,105 @@ against rescans and noted as `[type: old → new]`.
 4. **Store** — findings, per-file progress and a blob-sha ledger live in
    `~/.cache/bug-scan/<repo>/codescan.db` (`BUGSCAN_HOME` overrides).
 
+## Performance scans
+
+```sh
+bug-scan perf scan                         # discovery → review → independent assessment
+bug-scan perf scan --detach                # same work in the background
+bug-scan status --scan 12
+bug-scan perf findings
+bug-scan perf findings --impact high --confirmation confirmed --benefit-evidence static-work-reduction --max-loc 30
+bug-scan perf show 42                      # all alternatives and historical assessments
+bug-scan perf paths --scan 12              # persisted functions, regions and source-backed edges
+```
+
+`perf scan` creates a performance profile using this host's configured default model, effort,
+runner arguments, chunk size and scope. A missing model uses the existing `init` flow. It resumes
+the most recent open scan only when HEAD and the complete profile hash match; otherwise it creates
+a new scan and preserves older scans. The output identifies the profile, pinned commit, and
+status/stop/resume commands. Explicit `continue --scan 12` followed by `run 12 --detach` can resume
+an older commit. `--prepare` creates/selects the scan without launching workers.
+
+Discovery reads the pinned commit and defaults to bidirectional analysis: frequent product entry
+points traced downwards, expensive repeated work traced through its callers upwards, then reconciled.
+Foreground and background operations are considered. Advanced strategy selection is immutable:
+
+```sh
+bug-scan profile register perf-entry --prompt performance --model codex:MODEL --chunk-kb 40 --strategy entry-points
+bug-scan profile register perf-cost --prompt performance --model codex:MODEL --strategy cost-centers
+bug-scan perf scan --profile perf-entry
+```
+
+The profile freezes discovery version/instructions and assessment instructions. Discovery persists
+qualified functions, full source regions, hotness hypotheses, confidence and complete call paths.
+Each edge carries a checked source quote; branch, async, recursion and unresolved dispatch remain
+explicit. Context-only functions can be retained without selecting their files for review. A failed
+or invalid discovery blocks review and stays resumable. An empty successful discovery is a completed
+scan with no candidates. Files remain whole chunks with the existing ownership, recovery and limits.
+Workflow entry and direct runner execution share the same performance executor.
+
+Discovery can be shared only at the same commit, scope and frozen discovery snapshot. Completed file
+reviews additionally require the same full profile and complete discovery context. Changes to a
+caller, strategy or review profile invalidate reuse. Bug planners and performance discovery never
+adopt each other's plans, including `--incremental-from any-profile`. Same-commit `repeat` retains
+the exact discovery, chunk order and context; a repeat at a different commit needs fresh discovery.
+
+Review produces candidates with `type=performance`; suggested fixes remain provisional. One
+independent worker per candidate first confirms the repeated operation and avoidable work, rejects
+unsupported findings without solution analysis, and otherwise develops and assesses alternatives
+in that same run. Assessment can start while other files are still being reviewed. Reviewers and
+assessors share the scan's concurrency limit. Failed assessments stay pending for recovery and never
+publish a final recommendation. `status` reports discovery, review and assessment progress, selected
+files/functions, confirming versus assessing alternatives, pending/failed work, and phase usage.
+Remaining cost/time stays unknown without a defensible estimation basis.
+
+Three states are independent: source confirmation (`pending`, `confirmed`, `rejected`), each solution's
+assessment (`assessed`, `unresolved`), and benefit evidence (`static-work-reduction`, `modeled`,
+`measured`, `unknown`). A confirmed bottleneck establishes neither a measured speedup nor a tested
+fix. Unknown benefits have no numerical estimates. Measured results require an existing artifact
+with checked source evidence at the pinned commit; the scanner never executes a profiling workload.
+Alternatives retain correctness constraints/questions, tradeoffs, assumptions, confidence, a
+production LOC range and benefit scope/workload/units. A preferred alternative must be assessed
+without unresolved correctness questions and have a selection rationale; otherwise the result
+recommends a concrete measurement. Benefit per LOC is computed only within a quantified alternative's
+matching units, scope and workload, and is not a comparison across different metrics.
+
+Potential impact maps to the shared severity field: **high** means substantial avoidable work on a
+normal frequent path, **medium** means substantial workload/scale-dependent savings, and **low** means
+limited/local savings. Performance does not produce critical severity. Confidence stays separate.
+Shared finding identities and triage apply, while performance details/alternatives are stored per
+finding and scan. Performance cannot automatically merge with correctness findings. Ordinary `query`
+and default global bug totals exclude performance; `--type performance` or an explicit performance
+`--scan` exposes them. Use `perf findings` for bottleneck-first output and assessment-aware filters
+(`--impact`, `--confirmation`, `--benefit-evidence`, `--min-loc`, `--max-loc`, plus shared filters).
+
+### Performance strategy experiment
+
+```sh
+bug-scan perf benchmark start --profile EXISTING_CODEX_PROFILE --detach
+bug-scan perf benchmark report 1 --json
+bug-scan perf benchmark continue 1 --detach # recover only the prepared round
+```
+
+This experiment has separate persistent trials/settings from ordinary model calibration. Its first
+round pins Rust driver commit `edcbab6d4835cdbf35822cf360a93d009d8798c8`, runs all three discovery
+strategies once, retains the existing Codex profile's execution settings, forces 40KB chunks, reviews
+all selected files without a spending cap, independently assesses every candidate and audits every
+discovery path. `--prepare` prepares trials without execution. `--commit` allows a separate fixture
+experiment. No target repository changes, optimization implementation, or profiling workloads occur.
+
+The initial planning allowance is **$30–90 and 1–3 hours**, based on ordinary historical scans. The
+report replaces it with actual phase usage, durations and a range for the next experiment based on
+completed trials. It leads with a strategy recommendation and evidence, or an explicit inconclusive
+result, then compares validated-union coverage, overlaps/exclusive results, path completeness,
+confirmed findings, false positives, alternative-assessment quality and usage. Validated-union
+coverage is not absolute recall. Quality takes priority; cost distinguishes close results.
+
+Execution stops after the prepared round for a decision. Further rounds require an explicit
+`perf benchmark continue 1 --round 2` (up to four total per strategy). No extra rounds or ScyllaDB
+execution are scheduled automatically. Reports keep incomplete discovery/review, pending assessment,
+failed path audit, empty results and completed assessed results distinct.
+
 ## Spending limits
 
 `--max-usd N` and `--max-5h-pct P` (on `start`/`restart`/`continue`, or `bug-scan.js limits`) stop

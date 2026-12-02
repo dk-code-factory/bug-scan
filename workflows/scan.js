@@ -12,6 +12,23 @@ export const meta = {
 const shw = (t) => (/^[\w@%+=:,./-]+$/.test(String(t)) ? String(t) : `'${String(t).replace(/'/g, `'\\''`)}'`)
 const CLI = `${args.home ? `BUGSCAN_HOME=${shw(args.home)} ` : ''}node ${shw(args.cli)} -C ${shw(args.root)}`
 
+// Performance has a mandatory discovery gate and a streaming assessment queue. Use the same
+// deterministic executor from Workflow so failure, ownership, limits and usage accounting cannot
+// diverge between hosts. Its headless workers use the scan's frozen runner/model/effort.
+if (args.performance) {
+  phase('Discovery → review → assessment')
+  const executions = [{ ...args, follow: undefined }, ...(args.follow || [])];
+  const results = await parallel(executions.map((sc) => async () => agent(`Run ${CLI} run ${sc.scanId}. Wait for completion, then run ${CLI} status --scan ${sc.scanId}.
+Return {"scan":${sc.scanId},"completed":true} only if status is done; otherwise completed:false and the failure/pending reason.
+Do not start other agents or change scan settings.`, {
+    label: `scan ${sc.scanId}`,
+    ...(sc.model ? { model: sc.model } : {}),
+    ...(sc.effort ? { effort: sc.effort } : {}),
+    schema: { type: 'object', properties: { scan: { type: 'integer' }, completed: { type: 'boolean' }, reason: { type: 'string' } }, required: ['scan', 'completed'] },
+  })))
+  return results.length === 1 ? results[0] : results
+}
+
 const PLAN_PROMPT = `You plan a repository bug scan. Run:
   ${CLI} plan-context ${args.scanId}
 and follow the INSTRUCTIONS it prints. Look only at the digest, top-level build/manifest files and

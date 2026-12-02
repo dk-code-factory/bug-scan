@@ -21,6 +21,15 @@ scanned source, findings, and worker transcripts out of the report and preserve 
 Translate the request into flags; run once; relay. Don't read source to re-check findings unless
 the user asks you to investigate a specific one.
 
+For performance results use `$CS perf findings` (bottleneck, potential impact, confirmation, next
+action, expected benefit and production LOC range), `$CS perf show <id>` (all alternatives and their
+assessment states, including historical observations), and `$CS perf paths --scan <id>` (persisted
+discovery). Filters: `--impact high,medium,low`, `--confirmation pending,confirmed,rejected`,
+`--benefit-evidence static-work-reduction,modeled,measured,unknown`, `--min-loc N`, `--max-loc N`,
+shared path/triage/scan filters, and `--json`. Pending suggestions are provisional; confirmation is
+source support, not a measured speedup or tested optimization. Ordinary query and global bug totals
+exclude performance unless an explicit type filter or performance scan is selected.
+
 `$CS query` flags (all combinable):
 - `--severity critical,high` or `--severity high+` · `--type crash,leak` (fixed types: crash memory-safety leak
   concurrency data-integrity logic error-handling integer validation security dos other) · `--category memory,leak` (substring of the reviewer's free-form tag)

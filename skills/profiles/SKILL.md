@@ -28,6 +28,12 @@ change makes the next version (old scans keep pointing at theirs).
 
 Refs everywhere: `name` (latest version), `name@2`, `#12`, or a hash prefix.
 
+Performance profiles use `--prompt performance`. Advanced `--strategy entry-points|cost-centers|bidirectional`
+selects discovery (default bidirectional); its version/instructions and the combined independent
+assessment instructions are frozen in the profile. Discovery is mandatory. `perf scan` automatically
+derives a performance profile from this host's configured defaults when no profile is selected.
+Registering a performance profile does not replace the ordinary bug default.
+
 ## Register
 
 1. Prompt (the review focus): a builtin (`$CS prompt list`: default, security, memory, concurrency), a

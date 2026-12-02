@@ -152,7 +152,7 @@ function exportStore(key, home) {
     const p = s.profile_id && q(db, 'SELECT spec_json FROM review_profiles WHERE id=?', s.profile_id)[0];
     const sp = p ? JSON.parse(p.spec_json) : {};
     const o = JSON.parse(s.options_json || '{}');
-    return { model: sp.model || o.model || null, effort: sp.effort || o.effort || null, chunkKb: sp.chunkKb || sp.chunk_kb || o.chunkKb || null };
+    return { performance: !!sp.performance, model: sp.model || o.model || null, effort: sp.effort || o.effort || null, chunkKb: sp.chunkKb || sp.chunk_kb || o.chunkKb || null };
   };
   const repoOf = (id) => (cfg.scans && cfg.scans[id]) || cfg.repo || conf.code_repo || null;
   const langOf = (id) => (q(db, "SELECT lang, SUM(bytes) b FROM files WHERE scan_id=? AND state='reviewed' AND lang IS NOT NULL GROUP BY lang ORDER BY b DESC LIMIT 1", id)[0] || {}).lang || null;
@@ -168,6 +168,7 @@ function exportStore(key, home) {
   for (const r of scanList.filter((x) => x.status === 'done' && !excl.has(x.id))) {
     const s = q(db, 'SELECT * FROM scans WHERE id=?', r.id)[0];
     const sp = specOf(s);
+    if (sp.performance) continue; // Static performance impact is not a correctness benchmark score.
     const bytes = (q(db, "SELECT SUM(bytes) b FROM files WHERE scan_id=? AND state='reviewed'", r.id)[0] || {}).b || 0;
     if (bytes < (CONFIG.minScanKb || 100) * 1024) continue;
     const sev = Object.fromEntries(q(db, 'SELECT COALESCE(x.severity, f.severity) s, COUNT(*) n FROM seen x JOIN findings f ON f.id=x.finding_id WHERE x.scan_id=? GROUP BY 1', r.id).map((x) => [x.s, x.n]));
@@ -217,7 +218,10 @@ function exportStore(key, home) {
     }
   }
 
-  const studies = (CONFIG.effortStudies || []).filter((x) => x.store === key);
+  const studies = (CONFIG.effortStudies || []).filter((x) => x.store === key && x.scans.every((id) => {
+    const s = q(db, 'SELECT * FROM scans WHERE id=?', id)[0];
+    return !s || !specOf(s).performance;
+  }));
   const studyIds = new Set(studies.flatMap((x) => x.scans));
 
   // head-to-head: every pair of scans of one repo with different profiles

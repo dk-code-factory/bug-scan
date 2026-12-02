@@ -7,5 +7,5 @@
   "bin": { "bug-scan": "bin/bug-scan.js", "code-scan": "bin/code-scan.js" },
   "engines": { "node": ">=22.5" },
   "files": ["bin/", "skills/", "agents/", "prompts/", "profiles/", "templates/", "workflows/", "gemini-extension.json", ".claude-plugin/", ".codex-plugin/", ".agents/plugins/"],
-  "scripts": { "test": "bash test/cli-e2e.sh && bash test/runners-e2e.sh && node test/regressions.js && node --test test/upgrade.js test/site-data.js", "site": "node bin/site-export.js", "site:check": "node bin/site-check.js" }
+  "scripts": { "test": "bash test/cli-e2e.sh && bash test/runners-e2e.sh && node test/regressions.js && node --test test/upgrade.js test/site-data.js test/performance.js", "site": "node bin/site-export.js", "site:check": "node bin/site-check.js" }
 }

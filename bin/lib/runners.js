@@ -535,7 +535,7 @@ function killTree(child, sig) {
 /**
  * Run one agent. Resolves (never rejects) with {ok, text, usage, costUsd, model, exit, error, ms, pid}.
  */
-function runAgent({ runner, model, effort, prompt, cwd, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, tmpDir, onSpawn }) {
+function runAgent({ runner, model, effort, prompt, cwd, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, tmpDir, onSpawn, onOutput }) {
   const r = RUNNERS[runner];
   const bin = binOf(runner);
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
@@ -590,7 +590,14 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
     live.add(child);
     if (onSpawn) onSpawn(child.pid);
     const so = [], se = [];
-    child.stdout.on('data', (b) => so.push(b));
+    let progressTail = '';
+    child.stdout.on('data', (b) => {
+      so.push(b);
+      if (onOutput) {
+        progressTail = (progressTail + b.toString('utf8')).slice(-4096);
+        onOutput(progressTail);
+      }
+    });
     child.stderr.on('data', (b) => { se.push(b); if (se.length > 200) se.splice(0, se.length - 200); });
     if (sin) sin.close(); // the child has its own copy of the fd
     const kill = (sig) => killTree(child, sig);

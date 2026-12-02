@@ -1,6 +1,6 @@
 ---
 name: scan
-description: Scan a whole git repository for bugs with parallel reviewer agents — critical issues, vulnerabilities, memory handling, leaks, panics, correctness by default, or any review focus the user describes, on any model; several review profiles (types and/or models) can run side by side. Handles start, continue (same commit), restart (new HEAD, unchanged files skipped by content hash), repeat (rerun a past scan exactly), and stop. Use when asked to "scan the repo for bugs", "audit the codebase", "continue/restart/stop the bug scan". Results go to a persistent store read with the bug-scan findings/report skills.
+description: Scan a git repository for bugs or performance bottlenecks with parallel workers on any model. Performance requests use persistent call-path discovery, review, and independent combined finding/optimization assessment through perf scan. Handles start, continue, restart, repeat and stop, with persistent findings and triage. Use for "scan for performance", "find bottlenecks", "scan the repo for bugs", "audit the codebase", or "continue/restart/stop the scan".
 ---
 
 # bug-scan: scan
@@ -41,6 +41,21 @@ profile's model decides which (`codex:…` runs on codex, a bare Claude model on
 what is installed.
 
 ## 1. Pick the verb from the user's words
+
+**Performance requests** ("find bottlenecks", "performance scan", "optimization opportunities"):
+run `$CS perf scan --detach` directly, adding `--profile p` only for an explicitly selected performance
+profile. It selects/creates a performance profile from this host's configured default settings,
+defaults to bidirectional discovery, and resumes only the latest open scan with the same HEAD and
+profile hash. Older scans remain intact. An `INIT` result uses §2.0's existing initialization flow,
+then retries `perf scan --detach`. Do not calibrate performance with the ordinary bug benchmark.
+The command launches discovery → review → combined independent assessment itself; no Workflow or
+separate verifier command is needed. Pending fix suggestions are provisional. Point the user to
+`$CS perf findings`, `$CS perf show <id>` and `$CS perf paths --scan <id>`. Status, stop, explicit
+`continue --scan <id>`, and `run <id> --detach` reuse the ordinary commands. Never silently resume a
+different commit. Advanced strategy/model/scope changes belong in an immutable profile:
+`profile register p --prompt performance --model <runner:model> --strategy entry-points|cost-centers|bidirectional`.
+The separate experiment is `perf benchmark start|continue|report`; its first Rust round stops before
+additional rounds or ScyllaDB. Do not start that experiment for an ordinary performance-scan request.
 
 - no verb → `continue` if `$CS status` shows a scan `[active]` or `[stopped]` using this host's runner,
   else `start`; leave other hosts' open scans intact. Use `--scan <id>` when selecting among shared scans.

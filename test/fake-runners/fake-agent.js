@@ -23,6 +23,8 @@ const indirect = prompt.match(/^Read the file (\S+) completely/);
 if (indirect) prompt = fs.readFileSync(indirect[1], 'utf8');
 
 function answer() {
+  const performance = require('./performance')(prompt);
+  if (performance !== null) return performance;
   if (/^PING/.test(prompt)) return 'PONG';
   if (prompt.includes('DIRECTORY DIGEST')) return 'Here is the plan:\n```json\n{"units": [{"name": "net", "globs": ["src/net/"], "priority": 10, "hint": "buffers"}]}\n```';
   const objKeys = prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m);

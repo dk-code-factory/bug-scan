@@ -1,0 +1,41 @@
+'use strict';
+const fs = require('node:fs');
+module.exports = (prompt) => {
+  const discovery = {
+    reason: 'Repeated request serialization',
+    targets: [
+      { id: 'entry', path: 'src/a.js', function: 'request', start: 1, end: 1, hotness: 'per request', confidence: 0.8 },
+      { id: 'cost', path: 'src/a.js', function: 'cost', start: 2, end: 2, hotness: 'per item per request', confidence: 0.8 },
+    ],
+    paths: [{ id: 'request', operation: 'request', frequency: 'once per item per request', kind: 'foreground', nodes: ['entry', 'cost'],
+      edges: [{ from: 'entry', to: 'cost', kind: 'call', evidence: { path: 'src/a.js', line: 1, quote: 'items.map(cost)' } }] }],
+  };
+  const assessment = {
+    confirmation: 'confirmed', rationale: 'Serialization round trip for each item', impact: 'high',
+    evidence: [{ path: 'src/a.js', line: 2, quote: 'JSON.parse(JSON.stringify(value))' }],
+    next_action: 'Evaluate ownership-preserving copy on representative requests', preferred: 'copy', selection_rationale: 'removes serialization work', measurement: null,
+    alternatives: [{ id: 'copy', change: 'copy values without serialization', status: 'assessed', correctness: ['preserve isolation and nested values'],
+      questions: [], tradeoffs: ['more explicit copying code'], assumptions: ['plain values'], confidence: 0.7, loc: { min: 2, max: 6 },
+      benefit: { evidence: 'static-work-reduction', metric: 'serialization passes', unit: 'passes/item', scope: 'one item', workload: 'plain values',
+        before: 2, after: 0, support: 'JSON.parse and stringify in cost', artifact: null } }],
+  };
+  if (prompt.startsWith('PERFORMANCE DISCOVERY')) {
+    if (process.env.FAKE_PERF_DISCOVERY) return fs.readFileSync(process.env.FAKE_PERF_DISCOVERY, 'utf8');
+    if (process.env.FAKE_PERF_EMPTY) return JSON.stringify({ targets: [], paths: [], reason: 'No repeated candidates' });
+    return JSON.stringify(discovery);
+  }
+  if (prompt.startsWith('PERFORMANCE ASSESSMENT')) {
+    if (process.env.FAKE_PERF_ASSESSMENT) return fs.readFileSync(process.env.FAKE_PERF_ASSESSMENT, 'utf8');
+    if (process.env.FAKE_PERF_REJECT) return JSON.stringify({ ...assessment, confirmation: 'rejected', alternatives: [], preferred: null });
+    return `ASSESSING_ALTERNATIVES\n${JSON.stringify(assessment)}`;
+  }
+  if (prompt.startsWith('PERFORMANCE PATH AUDIT')) return JSON.stringify({ paths: [{ id: 'request', status: 'validated', reason: 'caller map references cost' }] });
+  if (prompt.includes('== PERFORMANCE STARTING POINTS')) {
+    const keys = JSON.parse(prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m)[1]);
+    return JSON.stringify(Object.fromEntries(Object.keys(keys).map((k) => [k, process.env.FAKE_PERF_CLEAN ? [] : [{
+      line: 2, severity: 'high', type: 'performance', category: 'serialization', title: 'Serialization round trip per item',
+      detail: 'request maps cost over every item', evidence: 'src/a.js:1-2', confidence: 0.8, provisional: ['skip serialization'],
+    }]])));
+  }
+  return null;
+};
