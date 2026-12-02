@@ -396,3 +396,14 @@ test('repeating a reused review retains its donor candidate and provisional cont
   f.run(['run', repeat]); assert.equal(f.sql('SELECT status FROM scans WHERE id=?', repeat)[0].status, 'done');
   assert.equal(JSON.parse(f.run(['perf', 'findings', '--scan', repeat, '--json'])).length, 1);
 });
+
+test('discovery repairs invalid schema with a bounded, separately accounted correction', (t) => {
+  const f = fixture(t); f.profile();
+  const id = f.start(); f.run(['run', id], null, { FAKE_PERF_BAD_ONCE: path.join(f.dir, 'bad-once') });
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery-fix'")[0].n, 1);
+  const artifact = path.join(f.env.BUGSCAN_HOME, 'scans', String(id), 'performance-discovery-reply.json');
+  assert.equal(fs.statSync(artifact).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(fs.readFileSync(artifact, 'utf8')).text.length > 0, true);
+});

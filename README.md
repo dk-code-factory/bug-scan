@@ -337,7 +337,9 @@ The profile freezes discovery version/instructions and assessment instructions. 
 qualified functions, full source regions, hotness hypotheses, confidence and complete call paths.
 Each edge carries a checked source quote; branch, async, recursion and unresolved dispatch remain
 explicit. Context-only functions can be retained without selecting their files for review. A failed
-or invalid discovery blocks review and stays resumable. An empty successful discovery is a completed
+or invalid discovery blocks review and stays resumable. Discovery gets one bounded format correction;
+failed replies are retained privately so continuation can repair them without discarding analysis.
+An empty successful discovery is a completed
 scan with no candidates. Files remain whole chunks with the existing ownership, recovery and limits.
 Workflow entry and direct runner execution share the same performance executor.
 

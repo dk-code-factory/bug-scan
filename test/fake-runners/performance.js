@@ -20,6 +20,10 @@ module.exports = (prompt) => {
         before: 2, after: 0, support: 'JSON.parse and stringify in cost', artifact: null } }],
   };
   if (prompt.startsWith('PERFORMANCE DISCOVERY')) {
+    if (process.env.FAKE_PERF_BAD_ONCE && !fs.existsSync(process.env.FAKE_PERF_BAD_ONCE)) {
+      fs.writeFileSync(process.env.FAKE_PERF_BAD_ONCE, '1'); discovery.paths[0].edges[0].kind = 'direct-call';
+      return JSON.stringify(discovery);
+    }
     if (process.env.FAKE_PERF_DISCOVERY) return fs.readFileSync(process.env.FAKE_PERF_DISCOVERY, 'utf8');
     if (process.env.FAKE_PERF_EMPTY) return JSON.stringify({ targets: [], paths: [], reason: 'No repeated candidates' });
     return JSON.stringify(discovery);

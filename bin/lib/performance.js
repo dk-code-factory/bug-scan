@@ -15,7 +15,8 @@ const DISCOVERY = `Analyze only the pinned Git commit, using git show COMMIT:pat
 Cover repeated foreground AND background operations. Select qualified functions and their full line
 regions as review starting points, with hotness rationale and confidence. Inspect callers and callees.
 Every edge needs a literal source quote at the caller location. Represent branch, async, recursion and
-unresolved dispatch explicitly. An unresolved destination is null with a reason; never invent an edge.
+unresolved dispatch explicitly. Edge kind is exactly call|branch|async|recursion|unresolved.
+An unresolved destination is null with a reason; never invent an edge.
 All nodes in a path must be reachable from its first node. Include complete relevant paths, retaining
 overlapping paths. Context-only functions may use selected:false. No profiling evidence is supplied;
 static hotness is a hypothesis. Do not claim runtime measurements. Never build, run tests, profile,
@@ -83,7 +84,7 @@ function validateDiscovery(plan, read, eligible) {
     if (!Array.isArray(p.nodes) || !p.nodes.length || !Array.isArray(p.edges)) throw new Error('path requires nodes and edges');
     if (new Set(p.nodes).size !== p.nodes.length || p.nodes.some((n) => !targets.has(n))) throw new Error('path has duplicate or unknown nodes');
     for (const e of p.edges) {
-      if (!['call', 'branch', 'async', 'recursion', 'unresolved'].includes(e.kind)) throw new Error('invalid edge kind');
+      if (!['call', 'branch', 'async', 'recursion', 'unresolved'].includes(e.kind)) throw new Error(`invalid edge kind ${JSON.stringify(e.kind)}; expected call|branch|async|recursion|unresolved`);
       if (!p.nodes.includes(e.from) || (e.to !== null && !p.nodes.includes(e.to))) throw new Error('edge references unknown path node');
       if (e.kind === 'unresolved') { if (e.to !== null) throw new Error('unresolved edge destination must be null'); requireText(e.reason, 'unresolved reason'); }
       else if (e.to === null) throw new Error('resolved edge needs destination');
@@ -346,6 +347,34 @@ function create(h) {
       h.log(`assessment #${detail.finding_id} failed: ${e.message}`);
     }
   }
+  async function discover(scan, ctx) {
+    const artifact = path.join(h.stateDir(), 'scans', String(scan.id), 'performance-discovery-reply.json');
+    const key = contextKey(scan);
+    let previous = null, error = null;
+    if (fs.existsSync(artifact)) {
+      try {
+        const saved = JSON.parse(fs.readFileSync(artifact, 'utf8'));
+        if (saved.context_key === key) previous = saved.text;
+      } catch (e) { h.log(`cached discovery reply is unreadable; restarting discovery: ${e.message}`); }
+    }
+    if (previous) {
+      try { applyDiscovery(scan, RN.extractJson(previous)); return; } catch (e) { error = e.message; }
+    }
+    for (let attempt = 0; attempt < 2 && !h.stopping(); attempt++) {
+      const why = h.limitReason(getScan(scan.id));
+      if (why || getScan(scan.id).status !== 'active') throw new Error(why || 'discovery stopped');
+      const prompt = error ? `PERFORMANCE DISCOVERY CORRECTION\nPinned commit: ${scan.commit_sha}\nRepository: ${h.repoRoot()}\n${sourceMirror(scan)}\nYour discovery failed validation: ${error}\nPreserve the discovered functions and complete paths; correct the rejected schema/source evidence. Never silently drop unsupported edges: represent unresolved dispatch explicitly with a reason and source evidence. Edge kind is exactly call|branch|async|recursion|unresolved. Recheck the pinned source if necessary. Never build, test, profile or modify target files. Reply with the corrected complete discovery JSON only.\nFrozen instructions:\n${scanSpec(scan).performance.instructions}\nPrevious reply:\n${previous}` : discoveryPrompt(scan);
+      const r = await agentCall({ ctx: { ...ctx, scanId: scan.id }, prompt, kind: error ? 'discovery-fix' : 'discovery' });
+      if (!r.ok) throw new Error(r.error || 'discovery runner failed');
+      previous = r.text;
+      fs.mkdirSync(path.dirname(artifact), { recursive: true });
+      const temporary = `${artifact}.${process.pid}.tmp`;
+      fs.writeFileSync(temporary, JSON.stringify({ context_key: key, text: previous, saved: now() }), { mode: 0o600 });
+      fs.renameSync(temporary, artifact);
+      try { applyDiscovery(scan, RN.extractJson(previous)); return; } catch (e) { error = e.message; }
+    }
+    throw new Error(error || 'discovery stopped');
+  }
   async function execute(scan, ctx, lanes, review) {
     recover(scan.id);
     if (state(scan.id).discovery_state !== 'done') {
@@ -354,9 +383,7 @@ function create(h) {
       db().prepare("UPDATE perf_scans SET discovery_state='running',error=NULL WHERE scan_id=?").run(scan.id);
       h.log('discovery');
       try {
-        const r = await agentCall({ ctx: { ...ctx, scanId: scan.id }, prompt: discoveryPrompt(scan), kind: 'discovery' });
-        if (!r.ok) throw new Error(r.error || 'discovery runner failed');
-        applyDiscovery(scan, RN.extractJson(r.text));
+        await discover(scan, ctx);
       } catch (e) {
         db().prepare("UPDATE perf_scans SET discovery_state='failed',error=? WHERE scan_id=?").run(e.message, scan.id);
         h.log(`discovery failed: ${e.message}; continue --scan ${scan.id} retries discovery`);
@@ -411,7 +438,7 @@ function create(h) {
     const phase = s.discovery_state !== 'done' ? `discovery ${s.discovery_state}` : scan.status === 'done'
       ? !functions.length ? 'completed discovery with no candidates' : !total ? 'completed review with no findings' : 'completed assessed results'
       : counts.failed ? 'incomplete execution: assessment failure' : `review ${reviewed} files; assessment ${pending} pending`;
-    const costs = db().prepare(`SELECT CASE WHEN kind IN ('discovery','path-audit') THEN 'discovery' WHEN kind='assessment' THEN 'assessment' ELSE 'review' END phase,
+    const costs = db().prepare(`SELECT CASE WHEN kind IN ('discovery','discovery-fix','path-audit') THEN 'discovery' WHEN kind='assessment' THEN 'assessment' ELSE 'review' END phase,
       COUNT(*) calls,SUM(usd) usd,SUM(usd IS NULL) unknown,SUM((julianday(ended)-julianday(started))*86400) seconds FROM agent_runs WHERE scan_id=? GROUP BY 1`).all(scan.id);
     return [`performance: discovery → review → assessment; ${phase}`,
       `selected: ${new Set(functions.map((t) => t.path)).size} files, ${functions.length} functions, ${plan?.paths.length || 0} call paths`,
