@@ -3,19 +3,19 @@
 /**
  * Export aggregate model-performance data from local bug-scan stores for the GitHub Pages site.
  *
- *   node bin/site-export.js [--home ~/.cache/bug-scan] [--config docs/site-config.json] [--out docs/data.json]
+ *   node bin/site-export.js [--home ~/.cache/bug-scan] [--config config/site-export.json] [--out docs/data.json]
  *
  * Read-only for the stores: each codescan.db is snapshotted to a temp dir and bug-scan.js runs against the copy
  * (its schema migrations and spend caches touch only the copy). Only counts, sizes, models and dollars are
- * exported — never finding titles, paths or code. Repos not listed as public in the config are anonymized.
+ * exported — never finding titles, paths or code. All projects use snapshot-local anonymous labels.
  */
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { repositoryKey } = require('./lib/repository');
+const { anonymizeSiteData } = require('./lib/site-data');
 const { normalizeEnv, cacheRoots } = require('./lib/identity');
 normalizeEnv();
 
@@ -33,13 +33,12 @@ function args(argv) {
 const F = args(process.argv.slice(2));
 const explicitHome = F.home || process.env.BUGSCAN_STORES;
 const HOMES = explicitHome ? [path.resolve(explicitHome)] : cacheRoots();
-const CONFIG = JSON.parse(fs.readFileSync(path.resolve(F.config || path.join(ROOT, 'docs/site-config.json')), 'utf8'));
+const CONFIG = JSON.parse(fs.readFileSync(path.resolve(F.config || path.join(ROOT, 'config/site-export.json')), 'utf8'));
 const OUT = path.resolve(F.out || path.join(ROOT, 'docs/data.json'));
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-site-'));
 process.once('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 process.once('SIGINT', () => process.exit(130));
 process.once('SIGTERM', () => process.exit(143));
-const PUBLIC = new Set(CONFIG.public || []);
 
 const log = (s) => process.stderr.write(s + '\n');
 const round = (v, n = 2) => (v === null || v === undefined || Number.isNaN(v) ? null : Number(v.toFixed(n)));
@@ -113,14 +112,6 @@ function tsv(text, header) {
   return rows;
 }
 const num = (v) => (v === undefined || v === '-' || v === '' ? null : Number(v));
-
-const privNames = new Map();
-function displayName(repo, lang) {
-  if (repo && PUBLIC.has(repo)) return { name: repo, public: true };
-  const k = repo || `?${privNames.size}`;
-  if (!privNames.has(k)) privNames.set(k, `private project ${String.fromCharCode(65 + privNames.size)}${lang ? ` (${lang})` : ''}`);
-  return { name: privNames.get(k), public: false };
-}
 
 function exportStore(key, home) {
   const cfg = (CONFIG.stores || {})[key] || {};
@@ -203,7 +194,7 @@ function exportStore(key, home) {
     const lang = cfg.lang || langOf(r.id);
     bucket(repo, lang).scans.push({
       id: r.id, store: key, profile: r.profile, model: sp.model, runner: (runs[0] && runs[0].runner) || (/^[a-z]+:/.test(sp.model || '') ? sp.model.split(':')[0] : 'claude'),
-      effort: sp.effort, chunkKb: sp.chunkKb, commit: s.commit_sha.slice(0, 12), files: r.reviewed, kb: Math.round(bytes / 1024),
+      effort: sp.effort, chunkKb: sp.chunkKb, commit: s.commit_sha, files: r.reviewed, kb: Math.round(bytes / 1024),
       findings: r.findings, severity: sev, triage: tri, triaged: conf_ + fp, precision: conf_ + fp ? round(conf_ / (conf_ + fp)) : null,
       usd: u ? round(u) : null, usdPer100Kb: u && bytes ? round(u / (bytes / 1024) * 100) : null, hours: ms > 0 ? round(ms / 3600000, 1) : null,
       confirmed: conf_, falsePositive: fp, untriaged: r.findings - conf_ - fp, confirmedSeverity: confSev,
@@ -266,7 +257,7 @@ function exportStore(key, home) {
     if (!rows.some((r) => r.status === 'done') || issues < (CONFIG.minInitIssues || 5)) continue;
     for (const r of rows) if (!r.usdPer100Kb) { r.usdPer100Kb = null; r.usdPer1kLoc = null; r.calibrationUsd = r.calibrationUsd || null; }
     const repo = calCommitRepo(c0.commit_sha);
-    bucket(repo, null).inits.push({ id, sampleKb: Math.round(c0.sample_bytes / 1024), issues, created: c0.created.slice(0, 10), rows });
+    bucket(repo, null).inits.push({ store: key, id, sampleKb: Math.round(c0.sample_bytes / 1024), issues, created: c0.created.slice(0, 10), rows });
   }
   for (const cal of q(db, "SELECT * FROM calibrations WHERE status IN ('done','failed') ORDER BY id")) {
     const rounds = tsv(cli(st, cwd, key, ['calibrate', 'report', String(cal.id)]), 'size\t')
@@ -274,7 +265,7 @@ function exportStore(key, home) {
       .sort((x, y) => x.kb - y.kb);
     // one or two issues in the whole sample make a flat or 0/1 curve that says nothing about chunk size
     if (rounds.length < 2 || rounds.reduce((x, r) => x + (r.findings || 0), 0) < (CONFIG.minCurveFindings || 6) || new Set(rounds.map((r) => r.score)).size < 2) continue;
-    bucket(calCommitRepo(cal.commit_sha), null).curves.push({ id: cal.id, model: cal.model, effort: cal.effort || null, init: cal.init_id, resultKb: cal.result_kb, status: cal.status, decision: cal.decision, rounds });
+    bucket(calCommitRepo(cal.commit_sha), null).curves.push({ store: key, id: cal.id, model: cal.model, effort: cal.effort || null, init: cal.init_id, resultKb: cal.result_kb, status: cal.status, decision: cal.decision, rounds });
   }
 
   // effort studies: the same code reviewed by each model at several effort levels, all compared at once
@@ -325,7 +316,7 @@ function exportStore(key, home) {
       return { runs: parts.map((r) => ({ model: r.model, effort: r.effort })), recall: realW ? round(gotW / realW) : null, usd: round(usd_) };
     });
     const repo = repoOf(sd.scans[0]);
-    effortStudies.push({ combos, repo, title: sd.title || null, basisKb: Math.round(c.basis.bytes / 1024), basisFiles: c.basis.files, issues: clusters.length,
+    effortStudies.push({ store: key, combos, repo, title: sd.title || null, basisKb: Math.round(c.basis.bytes / 1024), basisFiles: c.basis.files, issues: clusters.length,
       confirmedIssues: clusters.filter((k) => k.confirmed).length, triagedBy: sd.triagedBy || null, rows });
   }
   for (const e of effortStudies) bucket(e.repo, null).efforts = (bucket(e.repo, null).efforts || []).concat(e);
@@ -387,21 +378,8 @@ async function main() {
       if (b.efforts) m.efforts = (m.efforts || []).concat(b.efforts);
     }
   }
-  const repos = [...merged.values()].map((m) => {
-    const d = displayName(m.repo, m.lang);
-    if (!d.public) {
-      const alias = (key) => crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 12);
-      for (const scan of m.scans) {
-        scan.store = alias(scan.store);
-        if (scan.profile) scan.profile = `private profile ${alias(scan.profile)}`;
-      }
-      for (const compare of m.compares) compare.store = alias(compare.store);
-    }
-    const efforts = (m.efforts || []).map(({ repo, ...e }) => e);
-    return { name: d.name, public: d.public, url: d.public ? `https://github.com/${m.repo}` : null, lang: m.lang,
-      scans: m.scans, compares: m.compares, inits: m.inits, curves: m.curves, triage: m.triage, efforts };
-  }).sort((a, b) => (b.public - a.public) || a.name.localeCompare(b.name));
-  const data = { generated: new Date().toISOString().slice(0, 10), bench: CONFIG.bench || null, repos };
+  const data = anonymizeSiteData({ generated: new Date().toISOString().slice(0, 10), bench: CONFIG.bench || null, repos: [...merged.values()] });
+  const repos = data.repos;
   // Synchronous SQLite/child calls can defer signal callbacks. Honor cancellation before
   // publishing the output, while the exit handler still owns all staged snapshots.
   await new Promise((resolve) => setImmediate(resolve));

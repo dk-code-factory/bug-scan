@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pick a provider</title>
 <meta name="description" content="Codex (OpenAI) against Claude (Anthropic) as bug-scan reviewers: share of issues found on the same code, price and precision.">
-<link rel="stylesheet" href="style.css">
+<script>try { const t = localStorage.getItem('bug-scan-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}</script>
+<link rel="stylesheet" href="style.css?v=2">
 <style>
 @media (max-width: 600px) {
   table.lab, table.lab tbody, table.lab tr { display: block; width: 100%; }
@@ -22,11 +23,18 @@
 }
 </style>
 </head>
-<body>
-<nav class="site"><div class="in"><a class="brand" href="index.html">bug-scan</a><a href="index.html">Overview</a><a href="compare.html">Compare configurations</a><a href="provider.html" aria-current="page">Pick a provider</a><a href="model.html">Pick a model</a><a href="effort.html">Pick effort</a><a href="method.html">Method & data</a></div></nav>
-<main>
+<body data-page="provider">
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site" aria-label="Main navigation"><div class="in">
+<a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">[b]</span><span>bug-scan<small>MODEL FIELD GUIDE</small></span></a>
+<span class="nav-label">WORKBENCH</span><div class="nav-links"><a href="index.html"><span class="nav-index" aria-hidden="true">01</span>Overview<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="compare.html"><span class="nav-index" aria-hidden="true">02</span>Configurations<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="provider.html" aria-current="page"><span class="nav-index" aria-hidden="true">03</span>Providers<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="model.html"><span class="nav-index" aria-hidden="true">04</span>Models<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="effort.html"><span class="nav-index" aria-hidden="true">05</span>Reasoning effort<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="method.html"><span class="nav-index" aria-hidden="true">06</span>Method & data<span class="nav-arrow" aria-hidden="true">↗</span></a></div>
+<div class="nav-foot"><span class="corpus-mark">Anonymous corpus</span><p>Real code. Aggregate results.<br>Project identities withheld.</p><a href="method.html#privacy">About the data <span aria-hidden="true">↗</span></a></div>
+</div></nav>
+<main id="main">
+<div class="page-bar"><span><span class="bar-brand">RESEARCH</span><span class="bar-divider">/</span>Providers</span><div class="page-tools"><span class="snapshot">SNAPSHOT <span class="generated">…</span></span><button type="button" id="theme-toggle" aria-label="Toggle color theme">◐ <span>Theme</span></button></div></div>
 <header class="hero">
-  <h1>Pick a provider</h1>
+  <div class="eyebrow">FIELD NOTES / 03</div>
+  <h1>Choose your provider.</h1>
   <p class="lede">OpenAI's Codex <code>gpt-6.1-sol</code> (run through the Codex CLI) against Anthropic's Claude models (run through Claude Code), reviewing the same files with the same review prompt.</p>
 </header>
 <nav class="toc"><a href="#verdict">Verdict</a><a href="#prov-effort-sec">Codex vs Opus, every effort level</a><a href="#prov-same">Full scans of the same code</a><a href="#h2h">Severity labels</a><a href="#prov-summary">All full scans</a></nav>
@@ -61,7 +69,7 @@ bug-scan.js start --profile codex-xhigh,opus-max</code></pre>
 </section>
 <section id="prov-same">
 <h2>Full scans of the same code</h2>
-<p class="muted">Two full scans of one repository, compared only on files both reviewed with identical content. Share = share of all distinct issues either scan found, weighting critical 4, high 3, medium 2, low 1; an issue both found counts for both, so the two shares add up to more than 1. Share counts every reported finding, confirmed or not; on these files triage rejected at most 6 findings per scan. Only seastar has an Opus full scan next to Codex; the other two pair Codex with Fable 5.2.</p>
+<p class="muted">Two full scans of one repository, compared only on files both reviewed with identical content. Share = share of all distinct issues either scan found, weighting critical 4, high 3, medium 2, low 1; an issue both found counts for both, so the two shares add up to more than 1. Share counts every reported finding, confirmed or not; on these files triage rejected at most 6 findings per scan. Only the C++ codebase has an Opus full scan next to Codex; the other two pair Codex with Fable 5.2.</p>
 <div class="table-wrap"><table id="prov-table" class="lab"></table></div>
 <p class="note">$/100KB is for each whole scan, which covered more than the compared files. Codex "default" is the Codex CLI default effort; Claude "default" means no effort was set. "–" = price not recorded.</p>
 </section>
@@ -78,10 +86,9 @@ bug-scan.js start --profile codex-xhigh,opus-max</code></pre>
 <p class="note" id="prov-prec-note"></p>
 </section>
 
-<footer>bug-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
-  <a href="https://github.com/dk-code-factory/bug-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/bug-scan#readme">README</a></footer>
+<footer><div><span class="footer-brand">[b] bug-scan</span><span>Independent model evaluations · MIT</span></div><div><a href="data.json">Anonymous dataset ↓</a><a href="https://github.com/dk-code-factory/bug-scan">Source ↗</a><a href="method.html">Method & limits ↗</a></div></footer>
 </main>
-<div class="tip" id="tip"></div>
-<script src="app.js"></script>
+<div class="tip" id="tip" role="tooltip"></div>
+<script src="app.js?v=2"></script>
 </body>
 </html>

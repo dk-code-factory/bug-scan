@@ -1,66 +1,54 @@
 {
- "public": [
-  "scylladb/gocql",
-  "scylladb/seastar",
-  "scylladb/scylladb",
-  "scylladb/scylla-rust-driver",
-  "scylladb/csharp-driver",
-  "scylladb/java-driver",
-  "scylladb/cpp-rs-driver",
-  "scylladb/nodejs-rs-driver"
- ],
  "minScanKb": 100,
  "stores": {
   "07fedfde156f": {
    "skip": true
   },
   "0c9c06d303a8": {
-   "repo": "scylladb/java-driver"
+   "repo": "corpus-1"
   },
   "11d69edb81cc": {
-   "repo": "scylladb/gocql"
+   "repo": "corpus-2"
   },
   "260fd1a6c41a": {
-   "repo": "scylladb/scylla-rust-driver"
+   "repo": "corpus-3"
   },
   "380e18d07793": {
-   "repo": "scylladb/cpp-rs-driver",
+   "repo": "corpus-4",
    "lang": "rust"
   },
   "46a20fe34c54": {
-   "repo": "scylladb/scylla-rust-driver"
+   "repo": "corpus-3"
   },
   "50eebf10e6ec": {
-   "repo": "scylladb/nodejs-rs-driver",
+   "repo": "corpus-5",
    "lang": "ts+rust",
    "noPrice": [
     1
    ]
   },
   "57b5acdc3cd5": {
-   "repo": "scylladb/csharp-driver"
+   "repo": "corpus-6"
   },
   "b6300366a39d": {
-   "repo": "private-1"
+   "repo": "corpus-7"
   },
   "bbf2b5b8b2f9": {
-   "repo": "scylladb/seastar",
+   "repo": "corpus-8",
    "scans": {
-    "14": "scylladb/scylladb"
+    "14": "corpus-9"
    }
   },
   "scylladb-codex-sol": {
-   "repo": "scylladb/scylladb"
+   "repo": "corpus-9"
   }
  },
  "bench": {
-  "repo": "scylladb/gocql",
-  "commit": "bf2fcd6",
+  "repo": "corpus-2",
   "sampleKb": 107,
   "lines": 4630,
   "knownBugs": 7,
   "distinctIssues": 20,
-  "date": "2026-11-23",
   "rows": [
    {
     "model": "claude-opus-5-5",

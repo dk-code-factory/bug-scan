@@ -3,9 +3,9 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: ['docs/**', '.github/workflows/pages.yml']
+    paths: ['docs/**', 'bin/site-check.js', 'bin/lib/site-data.js', '.github/workflows/pages.yml']
   pull_request:
-    paths: ['docs/**', '.github/workflows/pages.yml']
+    paths: ['docs/**', 'bin/site-check.js', 'bin/lib/site-data.js', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -22,13 +22,13 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check site data
         run: |
-          node -e "const d=require('./docs/data.json'); if(!d.repos||!d.repos.length) throw new Error('docs/data.json has no repos')"
+          node bin/site-check.js --stage public-site
           node --check docs/app.js
       - uses: actions/configure-pages@v6
         if: github.event_name != 'pull_request'
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: docs
+          path: public-site
 
   deploy:
     if: github.event_name != 'pull_request'

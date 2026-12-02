@@ -5,30 +5,29 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Compare configurations</title>
 <meta name="description" content="Every bug-scan full scan side by side: model, effort, language, price, findings, false positives, unique findings and review time.">
-<link rel="stylesheet" href="style.css">
+<script>try { const t = localStorage.getItem('bug-scan-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}</script>
+<link rel="stylesheet" href="style.css?v=2">
 </head>
-<body>
-<nav class="site"><div class="in"><a class="brand" href="index.html">bug-scan</a><a href="index.html">Overview</a><a href="compare.html" aria-current="page">Compare configurations</a><a href="provider.html">Pick a provider</a><a href="model.html">Pick a model</a><a href="effort.html">Pick effort</a><a href="method.html">Method & data</a></div></nav>
-<main>
+<body data-page="compare">
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site" aria-label="Main navigation"><div class="in">
+<a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">[b]</span><span>bug-scan<small>MODEL FIELD GUIDE</small></span></a>
+<span class="nav-label">WORKBENCH</span><div class="nav-links"><a href="index.html"><span class="nav-index" aria-hidden="true">01</span>Overview<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="compare.html" aria-current="page"><span class="nav-index" aria-hidden="true">02</span>Configurations<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="provider.html"><span class="nav-index" aria-hidden="true">03</span>Providers<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="model.html"><span class="nav-index" aria-hidden="true">04</span>Models<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="effort.html"><span class="nav-index" aria-hidden="true">05</span>Reasoning effort<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="method.html"><span class="nav-index" aria-hidden="true">06</span>Method & data<span class="nav-arrow" aria-hidden="true">↗</span></a></div>
+<div class="nav-foot"><span class="corpus-mark">Anonymous corpus</span><p>Real code. Aggregate results.<br>Project identities withheld.</p><a href="method.html#privacy">About the data <span aria-hidden="true">↗</span></a></div>
+</div></nav>
+<main id="main">
+<div class="page-bar"><span><span class="bar-brand">RESEARCH</span><span class="bar-divider">/</span>Configurations</span><div class="page-tools"><span class="snapshot">SNAPSHOT <span class="generated">…</span></span><button type="button" id="theme-toggle" aria-label="Toggle color theme">◐ <span>Theme</span></button></div></div>
 <header class="hero">
-  <h1>Compare configurations</h1>
-  <p class="lede">Every full scan as one row, grouped by repository. Compare rows within a repository: across repositories the code differs, so the numbers do not compare models.</p>
+  <div class="eyebrow">FIELD NOTES / 02</div>
+  <h1>Compare configurations.</h1>
+  <p class="lede">Every scan, one row. Filter by project to compare the same code, then explore the trade-offs between coverage, price, and time.</p>
 </header>
-<div class="rec"><strong>What the fair comparison shows</strong>
-<p>On scylladb/nodejs-rs-driver every Codex and Opus effort level ran on the same 995KB at the same commit, with 40KB chunks:</p>
-<ul>
-<li><b>Most findings for little money:</b> Codex <code>xhigh</code>, 74 confirmed at $0.75/100KB, or Codex <code>max</code>, 78 at $0.86. Codex <code>medium</code> costs least per confirmed finding ($0.07) but finds only 41.</li>
-<li><b>Most raw findings, not the best:</b> Opus <code>max</code>, 86 confirmed at $5.89/100KB, about 7× Codex <code>max</code>. Its extra findings are mostly low severity once triage re-graded them (22 low, 16 high, against 8 low, 20 high for Codex <code>max</code>; see <i>conf.</i> columns under Columns: Findings by severity), so its recall is lower: 0.35, against 0.40 for Codex <code>xhigh</code> and 0.41 for <code>max</code>. Recall = severity-weighted share of the 217 issues any scan confirmed; no single scan reaches half.</li>
-<li><b>Most coverage:</b> run several scans. All six Codex levels together reach recall 0.76 for $35 in total; Opus <code>max</code> + Codex <code>xhigh</code> reaches 0.66 for $66; all four Opus levels only 0.45 for $88. More combinations in <a href="effort.html#study">Pick effort</a>.</li>
-<li><b>Quickest:</b> Opus <code>low</code> to <code>high</code>, 16–41 reviewer-minutes (summed agent time) for the 995KB, against 93–217 for Codex and 231 for Opus <code>max</code>. Wall clock ranks them the same (4–11 min against 24–53 and 80), but parallelism was not recorded, so treat it as approximate. They confirm only 29–39.</li>
-</ul>
-<p>Confirmed = an auto-triage agent agreed (see note below). For a recommendation see <a href="provider.html">Pick a provider</a>, <a href="model.html">Pick a model</a> and <a href="effort.html">Pick effort</a>.</p></div>
 <section id="explore">
-<h2>All configurations</h2>
+<div class="section-heading"><div><span class="eyebrow">SCAN EXPLORER</span><h2>The configuration ledger.</h2></div><span class="corpus-mark">Anonymous projects</span></div>
 <p class="note"><b>Confirmed</b> and <b>false positive</b> are verdicts of an auto-triage agent, mostly Codex, that re-read each finding against the code: read them as an agent's agreement, not reproduced bugs. Codex may judge its own findings leniently. <b>Price</b> is the API list price of every token of every reviewer agent, cached input at the cache-read rate. Details in <a href="method.html">Method &amp; data</a>.</p>
 <div class="presets"><span class="muted">Sort by:</span><button data-preset="natural" class="on">Model, effort</button><button data-preset="cheap">Cheapest <span class="m">$/100KB</span></button><button data-preset="most">Most found <span class="m">conf./100KB</span></button><button data-preset="value">Cheapest per finding <span class="m">$/conf.</span></button><button data-preset="quick">Quickest <span class="m">min/100KB</span></button></div>
 <div class="picker">
-  <label>Repository <select id="ex-repo"></select></label>
+  <label>Project <select id="ex-repo"></select></label>
   <label>Language <select id="ex-lang"></select></label>
   <label>Model <select id="ex-model"></select></label>
   <label>Effort <select id="ex-effort"></select></label>
@@ -39,23 +38,34 @@
     <option value="all">All columns</option>
   </select></label>
 </div>
-<p class="note scroll-cue">Scroll the table sideways for more columns.</p>
-<div class="table-wrap"><table id="ex-table" class="sortable"></table></div>
-<div class="note" id="ex-note"></div>
-<h3>Plot any two measures</h3>
+<div class="section-heading plot-heading"><div><span class="eyebrow">RELATIONSHIPS</span><h2>Put the trade-off in view.</h2></div></div>
 <div class="picker">
   <label>Horizontal <select id="ex-x"></select></label>
   <label>Vertical <select id="ex-y"></select></label>
-  <label>Repository <select id="ex-chart-repo"></select></label>
+  <label>Project <select id="ex-chart-repo"></select></label>
 </div>
 <p class="note chart-cue">Scroll the chart sideways to see all of it.</p>
 <figure><div class="chart" id="ex-chart"></div><figcaption id="ex-cap"></figcaption></figure>
+<h3>Scan ledger</h3>
+<p class="note scroll-cue">Scroll the table sideways for more columns.</p>
+<div class="table-wrap"><table id="ex-table" class="sortable" aria-label="Full scan metrics by anonymous project"></table></div>
+<div class="note" id="ex-note"></div>
+
 </section>
 
-<footer>bug-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
-  <a href="https://github.com/dk-code-factory/bug-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/bug-scan#readme">README</a></footer>
+<details class="study-notes"><summary>What the same-code study shows</summary><div class="rec"><strong>What the fair comparison shows</strong>
+<p>On the TypeScript + Rust study every Codex and Opus effort level ran on the same 995KB at the same commit, with 40KB chunks:</p>
+<ul>
+<li><b>Most findings for little money:</b> Codex <code>xhigh</code>, 74 confirmed at $0.75/100KB, or Codex <code>max</code>, 78 at $0.86. Codex <code>medium</code> costs least per confirmed finding ($0.07) but finds only 41.</li>
+<li><b>Most raw findings, not the best:</b> Opus <code>max</code>, 86 confirmed at $5.89/100KB, about 7× Codex <code>max</code>. Its extra findings are mostly low severity once triage re-graded them (22 low, 16 high, against 8 low, 20 high for Codex <code>max</code>; see <i>conf.</i> columns under Columns: Findings by severity), so its recall is lower: 0.35, against 0.40 for Codex <code>xhigh</code> and 0.41 for <code>max</code>. Recall = severity-weighted share of the 217 issues any scan confirmed; no single scan reaches half.</li>
+<li><b>Most coverage:</b> run several scans. All six Codex levels together reach recall 0.76 for $35 in total; Opus <code>max</code> + Codex <code>xhigh</code> reaches 0.66 for $66; all four Opus levels only 0.45 for $88. More combinations in <a href="effort.html#study">Pick effort</a>.</li>
+<li><b>Quickest:</b> Opus <code>low</code> to <code>high</code>, 16–41 reviewer-minutes (summed agent time) for the 995KB, against 93–217 for Codex and 231 for Opus <code>max</code>. Wall clock ranks them the same (4–11 min against 24–53 and 80), but parallelism was not recorded, so treat it as approximate. They confirm only 29–39.</li>
+</ul>
+<p>Confirmed = an auto-triage agent agreed (see note below). For a recommendation see <a href="provider.html">Pick a provider</a>, <a href="model.html">Pick a model</a> and <a href="effort.html">Pick effort</a>.</p></div>
+</details>
+<footer><div><span class="footer-brand">[b] bug-scan</span><span>Independent model evaluations · MIT</span></div><div><a href="data.json">Anonymous dataset ↓</a><a href="https://github.com/dk-code-factory/bug-scan">Source ↗</a><a href="method.html">Method & limits ↗</a></div></footer>
 </main>
-<div class="tip" id="tip"></div>
-<script src="app.js"></script>
+<div class="tip" id="tip" role="tooltip"></div>
+<script src="app.js?v=2"></script>
 </body>
 </html>

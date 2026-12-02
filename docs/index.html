@@ -5,27 +5,26 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>bug-scan model guide</title>
 <meta name="description" content="How reviewer models perform in bug-scan on real repositories, and which provider, model and effort level to pick.">
-<link rel="stylesheet" href="style.css">
+<script>try { const t = localStorage.getItem('bug-scan-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}</script>
+<link rel="stylesheet" href="style.css?v=2">
 </head>
-<body>
-<nav class="site"><div class="in"><a class="brand" href="index.html">bug-scan</a><a href="index.html" aria-current="page">Overview</a><a href="compare.html">Compare configurations</a><a href="provider.html">Pick a provider</a><a href="model.html">Pick a model</a><a href="effort.html">Pick effort</a><a href="method.html">Method & data</a></div></nav>
-<main>
+<body data-page="index">
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site" aria-label="Main navigation"><div class="in">
+<a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">[b]</span><span>bug-scan<small>MODEL FIELD GUIDE</small></span></a>
+<span class="nav-label">WORKBENCH</span><div class="nav-links"><a href="index.html" aria-current="page"><span class="nav-index" aria-hidden="true">01</span>Overview<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="compare.html"><span class="nav-index" aria-hidden="true">02</span>Configurations<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="provider.html"><span class="nav-index" aria-hidden="true">03</span>Providers<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="model.html"><span class="nav-index" aria-hidden="true">04</span>Models<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="effort.html"><span class="nav-index" aria-hidden="true">05</span>Reasoning effort<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="method.html"><span class="nav-index" aria-hidden="true">06</span>Method & data<span class="nav-arrow" aria-hidden="true">↗</span></a></div>
+<div class="nav-foot"><span class="corpus-mark">Anonymous corpus</span><p>Real code. Aggregate results.<br>Project identities withheld.</p><a href="method.html#privacy">About the data <span aria-hidden="true">↗</span></a></div>
+</div></nav>
+<main id="main">
+<div class="page-bar"><span><span class="bar-brand">RESEARCH</span><span class="bar-divider">/</span>Overview</span><div class="page-tools"><span class="snapshot">SNAPSHOT <span class="generated">…</span></span><button type="button" id="theme-toggle" aria-label="Toggle color theme">◐ <span>Theme</span></button></div></div>
 <header class="hero">
-  <h1>bug-scan</h1>
-  <p class="lede">Repository-wide bug scanning with parallel reviewer agents from Claude Code, Codex, Gemini, Antigravity, Copilot, Cursor or OpenCode. These pages show how reviewer models performed on real repositories and which to pick. Only Claude and Codex models have been benchmarked so far.</p>
+  <div class="eyebrow">FIELD NOTES / 01</div>
+  <h1>Find your next reviewer.</h1>
+  <p class="lede">Choose a review setup with evidence, not guesswork. Explore what different models find, what they cost, and where more effort stops paying.</p><div class="hero-tags"><span>Same-code comparisons</span><span>Claude + Codex</span><span>Anonymous projects</span></div>
 </header>
-<div class="cards" id="headline"></div>
-<section id="goals">
-<h2>What do you want to decide?</h2>
-<div class="goals">
-  <a class="goal" href="provider.html"><b>OpenAI or Anthropic?</b><span>Codex vs Claude on the same code: share of issues found, price, precision.</span></a>
-  <a class="goal" href="model.html"><b>Which model?</b><span>Opus, Fable, Sonnet, Haiku and Codex by language, the known-bug benchmark and chunk size.</span></a>
-  <a class="goal" href="effort.html"><b>Which effort level?</b><span>Codex low → ultra and Opus low → max on one repository: what more effort buys and where it stops paying.</span></a>
-  <a class="goal" href="compare.html"><b>Compare everything</b><span>Every full scan as a sortable row with price, findings, false positives and time; plot any two measures.</span></a>
-</div>
-</section>
+<div class="cards" id="headline" aria-label="Study at a glance"></div>
 <section id="find">
-<h2>Find your setup</h2>
+<div class="section-heading"><div><span class="eyebrow">01 / CONFIGURATION FINDER</span><h2>A setup for your priorities.</h2></div><a class="text-link" href="compare.html">Explore all scans ↗</a></div>
 <p class="muted">Pick the language of the code you scan and what matters most to you: price, number of findings, findings per dollar or speed. The card's figures come from one effort study on TypeScript + Rust; the evidence below it shows what was compared on your language.</p>
 <div class="picker">
   <label>Language <select id="pick-lang"></select></label>
@@ -39,8 +38,17 @@
 </div>
 <div id="pick-out"></div>
 </section>
+<section id="goals">
+<span class="eyebrow">02 / GO DEEPER</span><h2>Follow the evidence.</h2>
+<div class="goals">
+  <a class="goal" href="provider.html"><b>OpenAI or Anthropic?</b><span>Codex vs Claude on the same code: share of issues found, price, precision.</span></a>
+  <a class="goal" href="model.html"><b>Which model?</b><span>Opus, Fable, Sonnet, Haiku and Codex by language, the known-bug benchmark and chunk size.</span></a>
+  <a class="goal" href="effort.html"><b>Which effort level?</b><span>Codex low → ultra and Opus low → max on one repository: what more effort buys and where it stops paying.</span></a>
+  <a class="goal" href="compare.html"><b>Compare everything</b><span>Every full scan as a sortable row with price, findings, false positives and time; plot any two measures.</span></a>
+</div>
+</section>
 <section id="install">
-<h2>Install</h2>
+<span class="eyebrow">03 / TRY IT ON YOUR CODE</span><h2>Run your own comparison.</h2>
 <pre><code># Claude Code
 /plugin marketplace add dk-code-factory/bug-scan
 /plugin install bug-scan@bug-scan
@@ -54,10 +62,9 @@ git clone https://github.com/dk-code-factory/bug-scan &amp;&amp; node bug-scan/b
 <p>Then either use the setup from the card above, or run <code>/bug-scan:benchmark</code> in your repository to benchmark Claude models on a sample of your own code and pick one there. The card's CLI commands need no <code>init</code> and use a fixed 40KB chunk; only <code>/bug-scan:scan</code> or <code>/bug-scan:benchmark</code> calibrates the chunk size for a Claude model.</p>
 </section>
 
-<footer>bug-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
-  <a href="https://github.com/dk-code-factory/bug-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/bug-scan#readme">README</a></footer>
+<footer><div><span class="footer-brand">[b] bug-scan</span><span>Independent model evaluations · MIT</span></div><div><a href="data.json">Anonymous dataset ↓</a><a href="https://github.com/dk-code-factory/bug-scan">Source ↗</a><a href="method.html">Method & limits ↗</a></div></footer>
 </main>
-<div class="tip" id="tip"></div>
-<script src="app.js"></script>
+<div class="tip" id="tip" role="tooltip"></div>
+<script src="app.js?v=2"></script>
 </body>
 </html>

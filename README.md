@@ -157,8 +157,16 @@ price, chunk size, reasoning effort) and recommends which to pick. Short version
 `gpt-6.1-sol` at `xhigh` for full scans; effort raises recall, not precision; a second, different run finds more than a
 higher effort level. The data is exported from local stores with `npm run site`
 (`bin/site-export.js`: runs `scans`, `compare`, `init report` and `calibrate report` on copies of
-`~/.cache/bug-scan/*`, exports only aggregates, anonymizes repos not listed as public in `docs/site-config.json`);
-pushing `docs/` to `main` publishes it.
+`~/.cache/bug-scan/*`). Every project is anonymized: source names, URLs, commit hashes, store IDs,
+profile names and free-form notes are omitted. Snapshot-local project and revision labels retain
+comparisons; languages, sizes and aggregate metrics remain. Labels can change between snapshots,
+and aggregate figures may still be recognizable from earlier publications.
+
+Export settings live in `config/site-export.json`, outside the published directory. The `stores`
+entries use opaque grouping labels, including per-scan overrides for stores shared by multiple
+projects; `bench.repo` selects one of those groups. The former `public` setting is ignored: all
+projects are anonymous. `npm run site:check` checks the public data schema and file list. Pushing
+`docs/` to `main` publishes only the checked site files.
 
 ## Skills
 
