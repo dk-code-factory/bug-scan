@@ -13,6 +13,11 @@ If the plugin root above was not filled in by your agent CLI (Codex, Copilot, â€
 
 **Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
 
+If a bug-scan failure points to a defect in the plugin's infrastructure, read
+`${CLAUDE_PLUGIN_ROOT}/skills/report-issue/SKILL.md` and follow that internal reporting flow as the
+supervising agent. This path permits inspecting bug-scan's own code and minimal diagnostics; keep
+scanned source, findings, and worker transcripts out of the report and preserve worker permissions.
+
 ## Local duplicates (deterministic, no agents)
 - `$CS dupes [filters]` â†’ clusters open/confirmed findings (same file + nearby lines + similar
   title; or same category + similar title + same code shape across files). Manual groups are kept.

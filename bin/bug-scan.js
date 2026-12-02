@@ -5949,6 +5949,11 @@ function cmdInstall(a) {
     if (fs.existsSync(to) && !prev.includes(`bug-scan-${n}`)) die(`${to} exists and was not installed by bug-scan; remove it or use --dir`);
     fs.mkdirSync(to, { recursive: true });
     fs.writeFileSync(path.join(to, 'SKILL.md'), renderSkill(fs.readFileSync(path.join(src, n, 'SKILL.md'), 'utf8'), n));
+    const policy = path.join(src, n, 'agents', 'openai.yaml');
+    if (fs.existsSync(policy)) {
+      fs.mkdirSync(path.join(to, 'agents'), { recursive: true });
+      fs.copyFileSync(policy, path.join(to, 'agents', 'openai.yaml'));
+    }
     wrote.push(`bug-scan-${n}`);
   }
   fs.writeFileSync(man, JSON.stringify({ root: PLUGIN_ROOT, installed: now(), skills: wrote }, null, 2) + '\n');
