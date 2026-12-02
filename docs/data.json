@@ -1,13 +1,12 @@
 {
+ "schemaVersion": 2,
  "generated": "2026-11-27",
  "bench": {
-  "repo": "scylladb/gocql",
-  "commit": "bf2fcd6",
+  "repo": "Project C",
   "sampleKb": 107,
   "lines": 4630,
   "knownBugs": 7,
   "distinctIssues": 20,
-  "date": "2026-11-23",
   "rows": [
    {
     "model": "claude-opus-5-5",
@@ -25,8 +24,7 @@
     "quality": 0.44,
     "usdPer100Kb": 1.6,
     "usdPer1kLoc": 0.37,
-    "calibrationUsd": 7.51,
-    "note": "7/7 at 20KB, $2.31/100KB"
+    "calibrationUsd": 7.51
    },
    {
     "model": "claude-sonnet-5-5",
@@ -44,41 +42,25 @@
     "quality": 0.22,
     "usdPer100Kb": 0.04,
     "usdPer1kLoc": 0.009,
-    "calibrationUsd": 0.14,
-    "note": "rounds failed: reviewers left files unsubmitted"
+    "calibrationUsd": 0.14
    }
   ]
  },
  "repos": [
   {
-   "name": "scylladb/cpp-rs-driver",
-   "public": true,
-   "url": "https://github.com/scylladb/cpp-rs-driver",
+   "name": "Project A",
    "lang": "rust",
    "scans": [
     {
      "id": 1,
-     "store": "380e18d07793",
-     "profile": "legacy-default@1 1eca7d73d569",
      "model": "claude-opus-5-5",
-     "runner": "claude",
      "effort": null,
+     "runner": "claude",
+     "revision": 1,
      "chunkKb": 90,
-     "commit": "abfe5413b672",
      "files": 86,
      "kb": 1262,
      "findings": 20,
-     "severity": {
-      "high": 3,
-      "low": 4,
-      "medium": 13
-     },
-     "triage": {
-      "confirmed": 12,
-      "false_positive": 2,
-      "open": 4,
-      "wontfix": 2
-     },
      "triaged": 16,
      "precision": 0.88,
      "usd": null,
@@ -87,14 +69,25 @@
      "confirmed": 14,
      "falsePositive": 2,
      "untriaged": 4,
-     "confirmedSeverity": {
-      "high": 3,
-      "medium": 11
-     },
      "usdPerConfirmed": null,
      "agentMinutes": 8.1,
      "agentMinPer100Kb": 0.6,
-     "wallMinutes": 1.6
+     "wallMinutes": 1.6,
+     "severity": {
+      "high": 3,
+      "medium": 13,
+      "low": 4
+     },
+     "triage": {
+      "confirmed": 12,
+      "false_positive": 2,
+      "open": 4,
+      "wontfix": 2
+     },
+     "confirmedSeverity": {
+      "high": 3,
+      "medium": 11
+     }
     }
    ],
    "compares": [],
@@ -107,7 +100,6 @@
      "init": null,
      "resultKb": 90,
      "status": "done",
-     "decision": "quality dropped at 135KB (0.57 vs best 0.86)",
      "rounds": [
       {
        "kb": 20,
@@ -141,34 +133,19 @@
    "efforts": []
   },
   {
-   "name": "scylladb/csharp-driver",
-   "public": true,
-   "url": "https://github.com/scylladb/csharp-driver",
+   "name": "Project B",
    "lang": "c#",
    "scans": [
     {
      "id": 1,
-     "store": "57b5acdc3cd5",
-     "profile": "legacy-default@1 072595edb275",
      "model": "claude-opus-5-5",
-     "runner": "claude",
      "effort": null,
+     "runner": "claude",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "b25bae3a551b",
      "files": 624,
      "kb": 2672,
      "findings": 97,
-     "severity": {
-      "high": 7,
-      "low": 35,
-      "medium": 55
-     },
-     "triage": {
-      "confirmed": 49,
-      "false_positive": 12,
-      "fixed": 1,
-      "open": 35
-     },
      "triaged": 62,
      "precision": 0.81,
      "usd": null,
@@ -177,14 +154,25 @@
      "confirmed": 50,
      "falsePositive": 12,
      "untriaged": 35,
-     "confirmedSeverity": {
-      "high": 4,
-      "medium": 46
-     },
      "usdPerConfirmed": null,
      "agentMinutes": 32.1,
      "agentMinPer100Kb": 1.2,
-     "wallMinutes": 3.8
+     "wallMinutes": 3.8,
+     "severity": {
+      "high": 7,
+      "medium": 55,
+      "low": 35
+     },
+     "triage": {
+      "confirmed": 49,
+      "false_positive": 12,
+      "open": 35,
+      "fixed": 1
+     },
+     "confirmedSeverity": {
+      "high": 4,
+      "medium": 46
+     }
     }
    ],
    "compares": [],
@@ -197,7 +185,6 @@
      "init": null,
      "resultKb": 40,
      "status": "done",
-     "decision": "quality dropped at 60KB (0.56 vs best 0.78)",
      "rounds": [
       {
        "kb": 20,
@@ -221,34 +208,19 @@
    "efforts": []
   },
   {
-   "name": "scylladb/gocql",
-   "public": true,
-   "url": "https://github.com/scylladb/gocql",
+   "name": "Project C",
    "lang": "go",
    "scans": [
     {
-     "id": 26,
-     "store": "11d69edb81cc",
-     "profile": "codex-sol-default@1 3ca05f4d905a",
+     "id": 1,
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": null,
+     "runner": "codex",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "d84373f31922",
      "files": 167,
      "kb": 1409,
      "findings": 99,
-     "severity": {
-      "critical": 4,
-      "high": 51,
-      "low": 1,
-      "medium": 43
-     },
-     "triage": {
-      "confirmed": 97,
-      "false_positive": 1,
-      "wontfix": 1
-     },
      "triaged": 99,
      "precision": 0.99,
      "usd": 7.37,
@@ -257,11 +229,6 @@
      "confirmed": 98,
      "falsePositive": 1,
      "untriaged": 0,
-     "confirmedSeverity": {
-      "high": 20,
-      "low": 24,
-      "medium": 54
-     },
      "usdPerConfirmed": 0.08,
      "agentMinutes": 53.1,
      "agentMinPer100Kb": 3.8,
@@ -269,30 +236,34 @@
      "unique": 74,
      "uniqueConfirmed": 74,
      "uniqueAgainst": 1,
-     "uniqueBasisKb": 1409
+     "uniqueBasisKb": 1409,
+     "severity": {
+      "critical": 4,
+      "high": 51,
+      "medium": 43,
+      "low": 1
+     },
+     "triage": {
+      "confirmed": 97,
+      "false_positive": 1,
+      "wontfix": 1
+     },
+     "confirmedSeverity": {
+      "high": 20,
+      "medium": 54,
+      "low": 24
+     }
     },
     {
-     "id": 25,
-     "store": "11d69edb81cc",
-     "profile": "legacy-default@1 a263cfeb0668",
+     "id": 2,
      "model": "claude-fable-5-2",
-     "runner": "claude",
      "effort": null,
+     "runner": "claude",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "d84373f31922",
      "files": 167,
      "kb": 1409,
      "findings": 73,
-     "severity": {
-      "high": 8,
-      "low": 31,
-      "medium": 34
-     },
-     "triage": {
-      "confirmed": 66,
-      "false_positive": 6,
-      "wontfix": 1
-     },
      "triaged": 73,
      "precision": 0.92,
      "usd": null,
@@ -301,11 +272,6 @@
      "confirmed": 67,
      "falsePositive": 6,
      "untriaged": 0,
-     "confirmedSeverity": {
-      "high": 7,
-      "low": 30,
-      "medium": 30
-     },
      "usdPerConfirmed": null,
      "agentMinutes": 37.4,
      "agentMinPer100Kb": 2.7,
@@ -313,56 +279,69 @@
      "unique": 47,
      "uniqueConfirmed": 42,
      "uniqueAgainst": 1,
-     "uniqueBasisKb": 1409
+     "uniqueBasisKb": 1409,
+     "severity": {
+      "high": 8,
+      "medium": 34,
+      "low": 31
+     },
+     "triage": {
+      "confirmed": 66,
+      "false_positive": 6,
+      "wontfix": 1
+     },
+     "confirmedSeverity": {
+      "high": 7,
+      "medium": 30,
+      "low": 30
+     }
     }
    ],
    "compares": [
     {
-     "store": "11d69edb81cc",
      "basisKb": 1409,
      "basisFiles": 167,
      "both": 25,
      "scans": [
       {
-       "id": 26,
+       "id": 1,
        "model": "codex:gpt-6.1-sol",
        "findings": 99,
+       "unique": 74,
+       "share": 0.76,
+       "confirmed": 98,
+       "falsePositive": 1,
+       "precision": 0.99,
        "severity": {
         "critical": 4,
         "high": 51,
         "medium": 43,
         "low": 1
-       },
-       "unique": 74,
-       "share": 0.76,
-       "confirmed": 98,
-       "falsePositive": 1,
-       "precision": 0.99
+       }
       },
       {
-       "id": 25,
+       "id": 2,
        "model": "claude-fable-5-2",
        "findings": 72,
-       "severity": {
-        "high": 8,
-        "medium": 34,
-        "low": 30
-       },
        "unique": 47,
        "share": 0.43,
        "confirmed": 66,
        "falsePositive": 6,
-       "precision": 0.92
+       "precision": 0.92,
+       "severity": {
+        "high": 8,
+        "medium": 34,
+        "low": 30
+       }
       }
      ]
     }
    ],
    "inits": [
     {
-     "id": 4,
+     "id": 1,
      "sampleKb": 255,
      "issues": 27,
-     "created": "2026-11-23",
      "rows": [
       {
        "model": "claude-fable-5-2",
@@ -408,13 +387,12 @@
    ],
    "curves": [
     {
-     "id": 13,
+     "id": 1,
      "model": "claude-opus-5-5",
      "effort": null,
-     "init": 4,
+     "init": 1,
      "resultKb": 20,
      "status": "done",
-     "decision": "10KB was no better than 20KB",
      "rounds": [
       {
        "kb": 10,
@@ -434,13 +412,12 @@
      ]
     },
     {
-     "id": 14,
+     "id": 2,
      "model": "claude-sonnet-5-5",
      "effort": null,
-     "init": 4,
+     "init": 1,
      "resultKb": 60,
      "status": "done",
-     "decision": "quality dropped at 90KB (0.38 vs best 0.69)",
      "rounds": [
       {
        "kb": 10,
@@ -470,13 +447,12 @@
      ]
     },
     {
-     "id": 15,
+     "id": 3,
      "model": "claude-fable-5-2",
      "effort": null,
-     "init": 4,
+     "init": 1,
      "resultKb": 40,
      "status": "done",
-     "decision": "quality dropped at 60KB (0.47 vs best 0.63)",
      "rounds": [
       {
        "kb": 20,
@@ -499,50 +475,36 @@
    "triage": [
     {
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": null,
+     "runner": "codex",
      "groupSize": 5,
      "findings": 111,
-     "verdicts": {
-      "false_positive": 1,
-      "real": 109,
-      "wontfix": 1
-     },
      "severityChanged": 42,
      "usd": 5.54,
-     "usdPerFinding": 0.05
+     "usdPerFinding": 0.05,
+     "verdicts": {
+      "real": 109,
+      "false_positive": 1,
+      "wontfix": 1
+     }
     }
    ],
    "efforts": []
   },
   {
-   "name": "scylladb/java-driver",
-   "public": true,
-   "url": "https://github.com/scylladb/java-driver",
+   "name": "Project D",
    "lang": "java",
    "scans": [
     {
      "id": 1,
-     "store": "0c9c06d303a8",
-     "profile": "legacy-default@1 e602c43e4fbf",
      "model": "claude-opus-5-5",
-     "runner": "claude",
      "effort": null,
+     "runner": "claude",
+     "revision": 1,
      "chunkKb": 135,
-     "commit": "fd66ba76ab68",
      "files": 1047,
      "kb": 5144,
      "findings": 69,
-     "severity": {
-      "high": 5,
-      "low": 25,
-      "medium": 39
-     },
-     "triage": {
-      "confirmed": 41,
-      "false_positive": 3,
-      "open": 25
-     },
      "triaged": 44,
      "precision": 0.93,
      "usd": 19.48,
@@ -551,14 +513,24 @@
      "confirmed": 41,
      "falsePositive": 3,
      "untriaged": 25,
-     "confirmedSeverity": {
-      "high": 4,
-      "medium": 37
-     },
      "usdPerConfirmed": 0.48,
      "agentMinutes": 35.3,
      "agentMinPer100Kb": 0.7,
-     "wallMinutes": 4.1
+     "wallMinutes": 4.1,
+     "severity": {
+      "high": 5,
+      "medium": 39,
+      "low": 25
+     },
+     "triage": {
+      "confirmed": 41,
+      "false_positive": 3,
+      "open": 25
+     },
+     "confirmedSeverity": {
+      "high": 4,
+      "medium": 37
+     }
     }
    ],
    "compares": [],
@@ -568,34 +540,19 @@
    "efforts": []
   },
   {
-   "name": "scylladb/nodejs-rs-driver",
-   "public": true,
-   "url": "https://github.com/scylladb/nodejs-rs-driver",
+   "name": "Project E",
    "lang": "ts+rust",
    "scans": [
     {
-     "id": 16,
-     "store": "50eebf10e6ec",
-     "profile": "eff-codex-ultra@1 39837b8ca04a",
+     "id": 1,
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": "ultra",
+     "runner": "codex",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "ed555e2e6622",
      "files": 129,
      "kb": 995,
      "findings": 69,
-     "severity": {
-      "critical": 2,
-      "high": 36,
-      "low": 2,
-      "medium": 29
-     },
-     "triage": {
-      "confirmed": 67,
-      "false_positive": 1,
-      "wontfix": 1
-     },
      "triaged": 69,
      "precision": 0.99,
      "usd": 9.44,
@@ -604,12 +561,6 @@
      "confirmed": 68,
      "falsePositive": 1,
      "untriaged": 0,
-     "confirmedSeverity": {
-      "critical": 1,
-      "high": 16,
-      "low": 5,
-      "medium": 46
-     },
      "usdPerConfirmed": 0.14,
      "agentMinutes": 93.1,
      "agentMinPer100Kb": 9.4,
@@ -617,31 +568,35 @@
      "unique": 12,
      "uniqueConfirmed": 11,
      "uniqueAgainst": 10,
-     "uniqueBasisKb": 995
+     "uniqueBasisKb": 995,
+     "severity": {
+      "critical": 2,
+      "high": 36,
+      "medium": 29,
+      "low": 2
+     },
+     "triage": {
+      "confirmed": 67,
+      "false_positive": 1,
+      "wontfix": 1
+     },
+     "confirmedSeverity": {
+      "critical": 1,
+      "high": 16,
+      "medium": 46,
+      "low": 5
+     }
     },
     {
-     "id": 15,
-     "store": "50eebf10e6ec",
-     "profile": "eff-codex-max@1 2ded11e676f5",
+     "id": 2,
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": "max",
+     "runner": "codex",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "ed555e2e6622",
      "files": 129,
      "kb": 995,
      "findings": 80,
-     "severity": {
-      "critical": 3,
-      "high": 43,
-      "low": 3,
-      "medium": 31
-     },
-     "triage": {
-      "confirmed": 75,
-      "false_positive": 2,
-      "wontfix": 3
-     },
      "triaged": 80,
      "precision": 0.97,
      "usd": 8.54,
@@ -650,11 +605,6 @@
      "confirmed": 78,
      "falsePositive": 2,
      "untriaged": 0,
-     "confirmedSeverity": {
-      "high": 20,
-      "low": 8,
-      "medium": 50
-     },
      "usdPerConfirmed": 0.11,
      "agentMinutes": 94.1,
      "agentMinPer100Kb": 9.5,
@@ -662,31 +612,34 @@
      "unique": 16,
      "uniqueConfirmed": 16,
      "uniqueAgainst": 10,
-     "uniqueBasisKb": 995
+     "uniqueBasisKb": 995,
+     "severity": {
+      "critical": 3,
+      "high": 43,
+      "medium": 31,
+      "low": 3
+     },
+     "triage": {
+      "confirmed": 75,
+      "false_positive": 2,
+      "wontfix": 3
+     },
+     "confirmedSeverity": {
+      "high": 20,
+      "medium": 50,
+      "low": 8
+     }
     },
     {
-     "id": 14,
-     "store": "50eebf10e6ec",
-     "profile": "eff-opus-max@1 a1c4fc591151",
+     "id": 3,
      "model": "claude-opus-5-5",
-     "runner": "claude",
      "effort": "max",
+     "runner": "claude",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "ed555e2e6622",
      "files": 129,
      "kb": 995,
      "findings": 89,
-     "severity": {
-      "critical": 1,
-      "high": 15,
-      "low": 32,
-      "medium": 41
-     },
-     "triage": {
-      "confirmed": 83,
-      "false_positive": 3,
-      "wontfix": 3
-     },
      "triaged": 89,
      "precision": 0.97,
      "usd": 58.61,
@@ -695,11 +648,6 @@
      "confirmed": 86,
      "falsePositive": 3,
      "untriaged": 0,
-     "confirmedSeverity": {
-      "high": 16,
-      "low": 22,
-      "medium": 48
-     },
      "usdPerConfirmed": 0.68,
      "agentMinutes": 230.7,
      "agentMinPer100Kb": 23.2,
@@ -707,30 +655,34 @@
      "unique": 34,
      "uniqueConfirmed": 33,
      "uniqueAgainst": 10,
-     "uniqueBasisKb": 995
+     "uniqueBasisKb": 995,
+     "severity": {
+      "critical": 1,
+      "high": 15,
+      "medium": 41,
+      "low": 32
+     },
+     "triage": {
+      "confirmed": 83,
+      "false_positive": 3,
+      "wontfix": 3
+     },
+     "confirmedSeverity": {
+      "high": 16,
+      "medium": 48,
+      "low": 22
+     }
     },
     {
-     "id": 13,
-     "store": "50eebf10e6ec",
-     "profile": "eff-opus-high@1 d0ffdf169364",
+     "id": 4,
      "model": "claude-opus-5-5",
-     "runner": "claude",
      "effort": "high",
+     "runner": "claude",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "ed555e2e6622",
      "files": 129,
      "kb": 995,
      "findings": 40,
-     "severity": {
-      "high": 8,
-      "low": 13,
-      "medium": 19
-     },
-     "triage": {
-      "confirmed": 38,
-      "false_positive": 1,
-      "wontfix": 1
-     },
      "triaged": 40,
      "precision": 0.97,
      "usd": 11.93,
@@ -739,11 +691,6 @@
      "confirmed": 39,
      "falsePositive": 1,
      "untriaged": 0,
-     "confirmedSeverity": {
-      "high": 11,
-      "low": 8,
-      "medium": 20
-     },
      "usdPerConfirmed": 0.31,
      "agentMinutes": 41.2,
      "agentMinPer100Kb": 4.1,
@@ -751,30 +698,33 @@
      "unique": 3,
      "uniqueConfirmed": 3,
      "uniqueAgainst": 10,
-     "uniqueBasisKb": 995
-    },
-    {
-     "id": 12,
-     "store": "50eebf10e6ec",
-     "profile": "eff-opus-medium@1 98e73332b2ae",
-     "model": "claude-opus-5-5",
-     "runner": "claude",
-     "effort": "medium",
-     "chunkKb": 40,
-     "commit": "ed555e2e6622",
-     "files": 129,
-     "kb": 995,
-     "findings": 38,
+     "uniqueBasisKb": 995,
      "severity": {
-      "high": 7,
-      "low": 10,
-      "medium": 21
+      "high": 8,
+      "medium": 19,
+      "low": 13
      },
      "triage": {
-      "confirmed": 36,
+      "confirmed": 38,
       "false_positive": 1,
       "wontfix": 1
      },
+     "confirmedSeverity": {
+      "high": 11,
+      "medium": 20,
+      "low": 8
+     }
+    },
+    {
+     "id": 5,
+     "model": "claude-opus-5-5",
+     "effort": "medium",
+     "runner": "claude",
+     "revision": 1,
+     "chunkKb": 40,
+     "files": 129,
+     "kb": 995,
+     "findings": 38,
      "triaged": 38,
      "precision": 0.97,
      "usd": 10.09,
@@ -783,11 +733,6 @@
      "confirmed": 37,
      "falsePositive": 1,
      "untriaged": 0,
-     "confirmedSeverity": {
-      "high": 10,
-      "low": 9,
-      "medium": 18
-     },
      "usdPerConfirmed": 0.27,
      "agentMinutes": 26.4,
      "agentMinPer100Kb": 2.7,
@@ -795,20 +740,49 @@
      "unique": 3,
      "uniqueConfirmed": 3,
      "uniqueAgainst": 10,
-     "uniqueBasisKb": 995
+     "uniqueBasisKb": 995,
+     "severity": {
+      "high": 7,
+      "medium": 21,
+      "low": 10
+     },
+     "triage": {
+      "confirmed": 36,
+      "false_positive": 1,
+      "wontfix": 1
+     },
+     "confirmedSeverity": {
+      "high": 10,
+      "medium": 18,
+      "low": 9
+     }
     },
     {
-     "id": 11,
-     "store": "50eebf10e6ec",
-     "profile": "eff-codex-xhigh@1 42f379730753",
+     "id": 6,
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": "xhigh",
+     "runner": "codex",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "ed555e2e6622",
      "files": 129,
      "kb": 995,
      "findings": 76,
+     "triaged": 76,
+     "precision": 0.97,
+     "usd": 7.49,
+     "usdPer100Kb": 0.75,
+     "hours": 3.9,
+     "confirmed": 74,
+     "falsePositive": 2,
+     "untriaged": 0,
+     "usdPerConfirmed": 0.1,
+     "agentMinutes": 217.1,
+     "agentMinPer100Kb": 21.8,
+     "wallMinutes": 53.4,
+     "unique": 13,
+     "uniqueConfirmed": 13,
+     "uniqueAgainst": 10,
+     "uniqueBasisKb": 995,
      "severity": {
       "critical": 1,
       "high": 43,
@@ -819,40 +793,38 @@
       "false_positive": 2,
       "wontfix": 1
      },
-     "triaged": 76,
-     "precision": 0.97,
-     "usd": 7.49,
-     "usdPer100Kb": 0.75,
-     "hours": 3.9,
-     "confirmed": 74,
-     "falsePositive": 2,
-     "untriaged": 0,
      "confirmedSeverity": {
       "high": 20,
-      "low": 3,
-      "medium": 51
-     },
-     "usdPerConfirmed": 0.1,
-     "agentMinutes": 217.1,
-     "agentMinPer100Kb": 21.8,
-     "wallMinutes": 53.4,
-     "unique": 13,
-     "uniqueConfirmed": 13,
-     "uniqueAgainst": 10,
-     "uniqueBasisKb": 995
+      "medium": 51,
+      "low": 3
+     }
     },
     {
-     "id": 10,
-     "store": "50eebf10e6ec",
-     "profile": "eff-codex-high@1 f27efedf3457",
+     "id": 7,
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": "high",
+     "runner": "codex",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "ed555e2e6622",
      "files": 129,
      "kb": 995,
      "findings": 59,
+     "triaged": 59,
+     "precision": 0.97,
+     "usd": 4.28,
+     "usdPer100Kb": 0.43,
+     "hours": 0.7,
+     "confirmed": 57,
+     "falsePositive": 2,
+     "untriaged": 0,
+     "usdPerConfirmed": 0.08,
+     "agentMinutes": 153.6,
+     "agentMinPer100Kb": 15.4,
+     "wallMinutes": 36.9,
+     "unique": 3,
+     "uniqueConfirmed": 3,
+     "uniqueAgainst": 10,
+     "uniqueBasisKb": 995,
      "severity": {
       "high": 33,
       "medium": 26
@@ -862,40 +834,38 @@
       "false_positive": 2,
       "wontfix": 2
      },
-     "triaged": 59,
-     "precision": 0.97,
-     "usd": 4.28,
-     "usdPer100Kb": 0.43,
-     "hours": 0.7,
-     "confirmed": 57,
-     "falsePositive": 2,
-     "untriaged": 0,
      "confirmedSeverity": {
       "high": 15,
-      "low": 6,
-      "medium": 36
-     },
-     "usdPerConfirmed": 0.08,
-     "agentMinutes": 153.6,
-     "agentMinPer100Kb": 15.4,
-     "wallMinutes": 36.9,
-     "unique": 3,
-     "uniqueConfirmed": 3,
-     "uniqueAgainst": 10,
-     "uniqueBasisKb": 995
+      "medium": 36,
+      "low": 6
+     }
     },
     {
-     "id": 9,
-     "store": "50eebf10e6ec",
-     "profile": "eff-codex-medium@1 dabce8c1625d",
+     "id": 8,
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": "medium",
+     "runner": "codex",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "ed555e2e6622",
      "files": 129,
      "kb": 995,
      "findings": 42,
+     "triaged": 42,
+     "precision": 0.98,
+     "usd": 3.03,
+     "usdPer100Kb": 0.3,
+     "hours": 0.6,
+     "confirmed": 41,
+     "falsePositive": 1,
+     "untriaged": 0,
+     "usdPerConfirmed": 0.07,
+     "agentMinutes": 116.2,
+     "agentMinPer100Kb": 11.7,
+     "wallMinutes": 27.9,
+     "unique": 2,
+     "uniqueConfirmed": 2,
+     "uniqueAgainst": 10,
+     "uniqueBasisKb": 995,
      "severity": {
       "high": 30,
       "medium": 12
@@ -905,48 +875,22 @@
       "false_positive": 1,
       "wontfix": 1
      },
-     "triaged": 42,
-     "precision": 0.98,
-     "usd": 3.03,
-     "usdPer100Kb": 0.3,
-     "hours": 0.6,
-     "confirmed": 41,
-     "falsePositive": 1,
-     "untriaged": 0,
      "confirmedSeverity": {
       "high": 11,
-      "low": 3,
-      "medium": 27
-     },
-     "usdPerConfirmed": 0.07,
-     "agentMinutes": 116.2,
-     "agentMinPer100Kb": 11.7,
-     "wallMinutes": 27.9,
-     "unique": 2,
-     "uniqueConfirmed": 2,
-     "uniqueAgainst": 10,
-     "uniqueBasisKb": 995
+      "medium": 27,
+      "low": 3
+     }
     },
     {
-     "id": 8,
-     "store": "50eebf10e6ec",
-     "profile": "eff-codex-low@1 6e51faabe6ed",
+     "id": 9,
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": "low",
+     "runner": "codex",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "ed555e2e6622",
      "files": 129,
      "kb": 995,
      "findings": 32,
-     "severity": {
-      "high": 17,
-      "medium": 15
-     },
-     "triage": {
-      "confirmed": 31,
-      "false_positive": 1
-     },
      "triaged": 32,
      "precision": 0.97,
      "usd": 2.41,
@@ -955,11 +899,6 @@
      "confirmed": 31,
      "falsePositive": 1,
      "untriaged": 0,
-     "confirmedSeverity": {
-      "high": 8,
-      "low": 3,
-      "medium": 20
-     },
      "usdPerConfirmed": 0.08,
      "agentMinutes": 101.7,
      "agentMinPer100Kb": 10.2,
@@ -967,30 +906,31 @@
      "unique": 2,
      "uniqueConfirmed": 1,
      "uniqueAgainst": 10,
-     "uniqueBasisKb": 995
+     "uniqueBasisKb": 995,
+     "severity": {
+      "high": 17,
+      "medium": 15
+     },
+     "triage": {
+      "confirmed": 31,
+      "false_positive": 1
+     },
+     "confirmedSeverity": {
+      "high": 8,
+      "medium": 20,
+      "low": 3
+     }
     },
     {
-     "id": 7,
-     "store": "50eebf10e6ec",
-     "profile": "eff-opus-low@1 06201bb3df76",
+     "id": 10,
      "model": "claude-opus-5-5",
-     "runner": "claude",
      "effort": "low",
+     "runner": "claude",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "ed555e2e6622",
      "files": 129,
      "kb": 995,
      "findings": 31,
-     "severity": {
-      "high": 2,
-      "low": 16,
-      "medium": 13
-     },
-     "triage": {
-      "confirmed": 27,
-      "false_positive": 2,
-      "wontfix": 2
-     },
      "triaged": 31,
      "precision": 0.94,
      "usd": 7.72,
@@ -999,11 +939,6 @@
      "confirmed": 29,
      "falsePositive": 2,
      "untriaged": 0,
-     "confirmedSeverity": {
-      "high": 3,
-      "low": 8,
-      "medium": 18
-     },
      "usdPerConfirmed": 0.27,
      "agentMinutes": 16.2,
      "agentMinPer100Kb": 1.6,
@@ -1011,30 +946,33 @@
      "unique": 6,
      "uniqueConfirmed": 4,
      "uniqueAgainst": 10,
-     "uniqueBasisKb": 995
+     "uniqueBasisKb": 995,
+     "severity": {
+      "high": 2,
+      "medium": 13,
+      "low": 16
+     },
+     "triage": {
+      "confirmed": 27,
+      "false_positive": 2,
+      "wontfix": 2
+     },
+     "confirmedSeverity": {
+      "high": 3,
+      "medium": 18,
+      "low": 8
+     }
     },
     {
-     "id": 1,
-     "store": "50eebf10e6ec",
-     "profile": "legacy-default@1 072595edb275",
+     "id": 11,
      "model": "claude-opus-5-5",
-     "runner": "claude",
      "effort": null,
+     "runner": "claude",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "ed555e2e6622",
      "files": 129,
      "kb": 995,
      "findings": 41,
-     "severity": {
-      "high": 13,
-      "low": 9,
-      "medium": 19
-     },
-     "triage": {
-      "confirmed": 38,
-      "false_positive": 1,
-      "wontfix": 2
-     },
      "triaged": 41,
      "precision": 0.98,
      "usd": null,
@@ -1043,11 +981,6 @@
      "confirmed": 40,
      "falsePositive": 1,
      "untriaged": 0,
-     "confirmedSeverity": {
-      "high": 13,
-      "low": 9,
-      "medium": 18
-     },
      "usdPerConfirmed": null,
      "agentMinutes": 13.5,
      "agentMinPer100Kb": 1.4,
@@ -1055,7 +988,22 @@
      "unique": 6,
      "uniqueConfirmed": 4,
      "uniqueAgainst": 10,
-     "uniqueBasisKb": 995
+     "uniqueBasisKb": 995,
+     "severity": {
+      "high": 13,
+      "medium": 19,
+      "low": 9
+     },
+     "triage": {
+      "confirmed": 38,
+      "false_positive": 1,
+      "wontfix": 2
+     },
+     "confirmedSeverity": {
+      "high": 13,
+      "medium": 18,
+      "low": 9
+     }
     }
    ],
    "compares": [],
@@ -1068,7 +1016,6 @@
      "init": null,
      "resultKb": 90,
      "status": "done",
-     "decision": "quality dropped at 135KB (0.23 vs best 0.64)",
      "rounds": [
       {
        "kb": 20,
@@ -1101,22 +1048,352 @@
    "triage": [
     {
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": "high",
+     "runner": "codex",
      "groupSize": 5,
      "findings": 205,
-     "verdicts": {
-      "false_positive": 10,
-      "real": 188,
-      "wontfix": 7
-     },
      "severityChanged": 59,
      "usd": 6.63,
-     "usdPerFinding": 0.032
+     "usdPerFinding": 0.032,
+     "verdicts": {
+      "real": 188,
+      "false_positive": 10,
+      "wontfix": 7
+     }
     }
    ],
    "efforts": [
     {
+     "basisKb": 995,
+     "basisFiles": 129,
+     "issues": 227,
+     "confirmedIssues": 217,
+     "triageModel": "codex:gpt-6.1-sol",
+     "triageEffort": "high",
+     "handConfirmed": 25,
+     "rows": [
+      {
+       "id": 9,
+       "model": "codex:gpt-6.1-sol",
+       "effort": "low",
+       "findings": 32,
+       "unique": 2,
+       "share": 0.17,
+       "confirmed": 31,
+       "falsePositive": 1,
+       "untriaged": 0,
+       "precision": 0.97,
+       "confirmedRecall": 0.17,
+       "highPlus": 25,
+       "usd": 2.41,
+       "usdPer100Kb": 0.24,
+       "usdPerConfirmed": 0.08,
+       "agents": 41,
+       "failedAgents": 8,
+       "outputTokens": 16153,
+       "inputTokens": 3369501,
+       "agentMinutes": 101.7,
+       "severity": {
+        "high": 17,
+        "medium": 15
+       },
+       "confirmedSeverity": {
+        "high": 8,
+        "medium": 20,
+        "low": 3
+       }
+      },
+      {
+       "id": 8,
+       "model": "codex:gpt-6.1-sol",
+       "effort": "medium",
+       "findings": 42,
+       "unique": 2,
+       "share": 0.22,
+       "confirmed": 41,
+       "falsePositive": 1,
+       "untriaged": 0,
+       "precision": 0.98,
+       "confirmedRecall": 0.23,
+       "highPlus": 34,
+       "usd": 3.03,
+       "usdPer100Kb": 0.3,
+       "usdPerConfirmed": 0.07,
+       "agents": 36,
+       "failedAgents": 3,
+       "outputTokens": 27913,
+       "inputTokens": 4762747,
+       "agentMinutes": 116.2,
+       "severity": {
+        "high": 30,
+        "medium": 12
+       },
+       "confirmedSeverity": {
+        "high": 11,
+        "medium": 27,
+        "low": 3
+       }
+      },
+      {
+       "id": 7,
+       "model": "codex:gpt-6.1-sol",
+       "effort": "high",
+       "findings": 59,
+       "unique": 3,
+       "share": 0.31,
+       "confirmed": 57,
+       "falsePositive": 2,
+       "untriaged": 0,
+       "precision": 0.97,
+       "confirmedRecall": 0.31,
+       "highPlus": 45,
+       "usd": 4.28,
+       "usdPer100Kb": 0.43,
+       "usdPerConfirmed": 0.08,
+       "agents": 42,
+       "failedAgents": 9,
+       "outputTokens": 63500,
+       "inputTokens": 7843394,
+       "agentMinutes": 153.6,
+       "severity": {
+        "high": 33,
+        "medium": 26
+       },
+       "confirmedSeverity": {
+        "high": 15,
+        "medium": 36,
+        "low": 6
+       }
+      },
+      {
+       "id": 6,
+       "model": "codex:gpt-6.1-sol",
+       "effort": "xhigh",
+       "findings": 76,
+       "unique": 13,
+       "share": 0.39,
+       "confirmed": 74,
+       "falsePositive": 2,
+       "untriaged": 0,
+       "precision": 0.97,
+       "confirmedRecall": 0.4,
+       "highPlus": 53,
+       "usd": 7.49,
+       "usdPer100Kb": 0.75,
+       "usdPerConfirmed": 0.1,
+       "agents": 42,
+       "failedAgents": 9,
+       "outputTokens": 179336,
+       "inputTokens": 14315735,
+       "agentMinutes": 217.1,
+       "severity": {
+        "critical": 1,
+        "high": 43,
+        "medium": 32
+       },
+       "confirmedSeverity": {
+        "high": 20,
+        "medium": 51,
+        "low": 3
+       }
+      },
+      {
+       "id": 2,
+       "model": "codex:gpt-6.1-sol",
+       "effort": "max",
+       "findings": 80,
+       "unique": 16,
+       "share": 0.41,
+       "confirmed": 78,
+       "falsePositive": 2,
+       "untriaged": 0,
+       "precision": 0.97,
+       "confirmedRecall": 0.41,
+       "highPlus": 54,
+       "usd": 8.54,
+       "usdPer100Kb": 0.86,
+       "usdPerConfirmed": 0.11,
+       "agents": 33,
+       "failedAgents": 0,
+       "outputTokens": 252648,
+       "inputTokens": 14035221,
+       "agentMinutes": 94.1,
+       "severity": {
+        "critical": 3,
+        "high": 43,
+        "medium": 31,
+        "low": 3
+       },
+       "confirmedSeverity": {
+        "high": 20,
+        "medium": 50,
+        "low": 8
+       }
+      },
+      {
+       "id": 1,
+       "model": "codex:gpt-6.1-sol",
+       "effort": "ultra",
+       "findings": 69,
+       "unique": 12,
+       "share": 0.35,
+       "confirmed": 68,
+       "falsePositive": 1,
+       "untriaged": 0,
+       "precision": 0.99,
+       "confirmedRecall": 0.36,
+       "highPlus": 47,
+       "usd": 9.44,
+       "usdPer100Kb": 0.95,
+       "usdPerConfirmed": 0.14,
+       "agents": 34,
+       "failedAgents": 1,
+       "outputTokens": 193949,
+       "inputTokens": 31063478,
+       "agentMinutes": 93.1,
+       "severity": {
+        "critical": 2,
+        "high": 36,
+        "medium": 29,
+        "low": 2
+       },
+       "confirmedSeverity": {
+        "critical": 1,
+        "high": 16,
+        "medium": 46,
+        "low": 5
+       }
+      },
+      {
+       "id": 10,
+       "model": "claude-opus-5-5",
+       "effort": "low",
+       "findings": 31,
+       "unique": 7,
+       "share": 0.12,
+       "confirmed": 29,
+       "falsePositive": 2,
+       "untriaged": 0,
+       "precision": 0.94,
+       "confirmedRecall": 0.12,
+       "highPlus": 12,
+       "usd": 7.72,
+       "usdPer100Kb": 0.78,
+       "usdPerConfirmed": 0.27,
+       "agents": 33,
+       "failedAgents": 0,
+       "outputTokens": 30516,
+       "inputTokens": 2415584,
+       "agentMinutes": 16.2,
+       "severity": {
+        "high": 2,
+        "medium": 13,
+        "low": 16
+       },
+       "confirmedSeverity": {
+        "high": 3,
+        "medium": 18,
+        "low": 8
+       }
+      },
+      {
+       "id": 5,
+       "model": "claude-opus-5-5",
+       "effort": "medium",
+       "findings": 37,
+       "unique": 6,
+       "share": 0.15,
+       "confirmed": 36,
+       "falsePositive": 1,
+       "untriaged": 0,
+       "precision": 0.97,
+       "confirmedRecall": 0.15,
+       "highPlus": 14,
+       "usd": 10.09,
+       "usdPer100Kb": 1.01,
+       "usdPerConfirmed": 0.28,
+       "agents": 33,
+       "failedAgents": 0,
+       "outputTokens": 81255,
+       "inputTokens": 5058583,
+       "agentMinutes": 26.4,
+       "severity": {
+        "high": 6,
+        "medium": 21,
+        "low": 10
+       },
+       "confirmedSeverity": {
+        "high": 10,
+        "medium": 18,
+        "low": 9
+       }
+      },
+      {
+       "id": 4,
+       "model": "claude-opus-5-5",
+       "effort": "high",
+       "findings": 39,
+       "unique": 3,
+       "share": 0.16,
+       "confirmed": 38,
+       "falsePositive": 1,
+       "untriaged": 0,
+       "precision": 0.97,
+       "confirmedRecall": 0.17,
+       "highPlus": 17,
+       "usd": 11.93,
+       "usdPer100Kb": 1.2,
+       "usdPerConfirmed": 0.31,
+       "agents": 33,
+       "failedAgents": 0,
+       "outputTokens": 125292,
+       "inputTokens": 6998323,
+       "agentMinutes": 41.2,
+       "severity": {
+        "high": 7,
+        "medium": 19,
+        "low": 13
+       },
+       "confirmedSeverity": {
+        "high": 11,
+        "medium": 20,
+        "low": 8
+       }
+      },
+      {
+       "id": 3,
+       "model": "claude-opus-5-5",
+       "effort": "max",
+       "findings": 88,
+       "unique": 37,
+       "share": 0.35,
+       "confirmed": 85,
+       "falsePositive": 3,
+       "untriaged": 0,
+       "precision": 0.97,
+       "confirmedRecall": 0.35,
+       "highPlus": 31,
+       "usd": 58.61,
+       "usdPer100Kb": 5.89,
+       "usdPerConfirmed": 0.69,
+       "agents": 47,
+       "failedAgents": 14,
+       "outputTokens": 1426953,
+       "inputTokens": 33960812,
+       "agentMinutes": 230.7,
+       "severity": {
+        "critical": 1,
+        "high": 14,
+        "medium": 41,
+        "low": 32
+       },
+       "confirmedSeverity": {
+        "high": 16,
+        "medium": 48,
+        "low": 22
+       }
+      }
+     ],
      "combos": [
       {
        "runs": [
@@ -1254,369 +1531,24 @@
        "recall": 0.45,
        "usd": 88.35
       }
-     ],
-     "repo": "scylladb/nodejs-rs-driver",
-     "title": null,
-     "basisKb": 995,
-     "basisFiles": 129,
-     "issues": 227,
-     "confirmedIssues": 217,
-     "triagedBy": "Codex gpt-6.1-sol auto-triage at high effort (25 findings confirmed earlier by hand)",
-     "rows": [
-      {
-       "id": 8,
-       "model": "codex:gpt-6.1-sol",
-       "effort": "low",
-       "findings": 32,
-       "severity": {
-        "high": 17,
-        "medium": 15
-       },
-       "confirmedSeverity": {
-        "high": 8,
-        "low": 3,
-        "medium": 20
-       },
-       "unique": 2,
-       "share": 0.17,
-       "confirmed": 31,
-       "falsePositive": 1,
-       "untriaged": 0,
-       "precision": 0.97,
-       "confirmedRecall": 0.17,
-       "highPlus": 25,
-       "usd": 2.41,
-       "usdPer100Kb": 0.24,
-       "usdPerConfirmed": 0.08,
-       "agents": 41,
-       "failedAgents": 8,
-       "outputTokens": 16153,
-       "inputTokens": 3369501,
-       "agentMinutes": 101.7
-      },
-      {
-       "id": 9,
-       "model": "codex:gpt-6.1-sol",
-       "effort": "medium",
-       "findings": 42,
-       "severity": {
-        "high": 30,
-        "medium": 12
-       },
-       "confirmedSeverity": {
-        "high": 11,
-        "low": 3,
-        "medium": 27
-       },
-       "unique": 2,
-       "share": 0.22,
-       "confirmed": 41,
-       "falsePositive": 1,
-       "untriaged": 0,
-       "precision": 0.98,
-       "confirmedRecall": 0.23,
-       "highPlus": 34,
-       "usd": 3.03,
-       "usdPer100Kb": 0.3,
-       "usdPerConfirmed": 0.07,
-       "agents": 36,
-       "failedAgents": 3,
-       "outputTokens": 27913,
-       "inputTokens": 4762747,
-       "agentMinutes": 116.2
-      },
-      {
-       "id": 10,
-       "model": "codex:gpt-6.1-sol",
-       "effort": "high",
-       "findings": 59,
-       "severity": {
-        "high": 33,
-        "medium": 26
-       },
-       "confirmedSeverity": {
-        "high": 15,
-        "low": 6,
-        "medium": 36
-       },
-       "unique": 3,
-       "share": 0.31,
-       "confirmed": 57,
-       "falsePositive": 2,
-       "untriaged": 0,
-       "precision": 0.97,
-       "confirmedRecall": 0.31,
-       "highPlus": 45,
-       "usd": 4.28,
-       "usdPer100Kb": 0.43,
-       "usdPerConfirmed": 0.08,
-       "agents": 42,
-       "failedAgents": 9,
-       "outputTokens": 63500,
-       "inputTokens": 7843394,
-       "agentMinutes": 153.6
-      },
-      {
-       "id": 11,
-       "model": "codex:gpt-6.1-sol",
-       "effort": "xhigh",
-       "findings": 76,
-       "severity": {
-        "high": 43,
-        "critical": 1,
-        "medium": 32
-       },
-       "confirmedSeverity": {
-        "high": 20,
-        "low": 3,
-        "medium": 51
-       },
-       "unique": 13,
-       "share": 0.39,
-       "confirmed": 74,
-       "falsePositive": 2,
-       "untriaged": 0,
-       "precision": 0.97,
-       "confirmedRecall": 0.4,
-       "highPlus": 53,
-       "usd": 7.49,
-       "usdPer100Kb": 0.75,
-       "usdPerConfirmed": 0.1,
-       "agents": 42,
-       "failedAgents": 9,
-       "outputTokens": 179336,
-       "inputTokens": 14315735,
-       "agentMinutes": 217.1
-      },
-      {
-       "id": 15,
-       "model": "codex:gpt-6.1-sol",
-       "effort": "max",
-       "findings": 80,
-       "severity": {
-        "critical": 3,
-        "high": 43,
-        "medium": 31,
-        "low": 3
-       },
-       "confirmedSeverity": {
-        "high": 20,
-        "low": 8,
-        "medium": 50
-       },
-       "unique": 16,
-       "share": 0.41,
-       "confirmed": 78,
-       "falsePositive": 2,
-       "untriaged": 0,
-       "precision": 0.97,
-       "confirmedRecall": 0.41,
-       "highPlus": 54,
-       "usd": 8.54,
-       "usdPer100Kb": 0.86,
-       "usdPerConfirmed": 0.11,
-       "agents": 33,
-       "failedAgents": 0,
-       "outputTokens": 252648,
-       "inputTokens": 14035221,
-       "agentMinutes": 94.1
-      },
-      {
-       "id": 16,
-       "model": "codex:gpt-6.1-sol",
-       "effort": "ultra",
-       "findings": 69,
-       "severity": {
-        "critical": 2,
-        "high": 36,
-        "medium": 29,
-        "low": 2
-       },
-       "confirmedSeverity": {
-        "critical": 1,
-        "high": 16,
-        "low": 5,
-        "medium": 46
-       },
-       "unique": 12,
-       "share": 0.35,
-       "confirmed": 68,
-       "falsePositive": 1,
-       "untriaged": 0,
-       "precision": 0.99,
-       "confirmedRecall": 0.36,
-       "highPlus": 47,
-       "usd": 9.44,
-       "usdPer100Kb": 0.95,
-       "usdPerConfirmed": 0.14,
-       "agents": 34,
-       "failedAgents": 1,
-       "outputTokens": 193949,
-       "inputTokens": 31063478,
-       "agentMinutes": 93.1
-      },
-      {
-       "id": 7,
-       "model": "claude-opus-5-5",
-       "effort": "low",
-       "findings": 31,
-       "severity": {
-        "medium": 13,
-        "high": 2,
-        "low": 16
-       },
-       "confirmedSeverity": {
-        "high": 3,
-        "low": 8,
-        "medium": 18
-       },
-       "unique": 7,
-       "share": 0.12,
-       "confirmed": 29,
-       "falsePositive": 2,
-       "untriaged": 0,
-       "precision": 0.94,
-       "confirmedRecall": 0.12,
-       "highPlus": 12,
-       "usd": 7.72,
-       "usdPer100Kb": 0.78,
-       "usdPerConfirmed": 0.27,
-       "agents": 33,
-       "failedAgents": 0,
-       "outputTokens": 30516,
-       "inputTokens": 2415584,
-       "agentMinutes": 16.2
-      },
-      {
-       "id": 12,
-       "model": "claude-opus-5-5",
-       "effort": "medium",
-       "findings": 37,
-       "severity": {
-        "high": 6,
-        "medium": 21,
-        "low": 10
-       },
-       "confirmedSeverity": {
-        "high": 10,
-        "low": 9,
-        "medium": 18
-       },
-       "unique": 6,
-       "share": 0.15,
-       "confirmed": 36,
-       "falsePositive": 1,
-       "untriaged": 0,
-       "precision": 0.97,
-       "confirmedRecall": 0.15,
-       "highPlus": 14,
-       "usd": 10.09,
-       "usdPer100Kb": 1.01,
-       "usdPerConfirmed": 0.28,
-       "agents": 33,
-       "failedAgents": 0,
-       "outputTokens": 81255,
-       "inputTokens": 5058583,
-       "agentMinutes": 26.4
-      },
-      {
-       "id": 13,
-       "model": "claude-opus-5-5",
-       "effort": "high",
-       "findings": 39,
-       "severity": {
-        "high": 7,
-        "medium": 19,
-        "low": 13
-       },
-       "confirmedSeverity": {
-        "high": 11,
-        "low": 8,
-        "medium": 20
-       },
-       "unique": 3,
-       "share": 0.16,
-       "confirmed": 38,
-       "falsePositive": 1,
-       "untriaged": 0,
-       "precision": 0.97,
-       "confirmedRecall": 0.17,
-       "highPlus": 17,
-       "usd": 11.93,
-       "usdPer100Kb": 1.2,
-       "usdPerConfirmed": 0.31,
-       "agents": 33,
-       "failedAgents": 0,
-       "outputTokens": 125292,
-       "inputTokens": 6998323,
-       "agentMinutes": 41.2
-      },
-      {
-       "id": 14,
-       "model": "claude-opus-5-5",
-       "effort": "max",
-       "findings": 88,
-       "severity": {
-        "critical": 1,
-        "high": 14,
-        "medium": 41,
-        "low": 32
-       },
-       "confirmedSeverity": {
-        "high": 16,
-        "low": 22,
-        "medium": 48
-       },
-       "unique": 37,
-       "share": 0.35,
-       "confirmed": 85,
-       "falsePositive": 3,
-       "untriaged": 0,
-       "precision": 0.97,
-       "confirmedRecall": 0.35,
-       "highPlus": 31,
-       "usd": 58.61,
-       "usdPer100Kb": 5.89,
-       "usdPerConfirmed": 0.69,
-       "agents": 47,
-       "failedAgents": 14,
-       "outputTokens": 1426953,
-       "inputTokens": 33960812,
-       "agentMinutes": 230.7
-      }
      ]
     }
    ]
   },
   {
-   "name": "scylladb/scylla-rust-driver",
-   "public": true,
-   "url": "https://github.com/scylladb/scylla-rust-driver",
+   "name": "Project F",
    "lang": "rust",
    "scans": [
     {
-     "id": 2,
-     "store": "260fd1a6c41a",
-     "profile": "legacy-default@2 3a103d010090",
+     "id": 1,
      "model": "claude-opus-5-5",
-     "runner": "claude",
      "effort": null,
+     "runner": "claude",
+     "revision": 1,
      "chunkKb": 20,
-     "commit": "f5333589f4b0",
      "files": 133,
      "kb": 2424,
      "findings": 52,
-     "severity": {
-      "high": 6,
-      "low": 34,
-      "medium": 12
-     },
-     "triage": {
-      "confirmed": 12,
-      "false_positive": 1,
-      "fixed": 5,
-      "open": 34
-     },
      "triaged": 18,
      "precision": 0.94,
      "usd": 9.7,
@@ -1625,28 +1557,53 @@
      "confirmed": 17,
      "falsePositive": 1,
      "untriaged": 34,
-     "confirmedSeverity": {
-      "high": 5,
-      "low": 10,
-      "medium": 12
-     },
      "usdPerConfirmed": 0.57,
      "agentMinutes": 16.4,
      "agentMinPer100Kb": 0.7,
-     "wallMinutes": 2.5
+     "wallMinutes": 2.5,
+     "severity": {
+      "high": 6,
+      "medium": 12,
+      "low": 34
+     },
+     "triage": {
+      "confirmed": 12,
+      "false_positive": 1,
+      "open": 34,
+      "fixed": 5
+     },
+     "confirmedSeverity": {
+      "high": 5,
+      "medium": 12,
+      "low": 10
+     }
     },
     {
      "id": 2,
-     "store": "46a20fe34c54",
-     "profile": "codex-sol-default@1 3ca05f4d905a",
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": null,
+     "runner": "codex",
+     "revision": 2,
      "chunkKb": 40,
-     "commit": "edcbab6d4835",
      "files": 133,
      "kb": 2720,
      "findings": 47,
+     "triaged": 47,
+     "precision": 1,
+     "usd": 7.25,
+     "usdPer100Kb": 0.27,
+     "hours": 0.1,
+     "confirmed": 47,
+     "falsePositive": 0,
+     "untriaged": 0,
+     "usdPerConfirmed": 0.15,
+     "agentMinutes": 50.4,
+     "agentMinPer100Kb": 1.9,
+     "wallMinutes": 6.1,
+     "unique": 35,
+     "uniqueConfirmed": 35,
+     "uniqueAgainst": 1,
+     "uniqueBasisKb": 2720,
      "severity": {
       "critical": 7,
       "high": 15,
@@ -1656,50 +1613,22 @@
       "confirmed": 46,
       "wontfix": 1
      },
-     "triaged": 47,
-     "precision": 1,
-     "usd": 7.25,
-     "usdPer100Kb": 0.27,
-     "hours": 0.1,
-     "confirmed": 47,
-     "falsePositive": 0,
-     "untriaged": 0,
      "confirmedSeverity": {
       "high": 11,
-      "low": 12,
-      "medium": 24
-     },
-     "usdPerConfirmed": 0.15,
-     "agentMinutes": 50.4,
-     "agentMinPer100Kb": 1.9,
-     "wallMinutes": 6.1,
-     "unique": 35,
-     "uniqueConfirmed": 35,
-     "uniqueAgainst": 1,
-     "uniqueBasisKb": 2720
+      "medium": 24,
+      "low": 12
+     }
     },
     {
-     "id": 1,
-     "store": "46a20fe34c54",
-     "profile": "fable-default@1 9d1ff8103fa8",
+     "id": 3,
      "model": "claude-fable-5-2",
-     "runner": "claude",
      "effort": null,
+     "runner": "claude",
+     "revision": 2,
      "chunkKb": 40,
-     "commit": "edcbab6d4835",
      "files": 133,
      "kb": 2720,
      "findings": 63,
-     "severity": {
-      "high": 7,
-      "low": 30,
-      "medium": 26
-     },
-     "triage": {
-      "confirmed": 59,
-      "false_positive": 1,
-      "wontfix": 3
-     },
      "triaged": 63,
      "precision": 0.98,
      "usd": 52.44,
@@ -1708,11 +1637,6 @@
      "confirmed": 62,
      "falsePositive": 1,
      "untriaged": 0,
-     "confirmedSeverity": {
-      "high": 8,
-      "low": 29,
-      "medium": 25
-     },
      "usdPerConfirmed": 0.85,
      "agentMinutes": 38.4,
      "agentMinPer100Kb": 1.4,
@@ -1720,12 +1644,26 @@
      "unique": 51,
      "uniqueConfirmed": 50,
      "uniqueAgainst": 1,
-     "uniqueBasisKb": 2720
+     "uniqueBasisKb": 2720,
+     "severity": {
+      "high": 7,
+      "medium": 26,
+      "low": 30
+     },
+     "triage": {
+      "confirmed": 59,
+      "false_positive": 1,
+      "wontfix": 3
+     },
+     "confirmedSeverity": {
+      "high": 8,
+      "medium": 25,
+      "low": 29
+     }
     }
    ],
    "compares": [
     {
-     "store": "46a20fe34c54",
      "basisKb": 2720,
      "basisFiles": 133,
      "both": 12,
@@ -1734,31 +1672,31 @@
        "id": 2,
        "model": "codex:gpt-6.1-sol",
        "findings": 47,
-       "severity": {
-        "critical": 7,
-        "high": 15,
-        "medium": 25
-       },
        "unique": 35,
        "share": 0.59,
        "confirmed": 47,
        "falsePositive": 0,
-       "precision": 1
+       "precision": 1,
+       "severity": {
+        "critical": 7,
+        "high": 15,
+        "medium": 25
+       }
       },
       {
-       "id": 1,
+       "id": 3,
        "model": "claude-fable-5-2",
        "findings": 63,
-       "severity": {
-        "medium": 26,
-        "high": 7,
-        "low": 30
-       },
        "unique": 51,
        "share": 0.55,
        "confirmed": 62,
        "falsePositive": 1,
-       "precision": 0.98
+       "precision": 0.98,
+       "severity": {
+        "high": 7,
+        "medium": 26,
+        "low": 30
+       }
       }
      ]
     }
@@ -1768,52 +1706,36 @@
    "triage": [
     {
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": null,
+     "runner": "codex",
      "groupSize": 5,
      "findings": 98,
-     "verdicts": {
-      "false_positive": 1,
-      "real": 93,
-      "wontfix": 4
-     },
      "severityChanged": 23,
      "usd": 4.61,
-     "usdPerFinding": 0.047
+     "usdPerFinding": 0.047,
+     "verdicts": {
+      "real": 93,
+      "false_positive": 1,
+      "wontfix": 4
+     }
     }
    ],
    "efforts": []
   },
   {
-   "name": "scylladb/scylladb",
-   "public": true,
-   "url": "https://github.com/scylladb/scylladb",
+   "name": "Project G",
    "lang": "c++",
    "scans": [
     {
-     "id": 14,
-     "store": "bbf2b5b8b2f9",
-     "profile": "legacy-default@1 3a103d010090",
+     "id": 1,
      "model": "claude-opus-5-5",
-     "runner": "claude",
      "effort": null,
+     "runner": "claude",
+     "revision": 1,
      "chunkKb": 20,
-     "commit": "2e6c4df557ac",
      "files": 1807,
      "kb": 21406,
      "findings": 289,
-     "severity": {
-      "critical": 3,
-      "high": 19,
-      "low": 125,
-      "medium": 142
-     },
-     "triage": {
-      "confirmed": 160,
-      "false_positive": 6,
-      "open": 121,
-      "wontfix": 2
-     },
      "triaged": 168,
      "precision": 0.96,
      "usd": null,
@@ -1822,43 +1744,39 @@
      "confirmed": 162,
      "falsePositive": 6,
      "untriaged": 121,
-     "confirmedSeverity": {
-      "critical": 3,
-      "high": 17,
-      "low": 4,
-      "medium": 138
-     },
      "usdPerConfirmed": null,
      "agentMinutes": 251.3,
      "agentMinPer100Kb": 1.2,
-     "wallMinutes": 30.9
+     "wallMinutes": 30.9,
+     "severity": {
+      "critical": 3,
+      "high": 19,
+      "medium": 142,
+      "low": 125
+     },
+     "triage": {
+      "confirmed": 160,
+      "false_positive": 6,
+      "open": 121,
+      "wontfix": 2
+     },
+     "confirmedSeverity": {
+      "critical": 3,
+      "high": 17,
+      "medium": 138,
+      "low": 4
+     }
     },
     {
-     "id": 1,
-     "store": "scylladb-codex-sol",
-     "profile": "codex-sol@1 3ca05f4d905a",
+     "id": 2,
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": null,
+     "runner": "codex",
+     "revision": 2,
      "chunkKb": 40,
-     "commit": "c381b0628d3e",
      "files": 1901,
      "kb": 22320,
      "findings": 733,
-     "severity": {
-      "critical": 52,
-      "high": 384,
-      "low": 10,
-      "medium": 287
-     },
-     "triage": {
-      "confirmed": 701,
-      "duplicate": 21,
-      "false_positive": 2,
-      "fixed": 4,
-      "open": 3,
-      "wontfix": 2
-     },
      "triaged": 709,
      "precision": 1,
      "usd": 101.66,
@@ -1867,16 +1785,30 @@
      "confirmed": 707,
      "falsePositive": 2,
      "untriaged": 24,
-     "confirmedSeverity": {
-      "critical": 3,
-      "high": 260,
-      "low": 65,
-      "medium": 400
-     },
      "usdPerConfirmed": 0.14,
      "agentMinutes": 861.6,
      "agentMinPer100Kb": 3.9,
-     "wallMinutes": 98.2
+     "wallMinutes": 98.2,
+     "severity": {
+      "critical": 52,
+      "high": 384,
+      "medium": 287,
+      "low": 10
+     },
+     "triage": {
+      "confirmed": 701,
+      "false_positive": 2,
+      "open": 3,
+      "wontfix": 2,
+      "fixed": 4,
+      "duplicate": 21
+     },
+     "confirmedSeverity": {
+      "critical": 3,
+      "high": 260,
+      "medium": 400,
+      "low": 65
+     }
     }
    ],
    "compares": [],
@@ -1885,92 +1817,76 @@
    "triage": [
     {
      "model": null,
-     "runner": "claude",
      "effort": null,
+     "runner": "claude",
      "groupSize": 5,
      "findings": 19,
-     "verdicts": {
-      "real": 19
-     },
      "severityChanged": 19,
      "usd": null,
-     "usdPerFinding": null
+     "usdPerFinding": null,
+     "verdicts": {
+      "real": 19
+     }
     },
     {
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": null,
+     "runner": "codex",
      "groupSize": 5,
      "findings": 733,
-     "verdicts": {
-      "false_positive": 2,
-      "real": 727,
-      "unsure": 3,
-      "wontfix": 1
-     },
      "severityChanged": 233,
      "usd": 40.09,
-     "usdPerFinding": 0.055
+     "usdPerFinding": 0.055,
+     "verdicts": {
+      "real": 727,
+      "false_positive": 2,
+      "unsure": 3,
+      "wontfix": 1
+     }
     },
     {
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": "xhigh",
+     "runner": "codex",
      "groupSize": 3,
      "findings": 81,
-     "verdicts": {
-      "real": 81
-     },
      "severityChanged": 5,
      "usd": 9.08,
-     "usdPerFinding": 0.112
+     "usdPerFinding": 0.112,
+     "verdicts": {
+      "real": 81
+     }
     },
     {
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": "xhigh",
+     "runner": "codex",
      "groupSize": 5,
      "findings": 210,
-     "verdicts": {
-      "real": 210
-     },
      "severityChanged": 33,
      "usd": 14.94,
-     "usdPerFinding": 0.071
+     "usdPerFinding": 0.071,
+     "verdicts": {
+      "real": 210
+     }
     }
    ],
    "efforts": []
   },
   {
-   "name": "scylladb/seastar",
-   "public": true,
-   "url": "https://github.com/scylladb/seastar",
+   "name": "Project H",
    "lang": "c++",
    "scans": [
     {
-     "id": 15,
-     "store": "bbf2b5b8b2f9",
-     "profile": "codex-sol@1 3ca05f4d905a",
+     "id": 1,
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": null,
+     "runner": "codex",
+     "revision": 1,
      "chunkKb": 40,
-     "commit": "e2b0882376ec",
      "files": 384,
      "kb": 3990,
      "findings": 297,
-     "severity": {
-      "critical": 19,
-      "high": 171,
-      "low": 2,
-      "medium": 105
-     },
-     "triage": {
-      "confirmed": 266,
-      "duplicate": 28,
-      "fixed": 1,
-      "wontfix": 2
-     },
      "triaged": 269,
      "precision": 1,
      "usd": 19.19,
@@ -1979,12 +1895,6 @@
      "confirmed": 269,
      "falsePositive": 0,
      "untriaged": 28,
-     "confirmedSeverity": {
-      "critical": 2,
-      "high": 111,
-      "low": 26,
-      "medium": 158
-     },
      "usdPerConfirmed": 0.07,
      "agentMinutes": 181.7,
      "agentMinPer100Kb": 4.6,
@@ -1992,34 +1902,36 @@
      "unique": 37,
      "uniqueConfirmed": 37,
      "uniqueAgainst": 1,
-     "uniqueBasisKb": 439
+     "uniqueBasisKb": 439,
+     "severity": {
+      "critical": 19,
+      "high": 171,
+      "medium": 105,
+      "low": 2
+     },
+     "triage": {
+      "confirmed": 266,
+      "wontfix": 2,
+      "fixed": 1,
+      "duplicate": 28
+     },
+     "confirmedSeverity": {
+      "critical": 2,
+      "high": 111,
+      "medium": 158,
+      "low": 26
+     }
     },
     {
-     "id": 1,
-     "store": "bbf2b5b8b2f9",
-     "profile": "legacy-default@1 3a103d010090",
+     "id": 2,
      "model": "claude-opus-5-5",
-     "runner": "claude",
      "effort": null,
+     "runner": "claude",
+     "revision": 2,
      "chunkKb": 20,
-     "commit": "f55dc7ebed59",
      "files": 363,
      "kb": 3706,
      "findings": 144,
-     "severity": {
-      "critical": 2,
-      "high": 17,
-      "low": 50,
-      "medium": 75
-     },
-     "triage": {
-      "confirmed": 83,
-      "duplicate": 4,
-      "false_positive": 8,
-      "fixed": 7,
-      "open": 41,
-      "wontfix": 1
-     },
      "triaged": 99,
      "precision": 0.92,
      "usd": 20.5,
@@ -2028,12 +1940,6 @@
      "confirmed": 91,
      "falsePositive": 8,
      "untriaged": 45,
-     "confirmedSeverity": {
-      "critical": 1,
-      "high": 16,
-      "low": 9,
-      "medium": 69
-     },
      "usdPerConfirmed": 0.23,
      "agentMinutes": 46.1,
      "agentMinPer100Kb": 1.2,
@@ -2041,47 +1947,66 @@
      "unique": 14,
      "uniqueConfirmed": 9,
      "uniqueAgainst": 1,
-     "uniqueBasisKb": 439
+     "uniqueBasisKb": 439,
+     "severity": {
+      "critical": 2,
+      "high": 17,
+      "medium": 75,
+      "low": 50
+     },
+     "triage": {
+      "confirmed": 83,
+      "false_positive": 8,
+      "open": 41,
+      "wontfix": 1,
+      "fixed": 7,
+      "duplicate": 4
+     },
+     "confirmedSeverity": {
+      "critical": 1,
+      "high": 16,
+      "medium": 69,
+      "low": 9
+     }
     }
    ],
    "compares": [
     {
-     "store": "bbf2b5b8b2f9",
      "basisKb": 439,
      "basisFiles": 126,
      "both": 5,
      "scans": [
       {
-       "id": 15,
+       "id": 1,
        "model": "codex:gpt-6.1-sol",
        "findings": 42,
+       "unique": 37,
+       "share": 0.81,
+       "confirmed": 42,
+       "falsePositive": 0,
+       "precision": 1,
        "severity": {
         "critical": 2,
         "high": 21,
         "medium": 18,
         "low": 1
-       },
-       "unique": 37,
-       "share": 0.81,
-       "confirmed": 42,
-       "falsePositive": 0,
-       "precision": 1
+       }
       },
       {
-       "id": 1,
+       "id": 2,
        "model": "claude-opus-5-5",
        "findings": 19,
-       "severity": {
-        "critical": 1,
-        "medium": 8,
-        "high": 3,
-        "low": 7
-       },
        "unique": 14,
        "share": 0.29,
        "confirmed": 14,
        "falsePositive": 0,
-       "precision": 1
+       "precision": 1,
+       "severity": {
+        "critical": 1,
+        "high": 3,
+        "medium": 8,
+        "low": 7
+       }
       }
      ]
     }
@@ -2091,7 +2016,6 @@
      "id": 1,
      "sampleKb": 224,
      "issues": 14,
-     "created": "2026-11-24",
      "rows": [
       {
        "model": "claude-fable-5-2",
@@ -2156,7 +2080,6 @@
      "init": 1,
      "resultKb": 20,
      "status": "done",
-     "decision": "10KB was no better than 20KB",
      "rounds": [
       {
        "kb": 10,
@@ -2176,13 +2099,12 @@
      ]
     },
     {
-     "id": 4,
+     "id": 2,
      "model": "claude-fable-5-2",
      "effort": null,
      "init": 1,
      "resultKb": 40,
      "status": "done",
-     "decision": "quality dropped at 60KB (0.39 vs best 0.78)",
      "rounds": [
       {
        "kb": 20,
@@ -2205,75 +2127,62 @@
    "triage": [
     {
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": null,
+     "runner": "codex",
      "groupSize": 5,
      "findings": 284,
-     "verdicts": {
-      "real": 284
-     },
      "severityChanged": 91,
      "usd": 12.98,
-     "usdPerFinding": 0.046
+     "usdPerFinding": 0.046,
+     "verdicts": {
+      "real": 284
+     }
     },
     {
      "model": "codex:gpt-6.1-sol",
-     "runner": "codex",
      "effort": "xhigh",
+     "runner": "codex",
      "groupSize": 3,
      "findings": 106,
+     "severityChanged": 12,
+     "usd": 9.95,
+     "usdPerFinding": 0.094,
      "verdicts": {
       "real": 104,
       "wontfix": 2
-     },
-     "severityChanged": 12,
-     "usd": 9.95,
-     "usdPerFinding": 0.094
+     }
     },
     {
      "model": null,
-     "runner": "claude",
      "effort": null,
+     "runner": "claude",
      "groupSize": 5,
      "findings": 6,
-     "verdicts": {
-      "false_positive": 1,
-      "real": 5
-     },
      "severityChanged": 5,
      "usd": null,
-     "usdPerFinding": null
+     "usdPerFinding": null,
+     "verdicts": {
+      "real": 5,
+      "false_positive": 1
+     }
     }
    ],
    "efforts": []
   },
   {
-   "name": "private project A (go)",
-   "public": false,
-   "url": null,
+   "name": "Project I",
    "lang": "go",
    "scans": [
     {
      "id": 1,
-     "store": "b6300366a39d",
-     "profile": "legacy-default@1 3a103d010090",
      "model": "claude-opus-5-5",
-     "runner": "claude",
      "effort": null,
+     "runner": "claude",
+     "revision": 1,
      "chunkKb": 20,
-     "commit": "77e11c1885f7",
      "files": 2032,
      "kb": 9835,
      "findings": 374,
-     "severity": {
-      "high": 6,
-      "low": 189,
-      "medium": 179
-     },
-     "triage": {
-      "confirmed": 23,
-      "open": 351
-     },
      "triaged": 23,
      "precision": 1,
      "usd": 71.4,
@@ -2282,15 +2191,24 @@
      "confirmed": 23,
      "falsePositive": 0,
      "untriaged": 351,
-     "confirmedSeverity": {
-      "high": 6,
-      "low": 1,
-      "medium": 16
-     },
      "usdPerConfirmed": 3.1,
      "agentMinutes": 144,
      "agentMinPer100Kb": 1.5,
-     "wallMinutes": 17.4
+     "wallMinutes": 17.4,
+     "severity": {
+      "high": 6,
+      "medium": 179,
+      "low": 189
+     },
+     "triage": {
+      "confirmed": 23,
+      "open": 351
+     },
+     "confirmedSeverity": {
+      "high": 6,
+      "medium": 16,
+      "low": 1
+     }
     }
    ],
    "compares": [],
@@ -2299,7 +2217,6 @@
      "id": 1,
      "sampleKb": 200,
      "issues": 37,
-     "created": "2026-11-24",
      "rows": [
       {
        "model": "claude-opus-5-5",
@@ -2364,7 +2281,6 @@
      "init": 1,
      "resultKb": 20,
      "status": "done",
-     "decision": "10KB was no better than 20KB",
      "rounds": [
       {
        "kb": 10,
@@ -2390,7 +2306,6 @@
      "init": 1,
      "resultKb": 20,
      "status": "done",
-     "decision": "10KB was no better than 20KB",
      "rounds": [
       {
        "kb": 10,
@@ -2416,7 +2331,6 @@
      "init": 1,
      "resultKb": 40,
      "status": "done",
-     "decision": "quality dropped at 60KB (0.41 vs best 0.88)",
      "rounds": [
       {
        "kb": 20,
@@ -2442,7 +2356,6 @@
      "init": 1,
      "resultKb": 40,
      "status": "done",
-     "decision": "quality dropped at 60KB (0.55 vs best 0.79)",
      "rounds": [
       {
        "kb": 10,
@@ -2470,16 +2383,16 @@
    "triage": [
     {
      "model": null,
-     "runner": null,
      "effort": null,
+     "runner": null,
      "groupSize": 5,
      "findings": 23,
-     "verdicts": {
-      "real": 23
-     },
      "severityChanged": 17,
      "usd": null,
-     "usdPerFinding": null
+     "usdPerFinding": null,
+     "verdicts": {
+      "real": 23
+     }
     }
    ],
    "efforts": []

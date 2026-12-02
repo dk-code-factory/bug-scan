@@ -4,7 +4,27 @@
   const cur = document.querySelector('nav.site a[aria-current="page"]');
   const showCur = () => { if (cur && cur.parentElement.scrollWidth > cur.parentElement.clientWidth) { const box = cur.parentElement, a = cur.getBoundingClientRect(), b = box.getBoundingClientRect(); box.scrollLeft += a.left - b.left - (b.width - a.width) / 2; } };
   showCur(); addEventListener('load', showCur); addEventListener('resize', showCur);
-  const data = await (await fetch('data.json', { cache: 'no-cache' })).json();
+  const themeButton = document.getElementById('theme-toggle');
+  if (themeButton) {
+    themeButton.addEventListener('click', () => {
+      const current = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      const next = current === 'dark' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem('bug-scan-theme', next); } catch {}
+      themeButton.setAttribute('aria-label', `Switch to ${next === 'dark' ? 'light' : 'dark'} theme`);
+    });
+  }
+  let data;
+  try {
+    const response = await fetch('data.json', { cache: 'no-cache' });
+    if (response.ok === false) throw new Error('Data unavailable');
+    data = await response.json();
+    if (!Array.isArray(data.repos)) throw new Error('Invalid data');
+  } catch {
+    const main = document.querySelector('main');
+    if (main) main.innerHTML = '<div class="status-panel" role="alert"><span class="eyebrow">DATA UNAVAILABLE</span><h1>The study could not load.</h1><p>Reload the page to try again.</p><button type="button" onclick="location.reload()">Reload data</button></div>';
+    return;
+  }
   const $ = (id) => document.getElementById(id);
   const NS = 'http://www.w3.org/2000/svg';
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -37,18 +57,27 @@
   const SEVS = ['critical', 'high', 'medium', 'low'];
   const sevTh = '<th>total</th><th>critical</th><th>high</th><th>medium</th><th>low</th>';
   const sevTd = (total, sev) => `<td><b>${total ?? '–'}</b></td>` + SEVS.map((k) => `<td>${(sev && sev[k]) || 0}</td>`).join('');
-  // plain description of each repository for readers who don't know it
-  const WHAT = { 'scylladb/cpp-rs-driver': 'C/C++ driver API in Rust', 'scylladb/csharp-driver': 'C# database driver', 'scylladb/gocql': 'Go database driver',
-    'scylladb/java-driver': 'Java database driver', 'scylladb/nodejs-rs-driver': 'Node.js driver, TypeScript + Rust', 'scylladb/scylla-rust-driver': 'Rust database driver',
-    'scylladb/scylladb': 'C++ database', 'scylladb/seastar': 'C++ async framework', 'private project A (go)': 'private Go code' };
-  const repoLink = (r) => (r.url ? `<a href="${r.url}">${esc(r.name)}</a>` : esc(r.name));
-  // model page headings: plain description first, repo slug as a small secondary link
-  const repoTitle = (r) => (WHAT[r.name] ? esc(WHAT[r.name].replace(/^./, (c) => c.toUpperCase())) : esc(r.name));
-  const repoSrc = (r) => { if (/^private/.test(r.name) || !WHAT[r.name]) return ''; const t = esc(r.name.replace(/^scylladb\//, '')); return ` <span class="muted">(${r.url ? `<a href="${r.url}">${t}</a>` : t})</span>`; };
+  // Published data has anonymous labels only; project identity never drives presentation.
+  const repoLink = (r) => `<span class="project-label">${esc(r.name)}</span>`;
+  const repoTitle = (r) => esc(r.name);
+  const repoSrc = (r) => r.lang ? ` <span class="project-lang">${esc(r.lang.toUpperCase())}</span>` : '';
+  const judgeSource = (e) => e.triageModel ? `${modelInfo(e.triageModel).name} auto-triage${e.triageEffort ? ` at ${e.triageEffort} effort` : ''}${e.handConfirmed ? ` (${e.handConfirmed} findings confirmed earlier by hand)` : ''}` : 'triage model not recorded';
 
   // ---------- tooltip
   const tip = $('tip');
   function bindTip(el, html) {
+    el.setAttribute('tabindex', '0');
+    el.setAttribute('role', 'img');
+    el.setAttribute('aria-label', html.replace(/<br>/g, '. ').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&'));
+    el.addEventListener('focus', () => {
+      const box = el.getBoundingClientRect();
+      tip.innerHTML = html; tip.style.display = 'block';
+      tip.style.left = Math.max(8, Math.min(box.left + scrollX, document.documentElement.clientWidth - tip.offsetWidth - 12)) + 'px';
+      tip.style.top = box.bottom + scrollY + 10 + 'px';
+    });
+    const hide = () => { tip.style.display = 'none'; };
+    el.addEventListener('blur', hide);
+    el.addEventListener('keydown', (event) => { if (event.key === 'Escape') hide(); });
     el.addEventListener('mousemove', (e) => {
       tip.innerHTML = html; tip.style.display = 'block';
       const x = Math.min(e.pageX + 12, document.documentElement.scrollWidth - tip.offsetWidth - 8);
@@ -72,13 +101,13 @@
   const triaged = allScans.reduce((s, x) => s + x.triaged, 0);
   const confirmedAll = allScans.reduce((s, x) => s + x.confirmed, 0), fpAll = allScans.reduce((s, x) => s + x.falsePositive, 0);
   if ($('headline')) $('headline').innerHTML = [
-    ['repositories', data.repos.length, 'open-source and private'],
-    ['full scans', allScans.length, allScans.length ? `${kb(Math.min(...allScans.map((x) => x.kb)))}–${kb(Math.max(...allScans.map((x) => x.kb)))} of code each; the same code is often rescanned with another model or effort level to compare them` : 'No full scans yet'],
-    ['triaged findings that were real', confirmedAll + fpAll ? Math.round((100 * confirmedAll) / (confirmedAll + fpAll)) + '%' : '–', `${confirmedAll.toLocaleString()} of ${(confirmedAll + fpAll).toLocaleString()} triaged findings (out of ${totalFindings.toLocaleString()}). Mostly checked by Codex auto-triage, not by hand, so Codex findings may be judged leniently`],
+    ['repositories', data.repos.length, 'anonymous codebases'],
+    ['full scans', allScans.length, allScans.length ? `${kb(Math.min(...allScans.map((x) => x.kb)))}–${kb(Math.max(...allScans.map((x) => x.kb)))} of code per scan` : 'No full scans yet'],
+    ['reported findings', totalFindings.toLocaleString(), 'Counted per scan. Agent triage is agreement, not a reproduced bug.'],
     ...(() => {
       const full = new Set(allScans.map((s) => modelInfo(s.model).name));
       const calOnly = [...new Set(data.repos.flatMap((r) => r.inits.flatMap((i) => i.rows.map((x) => modelInfo(x.model).name))))].filter((m) => !full.has(m));
-      return [['models compared', full.size + calOnly.length, `${[...full].map(esc).join(', ')} in full scans${calOnly.length ? `; ${calOnly.map(esc).join(' and ')} only on small calibration samples` : ''}`]];
+      return [['models compared', full.size + calOnly.length, `${full.size} in full scans${calOnly.length ? ` · ${calOnly.length} on calibration samples only` : ''}`]];
     })(),
   ].map(([k, v, p]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div><p>${p}</p></div>`).join('');
 
@@ -112,12 +141,12 @@
   if (b && $('bench-chart')) {
     const br = data.repos.find((r) => r.name === b.repo) || { name: b.repo };
     $('bench-desc').innerHTML = `${repoTitle(br)}${repoSrc(br)}: ${b.sampleKb}KB / ${b.lines.toLocaleString()} lines of Go with ${b.knownBugs} verified bugs
-      (filed upstream) and ${b.distinctIssues} distinct issues found across all models. Each model at the chunk size its own calibration chose (${esc(b.date)}).`;
+      and ${b.distinctIssues} distinct issues found across all models. Each model at the chunk size its own calibration chose.`;
     scatter($('bench-chart'), b.rows.map((r) => ({ x: r.usdPer100Kb, y: r.quality, model: r.model,
       tip: `<b>${esc(modelInfo(r.model).name)}</b><br>quality ${f2(r.quality)} · ${r.bugsFound}/${b.knownBugs} known bugs<br>${usd(r.usdPer100Kb)}/100KB at ${r.chunkKb}KB chunks` })),
     { xLabel: '$ per 100KB reviewed', yLabel: 'quality' });
-    $('bench-table').innerHTML = `<tr><th>model</th><th>chunk</th><th>known bugs</th><th>quality</th><th>$/100KB</th><th>$/1k lines</th><th>calibration $</th><th class="l">note</th></tr>` +
-      b.rows.map((r) => `<tr><td>${sw(r.model)}</td><td>${r.chunkKb}KB</td><td>${r.bugsFound}/${b.knownBugs}</td><td>${f2(r.quality)}</td><td>${usd(r.usdPer100Kb)}</td><td>${usd(r.usdPer1kLoc)}</td><td>${usd(r.calibrationUsd)}</td><td class="l muted" style="white-space:normal">${esc(/rounds failed/.test(r.note || '') ? 'incomplete: reviewers stopped early' : r.note || '')}</td></tr>`).join('');
+    $('bench-table').innerHTML = `<tr><th>model</th><th>chunk</th><th>known bugs</th><th>quality</th><th>$/100KB</th><th>$/1k lines</th><th>calibration $</th></tr>` +
+      b.rows.map((r) => `<tr><td>${sw(r.model)}</td><td>${r.chunkKb}KB</td><td>${r.bugsFound}/${b.knownBugs}</td><td>${f2(r.quality)}</td><td>${usd(r.usdPer100Kb)}</td><td>${usd(r.usdPer1kLoc)}</td><td>${usd(r.calibrationUsd)}</td></tr>`).join('');
   }
 
   // ---------- head-to-head (provider page): severity each reviewer gave on the compared files
@@ -157,7 +186,7 @@
           const chosen = x.kb === c.resultKb;
           svgEl('circle', { cx: X(x.kb), cy: Y(x.score), r: chosen ? 5 : 3.5, fill: chosen ? col : 'var(--surface-1)', stroke: col, 'stroke-width': 2 }, svg);
           bindTip(svgEl('circle', { cx: X(x.kb), cy: Y(x.score), r: 10, class: 'hit' }, svg),
-            `<b>${esc(modelInfo(c.model).name)}${c.effort ? ' ' + esc(c.effort) : ''}</b> at ${x.kb}KB<br>score ${f2(x.score)}${chosen ? ' · chosen' : ''}${c.decision ? `<br><span class="muted">${esc(c.decision)}</span>` : ''}`);
+            `<b>${esc(modelInfo(c.model).name)}${c.effort ? ' ' + esc(c.effort) : ''}</b> at ${x.kb}KB<br>score ${f2(x.score)}${chosen ? ' · chosen' : ''}`);
         }
       }
       box.appendChild(svg);
@@ -174,7 +203,7 @@
   if ($('init-body')) $('init-body').innerHTML = data.repos.flatMap((r) => r.inits.map((i) => {
     // drop the price columns when the run recorded no prices at all
     const priced = i.rows.some((x) => x.usdPer100Kb != null || x.calibrationUsd != null);
-    return `<h3>${repoTitle(r)}${repoSrc(r)} <span class="muted">— ${kb(i.sampleKb)} sample, ${i.issues} distinct issues (${esc(i.created)})${priced ? '' : ', prices not recorded'}</span></h3>
+    return `<h3>${repoTitle(r)}${repoSrc(r)} <span class="muted">— ${kb(i.sampleKb)} sample, ${i.issues} distinct issues${priced ? '' : ', prices not recorded'}</span></h3>
      <div class="table-wrap"><table><tr><th>model</th><th>chunk</th><th>quality</th><th>findings</th>${priced ? '<th>$/100KB</th><th>calibration $</th>' : ''}</tr>` +
     i.rows.sort((a, b) => (b.quality ?? -1) - (a.quality ?? -1)).map((x) => `<tr><td>${withEffort(x.model, x.effort)}${x.status === 'done' ? '' : ` <span class="muted">(${esc(x.status)}, no result)</span>`}</td><td>${x.chunkKb ? x.chunkKb + 'KB' : '–'}</td><td><b>${x.status === 'done' ? f2(x.quality) : '–'}</b></td><td>${x.status === 'done' ? (x.findings ?? '–') : '–'}</td>${priced ? `<td>${usd(x.usdPer100Kb)}</td><td>${usd(x.calibrationUsd)}</td>` : ''}</tr>`).join('') +
     '</table></div>';
@@ -223,7 +252,7 @@
   const range = (xs, fmt) => { xs = xs.filter((v) => v !== null && v !== undefined); if (!xs.length) return '–'; const a = Math.min(...xs), b = Math.max(...xs); return a === b ? fmt(a) : `${fmt(a)}–${fmt(b)}`; };
   const langOf = (r) => langsOf(r).join(' + ') || '?';
   // where = language and size first; the repository name is secondary
-  const where = (r, what) => `<b>${esc(langOf(r))}</b>, ${what} <span class="muted">(${r.url || !/^private/.test(r.name) ? repoLink(r) : 'private repository'})</span>`;
+  const where = (r, what) => `<b>${esc(langOf(r))}</b>, ${what} <span class="muted">(${repoLink(r)})</span>`;
   // no recorded effort: Codex ran at its CLI default (high); Claude ran without an effort setting
   const effTag = (s) => (s && s.effort ? ` <code>${esc(s.effort)}</code>` : family(s && s.model) === 'Codex gpt-6.1-sol' ? ' <span class="muted">CLI default (<code>high</code>)</span>' : ' <span class="muted">default effort (level not recorded)</span>');
   function evidence(L) {
@@ -233,7 +262,7 @@
       for (const c of r.compares) {
         compared = true;
         const [a, b] = c.scans.slice().sort((x, y) => y.share - x.share);
-        const sa = r.scans.find((s) => s.id === a.id && s.store === c.store) || {}, sb = r.scans.find((s) => s.id === b.id && s.store === c.store) || {};
+        const sa = r.scans.find((s) => s.id === a.id) || {}, sb = r.scans.find((s) => s.id === b.id) || {};
         const part = sa.kb && sb.kb && (sa.kb !== c.basisKb || sb.kb !== c.basisKb);
         const at = (x) => (x.usdPer100Kb ? `, ${usd(x.usdPer100Kb)}/100KB${part ? ` <span class="muted">(whole ${kb(x.kb)} scan)</span>` : ''}` : ', <span class="muted">price not recorded</span>');
         const conf = (x) => ` <span class="muted">(${x.confirmed} confirmed)</span>`;
@@ -253,20 +282,20 @@
         items.push(`${where(r, `effort study, ${e.rows.length} full scans of the same ${kb(e.basisKb)}`)}: recall — ${leaders.map((x) => `best ${sw(x.model)} <code>${esc(x.effort || 'default')}</code> <b>${f2(x.confirmedRecall)}</b> at ${usd(x.usdPer100Kb)}/100KB`).join('; ')}`);
       }
       // scans with no head-to-head partner; precision only when at least a fifth of the findings were triaged
-      const paired = (s) => r.compares.some((c) => c.store === s.store && c.scans.some((x) => x.id === s.id)) || (r.efforts || []).some((e) => e.rows.some((x) => x.id === s.id));
+      const paired = (s) => r.compares.some((c) => c.scans.some((x) => x.id === s.id)) || (r.efforts || []).some((e) => e.rows.some((x) => x.id === s.id));
       for (const s of r.scans.filter((x) => !paired(x))) {
         const pr = s.findings && s.triaged / s.findings >= 0.2 ? `precision ${f2(s.precision)} on ${s.triaged} triaged of ${s.findings} findings`
           : `only ${s.triaged} of ${s.findings} findings triaged, too few for a precision figure`;
         const self = family(s.model) === 'Codex gpt-6.1-sol' && s.triaged / s.findings >= 0.2 ? ' <span class="muted">(triaged mostly by Codex auto-triage, so precision may be overstated)</span>' : '';
-        const early = (r.efforts || []).some((e) => e.basisKb === s.kb && e.rows.every((x) => x.id > s.id)) ? ' <span class="muted">(earlier scan, not part of the effort study)</span>' : '';
+        const early = '';
         single.push(`${where(r, kb(s.kb))}: ${sw(s.model)}${effTag(s)}${early} — ${pr}${self}${s.usdPer100Kb ? `, ${usd(s.usdPer100Kb)}/100KB` : ', <span class="muted">price not recorded</span>'}`);
       }
     }
-    if (L !== 'any' && data.bench && L === 'Go') cals.push(`<b>Go</b>, ${kb(data.bench.sampleKb)} known-bug benchmark <span class="muted">(gocql)</span>: known bugs found — ${data.bench.rows.map((x) => `${sw(x.model)} ${x.bugsFound}/${data.bench.knownBugs}${x.usdPer100Kb != null ? ` <span class="muted">at ${usd(x.usdPer100Kb)}/100KB</span>` : ''}`).join(', ')} <span class="muted">(default effort, level not recorded)</span>`);
+    if (L !== 'any' && data.bench && L === 'Go') cals.push(`<b>Go</b>, ${kb(data.bench.sampleKb)} known-bug benchmark <span class="muted">(${esc(data.bench.repo || 'anonymous sample')})</span>: known bugs found — ${data.bench.rows.map((x) => `${sw(x.model)} ${x.bugsFound}/${data.bench.knownBugs}${x.usdPer100Kb != null ? ` <span class="muted">at ${usd(x.usdPer100Kb)}/100KB</span>` : ''}`).join(', ')} <span class="muted">(default effort, level not recorded)</span>`);
     return { items, cals, single, compared, cal };
   }
   function chunkFor(L, model, short) {
-    const cs = reposOf(L).flatMap((r) => r.curves.filter((c) => family(c.model) === family(model) && c.resultKb).map((c) => (short ? `${c.resultKb}KB` : `${c.resultKb}KB on ${r.name.replace(/^scylladb\//, '')}`)));
+    const cs = reposOf(L).flatMap((r) => r.curves.filter((c) => family(c.model) === family(model) && c.resultKb).map((c) => (short ? `${c.resultKb}KB` : `${c.resultKb}KB on ${r.name}`)));
     return cs.length ? [...new Set(cs)].join(short ? ' / ' : ', ') : null;
   }
   const SHORT = { 'Codex gpt-6.1-sol': 'Codex', 'Opus 5.5': 'Opus', 'Fable 5.2': 'Fable', 'Sonnet 5.5': 'Sonnet', 'Haiku 5.5': 'Haiku' };
@@ -286,7 +315,7 @@
   // the same goals when only Claude models may be used
   const CLAUDE = {
     value: { title: 'Opus 5.5 at <code>medium</code>', runs: [['opus-medium', OP, 'medium']],
-      why: 'Opus at low, medium and high found about the same (recall 0.12–0.17); medium costs $0.28 per confirmed bug, about the same as <code>low</code> ($0.27), and finds a little more. Fable 5.2 scored higher on 2 of 3 small samples (not on the private Go one) at ~2× Opus\'s price; run <code>/bug-scan:init</code> to compare them on your code.' },
+      why: 'Opus at low, medium and high found about the same (recall 0.12–0.17); medium costs $0.28 per confirmed bug, about the same as <code>low</code> ($0.27), and finds a little more. Fable 5.2 scored higher on 2 of 3 small samples at ~2× Opus\'s price; run <code>/bug-scan:benchmark</code> to compare them on your code.' },
     most: { title: 'Opus 5.5 at <code>max</code>', runs: [['opus-max', OP, 'max']],
       why: 'The most any single Claude run found (recall 0.35), at about 5× the price of <code>high</code> ($5.89 vs $1.20/100KB).' },
     cheap: { title: 'Opus 5.5 at <code>low</code>', runs: [['opus-low', OP, 'low']],
@@ -295,12 +324,12 @@
   GOALS.quick = { title: 'Opus 5.5 at <code>low</code>', runs: [['opus-low', OP, 'low']],
     why: 'Opus reviewers finish 6–14× faster than Codex per 100KB: the 995KB effort-study scan took 4 minutes of wall clock at <code>low</code> against 53 for Codex <code>xhigh</code>. You trade recall for it (0.12 vs 0.40). Fastest Codex level: <code>low</code>, 10.2 agent-min/100KB, recall 0.17.' };
   const NOTES = {
-    'Go|claude': 'On Go, Opus found 7/7 known gocql bugs and scored highest (0.74) on the private Go sample, but Fable scored higher on the gocql sample (0.49 vs 0.29): the Claude ranking depends on the codebase. Sonnet came close on the private sample (0.68 at $0.31/100KB) but found only 4/7 known bugs.',
-    'Go|value': 'On gocql Codex found share 0.76 vs Fable 0.43 on the same 1.4MB.',
-    'C++|claude': 'On the seastar sample Fable scored highest (0.65 vs Opus 0.48) at about twice Opus\'s price; Sonnet scored 0.09 — avoid it on C++.',
-    'C++|value': 'On seastar Codex had share 0.81 vs Opus 0.29.',
-    'Rust|value': 'On scylla-rust-driver Codex and Fable had similar shares (0.59 vs 0.55); Fable confirmed more bugs (62 vs 47, about half of them low severity) but cost about 7× as much.',
-    'Rust|claude': 'Opus and Fable were never compared on the same Rust code: each scanned a different part of scylla-rust-driver, Fable at $1.93/100KB and Opus at $0.40.',
+    'Go|claude': 'On Go, Opus found 7/7 known benchmark bugs and scored highest (0.74) on the second Go sample, but Fable scored higher on the Go benchmark sample (0.49 vs 0.29): the Claude ranking depends on the codebase. Sonnet came close on the second Go sample (0.68 at $0.31/100KB) but found only 4/7 known bugs.',
+    'Go|value': 'On the Go codebase Codex found share 0.76 vs Fable 0.43 on the same 1.4MB.',
+    'C++|claude': 'On the C++ codebase sample Fable scored highest (0.65 vs Opus 0.48) at about twice Opus\'s price; Sonnet scored 0.09 — avoid it on C++.',
+    'C++|value': 'On C++ codebase Codex had share 0.81 vs Opus 0.29.',
+    'Rust|value': 'On the Rust codebase Codex and Fable had similar shares (0.59 vs 0.55); Fable confirmed more bugs (62 vs 47, about half of them low severity) but cost about 7× as much.',
+    'Rust|claude': 'Opus and Fable were never compared on the same Rust code: each scanned a different part of the Rust codebase, Fable at $1.93/100KB and Opus at $0.40.',
   };
   function renderPick() {
     const L = $('pick-lang').value, G = $('pick-goal').value, claudeOnly = $('pick-claude').checked;
@@ -314,7 +343,7 @@
     const f = one ? { recall: f2(one.confirmedRecall), price: usd(one.usdPer100Kb), perBug: usd(one.usdPerConfirmed), time: (one.agentMinutes / study.e.basisKb * 100).toFixed(1), precision: f2(one.precision) }
       : { recall: g.recall ?? '–', price: g.price ?? '–', perBug: g.perBug ?? '–', time: g.time ?? '–', precision: range(rs.map((x) => x.precision), f2) };
     const wall = one ? studyWall(study.r, one) : null;
-    const triager = study ? esc(String(study.e.triagedBy).replace(/\s*\((\d+) findings confirmed earlier by hand\)/, ', plus $1 confirmed by hand')) : '';
+    const triager = study ? esc(judgeSource(study.e).replace(/\s*\((\d+) findings confirmed earlier by hand\)/, ', plus $1 confirmed by hand')) : '';
     const src = study ? `<p class="note"><b>Caveats:</b> Codex judged its own findings here, so Codex precision may be overstated. Wall clock is from this one run, whose <code>--concurrency</code> was not recorded; yours at the default of 10 may differ. Source: one effort study, ${study.e.rows.length} full scans of the same ${kb(study.e.basisKb)} of ${esc(langOf(study.r))}${g.runs.length > 1 ? ', both runs added together' : ''}.</p>
       <details class="defs note"><summary>What each figure means</summary><dl>
         <dt>Recall</dt><dd>severity-weighted share of the ${study.e.confirmedIssues} confirmed issues all runs found together</dd>
@@ -327,7 +356,7 @@
     const studyLangs = study ? langsOf(study.r) : [];
     const offLang = study && L !== 'any' && !studyLangs.includes(L)
       ? `<p class="warn">These figures were measured on ${esc(langOf(study.r))} code; there is no effort study on ${L === 'other' ? 'other languages' : esc(L)}.</p>` : '';
-    const note = NOTES[`${L}|${claudeOnly ? 'claude' : G}`] || (L !== 'any' && !ev.compared ? `No two models were compared on ${esc(L)} yet, so this is the general recommendation. Run <code>/bug-scan:init</code> to compare models on your own repository.` : '');
+    const note = NOTES[`${L}|${claudeOnly ? 'claude' : G}`] || (L !== 'any' && !ev.compared ? `No two models were compared on ${esc(L)} yet, so this is the general recommendation. Run <code>/bug-scan:benchmark</code> to compare models on your own repository.` : '');
     const chunks = g.runs.map(([, m]) => {
       if (m.startsWith('codex:')) return `${sw(m)}: 40KB, set by <code>--chunk-kb 40</code> below. Every Codex scan here used it; other sizes are untested`;
       const c = chunkFor(L, m) || chunkFor('any', m);
@@ -340,9 +369,11 @@
       ${offLang}<p>${g.why}</p>${note ? `<p>${note}</p>` : ''}
       <div class="facts"><div><b>${f.recall}</b>recall</div><div><b>${f.price}</b>per 100KB of code</div><div><b>${f.perBug}</b>per confirmed bug</div>${wall !== null ? `<div><b>${wall} min</b>wall clock for the whole ${kb(study.e.basisKb)} scan (≈${Math.round(one.agentMinutes / wall)} reviewers busy on average)</div>` : ''}<div><b>${f.time}</b>agent-minutes per 100KB (summed over reviewers)</div><div><b>${f.precision}</b>precision</div></div>
       ${src}
+      <details class="config-details"><summary>Use this configuration</summary>
       <p class="muted" style="margin:4px 0">Chunk size</p><ul>${chunks.map((c) => `<li>${c}</li>`).join('')}</ul>
       <p class="muted" style="margin:4px 0">Commands: run in the repository you scan; <code>bug-scan.js</code> is <code>node &lt;bug-scan dir&gt;/bin/bug-scan.js</code> (the plugin's or your clone's). Or ask <code>/bug-scan:scan</code> in Claude Code to run this setup for you.</p>
-      <pre><code>${esc(cmds)}</code></pre>
+      <pre><code>${esc(cmds)}</code></pre></details>
+      <details class="evidence-details"><summary>Inspect the comparisons and calibration evidence</summary>
       <h4>Codex vs Claude, full scans compared on the code both covered — ${L === 'any' ? 'all languages' : esc(L)}</h4>
       <p class="note"><b>Compare models within a row, not across rows:</b> each row uses its own severity-weighted measure.</p>
       <details class="defs note"><summary>What each measure means</summary><dl>
@@ -352,8 +383,8 @@
         <dt>$/100KB</dt><dd>API list price of all agent tokens, same basis for every model</dd>
       </dl></details>
       <ul>${ev.items.map((x) => `<li>${x}</li>`).join('') || '<li class="muted">No Codex-vs-Claude full scans on this language yet.</li>'}</ul>
-      ${ev.cals.length ? `<h4>Claude models against each other, small samples</h4><ul>${ev.cals.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}${ev.cal ? '<p class="note">The Claude order changes from one codebase to another, so run <code>/bug-scan:init</code> on your own repository to pick a Claude model.</p>' : ''}
-      ${ev.single.length ? `<details><summary class="muted">Scans without a head-to-head comparison (${ev.single.length})</summary><ul>${ev.single.map((x) => `<li>${x}</li>`).join('')}</ul></details>` : ''}</div>`;
+      ${ev.cals.length ? `<h4>Claude models against each other, small samples</h4><ul>${ev.cals.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}${ev.cal ? '<p class="note">The Claude order changes from one codebase to another, so run <code>/bug-scan:benchmark</code> on your own repository to pick a Claude model.</p>' : ''}
+      ${ev.single.length ? `<details><summary class="muted">Scans without a head-to-head comparison (${ev.single.length})</summary><ul>${ev.single.map((x) => `<li>${x}</li>`).join('')}</ul></details>` : ''}</details></div>`;
   }
   if ($('pick-lang')) {
     $('pick-lang').innerHTML = `<option value="any">Any language</option>` + langNames.map((l) => `<option>${esc(l)}</option>`).join('') + '<option value="other">Other</option>';
@@ -375,18 +406,18 @@
     const shaky = (s) => s.findings > 0 && s.untriaged / s.findings > SHAKY;
     const CONF_COLS = ['conf', 'cHigh', 'confPer100', 'usdConf', 'fpRate'];
     // unique between scans at different commits partly reflects code changes, not the models
-    const uniqApprox = (s) => s.unique != null && s.repo.scans.some((o) => o.unique != null && o.commit !== s.commit);
+    const uniqApprox = (s) => s.unique != null && s.repo.scans.some((o) => o.unique != null && o.revision !== s.revision);
     // the number of scans compared against goes in the repository row when it is the same for all of them
     const uniqN = (r) => { const n = new Set(r.scans.map((s) => s.uniqueAgainst).filter((v) => v != null)); return n.size === 1 ? [...n][0] : null; };
     const uniqFmt = (v, s) => (v === null || v === undefined ? '–' : !s.repo ? String(v) : `${uniqApprox(s) ? '≈' : ''}${v}${uniqN(s.repo) == null ? ` <span class="muted">of ${s.uniqueAgainst} other scans</span>` : ''}`);
     // why a scan has no unique count although its repository has others
-    const uniqMissing = (s) => (s.unique == null && s.repo.scans.some((o) => o.unique != null) ? (s.repo.scans.some((o) => o.unique != null && o.commit !== s.commit) ? 'Not compared: this scan ran at a different commit from the others' : 'Not compared with the other scans') : null);
+    const uniqMissing = (s) => (s.unique == null && s.repo.scans.some((o) => o.unique != null) ? (s.repo.scans.some((o) => o.unique != null && o.revision !== s.revision) ? 'Not compared: this scan ran at a different commit from the others' : 'Not compared with the other scans') : null);
     const isCodex = (m) => family(m) === 'Codex gpt-6.1-sol';
     const effLabel = (s) => s.effort || (isCodex(s.model) ? 'default (high)' : 'default');
     const langOfRepo = (r) => langsOf(r).join(' + ') || '?';
-    // placeholder names like 'private project A (go)' already carry the language, which the explorer shows separately
+    // Project labels are independent of language and source identity.
     const exName = (r) => r.name.replace(/ \([a-z+#]+\)$/, '');
-    const exLink = (r) => (r.url ? repoLink(r) : esc(exName(r)));
+    const exLink = (r) => repoLink(r);
     // id, header, group, value, format(v, s), views, plottable, definition
     const COLS = [
       ['kb', 'code', '', (s) => s.kb, kb, ['findings', 'cost', 'all'], 0, 'Code reviewed by this scan'],
@@ -416,7 +447,7 @@
     const rows = allScans.map((s) => ({ s, lang: langsOf(s.repo) }));
     const fill = (id, opts) => { $(id).innerHTML = opts.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join(''); };
     const repoOrder = data.repos.slice().sort((a, b) => b.scans.length - a.scans.length || a.name.localeCompare(b.name));
-    fill('ex-repo', [['any', 'Any repository'], ...repoOrder.map((r) => [r.name, `${exName(r)} (${langOfRepo(r)}, ${r.scans.length} scan${r.scans.length > 1 ? 's' : ''})`])]);
+    fill('ex-repo', [['any', 'All projects'], ...repoOrder.map((r) => [r.name, `${exName(r)} (${langOfRepo(r)}, ${r.scans.length} scan${r.scans.length > 1 ? 's' : ''})`])]);
     // a mixed-language repository matches each of its languages; say so in the option
     fill('ex-lang', [['any', 'Any language'], ...langNames.map((l) => { const mixed = data.repos.filter((r) => langsOf(r).length > 1 && langsOf(r).includes(l)).map(langOfRepo); return [l, mixed.length ? `${l} (incl. ${[...new Set(mixed)].join(', ')})` : l]; })]);
     const fams = [...new Set(allScans.map((s) => family(s.model)))].sort();
@@ -428,7 +459,7 @@
     fill('ex-x', plot.map((c) => [c[0], c[1]]));
     fill('ex-y', plot.map((c) => [c[0], c[1]]));
     $('ex-x').value = 'usd100'; $('ex-y').value = 'confPer100';
-    fill('ex-chart-repo', [...repoOrder.map((r) => [r.name, `${exName(r)} (${r.scans.length} scan${r.scans.length > 1 ? 's' : ''})`]), ['any', 'All repositories (not comparable)']]);
+    fill('ex-chart-repo', [...repoOrder.map((r) => [r.name, `${exName(r)} (${r.scans.length} scan${r.scans.length > 1 ? 's' : ''})`]), ['any', 'All projects (different code)']]);
     $('ex-chart-repo').value = repoOrder[0]?.name || 'any';
     let sortK = 'natural', asc = true;
     // natural order: model, then effort low→ultra (unset effort last)
@@ -458,7 +489,7 @@
       const g0 = new Set();
       for (const c of cols) { const g = groups[groups.length - 1]; if (g && g.name === c[2]) g.n++; else { groups.push({ name: c[2], n: 1 }); g0.add(c[0]); } }
       const head1 = `<tr><th class="sticky"></th>${groups.map((g) => `<th class="grp" colspan="${g.n}">${esc(g.name)}</th>`).join('')}</tr>`;
-      const head2 = `<tr><th class="l sticky${sortK === 'natural' ? ' sorted asc' : ''}" data-k="natural" title="Sort by model, then effort low → ultra, unset (tool default) last">model · effort</th>${cols.map((c) => `<th data-k="${c[0]}"${c[7] ? ` title="${esc(c[7])}"` : ''} class="${g0.has(c[0]) ? 'g0 ' : ''}${c[0] === sortK ? 'sorted' + (asc ? ' asc' : '') : ''}">${esc(c[1])}</th>`).join('')}</tr>`;
+      const head2 = `<tr><th class="l sticky${sortK === 'natural' ? ' sorted asc' : ''}" data-k="natural" title="Sort by model, then effort low → ultra, unset (tool default) last"><button class="sort-button" type="button">model · effort</button></th>${cols.map((c) => `<th data-k="${c[0]}"${c[7] ? ` title="${esc(c[7])}"` : ''} class="${g0.has(c[0]) ? 'g0 ' : ''}${c[0] === sortK ? 'sorted' + (asc ? ' asc' : '') : ''}"><button class="sort-button" type="button">${esc(c[1])}</button></th>`).join('')}</tr>`;
       const cell = (c, s) => {
         const v = c[4](c[3](s), s), flag = CONF_COLS.includes(c[0]) && shaky(s) && c[3](s) !== null && c[3](s) !== undefined;
         const body = c[0] === 'findings' || c[0] === 'conf' ? `<b>${v}</b>` : v;
@@ -468,18 +499,23 @@
         return flag ? `<td class="shaky${g ? ' g0' : ''}" title="${Math.round((100 * s.untriaged) / s.findings)}% of findings untriaged">${body}*</td>` : `<td${g}>${body}</td>`;
       };
       const repoRow = (r, items) => {
-        const sizes = [...new Set(items.map(({ s }) => s.kb))], commits = new Set(items.map(({ s }) => s.commit));
+        const sizes = [...new Set(items.map(({ s }) => s.kb))], commits = new Set(items.map(({ s }) => s.revision));
         const size = sizes.length === 1 ? kb(sizes[0]) : `${kb(Math.min(...sizes))}–${kb(Math.max(...sizes))}`;
         return `<tr class="repo"><td class="l" colspan="${cols.length + 1}"><span class="in"><b>${esc(langOfRepo(r))}</b> · ${exLink(r)} · ${size}${commits.size > 1 ? ' <span class="muted">(scans at different commits)</span>' : ''}${cols.some((c) => c[0].startsWith('uniq')) && uniqN(r) != null ? ` <span class="muted">· unique = found by none of the ${uniqN(r)} other scan${uniqN(r) > 1 ? 's' : ''} compared</span>` : ''}</span></td></tr>`;
       };
-      $('ex-table').innerHTML = head1 + head2 + repos.map((r) => repoRow(r, byRepo.get(r)) + byRepo.get(r).map(({ s }) =>
+      $('ex-table').innerHTML = head1 + head2 + (repos.map((r) => repoRow(r, byRepo.get(r)) + byRepo.get(r).map(({ s }) =>
         `<tr><td class="l sticky"><span class="m-long"><span class="swatch" style="background:${modelInfo(s.model).color}"></span>${esc(modelInfo(s.model).name)}</span><span class="m-short" title="${esc(modelInfo(s.model).name)}"><span class="swatch" style="background:${modelInfo(s.model).color}"></span>${esc(SHORT[family(s.model)] || modelInfo(s.model).name)}</span> <span class="muted">${esc(effLabel(s))}</span></td>` + cols.map((c) => cell(c, s)).join('') + '</tr>').join('')).join('') ||
-        `<tr><td class="l" colspan="${cols.length + 1}">No scans match these filters.</td></tr>`;
-      $('ex-table').querySelectorAll('th[data-k]').forEach((th) => th.addEventListener('click', () => {
+        `<tr><td class="l" colspan="${cols.length + 1}">No scans match these filters.</td></tr>`);
+      $('ex-table').querySelectorAll('th[data-k]').forEach((th) => {
+        th.setAttribute('aria-sort', th.dataset.k === sortK ? (asc ? 'ascending' : 'descending') : 'none');
+        th.addEventListener('click', () => {
         if (sortK === th.dataset.k) asc = !asc; else { sortK = th.dataset.k; asc = ['natural', 'usd', 'usd100', 'usdConf', 'agent', 'agent100', 'wall', 'wall100', 'fpRate', 'untri'].includes(sortK); }
         document.querySelectorAll('[data-preset]').forEach((b) => b.classList.remove('on'));
+        const focused = th.contains(document.activeElement);
         render();
-      }));
+        if (focused) document.querySelector(`th[data-k="${sortK}"] button`)?.focus();
+      });
+      });
       const wrap = $('ex-table').parentElement;
       for (const el of document.querySelectorAll('.scroll-cue')) el.style.display = wrap.scrollWidth > wrap.clientWidth + 1 ? '' : 'none';
       $('ex-note').innerHTML = `<p>${list.length} of ${rows.length} scans. </p>
@@ -544,7 +580,7 @@
       const nRepos = new Set(pts.map((p) => p.s.repo)).size;
       const nMissing = list.filter(({ s }) => CR === 'any' || s.repo.name === CR).length - pts.length;
       const nHollow = pts.filter((p) => shaky(p.s) && [X[0], Y[0]].some((k) => CONF_COLS.includes(k))).length;
-      $('ex-cap').innerHTML = `<div class="legend">${[...new Set(pts.map((p) => p.s.model))].map((m) => modelInfo(m).name).filter((v, i, a) => a.indexOf(v) === i).map((n) => `<span>${sw(MODELS.find((x) => x[1] === n)?.[0] || n)}</span>`).join('')}</div>${esc(Y[1])} against ${esc(X[1])}, one dot per scan, labelled with its effort; hover or tap a dot for its repository.` +
+      $('ex-cap').innerHTML = `<div class="legend">${[...new Set(pts.map((p) => p.s.model))].map((m) => modelInfo(m).name).filter((v, i, a) => a.indexOf(v) === i).map((n) => `<span>${sw(MODELS.find((x) => x[1] === n)?.[0] || n)}</span>`).join('')}</div>${esc(Y[1])} against ${esc(X[1])}, one dot per scan, labelled with its effort; hover or tap a dot for its project.` +
         (nHollow ? ' Hollow dots: scans marked * in the table, whose confirmed count is a lower bound.' : '') +
         (nMissing ? ` ${nMissing} scan${nMissing > 1 ? 's' : ''} with no value for these measures (– in the table) ${nMissing > 1 ? 'are' : 'is'} not plotted.` : '') +
         (nRepos > 1 ? ` These dots come from ${nRepos} repositories, so they do not compare models; pick one repository to compare like with like.` : '');
@@ -581,7 +617,7 @@
       const scans = rs.flatMap((r) => r.scans).filter(atRecommended);
       const fams = [...new Set(scans.map((s) => s.model).concat(rs.flatMap((r) => r.inits.flatMap((i) => i.rows.map((x) => x.model)))).map(family))].map((f) => SHORT[f] || f);
       const of = (f) => scans.filter((s) => family(s.model) === f);
-      return `<tr><td class="l lang"><b>${esc(L)}</b><div class="muted">${rs.map((r) => { const t = esc(WHAT[r.name] || r.name.replace(/^scylladb\//, '')); return r.url ? `<a href="${r.url}">${t}</a>` : t; }).join('; ')}</div></td><td class="l" data-l="models run" style="white-space:normal">${fams.map(esc).join(', ')}</td>
+      return `<tr><td class="l lang"><b>${esc(L)}</b><div class="muted">${rs.map((r) => { return repoLink(r); }).join('; ')}</div></td><td class="l" data-l="models run" style="white-space:normal">${fams.map(esc).join(', ')}</td>
         <td class="l" data-l="compared">${ev.compared ? 'yes' : '<span class="muted">no</span>'}</td><td data-l="Codex $/100KB">${priceRange(of('Codex gpt-6.1-sol'), 'high')}</td><td data-l="Opus $/100KB">${priceRange(of('Opus 5.5'), 'effort not recorded')}</td>
         <td data-l="Opus precision">${of('Opus 5.5').length ? range(of('Opus 5.5').map((s) => s.precision), f2) : '<span class="muted">not run</span>'}</td><td class="l" data-l="Opus chunk">${esc(chunkFor(L, OP, true)) || '<span class="muted">not calibrated</span>'}</td></tr>`;
     }).join('');
@@ -597,7 +633,7 @@
       const rows = st.rows.slice().sort((a, b) => modelInfo(a.model).name.localeCompare(modelInfo(b.model).name) || ORDER.indexOf(a.effort) - ORDER.indexOf(b.effort));
       const sec = document.createElement('div');
       const wallOf = (r) => studyWall(st.repo, r);
-      const judge = st.triagedBy ? `the judge (${esc(st.triagedBy.replace(/\s*\(.*\)\s*$/, '').replace(/ auto-triage at (\w+) effort$/, ', $1 effort'))})` : 'the judge';
+      const judge = st.triageModel ? `the judge (${esc(judgeSource(st).replace(/\s*\(.*\)\s*$/, '').replace(/ auto-triage at (\w+) effort$/, ', $1 effort'))})` : 'the judge';
       sec.innerHTML = `<p>The codebase: ${kb(st.basisKb)} in ${st.basisFiles} files.
         Together the ${rows.length} runs reported ${st.issues} distinct issues; ${judge} confirmed ${st.confirmedIssues} and rejected ${st.issues - st.confirmedIssues}. Those ${st.confirmedIssues} are the ground truth for recall.</p>`;
       // recall of confirmed issues vs whole-scan price, one line per model through its effort levels
@@ -772,7 +808,7 @@
       const wall = (x) => studyWall(st.repo, x);
       const mins = (v) => (v === null || v === undefined ? '–' : Math.round(v));
       $('prov-effort-desc').innerHTML = `${kb(st.basisKb)} of ${esc(langsOf(st.repo).join(' + '))} in ${st.basisFiles} files (${repoLink(st.repo)}), every run on the same commit and the same ${esc([...new Set(st.repo.scans.filter((s) => st.rows.some((x) => x.id === s.id && x.model === s.model && x.effort === s.effort)).map((s) => s.chunkKb))].join('/'))}KB chunks (KB of code per reviewer agent).
-        Together the runs found ${st.issues} distinct issues; triage (${esc(String(st.triagedBy).replace(/\s*\((\d+) findings confirmed earlier by hand\)/, ', plus $1 confirmed by hand'))}) confirmed ${st.confirmedIssues}, so rejected almost none (see the <a href="#prov-prec-note">precision caveat</a>). Recall = share of those ${st.confirmedIssues} a run found, weighting critical 4, high 3, medium 2, low 1 by the highest label any reviewer gave the issue, so Codex's harsher labelling raises its recall too. $/confirmed bug = the run's total price ÷ the number of its findings triage confirmed, unweighted.`;
+        Together the runs found ${st.issues} distinct issues; triage (${esc(judgeSource(st).replace(/\s*\((\d+) findings confirmed earlier by hand\)/, ', plus $1 confirmed by hand'))}) confirmed ${st.confirmedIssues}, so rejected almost none (see the <a href="#prov-prec-note">precision caveat</a>). Recall = share of those ${st.confirmedIssues} a run found, weighting critical 4, high 3, medium 2, low 1 by the highest label any reviewer gave the issue, so Codex's harsher labelling raises its recall too. $/confirmed bug = the run's total price ÷ the number of its findings triage confirmed, unweighted.`;
       const combo = (st.combos || []).find((c) => c.runs.length === 2 && c.runs.some((r) => isOpenAI(r.model) && r.effort === 'xhigh') && c.runs.some((r) => !isOpenAI(r.model) && r.effort === 'max'));
       const comboWall = combo && Math.max(...combo.runs.map((r) => wall(rows.find((x) => x.model === r.model && x.effort === r.effort) || {}) || 0));
       $('prov-effort').innerHTML = `<tr><th class="l">model</th><th class="l">effort</th><th>recall</th><th>$/100KB</th><th>$/confirmed bug</th><th>wall clock</th></tr>` +
@@ -786,7 +822,7 @@
       for (const c of r.compares) {
         const o = c.scans.find((x) => isOpenAI(x.model)), a = c.scans.find((x) => provOf(x.model) === 'Anthropic');
         if (!o || !a) continue;
-        const so = r.scans.find((s) => s.id === o.id && s.store === c.store) || {}, sa = r.scans.find((s) => s.id === a.id && s.store === c.store) || {};
+        const so = r.scans.find((s) => s.id === o.id) || {}, sa = r.scans.find((s) => s.id === a.id) || {};
         const eff = (s, d) => ` <span class="muted">${esc(s.effort || d)}</span>`;
         rows.push(`<tr><td class="l">${repoLink(r)}<br><span class="muted">${esc(langsOf(r).join(' + '))}, ${kb(c.basisKb)} compared</span></td>
           <td class="l">${ssw(o.model)}${eff(so, 'default (high)')}</td><td data-l="share"><b>${f2(o.share)}</b></td><td data-l="$/100KB">${usd(so.usdPer100Kb)}</td>

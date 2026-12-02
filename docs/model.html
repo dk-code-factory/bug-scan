@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pick a model</title>
-<meta name="description" content="Which reviewer model to use with bug-scan: recommendations by language, the gocql known-bug benchmark, cross-model calibration and chunk size.">
-<link rel="stylesheet" href="style.css">
+<meta name="description" content="Which reviewer model to use with bug-scan: recommendations by language, the Go known-bug benchmark, cross-model calibration and chunk size.">
+<script>try { const t = localStorage.getItem('bug-scan-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}</script>
+<link rel="stylesheet" href="style.css?v=2">
 <style>
 /* edge shadows show that a table scrolls sideways */
 .table-wrap { background:
@@ -40,12 +41,19 @@
 }
 </style>
 </head>
-<body>
-<nav class="site"><div class="in"><a class="brand" href="index.html">bug-scan</a><a href="index.html">Overview</a><a href="compare.html">Compare configurations</a><a href="provider.html">Pick a provider</a><a href="model.html" aria-current="page">Pick a model</a><a href="effort.html">Pick effort</a><a href="method.html">Method & data</a></div></nav>
-<main>
+<body data-page="model">
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site" aria-label="Main navigation"><div class="in">
+<a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">[b]</span><span>bug-scan<small>MODEL FIELD GUIDE</small></span></a>
+<span class="nav-label">WORKBENCH</span><div class="nav-links"><a href="index.html"><span class="nav-index" aria-hidden="true">01</span>Overview<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="compare.html"><span class="nav-index" aria-hidden="true">02</span>Configurations<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="provider.html"><span class="nav-index" aria-hidden="true">03</span>Providers<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="model.html" aria-current="page"><span class="nav-index" aria-hidden="true">04</span>Models<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="effort.html"><span class="nav-index" aria-hidden="true">05</span>Reasoning effort<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="method.html"><span class="nav-index" aria-hidden="true">06</span>Method & data<span class="nav-arrow" aria-hidden="true">↗</span></a></div>
+<div class="nav-foot"><span class="corpus-mark">Anonymous corpus</span><p>Real code. Aggregate results.<br>Project identities withheld.</p><a href="method.html#privacy">About the data <span aria-hidden="true">↗</span></a></div>
+</div></nav>
+<main id="main">
+<div class="page-bar"><span><span class="bar-brand">RESEARCH</span><span class="bar-divider">/</span>Models</span><div class="page-tools"><span class="snapshot">SNAPSHOT <span class="generated">…</span></span><button type="button" id="theme-toggle" aria-label="Toggle color theme">◐ <span>Theme</span></button></div></div>
 <header class="hero">
-  <h1>Pick a model</h1>
-  <p class="lede">Codex <code>gpt-6.1-sol</code>, Opus 5.5, Fable 5.2, Sonnet 5.5 and Haiku 5.5 on real repositories. Run <code>/bug-scan:init</code> to repeat this comparison on your own code.</p>
+  <div class="eyebrow">FIELD NOTES / 04</div>
+  <h1>Choose your model.</h1>
+  <p class="lede">Codex <code>gpt-6.1-sol</code>, Opus 5.5, Fable 5.2, Sonnet 5.5 and Haiku 5.5 on real repositories. Run <code>/bug-scan:benchmark</code> to repeat this comparison on your own code.</p>
 </header>
 <nav class="toc"><a href="#scores">How to read the scores</a><a href="#pref">By preference</a><a href="#models">Recommendations</a><a href="#by-lang">By language</a><a href="#bench">Known-bug benchmark</a><a href="#init">Cross-model calibration</a><a href="#chunk">Chunk size</a><a href="#curves">Calibration curves</a></nav>
 <p class="scroll-hint muted">Wide tables scroll sideways.</p>
@@ -64,7 +72,7 @@
 </section>
 <section id="pref">
 <h2>By preference</h2>
-<p class="note"><b>All rows come from one study: 10 full scans of a single 995KB TypeScript + Rust database driver.</b> Treat the gaps as a guide, not a universal ranking.</p>
+<p class="note"><b>All rows come from one study: 10 full scans of a single 995KB TypeScript + Rust codebase.</b> Treat the gaps as a guide, not a universal ranking.</p>
 <div class="table-wrap"><table id="pref-table" class="pref"><tr><th class="l">you want</th><th class="l">model and effort</th><th>recall</th><th>$/100KB</th><th>$/confirmed</th><th>agent-min/100KB</th></tr>
 <tr><td class="l"><b>Cheapest</b></td><td class="l">Codex gpt-6.1-sol <code>medium</code></td><td data-l="recall">0.23</td><td data-l="$/100KB">$0.30</td><td data-l="$/confirmed">$0.07</td><td data-l="agent-min/100KB">11.7</td></tr>
 <tr><td class="l"><b>Most findings</b></td><td class="l">Two scans, findings merged: Codex gpt-6.1-sol <code>xhigh</code> and Opus 5.5 <code>max</code></td><td data-l="recall">0.66</td><td data-l="$/100KB">$6.64</td><td data-l="$/confirmed">$0.46</td><td data-l="agent-min/100KB">45.0</td></tr>
@@ -85,24 +93,24 @@
 <h2>Recommendations</h2>
 <div class="rec"><strong>Default for full scans: Codex <code>gpt-6.1-sol</code> at <code>xhigh</code> effort.</strong>
 <p>In three full scans next to a Claude model on the same code, it was clearly ahead in two and tied in the third, by share (severity-weighted share of the issues either model found):
-0.76 vs Fable 0.43 on a 1.4MB Go driver, 0.81 vs Opus 0.29 on 439KB of a C++ framework, and 0.59 vs Fable 0.55 on a 2.7MB Rust driver (a tie, but Fable cost about seven times as much).
+0.76 vs Fable 0.43 on a 1.4MB Go codebase, 0.81 vs Opus 0.29 on 439KB of a C++ codebase, and 0.59 vs Fable 0.55 on a 2.7MB Rust codebase (a tie, but Fable cost about seven times as much).
 These full scans used the CLI default effort (<code>high</code>) and cost $0.27–0.52/100KB. <code>xhigh</code> is recommended because in the <a href="#pref">effort study</a> it reached recall 0.40 vs 0.31 at <code>high</code>, at $0.75 vs $0.43/100KB.
 Codex is not in the benchmark or calibration tables below, which compare Claude models only.</p></div>
 <div class="rec"><strong>Best value among Claude models: Opus 5.5.</strong>
 <p>Expect about $0.40–1.20/100KB for a full scan at <code>low</code> to <code>high</code> effort; <code>max</code> costs about $5.90/100KB.<sup><a href="#opus-price">1</a></sup>
-Quality is split: Opus found all 7 known bugs in the Go benchmark sample and led the private Go calibration sample (0.74), with Sonnet close behind (0.68, within noise) and Fable at 0.43.
-Fable scored higher on the other two calibration samples (see below) at about twice the price on samples and five times on the one full scan where both ran (Rust driver).
+Quality is split: Opus found all 7 known bugs in the Go benchmark sample and led the second Go calibration sample (0.74), with Sonnet close behind (0.68, within noise) and Fable at 0.43.
+Fable scored higher on the other two calibration samples (see below) at about twice the price on samples and five times on the one full scan where both ran (Rust codebase).
 Use Opus for a Claude-only pipeline, or as the second opinion next to Codex.</p>
 <p class="muted" id="opus-price"><sup>1</sup> Full scans with no effort recorded cost $0.38–0.73/100KB on four codebases; on the effort-study codebase <code>medium</code> cost $1.01, <code>high</code> $1.20 and <code>max</code> $5.89. Calibration samples cost more ($0.62–1.19), likely because small chunks carry more per-agent overhead; use full-scan prices for your bill.</p></div>
 <div class="rec"><strong>Fable 5.2: strongest on small samples, most expensive at scale.</strong>
-<p>Best quality on the C++ framework sample (0.65 vs Opus 0.48) and the 255KB Go driver sample (0.49 vs Opus 0.29), though behind Opus on the 107KB known-bug sample of the same driver (0.44 vs 0.50, 6 of 7 bugs vs 7), and third of four on the private Go sample, behind Opus and Sonnet (0.43 vs Opus 0.74). At scale it is expensive: the full 2.7MB Rust driver scan cost $1.93/100KB, about seven times Codex and five times Opus on the same code.
+<p>Best quality on the C++ codebase sample (0.65 vs Opus 0.48) and the 255KB Go codebase sample (0.49 vs Opus 0.29), though behind Opus on the 107KB known-bug sample of the same driver (0.44 vs 0.50, 6 of 7 bugs vs 7), and third of four on the second Go sample, behind Opus and Sonnet (0.43 vs Opus 0.74). At scale it is expensive: the full 2.7MB Rust codebase scan cost $1.93/100KB, about seven times Codex and five times Opus on the same code.
 Use it for a focused scan of a critical subsystem (<code>--only</code>), not for a whole large repo.</p></div>
 <div class="rec"><strong>Sonnet 5.5: cheap but inconsistent. Haiku 5.5: don't use for review.</strong>
-<p>Sonnet scored 0.68 on the private Go sample but 0.09 on the C++ sample, and found 4 of 7 known Go bugs. That 0.09 was at the 60KB chunk its calibration picked, a size where quality often drops (its C++ curve was not kept), so it may be partly a chunk-size effect.
+<p>Sonnet scored 0.68 on the second Go sample but 0.09 on the C++ sample, and found 4 of 7 known Go bugs. That 0.09 was at the 60KB chunk its calibration picked, a size where quality often drops (its C++ curve was not kept), so it may be partly a chunk-size effect.
 Haiku found 2 of 7 and scored 0.22–0.32; its C++ run failed with no result. Its reviewers often stopped before reporting on all their assigned files, so its results are incomplete.</p></div>
 <div class="rec"><strong>For critical code, run two models side by side.</strong>
-<p>Different models find mostly different issues. On the Go driver, 25 issues were found by both Codex and Fable, while 74 were found only by Codex and 47 only by Fable.
-On the Rust driver: 12 by both, 35 only by Codex, 51 only by Fable. Fable found more there, but Codex's were more severe (22 critical or high vs Fable's 7), so its severity-weighted share is higher (0.59 vs 0.55). In the study above, Codex <code>xhigh</code> alone reached recall 0.40, and 0.66 together with Opus <code>max</code>.
+<p>Different models find mostly different issues. On the Go codebase, 25 issues were found by both Codex and Fable, while 74 were found only by Codex and 47 only by Fable.
+On the Rust codebase: 12 by both, 35 only by Codex, 51 only by Fable. Fable found more there, but Codex's were more severe (22 critical or high vs Fable's 7), so its severity-weighted share is higher (0.59 vs 0.55). In the study above, Codex <code>xhigh</code> alone reached recall 0.40, and 0.66 together with Opus <code>max</code>.
 That pair cost $6.64/100KB in total. To do this, ask <code>/bug-scan:scan</code> for "the default review on Codex at xhigh effort and on Opus at max effort": it registers a profile per model and runs both on the same commit and plan. The default efforts (Codex <code>high</code>, Opus unset) are cheaper but were not measured as a pair. Then <code>/bug-scan:compare</code> shows what only one of them found.</p></div>
 </section>
 <section id="by-lang">
@@ -119,7 +127,7 @@ The TypeScript row is the TypeScript + Rust codebase also counted under Rust, no
 <p id="bench-desc" class="muted"></p>
 <p class="muted">Claude models only. Codex was not run on this sample. Haiku's reviewers often stopped before reporting on all their assigned files, so its row is incomplete.
 "calibration $" is the one-time cost of running <code>init</code> for that model. It is not paid again on each scan.
-Calibration picked 90KB for Fable on this sample (its curve is not shown) but 40KB on the 255KB sample of the same Go driver (the curve below), and at 20KB Fable found all 7 bugs. Sonnet likewise got 20KB here but 60KB on the 255KB sample, so its scores in the two tables are not at the same size. A calibrated size is a good starting point, not an exact optimum.</p>
+Calibration picked 90KB for Fable on this sample (its curve is not shown) but 40KB on the 255KB sample of the same Go codebase (the curve below), and at 20KB Fable found all 7 bugs. Sonnet likewise got 20KB here but 60KB on the 255KB sample, so its scores in the two tables are not at the same size. A calibrated size is a good starting point, not an exact optimum.</p>
 <p class="chart-cue muted">The chart scrolls sideways (Fable is at the right).</p>
 <figure><div class="chart" id="bench-chart"></div>
 <figcaption>Quality (severity-weighted share of the distinct issues any model found on this sample) against all-in price on the sample. Up and left is better.</figcaption></figure>
@@ -128,19 +136,19 @@ Calibration picked 90KB for Fable on this sample (its curve is not shown) but 40
 <section id="init">
 <h2>Cross-model calibration</h2>
 <p class="muted">Claude models only, each at its own calibrated chunk size. Quality is the share of the distinct issues any model found on that sample. Differences under about 0.15 are noise.
-The Go driver sample here (255KB) is not the known-bug benchmark sample (107KB). It was calibrated in a separate run, so chunk sizes and scores differ from the benchmark.
+The Go codebase sample here (255KB) is not the known-bug benchmark sample (107KB). It was calibrated in a separate run, so chunk sizes and scores differ from the benchmark.
 Quality here is not comparable to the curve scores further down (same model and size can show 0.29 here and 0.75 there): each uses a different pool, see <a href="#scores">How to read the scores</a>.
-The Go driver run did not record prices, so its table has no price columns, and Haiku was not run on it. "calibration $" is the one-time cost of <code>init</code>.</p>
+The Go codebase run did not record prices, so its table has no price columns, and Haiku was not run on it. "calibration $" is the one-time cost of <code>init</code>.</p>
 <div id="init-body"></div>
 </section>
 <section id="chunk">
 <h2>Chunk size</h2>
 <div class="rec"><strong>Let <code>init</code> calibrate it, and expect 20–40KB.</strong>
 <p>Review quality falls off sharply once a reviewer gets too much code at once. Across the 12 calibration curves below, the best-scoring size was
-20KB or 40KB in 9. In 8, quality fell by a quarter or more one step past the best size (Fable on the C++ framework: 0.78 at 40KB, 0.39 at 60KB).
-<code>init</code> keeps growing the chunk until the score falls more than 0.15 below the best seen so far, then keeps the size before that: not always the peak. Two Opus runs picked 90KB: on the C/C++ driver API in Rust 90KB was the peak (0.86),
-and on the TypeScript + Rust driver it scored 0.50 against 0.64 at 40KB. That is why By language shows 90KB for Rust and TypeScript. C# took 40KB over the best-scoring 20KB because 0.78→0.67 is within 0.15.
-The one outlier, Sonnet on the Go database driver (0.23 at 40KB, 0.69 at 60KB, so <code>init</code> picked 60KB), is most likely single-run noise, not a reason to use bigger chunks.
+20KB or 40KB in 9. In 8, quality fell by a quarter or more one step past the best size (Fable on the C++ codebase: 0.78 at 40KB, 0.39 at 60KB).
+<code>init</code> keeps growing the chunk until the score falls more than 0.15 below the best seen so far, then keeps the size before that: not always the peak. Two Opus runs picked 90KB: on the Rust codebase 90KB was the peak (0.86),
+and on the TypeScript + Rust codebase it scored 0.50 against 0.64 at 40KB. That is why By language shows 90KB for Rust and TypeScript. C# took 40KB over the best-scoring 20KB because 0.78→0.67 is within 0.15.
+The one outlier, Sonnet on the Go codebase (0.23 at 40KB, 0.69 at 60KB, so <code>init</code> picked 60KB), is most likely single-run noise, not a reason to use bigger chunks.
 <code>init</code> is a one-time cost of $1–5 per model for Sonnet and Opus and $7–15 for Fable. Every later scan reuses the result.</p></div>
 <h3 id="curves">Calibration curves</h3>
 <p class="muted">Score per chunk size within one model's calibration (share of the distinct issues that model found at any size). Compare sizes within one line, not across models. One sample per size, so differences under about 0.15 are noise. Hover a point, or open "values" under a chart, to read exact scores.</p>
@@ -148,10 +156,9 @@ The one outlier, Sonnet on the Go database driver (0.23 at 40KB, 0.69 at 60KB, s
 <div class="multiples" id="cal-charts"></div>
 </section>
 
-<footer>bug-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
-  <a href="https://github.com/dk-code-factory/bug-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/bug-scan#readme">README</a></footer>
+<footer><div><span class="footer-brand">[b] bug-scan</span><span>Independent model evaluations · MIT</span></div><div><a href="data.json">Anonymous dataset ↓</a><a href="https://github.com/dk-code-factory/bug-scan">Source ↗</a><a href="method.html">Method & limits ↗</a></div></footer>
 </main>
-<div class="tip" id="tip"></div>
-<script src="app.js"></script>
+<div class="tip" id="tip" role="tooltip"></div>
+<script src="app.js?v=2"></script>
 </body>
 </html>

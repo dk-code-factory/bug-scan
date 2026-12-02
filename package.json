@@ -1,11 +1,11 @@
 {
   "name": "bug-scan",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "description": "Repository-wide bug scanning with parallel reviewer agents from any agentic coding CLI (Claude Code, Codex, Gemini, Antigravity, Copilot, Cursor, OpenCode).",
   "license": "MIT",
   "repository": "github:dk-code-factory/bug-scan",
   "bin": { "bug-scan": "bin/bug-scan.js", "code-scan": "bin/code-scan.js" },
   "engines": { "node": ">=22.5" },
   "files": ["bin/", "skills/", "agents/", "prompts/", "profiles/", "templates/", "workflows/", "gemini-extension.json", ".claude-plugin/", ".codex-plugin/", ".agents/plugins/"],
-  "scripts": { "test": "bash test/cli-e2e.sh && bash test/runners-e2e.sh && node test/regressions.js && node --test test/upgrade.js", "site": "node bin/site-export.js" }
+  "scripts": { "test": "bash test/cli-e2e.sh && bash test/runners-e2e.sh && node test/regressions.js && node --test test/upgrade.js test/site-data.js", "site": "node bin/site-export.js", "site:check": "node bin/site-check.js" }
 }
