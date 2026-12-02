@@ -3,6 +3,7 @@ export const meta = {
   description: 'Repo-wide bug scan: optional planner agent, then reviewer agents that each claim one chunk from bug-scan.js',
   whenToUse: 'Started by the bug-scan:scan skill with the NEXT args printed by bug-scan.js',
   phases: [
+    { title: 'Discovery → review → assessment', detail: 'performance: the shared executor discovers call paths, reviews owned files and independently assesses each candidate' },
     { title: 'Plan', detail: 'one agent: classify code and group it into review units from the directory digest' },
     { title: 'Review', detail: 'one agent per chunk; each claims, reviews, verifies and submits per file' },
   ],
