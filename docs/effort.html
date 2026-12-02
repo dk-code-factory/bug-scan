@@ -5,13 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pick an effort level</title>
 <meta name="description" content="Which reasoning effort to run bug-scan reviewers at: Codex low to ultra and Opus low to max on one repository.">
-<link rel="stylesheet" href="style.css">
+<script>try { const t = localStorage.getItem('bug-scan-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}</script>
+<link rel="stylesheet" href="style.css?v=2">
 </head>
-<body>
-<nav class="site"><div class="in"><a class="brand" href="index.html">bug-scan</a><a href="index.html">Overview</a><a href="compare.html">Compare configurations</a><a href="provider.html">Pick a provider</a><a href="model.html">Pick a model</a><a href="effort.html" aria-current="page">Pick effort</a><a href="method.html">Method & data</a></div></nav>
-<main>
+<body data-page="effort">
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site" aria-label="Main navigation"><div class="in">
+<a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">[b]</span><span>bug-scan<small>MODEL FIELD GUIDE</small></span></a>
+<span class="nav-label">WORKBENCH</span><div class="nav-links"><a href="index.html"><span class="nav-index" aria-hidden="true">01</span>Overview<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="compare.html"><span class="nav-index" aria-hidden="true">02</span>Configurations<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="provider.html"><span class="nav-index" aria-hidden="true">03</span>Providers<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="model.html"><span class="nav-index" aria-hidden="true">04</span>Models<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="effort.html" aria-current="page"><span class="nav-index" aria-hidden="true">05</span>Reasoning effort<span class="nav-arrow" aria-hidden="true">↗</span></a><a href="method.html"><span class="nav-index" aria-hidden="true">06</span>Method & data<span class="nav-arrow" aria-hidden="true">↗</span></a></div>
+<div class="nav-foot"><span class="corpus-mark">Anonymous corpus</span><p>Real code. Aggregate results.<br>Project identities withheld.</p><a href="method.html#privacy">About the data <span aria-hidden="true">↗</span></a></div>
+</div></nav>
+<main id="main">
+<div class="page-bar"><span><span class="bar-brand">RESEARCH</span><span class="bar-divider">/</span>Reasoning effort</span><div class="page-tools"><span class="snapshot">SNAPSHOT <span class="generated">…</span></span><button type="button" id="theme-toggle" aria-label="Toggle color theme">◐ <span>Theme</span></button></div></div>
 <header class="hero">
-  <h1>Pick an effort level</h1>
+  <div class="eyebrow">FIELD NOTES / 05</div>
+  <h1>How much effort is enough?</h1>
   <p class="lede">Ten full scans of one ~1MB TypeScript + Rust codebase, all on the same commit with the same 40KB chunks: Codex <code>gpt-6.1-sol</code> at low → ultra and Opus 5.5 at low → max, all triaged by the same judge (Codex <code>gpt-6.1-sol</code> at <code>high</code> effort).</p>
   <p class="note">Effort levels are each provider's own scale: Codex <code>high</code> is not the same setting as Opus <code>high</code>, and Codex has <code>ultra</code>, which Opus lacks. Compare levels within a provider. Opus <code>xhigh</code> exists but was not measured.</p>
 </header>
@@ -60,10 +68,9 @@ Every pair tested mixed two levels; running the same level twice was not measure
 <div id="effort-body"></div>
 </section>
 
-<footer>bug-scan · MIT · data snapshot <span class="generated">…</span> · <a href="data.json">data.json</a> ·
-  <a href="https://github.com/dk-code-factory/bug-scan">GitHub</a> · <a href="https://github.com/dk-code-factory/bug-scan#readme">README</a></footer>
+<footer><div><span class="footer-brand">[b] bug-scan</span><span>Independent model evaluations · MIT</span></div><div><a href="data.json">Anonymous dataset ↓</a><a href="https://github.com/dk-code-factory/bug-scan">Source ↗</a><a href="method.html">Method & limits ↗</a></div></footer>
 </main>
-<div class="tip" id="tip"></div>
-<script src="app.js"></script>
+<div class="tip" id="tip" role="tooltip"></div>
+<script src="app.js?v=2"></script>
 </body>
 </html>

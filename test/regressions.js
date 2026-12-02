@@ -661,7 +661,7 @@ test('Workflow triage releases a failed owner before starting a replacement (#29
   assert.equal(r.groups, 1); assert.equal(r.failed_agents, 1);
 });
 
-for (const storeName of ['acme-private-project', 'abcdef012345']) test(`exports preserve ${storeName} costs and anonymize private identifiers (#23–#27)`, (t) => {
+for (const storeName of ['acme-private-project', 'abcdef012345']) test(`exports preserve ${storeName} costs and anonymize all identifiers (#23–#27)`, (t) => {
   const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(11000) }, storeName);
   const name = 'acme-secret-profile'; f.profile(name); f.profile('other-profile', ['--model', 'sonnet']);
   const first = f.start(name); f.drain(first, [bug]);
@@ -681,13 +681,13 @@ for (const storeName of ['acme-private-project', 'abcdef012345']) test(`exports 
   const lineageOnly = exportData(); assert.equal(lineageOnly.status, 0, lineageOnly.stderr);
   assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).repos[0].scans.length, 2);
   const third = f.start('other-profile'); f.drain(third, [bug]);
-  fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1, stores: { [key]: { repo: 'acme/private-project' } },
+  fs.writeFileSync(config, JSON.stringify({ public: ['acme/private-project'], minScanKb: 1, stores: { [key]: { repo: 'acme/private-project' } },
     effortStudies: [{ store: key, scans: [second, third] }] }));
   const r = exportData();
   assert.equal(r.status, 0, r.stderr);
   const raw = fs.readFileSync(out, 'utf8'), data = JSON.parse(raw), repo = data.repos[0];
   assert.ok(repo); assert.equal(repo.scans.length, 3); assert.equal(repo.efforts.length, 1);
-  for (const secret of ['acme/private-project', key, name]) assert.ok(!raw.includes(secret), `export leaked ${secret}`);
+  for (const secret of ['acme/private-project', key, name, f.git('rev-parse', 'HEAD').slice(0, 12)]) assert.ok(!raw.includes(secret), `export leaked ${secret}`);
   assert.equal(repo.scans.find((s) => s.id === first).usd, 1.2);
   assert.equal(f.sql('SELECT SUM(usd) n FROM spend_files2')[0].n, 1.2);
 });
@@ -1132,7 +1132,9 @@ test('read-only exports never infer source visibility from a public issue target
   const f = fixture(t); f.profile('secret-profile'); f.drain(f.start('secret-profile'), [bug]);
   f.exec("INSERT OR REPLACE INTO config VALUES('target','gh:acme/public-project')");
   const data = exportFixture(f, { public: ['acme/public-project'] }).run();
-  assert.equal(data.repos[0].public, false);
+  assert.equal(data.repos[0].name, 'Project A');
+  assert.equal('public' in data.repos[0], false);
+  assert.equal('url' in data.repos[0], false);
   assert.ok(!JSON.stringify(data).includes('secret-profile'));
   assert.ok(!JSON.stringify(data).includes('acme-private-project'));
 });
@@ -1165,7 +1167,7 @@ test('comparisons and effort exports count manually fixed and wontfix findings (
 });
 
 test('mixed-repository triage exports split verdicts and group spend (#80)', (t) => {
-  const f = fixture(t); f.profile('a'); f.profile('b');
+  const f = fixture(t); f.profile('a'); f.profile('b', ['--model', 'sonnet']);
   const first = f.start('a'), second = f.start('b');
   f.drain(first, [bug]); f.drain(second, [{ ...bug, category: 'leak', title: 'resource leak' }]);
   f.run(['auto-triage', 'start', '--runner', 'claude']); f.run(['auto-triage', 'claim', 1]);
@@ -1177,8 +1179,8 @@ test('mixed-repository triage exports split verdicts and group spend (#80)', (t)
   const data = exportFixture(f, { public: ['acme/a', 'acme/b'], stores: { [path.basename(f.store)]: { scans: { [first]: 'acme/a', [second]: 'acme/b' } } } }).run();
   for (const repo of data.repos) {
     const row = repo.triage[0]; assert.equal(row.findings, 1); assert.equal(row.usd, 2); assert.equal(row.usdPerFinding, 2);
-    assert.deepEqual(row.verdicts, repo.name === 'acme/a' ? { real: 1 } : { false_positive: 1 });
-    assert.equal(row.severityChanged, repo.name === 'acme/a' ? 1 : 0);
+    assert.deepEqual(row.verdicts, repo.scans.some((s) => s.model === 'claude-opus-5-5') ? { real: 1 } : { false_positive: 1 });
+    assert.equal(row.severityChanged, repo.scans.some((s) => s.model === 'claude-opus-5-5') ? 1 : 0);
   }
   assert.equal(data.repos.length, 2);
 });
@@ -1505,17 +1507,18 @@ test('failed triage groups retain costs in their own repository (#99)', (t) => {
   f.run(['auto-triage', 'submit', 1, 1], [{ id: 1, verdict: 'real', severity: 'high', type: 'logic', fix_loc: 1, issue: null, note: 'checked' }]);
   f.exec("INSERT INTO agent_runs(triage_run_id,kind,runner,unit,started,usd) VALUES(1,'triage','claude','1','2026-01-01',2),(1,'triage','claude','2','2026-01-01',5)");
   const data = exportFixture(f, { public: ['acme/a', 'acme/b'], stores: { [path.basename(f.store)]: { scans: { [first]: 'acme/a', [second]: 'acme/b' } } } }).run();
-  assert.ok(data.repos.find((r) => r.name === 'acme/b'), JSON.stringify(data));
-  const a = data.repos.find((r) => r.name === 'acme/a').triage[0], b = data.repos.find((r) => r.name === 'acme/b').triage[0];
+  assert.ok(!JSON.stringify(data).includes('acme/'));
+  const a = data.repos.find((r) => r.scans.some((s) => s.model === 'claude-opus-5-5')).triage[0], b = data.repos.find((r) => r.scans.some((s) => s.model === 'claude-sonnet-5-5')).triage[0];
   assert.equal(a.usd, 2); assert.equal(a.findings, 1);
   assert.equal(b.usd, 5); assert.equal(b.findings, 0); assert.equal(b.usdPerFinding, null);
 });
 
-test('overview escapes custom model names from scans and calibration (#94)', async () => {
+test('overview omits custom model labels while counting scans and calibration models (#94)', async () => {
   const injected = '<img src=x onerror=alert(1)>';
   const scans = [{ ...studyRow, model: injected, kb: 1, triaged: 2 }];
   const elements = await renderStudy([], ['tip', 'headline'], { repo: { scans, inits: [{ rows: [{ model: 'other' + injected }] }] } });
-  assert.doesNotMatch(elements.headline.innerHTML, /<img/); assert.match(elements.headline.innerHTML, /&lt;img/);
+  assert.doesNotMatch(elements.headline.innerHTML, /<img|onerror|&lt;img/);
+  assert.match(elements.headline.innerHTML, /models compared<\/div><div class="v">2/);
 });
 
 test('configuration explorer renders an empty export (#95)', async () => {
