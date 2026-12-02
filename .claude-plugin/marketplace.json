@@ -9,7 +9,7 @@
       "name": "bug-scan",
       "source": "./",
       "description": "Repository-wide bug scanning: scan, status, findings, triage, auto-triage, dupes, report, profiles.",
-      "version": "2.2.2"
+      "version": "2.2.3"
     }
   ]
 }
