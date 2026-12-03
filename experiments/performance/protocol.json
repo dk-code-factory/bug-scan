@@ -86,5 +86,24 @@
     "Rust results with actual cost/duration and coverage limits",
     "ScyllaDB comparison at pinned holdout commit",
     "PR implementation and regression verification"
-  ]
+  ],
+  "holdout_admission": {
+    "benchmark": 1,
+    "started_at": "2026-12-03T11:47:37.081Z",
+    "commit": "30e234b09ee5ab6e4a2779680ae1ec81bc856cc8",
+    "freeze_commit": "40a0411",
+    "recipe": "best-rust-procedures.json",
+    "source_trials": {
+      "entry-points": 12,
+      "cost-centers": 16,
+      "bidirectional": 14
+    },
+    "versions": {
+      "entry-points": 4,
+      "cost-centers": 3,
+      "bidirectional": 4
+    },
+    "verified": "Complete performance snapshot equality (including assessment prompt) and runner/model/effort/arguments/scope/40KB chunk equality against each selected source trial. Effective per-scan and aggregate lane limit10. Target clean at start.",
+    "limits": "Single frozen holdout round; no tuning on target results. Entry best-finding-yield revision retains an audited infeasible conditional edge; its region was excluded from validated coverage. Fifth entry guard revision had fewer findings and did not replace it."
+  }
 }

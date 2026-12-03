@@ -5,9 +5,10 @@ uses a separate versioned profile. Reviewer, combined independent assessment, mo
 40KB chunk size and pinned source commit stay the same. The experiment changes discovery procedures;
 it does not compare alternative implementations of target optimizations.
 
-The work is in progress. [Results](results.md) include four completed cycles with independent assessments and consistent
-edge/root audits; the fifth and final Rust cycle is running. ScyllaDB discovery has not started. Do not interpret this
-checkpoint as a final winner.
+[Results](results.md) include all five completed Rust cycles, independent combined assessments,
+edge/root audits, repeatability checks, price and active time. The exact strongest procedures were
+frozen before ScyllaDB discovery, which is now running. The Rust yield lead remains provisional
+until the holdout comparison finishes.
 
 ## Testing strategy
 
@@ -40,6 +41,8 @@ all 54 performance tests.
 - [protocol.json](protocol.json): commits, fixed settings, cycle admission and holdout protocol.
 - [revision-2.json](revision-2.json), [revision-3.json](revision-3.json) and
   [revision-4.json](revision-4.json) and [revision-5.json](revision-5.json): procedures, rationale and final-cycle repeat/correction decisions.
+- [best-rust-procedures.json](best-rust-procedures.json): immutable transfer recipe with source hashes and trial limitations.
+- [rust-cycle-5.json.gz](rust-cycle-5.json.gz): final evidence for all fifteen Rust trials, including reconciled identities.
 - [rust-identities.json](rust-identities.json): post-assessment identity reconciliation.
 - [assessment-review.json](assessment-review.json): substantive disagreements and interpretation limits.
 - [rust-baseline-legacy-audits.json](rust-baseline-legacy-audits.json): retained old whole-path
@@ -57,7 +60,9 @@ From cycle four, discovery runs concurrently across strategies (at most three ca
 sequential review/assessment pools and concurrent path audits (at most three calls). The phase width
 is capped by the smallest trial concurrency budget. The first two cycles used sequential strategy execution. Cycle three kept sequential main
 trials, then used overlapping assessment recovery and two path audits after the scheduling fix. This scheduling change affects wall time and cache conditions; it does not change discovery
-prompts, the per-trial review budget or validation. Advanced orchestration can use
+prompts, the per-trial review budget or validation. The ScyllaDB holdout shares one aggregate
+review/assessment budget across trials, retaining per-trial limits; all work settles before auditing.
+This uses capacity that sequential pools left idle, and is another timing-comparability limit. Advanced orchestration can use
 `run <scan> --discovery-only` to persist a plan while leaving review pending.
 
 Recorded costs include failed replies, corrections and recovery. Timing uses the union of completed

@@ -1,12 +1,33 @@
 # Discovery experiment results
 
-**In progress: four Rust cycles are complete; the fifth and final Rust cycle is running. ScyllaDB comparison has not started.**
+**Five Rust cycles are complete. The frozen ScyllaDB comparison is running.**
 
-Entry points has the strongest observed single Rust finding score (revision 4: 44 distinct
-confirmations, impact score 78), ahead of bidirectional revision 4 (33 / 63) and cost centers
-revision 3 (34 / 62). Its audit also found one infeasible conditional edge, so this is a provisional
-quality lead with a concrete discovery defect. Recorded Rust cost through cycle four is **$149.06**,
-with **12.09 summed active trial hours**. The final Rust retest and ScyllaDB holdout remain pending.
+For Rust, **entry points is the provisional choice for finding yield**: its strongest single trial
+confirms 44 distinct bottlenecks, ahead of cost centers' 36 and bidirectional's 33. Its impact-score
+lead survives assigning shared findings consistent observed impact labels. This is source-based
+static evidence, not measured performance or a universal strategy winner. Its best plan retains one
+audited infeasible conditional edge, excluded from validated coverage.
+
+| Best audited Rust procedure | Source cycle | Distinct confirmed | Impact score | Cost | Active time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Entry points, revision 4 | 4 | 44 | 78 | $17.89 | 72.6 min |
+| Cost centers, revision 3 | 5 | 36 | 63 | $14.17 | 53.3 min |
+| Bidirectional, revision 4 | 4 | 33 | 63 | $14.08 | 80.6 min |
+
+All five cycles cost **$187.69**, with **14.36 summed active trial hours**. They establish an observed
+union of **83 bottlenecks, 209 validated source regions and 146 complete recorded paths**. Times count
+concurrent calls within each trial once and exclude pauses; they are not supervising-conversation
+wall time. Costs include every recorded scanner model call, correction and recovery, excluding the
+supervising conversation/manual analysis. No measured speedups or runtime-tested fixes are claimed.
+
+The next experiment transfers [exact frozen procedures](best-rust-procedures.json) to ScyllaDB commit
+`30e234b09ee5ab6e4a2779680ae1ec81bc856cc8`, without holdout-specific tuning. A reference allowance is
+**$34.61–69.23 and 2.58–5.16 summed active hours**, using 0.75–1.5 times the selected Rust trials'
+actual usage. This is neither a cap nor a calibration for the larger target. The native report also
+retains its all-round-average projection; the reference here uses the procedures actually transferred.
+ScyllaDB actual usage will replace this allowance. All three snapshots and execution settings were
+checked identical to their selected Rust sources before execution; only the target commit and
+shared worker scheduling differ.
 
 ## Rust baseline, cycle one
 
@@ -314,3 +335,90 @@ Prepared at `30e234b09ee5ab6e4a2779680ae1ec81bc856cc8`, in a separate scanner st
 same model and 40KB chunks. Discovery has not started. Each strategy's strongest single Rust revision
 will be frozen before this comparison. Both target checkouts are clean; no target profiling workload
 is executed.
+
+## Completed fifth and final Rust cycle
+
+Entry points revision 5 adds generic configuration/guard feasibility propagation to revision 4.
+Cost centers repeats revision 3 exactly; bidirectional repeats revision 4 exactly. Discovery, review
+and combined assessments are fresh, with no reuse or known-finding seeds.
+
+| Final trial | Candidates | Distinct confirmed | Impact score | Validated regions | Complete / unresolved / unsupported paths | Cost | Active time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Entry points, revision 5 | 31 | 29 | 50 | 63 | 9 / 7 / 0 | $11.65 | 37.0 min |
+| Cost centers, unchanged revision 3 | 37 | 36 | 63 | 40 | 20 / 8 / 0 | $14.17 | 53.3 min |
+| Bidirectional, unchanged revision 4 | 33 | 32 | 59 | 43 | 10 / 9 / 0 | $12.81 | 45.6 min |
+
+Cycle cost is **$38.63**, summed active trial time **2.27 hours**, and cross-trial execution-interval
+union **1.43 hours** (85.9 minutes). All assessments and audits are complete; there are no pending
+or failed items. One inexact documentation quote failed validation, then a normal continuation
+retried only that independent assessment. The recovered finding correctly scopes duplicated partition-key
+extraction to one continuation setup, not every page. Both attempts remain charged.
+
+The final cycle covers 55 of the 83 cross-cycle identities; 12 are common to all three trials and
+28 appear only in older trials. Six identities are new: stable coordinator-history duplication,
+partial-to-full schema merge traversal, immutable tablet-schema validation, periodic old-orphan
+recounting, temporary history index ordering, and small-frame proxy transport reads. Benefits remain
+static or modeled, with workload and correctness constraints retained in the assessments.
+
+The guard-focused entry revision has no unsupported audited paths, but finds fewer bottlenecks
+than revision 4. It therefore does not displace the predeclared best single trial. Fresh discovery
+and review both vary; one result cannot establish that the guard correction itself caused the lower
+yield. No sixth Rust round is run. The selected entry revision retains its known path limitation.
+
+### Repeatability and testing-strategy review
+
+| Exact unchanged procedure | Earlier / repeat confirmed | Common | Gained / lost | Finding-set Jaccard |
+| --- | ---: | ---: | ---: | ---: |
+| Cost centers revision 3, cycles 3 and 5 | 34 / 36 | 23 | 13 / 11 | 0.489 |
+| Bidirectional revision 4, cycles 4 and 5 | 33 / 32 | 21 | 11 / 12 | 0.477 |
+
+These are descriptive single replications, not confidence intervals. They vary discovery and
+review/assessment together, so turnover cannot be assigned solely to discovery. Similar totals do
+not establish reliable coverage. Bidirectional's repeat omitted the production latency-awareness
+component and incorrectly called it outside the eligible list; the corpus did not change.
+Entry revision 5 is a method correction, so entry points has no unchanged replication.
+
+For the selected trials, consistent impact-label sensitivity permits every low/medium rating observed
+for a canonical finding across all five cycles. Shared contributions cancel. Entry's score advantage
+remains 13–18 over cost centers and 15–17 over bidirectional. Cost centers versus bidirectional ranges
+from -1 to +2, so their weighted-score order is sensitive. This checks rating variation, not true
+runtime impact, same-model confirmation bias or best-of-trials selection optimism.
+
+| Selected-procedure scope | Entry points: count / score | Cost centers: count / score | Bidirectional: count / score |
+| --- | ---: | ---: | ---: |
+| Driver and protocol | 36 / 63 | 30 / 52 | 27 / 51 |
+| Auxiliary proxy/NLB/CCM workloads | 8 / 15 | 6 / 11 | 6 / 12 |
+
+The strongest single procedures improve observed confirmed counts over baseline 10→44, 9→36 and
+13→33 respectively. Their selected-trial overlap is 25 entry/cost, 28 entry/bidirectional and 20
+cost/bidirectional identities. All observed confirmations remain static; zero rejected candidates
+cannot establish a production false-positive rate. Independent same-model assessments, manual source
+reconciliation and edge/root audits improve evidence but do not supply runtime ground truth.
+
+Assessed/unresolved alternatives in the final trials are entry 50/14, cost 64/12 and bidirectional
+58/9; preferred/measurement-first observations are 26/5, 31/6 and 28/5. An assessed alternative still
+requires implementation and runtime validation. For example, buffering's read-count benefit is a
+conditional burst model, and lazy proxy decompression remains unresolved because malformed-frame
+acceptance could change. Historical observation details and every alternative remain in the archive.
+
+### Frozen ScyllaDB holdout
+
+The exact selected procedures were committed before the first holdout discovery. Entry uses revision 4
+from scan 12, cost centers revision 3 from scan 16, and bidirectional revision 4 from scan 14.
+Instructions and assessment hashes, source trial costs and limitations are retained in the freeze file.
+The target's three registered profiles were checked for complete snapshot equality and identical
+runner, model, effort, arguments, scope and 40KB chunks, with the same effective ten-lane limit.
+
+Holdout discovery overlaps three workers. Review and assessment share one aggregate ten-agent budget,
+while retaining each scan's own limit; path audits follow after all review pools settle. This removes
+idle capacity between strategy pools. Rust trials used the earlier sequential pools, so cross-repository
+runtime comparisons have this scheduling confound. No holdout prompt tuning, extra Rust rounds,
+optimization implementation or target profiling workloads are authorized by this experiment protocol.
+
+**Holdout results are pending.** The native report remains inconclusive because selected Rust plans
+have unresolved branches and entry's known unsupported edge. Entry is an observed Rust yield leader,
+not an unqualified general winner. Target source remains unchanged.
+
+The final [five-cycle evidence archive](rust-cycle-5.json.gz) reconciles all identities and includes
+all discovery plans, source evidence, combined assessments, alternatives, audit histories, usage and
+execution intervals. Earlier archives retain the identity snapshot at their export time.
