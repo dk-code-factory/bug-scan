@@ -51,6 +51,24 @@ function snapshot(strategy = 'bidirectional') {
   return { version: 1, strategy, instructions: `${DIRECTIONS[strategy]}\n${DISCOVERY}`, assessment: ASSESSMENT };
 }
 function isPerformance(spec) { return !!spec?.performance; }
+function createLaneBudget(lanes, parent = null) {
+  let active = 0;
+  const waiting = [];
+  const leave = () => { if (waiting.length) waiting.shift()(); else active--; };
+  return async () => {
+    if (active >= lanes) await new Promise((resolve) => waiting.push(resolve));
+    else active++;
+    let releaseParent;
+    try { releaseParent = parent ? await parent() : null; }
+    catch (error) { leave(); throw error; }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      try { if (releaseParent) releaseParent(); } finally { leave(); }
+    };
+  };
+}
 function extractAssessment(text, extractJson) {
   // Encode only literal control characters inside complete JSON strings. Preserve the values
   // (including evidence whitespace), keep the raw reply on disk, and still validate every field.
@@ -505,15 +523,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       return;
     }
     if (getScan(scan.id).status === 'done') return;
-    // Share a single concurrency budget across reviewers and independent assessors.
-    let active = 0;
-    const waiting = [];
-    const acquire = async () => {
-      if (active >= lanes) await new Promise((resolve) => waiting.push(resolve));
-      else active++;
-      return () => { if (waiting.length) waiting.shift()(); else active--; };
-    };
-    ctx = { ...ctx, acquire };
+    // Keep each scan's own limit and, in benchmarks, also share the aggregate budget.
+    ctx = { ...ctx, acquire: createLaneBudget(lanes, ctx.acquire) };
     let reviewing = true;
     h.log('review and independent assessment');
     const reviewPromise = review(ctx).finally(() => { reviewing = false; });
@@ -721,8 +732,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     // No target worktree, optimization edits, or profiling execution is needed.
     const trials = db().prepare('SELECT * FROM perf_trials WHERE benchmark_id=? ORDER BY round,strategy').all(b.id);
     for (const t of trials) if (h.pidAlive(getScan(t.scan_id).workflow_task)) throw new Error(`trial scan ${t.scan_id} already has a runner`);
-    // Discovery and auditing each need one agent per trial. Overlap those phases without
-    // overlapping the review/assessment pools or increasing any trial's concurrency limit.
+    // Discovery and auditing each need one agent per trial. Review and assessment also
+    // overlap across trials, with both per-scan and aggregate agent limits enforced.
     const phaseLanes = Math.min(3, ...trials.map((t) => JSON.parse(getScan(t.scan_id).options_json).lanes || 10));
     const discoveries = trials.filter((t) => state(t.scan_id)?.discovery_state !== 'done');
     for (let i = 0; i < discoveries.length && !h.stopping(); i += phaseLanes) {
@@ -736,17 +747,20 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       const failed = results.find((r) => r.status === 'rejected');
       if (failed) throw failed.reason;
     }
-    for (const t of trials) {
-      if (h.stopping()) break;
+    const acquire = createLaneBudget(Math.min(...trials.map((t) => JSON.parse(getScan(t.scan_id).options_json).lanes || 10)));
+    const reviews = await Promise.allSettled(trials.map(async (t) => {
+      if (h.stopping()) return;
       let s = getScan(t.scan_id);
       if (h.pidAlive(s.workflow_task)) throw new Error(`trial scan ${s.id} already has a runner`);
       // A failed discovery is resumable on the next invocation, never immediately retried
       // or converted to a repository-wide review by this execution.
-      if (state(s.id)?.discovery_state !== 'done') continue;
+      if (state(s.id)?.discovery_state !== 'done') return;
       if (s.status === 'stopped' || s.status === 'active' && !s.workflow_task) h.cmdContinue({ pos: [], f: { scan: String(s.id) } });
       s = getScan(s.id);
-      if (s.status === 'active') await h.cmdRun({ pos: [String(s.id)], f: {} });
-    }
+      if (s.status === 'active') await h.cmdRun({ pos: [String(s.id)], f: {} }, acquire);
+    }));
+    const reviewFailure = reviews.find((r) => r.status === 'rejected');
+    if (reviewFailure) throw reviewFailure.reason;
     const audits = trials.filter((t) => getScan(t.scan_id).status === 'done' && (!t.path_audit_json || a.f.reaudit));
     for (let i = 0; i < audits.length && !h.stopping(); i += phaseLanes) {
       const results = await Promise.allSettled(audits.slice(i, i + phaseLanes).map((t) => auditPaths(b, t, getScan(t.scan_id))));
@@ -991,4 +1005,4 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     details, summary, findings, show, paths, command };
 }
 
-module.exports = { STRATEGIES, RUST_COMMIT, snapshot, isPerformance, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };
+module.exports = { STRATEGIES, RUST_COMMIT, snapshot, isPerformance, createLaneBudget, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };

@@ -5677,7 +5677,7 @@ function killRunner(task) {
   try { process.kill(pid, 'SIGTERM'); return true; } catch (e) { return false; }
 }
 
-async function cmdRun(a) {
+async function cmdRun(a, acquire = null) {
   let scan = a.pos[0] ? scanByRef(a.pos[0]) : pickScan(a.f);
   if (!scan) die('no active scan — `start`, `restart` or `continue` first');
   const spec = scanSpec(scan);
@@ -5722,6 +5722,7 @@ async function cmdRun(a) {
   log(`scan ${scan.id}: runner ${ctx.runner}${ctx.model ? ` model ${ctx.model}` : ' (default model)'} — ${ctx.why}`);
   if (isPerf(scan)) {
     ctx.discoveryOnly = !!a.f['discovery-only'];
+    if (acquire) ctx.acquire = acquire;
     await perf.execute(scan, ctx, lanesMax, (sharedCtx) => reviewLanes(scan.id, sharedCtx, lanesMax));
     if (getScan(scan.id).workflow_task === runnerTask()) db().prepare('UPDATE scans SET workflow_task=NULL WHERE id=?').run(scan.id);
     scanSummary(getScan(scan.id)).forEach(out);

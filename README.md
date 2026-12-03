@@ -427,6 +427,10 @@ in the frozen plans; different range bounds stay distinct. This avoids counting 
 as different functions. Cycle deltas are available only after both trials finish assessment and path
 auditing, so pending audits do not appear as lost coverage.
 
+Benchmark trials share an aggregate review/assessment worker budget, bounded by the smallest
+configured trial concurrency. Each scan also retains its own limit, allowing another strategy to use
+capacity while a long final assessment finishes. Discovery and path auditing retain phase barriers.
+
 Each round retains its revision rationale, independent strategy profile, source commit and execution
 settings. Extra cycles and ScyllaDB execution require a separate user request; they are not scheduled
 by the ordinary first-round command. Reports keep incomplete discovery/review, pending assessment,

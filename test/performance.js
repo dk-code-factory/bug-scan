@@ -255,7 +255,7 @@ test('discovery-only persists the plan without starting review, and normal execu
   assert.equal(f.sql("SELECT COUNT(*) n FROM perf_details WHERE state='done'")[0].n, 1);
 });
 
-test('benchmark overlaps discovery and audits with barriers around sequential review pools', (t) => {
+test('benchmark overlaps trials within phase barriers and a shared review budget', (t) => {
   const f = fixture(t);
   f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
   f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
@@ -269,8 +269,33 @@ test('benchmark overlaps discovery and audits with barriers around sequential re
   assert.equal(peak(discovery), 3); assert.equal(peak(audits), 3);
   assert.ok(Math.min(...work.map((r) => r.start)) >= Math.max(...discovery.map((r) => r.end)));
   assert.ok(Math.min(...audits.map((r) => r.start)) >= Math.max(...work.map((r) => r.end)));
-  for (const r of work) assert.ok(work.every((x) => x.scan_id === r.scan_id || x.end <= r.start || x.start >= r.end));
+  assert.ok(work.some((r) => work.some((x) => x.scan_id !== r.scan_id && x.start < r.end && x.end > r.start)));
   assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])).complete, true);
+});
+
+test('benchmark aggregate review and assessment never exceed the smallest configured lane limit', (t) => {
+  const f = fixture(t);
+  f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  f.exec("UPDATE scans SET options_json=json_set(options_json,'$.lanes',2)");
+  f.run(['perf', 'benchmark', 'continue', 1], null, { FAKE_SLEEP_MS: '300' });
+  const calls = f.sql('SELECT scan_id,kind,started,ended FROM agent_runs').map((r) => ({ ...r, start: Date.parse(r.started), end: Date.parse(r.ended) }));
+  const peak = (rows) => Math.max(...rows.map((r) => rows.filter((x) => x.start <= r.start && x.end > r.start).length));
+  assert.equal(peak(calls), 2);
+  for (const id of new Set(calls.map((r) => r.scan_id))) assert.ok(peak(calls.filter((r) => r.scan_id === id)) <= 2);
+  assert.equal(calls.filter((r) => r.kind === 'assessment').length, 3);
+  assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])).complete, true);
+});
+
+test('nested lane budgets release capacity when parent admission fails', async () => {
+  let failed = false;
+  const acquire = P.createLaneBudget(1, async () => {
+    if (!failed) { failed = true; throw new Error('admission failed'); }
+    return () => {};
+  });
+  await assert.rejects(acquire(), /admission failed/);
+  const release = await acquire(); release(); release();
+  (await acquire())();
 });
 
 test('benchmark checks every trial owner before starting parallel discovery', (t) => {

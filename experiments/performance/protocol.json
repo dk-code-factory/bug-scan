@@ -19,11 +19,13 @@
     "profiling": "none; static evidence and existing source artifacts only",
     "target_modifications": "none",
     "scheduling": {
-      "subsequent_cycles_and_holdout": "At most three independent discoveries concurrently, then sequential review/assessment pools, then at most three independent path audits concurrently. Phase width cannot exceed the smallest configured trial lane budget.",
       "reason": "Cycle-three discovery alone spent 31+24 sequential minutes before entry-point discovery. Overlap independent single-agent phases without changing prompts, models, review/assessment lane limits or validation.",
       "comparability": "Scheduling and cache warmth affect runtime/cost. Active trial time is summed per trial and is not elapsed wall time when phases overlap.",
       "cycles_1_to_2": "Sequential strategies with per-trial discovery, review/assessment, and audit.",
-      "cycle_3_transition": "Main strategy trials remained sequential. After the runtime review, a single assessment recovery overlapped the final trial tail; the two pending path audits then ran concurrently within the existing lane budget."
+      "cycle_3_transition": "Main strategy trials remained sequential. After the runtime review, a single assessment recovery overlapped the final trial tail; the two pending path audits then ran concurrently within the existing lane budget.",
+      "cycles_4_and_5": "At most three independent discoveries concurrently, then sequential review/assessment pools, then at most three independent path audits concurrently. Phase width cannot exceed the smallest configured trial lane budget.",
+      "holdout": "At most three discoveries concurrently; all trials share one aggregate review/assessment agent budget equal to the smallest configured trial lane limit, while each retains its own limit. All review/assessment calls settle before at most three concurrent path audits. Model, prompt snapshots, chunks, claims and validation are unchanged.",
+      "holdout_reason": "Sequential pools left nine of ten lanes idle on a final assessment while another trial was queued. A tested aggregate admission budget lets independent trials use idle capacity without increasing total concurrency. This scheduling difference limits direct runtime comparisons across repositories."
     },
     "observed_host_default": {
       "model": "gpt-6.1-sol",
