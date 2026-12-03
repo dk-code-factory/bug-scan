@@ -2,6 +2,9 @@
 
 **Five Rust cycles and the frozen ScyllaDB holdout are complete.**
 
+The subsequent [ensemble follow-up](ensemble.md) combines all three independent perspectives; its
+validation and fresh evaluation are recorded separately from these original eighteen trials.
+
 **Use entry points for Rust finding yield; cost centers has a narrow ScyllaDB yield lead.**
 Entry points confirms 44 distinct Rust bottlenecks versus 36 and 33. On the unseen ScyllaDB
 holdout, cost centers confirms 39 versus entry points' 38 and bidirectional's 36. Entry points
@@ -39,7 +42,8 @@ Full profile specifications match their selected Rust sources, including model, 
 effort, 40KB chunks, scope, review and assessment prompts. Only target commit and shared scheduling
 differ. Both target source trees remain unchanged.
 
-No further experiment is scheduled. A same-target repeat reference is **$39.29–78.58 and
+At completion of this comparison, no further experiment was scheduled. The later ensemble follow-up
+is separate. A same-target repeat reference is **$39.29–78.58 and
 3.28–6.56 summed active hours**, based on 0.75–1.5 times the completed holdout's actual usage.
 This range is not a confidence interval, spending cap or estimate for an arbitrary larger target.
 The prior selected-Rust reference was $34.61–69.23 / 2.58–5.16 active hours; the completed holdout

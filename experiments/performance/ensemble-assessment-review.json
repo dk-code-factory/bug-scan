@@ -1,0 +1,109 @@
+{
+  "basis": "Manual review of independently produced source assessments; no target tests, builds, profiling, reproduction scripts, optimization edits or application execution.",
+  "cases": [
+    {
+      "findings": [
+        101
+      ],
+      "observation": "New versus the frozen observed union: UpdateItem list removals call ordered array Erase repeatedly in ascending original-index order. For K prefix removals from N elements, overlapping suffix movement is K*N-K*(K+1)/2 slots. A deferred stable compaction can reduce removal-related movement to N-K slots while preserving original-index evaluation and sorted append semantics. Existing copy/serialization costs remain. K is bounded by the expression limit; impact is medium and workload-dependent. Proposed code is unimplemented and untested; request speedup is unknown."
+    },
+    {
+      "findings": [
+        106
+      ],
+      "observation": "New small-component staging finding is supported through live S3 SSTable Data/index writers. The supplied snapshot-backup path does not trigger it: upload_file already takes a direct small-file PUT branch. Independent assessment corrects that activation path and preserves the distinction from baseline family3 (multipart backup threshold between 5 and 50 MiB). Five source-visible API operations can become one direct PUT for the guarded untouched-first-piece case. Error cleanup, ETag publication and already-flushed pieces remain explicit constraints; runtime benefit is unknown."
+    },
+    {
+      "findings": [
+        107
+      ],
+      "observation": "New failure-path finding: terminal multipart errors are swallowed inside per-part handling, allowing later parts to read/transmit before missing ETags cause finalization failure. Assessment keeps suppression local to one upload, joins in-flight callbacks, preserves cancellation and runs existing abort cleanup. Savings depend on error timing and remaining payload; no normal-success or measured speedup claim."
+    },
+    {
+      "findings": [
+        21,
+        103
+      ],
+      "observation": "Same conservative baseline LWT-bounce family, different API-specific alternatives. Fresh UpdateItem keeps early routing unresolved because validation, authorization and auditing order would change; it proposes eligible owned expression transfer. PutItem can transfer schema-free builder state: pinned executor.cc:3600-3602 explicitly documents cross-shard movement, with destination base/view-schema identity checks and reconstruction fallback. PutItem retention-only release is a separate benefit scope and does not remove duplicate preparation. No preferred alternative is transferred across APIs and no runtime-tested fix is claimed."
+    },
+    {
+      "findings": [
+        104
+      ],
+      "observation": "BatchWriteItem repeats identical per-item MODIFY checks, but permission caches already bound backend work. Assessment rates impact low, leaves per-table decision reuse unresolved because revocation/configuration may change across suspension, preserves warning-only per-item logs/counters, and selects no preferred alternative. A narrower resource-reuse design is assessed but its cost/benefit is insufficiently established; the concrete measurement plan is deferred, not executed."
+    },
+    {
+      "findings": [
+        108
+      ],
+      "observation": "Independent assessment moves the activation from supplied hint-write context to the separate read-repair route. Zero surviving rows cause +1 retries over the same stale prefix; quadratic cumulative work is conditional on a long uncached stale partition and tombstone reconciliation. Preferred bounded exponential growth uses widened saturating arithmetic and retains positive-survivor/caller limit behavior. Impact and speedup are not measured."
+    },
+    {
+      "findings": [
+        110
+      ],
+      "observation": "Mismatched pinned paging plans repeatedly prepare statements, but both caching alternatives remain unresolved: derived-cache invalidation/memory accounting and parsed-AST cloning boundaries are not established. No preferred implementation is selected. The detailed measurement/correctness plan is explicitly deferred and was not executed."
+    },
+    {
+      "findings": [
+        112,
+        115
+      ],
+      "observation": "Both return-payload reports identify the same by-value bytes parameter, not the separate request-payload discard cost. Assessments retain exact allocation/runtime uncertainty because the pinned Seastar bytes implementation was not available; avoiding the language-level owning copy is a source-level claim only."
+    },
+    {
+      "findings": [
+        168
+      ],
+      "observation": "Retired clients skipped because requests/monitoring retain ownership receive no cleanup on final external release; unchanged DNS maps suppress subsequent replacement callbacks. Preferred periodic reaping has one tracked worker, positive interval, sole cleanup ownership, producer-cache handling and shutdown/gate constraints. Event-driven leases remain unresolved. This lifetime/probe cost is distinct from baseline whole-pool reconstruction."
+    },
+    {
+      "findings": [
+        178
+      ],
+      "observation": "Concurrent permission misses are a different path from periodic refresh. Preferred single-flight design keys by actual role-record identity plus resource, detaches flights on invalidation/removal/replacement, prevents stale insertion/removal races, bounds admitted leaders, and preserves forced refresh separately. Sharing failure/latency outcomes remains an explicit tradeoff; no runtime-tested authorization change is claimed."
+    },
+    {
+      "findings": [
+        179,
+        180
+      ],
+      "observation": "Logstor write paths supplied by discovery do not establish these decoder costs. Assessments confirm separate point/range read activation, keep matching-schema direct decoding behind serialized-shape guards with fallback, and key old-schema mapping reuse by exact bytes plus version/table under a memory budget. Both remain unimplemented static designs with unknown runtime benefit."
+    },
+    {
+      "findings": [
+        95,
+        125,
+        176,
+        177
+      ],
+      "observation": "Conservative identity reconciliation avoids inflating recovery:125/176 match the broader custom-index request/population family44; a storage-only secondary alternative in176 does not earn another baseline-family match.177 specifically covers foreign-shard cluster-status mutation storage, not the range-excluded storage scope of baseline95. Their work can overlap and benefit estimates are not additive."
+    }
+  ],
+  "external_contract_checks": [
+    {
+      "url": "https://rapidjson.org/classrapidjson_1_1_generic_value.html",
+      "support": "Ordered array Erase preserves order and has linear complexity."
+    },
+    {
+      "url": "https://raw.githubusercontent.com/Tencent/rapidjson/v1.1.0/include/rapidjson/document.h",
+      "lines": [
+        1457,
+        1487
+      ],
+      "support": "Erase(pos) delegates to range erase; range erase memmoves the surviving contiguous suffix. This public version illustrates dependency semantics; it does not establish the exact resolved dependency version in the target checkout."
+    }
+  ],
+  "execution_validation": [
+    {
+      "finding": 58,
+      "first_failure": "source not tracked at pinned commit: seastar/include/seastar/core/future.hh",
+      "recovery": "Fresh combined assessment via normal continuation; tracked call/type evidence plus explicit external-dependency uncertainty, no untracked evidence. Historical exact-gitlink contract check remains in scylladb-assessment-review.json."
+    },
+    {
+      "finding": 105,
+      "first_failure": "evidence quote does not match utils/rjson.hh:166",
+      "recovery": "Fresh combined assessment via normal continuation; corrected source evidence, independently confirmed list-removal bottleneck, then reconciled with101. No parent-written verdict or JSON-repair assessment."
+    }
+  ]
+}

@@ -38,8 +38,11 @@ promoted default.
 The scanner regression suite exercises current-commit selection, preserved older scans, invalid and
 empty discovery, ownership, recovery, compatible sharing, strategy invalidation, historical
 assessment states, provisional suggestions, unknown/symbolic benefits, default bug separation and
-incomplete reports. Fake execution covers all seven runners and the Workflow path. The full suite passes both end-to-end suites, 134 regressions and 83 Node tests, including
-all 56 performance tests.
+incomplete reports. Fake execution covers all seven runners and the Workflow path. At original completion, the full suite passed both end-to-end suites, 134 regressions and 83 Node
+tests, including 56 performance tests. The [ensemble follow-up](ensemble.md) extends this to
+95 Node tests including 68 performance cases. Its completed fresh source-only trial confirms 110
+families (77 old + 33 new); retaining all historical confirmations produces a 128-family observed
+union. The fresh run misses 18 earlier families; see its explicit recovery/retention distinction.
 
 ## Evidence and reproduction
 

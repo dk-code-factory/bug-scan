@@ -35,13 +35,21 @@ try {
       candidate: candidate_json ? JSON.parse(candidate_json) : null, provisional: JSON.parse(provisional_json), assessment: assessment_json ? JSON.parse(assessment_json) : null }));
   const expected = new Set(baseline.report.trials.flatMap((t) => t.confirmed.map(canonical)));
   const confirmed = new Set(findings.filter((f) => f.state==='done' && f.confirmation==='confirmed').map((f) => f.canonical));
-  const intervals = db.prepare('SELECT kind,unit,started,ended,usd,ok,error FROM agent_runs WHERE scan_id=? ORDER BY id').all(scanId);
+  const historicalScans = [...new Set(baseline.report.trials.map((t) => t.scan))];
+  if (!historicalScans.length || historicalScans.some((id) => !Number.isInteger(id))) throw new Error('baseline scan ids must be integers');
+  const retained = new Set(db.prepare(`SELECT d.finding_id FROM perf_details d JOIN scans s ON s.id=d.scan_id
+    WHERE d.scan_id IN (${historicalScans.map(() => '?')}) AND s.commit_sha=? AND d.state='done' AND d.confirmation='confirmed'`)
+    .all(...historicalScans,scan.commit_sha).map((r) => canonical(r.finding_id)).filter((id) => expected.has(id)));
+  const intervals = db.prepare(`SELECT kind,unit,runner,model,started,ended,input_tokens,output_tokens,cache_read,cache_write,
+    usd,usd_estimated,exit_code,ok,error FROM agent_runs WHERE scan_id=? ORDER BY id`).all(scanId);
   const complete = scan.status==='done' && !scan.workflow_task && findings.every((f) => f.state==='done');
   const usageComplete = complete && intervals.every((i) => i.usd !== null);
   const summary = {
     scan:scan.id,commit:scan.commit_sha,profile:scan.profile_name,profile_hash:scan.profile_hash,status:scan.status,complete,
     basis:'Previously observed source-confirmed union; no absolute recall or measured speedup claim. Fresh reviewers receive no baseline findings.',
     baseline_original_families:baseline.report.union.confirmed_findings,baseline_current_families:expected.size,
+    historical_baseline_retained:retained.size,cumulative_confirmed:new Set([...retained,...confirmed]).size,
+    cumulative_basis:'Retained historical confirmations plus fresh confirmations; historical findings are not counted as freshly rediscovered.',
     confirmed:confirmed.size,matched:[...expected].filter((id) => confirmed.has(id)),
     missed:complete ? [...expected].filter((id) => !confirmed.has(id)) : null,
     new_findings:[...confirmed].filter((id) => !expected.has(id)),pending:findings.filter((f) => f.state!=='done').length,
@@ -49,7 +57,9 @@ try {
     recorded_cost:intervals.reduce((n,i) => n+(i.usd ?? 0),0),usage_complete:usageComplete,
     active_seconds:unionSeconds(intervals),elapsed_seconds:intervals.length ? (Math.max(...intervals.map((i) => Date.parse(i.ended)))-Math.min(...intervals.map((i) => Date.parse(i.started))))/1000 : null,
     file_states:db.prepare('SELECT state,COUNT(*) count FROM files WHERE scan_id=? GROUP BY state').all(scanId),
-    usage_by_phase:db.prepare('SELECT kind,COUNT(*) calls,SUM(usd) cost,SUM(usd IS NULL) unknown FROM agent_runs WHERE scan_id=? GROUP BY kind').all(scanId),
+    usage_by_phase:db.prepare(`SELECT kind,COUNT(*) calls,SUM(usd) cost,SUM(usd IS NULL) unknown,
+      SUM(input_tokens) input_tokens,SUM(output_tokens) output_tokens,SUM(cache_read) cache_read,SUM(cache_write) cache_write,
+      SUM(usd_estimated) estimated_price_calls FROM agent_runs WHERE scan_id=? GROUP BY kind`).all(scanId),
   };
   const plan = scan.plan_json ? JSON.parse(scan.plan_json) : null;
   const replies = [], base = path.join(store,'scans',String(scanId),'ensemble-reviews');
@@ -60,10 +70,18 @@ try {
       replies.push({ context:chunk,key:r.key,strategy:r.strategy,saved:r.saved,response:RN.extractJson(r.text) });
     }
   }
+  const assessments = [], assessmentBase = path.join(store,'scans',String(scanId),'assessments');
+  if (fs.existsSync(assessmentBase)) for (const file of fs.readdirSync(assessmentBase).filter((f) => f.endsWith('.json'))) {
+    const r=JSON.parse(fs.readFileSync(path.join(assessmentBase,file),'utf8'));
+    const record={ artifact:file,context_key:r.context_key,finding:r.finding,saved:r.saved };
+    try { record.response=RN.extractJson(r.text); }
+    catch (e) { record.parse_error=e.message; record.text=r.text; }
+    assessments.push(record);
+  }
   db.exec('COMMIT');
   const relevant = new Set([...expected,...findings.map((f) => f.finding_id),...confirmed]);
   const identities=[...mapping].filter(([id,p]) => relevant.has(id) || relevant.has(p)).map(([finding_id,primary_id]) => ({finding_id,primary_id}));
-  const output=JSON.stringify({ exported_at:new Date().toISOString(),summary,profile,discovery:plan,findings,identities,execution_intervals:intervals,independent_review_replies:replies },null,2)+'\n';
+  const output=JSON.stringify({ exported_at:new Date().toISOString(),summary,profile,discovery:plan,findings,identities,execution_intervals:intervals,independent_review_replies:replies,independent_assessment_replies:assessments },null,2)+'\n';
   fs.writeFileSync(destination,destination.endsWith('.gz') ? gzipSync(output,{level:9}) : output);
   console.log(JSON.stringify(summary));
 } finally { db.close(); }

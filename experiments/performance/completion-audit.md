@@ -1,6 +1,7 @@
 # Completion evidence
 
-This audit checks the requested implementation and the later five-cycle/ScyllaDB experiment.
+This audit records original completion at `439bd36`: the requested implementation and the five-cycle/ScyllaDB experiment.
+The subsequent ensemble follow-up has separate current evidence in `ensemble.md` and `ensemble-trial.json`.
 The later instructions replace the original four-round ceiling and first-round-only experiment stop.
 Runtime performance improvements and target profiling are outside this task.
 
@@ -32,6 +33,6 @@ Runtime performance improvements and target profiling are outside this task.
 Final checks: holdout controller and child processes exited; native report has `complete=true`,
 `actual_cost_complete=true`, all three scans done, no pending assessments, and all three audits.
 Native recommendation remains inconclusive because path uncertainty is retained. Exact full source
-profile equality is rechecked in `verification.json`. Both target Git statuses are empty. Latest
-production code remains the fully tested `011770a`; subsequent changes contain experiment evidence
-and documentation. Publication checks passed for evidence commit `3d8da77`: local Git, remote branch and PR head matched; the PR body contains final holdout counts and total cost. PR remains open, ready and unmerged. The publication check is repeated at handoff after this audit note.
+profile equality is rechecked in `verification.json`. Both target Git statuses are empty. At that completion,
+production code was the fully tested `011770a`; changes through `439bd36` contained experiment
+evidence and documentation. The later ensemble production change is `54114cb`, verified separately. Publication checks passed for evidence commit `3d8da77`: local Git, remote branch and PR head matched; the PR body contains final holdout counts and total cost. PR remains open, ready and unmerged. The publication check is repeated at handoff after this audit note.
