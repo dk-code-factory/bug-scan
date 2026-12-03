@@ -49,10 +49,11 @@
     {
       "findings": [
         133,
-        154
+        154,
+        204
       ],
       "source": "scylla/src/network/connection.rs:1285",
-      "reason": "Both report sequential independent PREPARE waits for distinct unprepared nonempty-value batch entries in Connection::prepare_batch."
+      "reason": "Both report sequential independent PREPARE waits for distinct unprepared nonempty-value batch entries in Connection::prepare_batch. Fifth-cycle bidirectional independently confirms the same distinct-query wait loop; preserve bounded-concurrency and error/cancellation constraints in that observation."
     },
     {
       "findings": [
@@ -159,6 +160,22 @@
       ],
       "source": "scylla-ccm-bridge/src/logged_cmd.rs:229-240",
       "reason": "Same owned-line storage churn in stream_reader. The stdout-only debug-filtered case is a subset of the full stdout/stderr pipe-drain report; reusable storage addresses both. Preserve stderr capture and error/delimiter constraints."
+    },
+    {
+      "findings": [
+        175,
+        203
+      ],
+      "source": "scylla/src/cluster/state.rs:868-899; scylla/src/routing/locator/tablets.rs:759",
+      "reason": "Both report raw-duplicate feedback with unresolved replicas failing duplicate suppression under unchanged immutable known-node topology. Same repeated resolution, replacement and publication pipeline; preserve per-scan independent alternatives and batch/affected-table copy accounting."
+    },
+    {
+      "findings": [
+        137,
+        205
+      ],
+      "source": "scylla-proxy/src/proxy.rs:1573 and symmetric response processor",
+      "reason": "Same whole matched-rule clone with unused recursive predicate, including boxed conditions and body patterns; retain reaction-only and selected-field alternatives as separate assessments of one bottleneck."
     }
   ],
   "kept_distinct": [
@@ -229,6 +246,13 @@
         195
       ],
       "reason": "Concurrent same-target resolution duplicates overlapping lookups; source-port retries repeat already completed lookups serially after local collision-class errors. Pending-flight sharing cannot eliminate later serial resolutions, and attempt-scoped reuse introduces separate DNS freshness, address-family selection and custom translator constraints. Do not add benefits across overlapping refill scenarios."
+    },
+    {
+      "findings": [
+        161,
+        206
+      ],
+      "reason": "Both concern tablet-V2 capability gating, but 161 is per-attempt unprepared-query key extraction/hashing and 206 is once-per-prepared-execution/pager tablet-version lookup and random sampling. Prepared routing still needs its token. Fixing one caller does not remove the other; a broader deferred-provider change could cover both, without adding overlapping benefits."
     }
   ]
 }

@@ -332,5 +332,30 @@
       ],
       "disposition": "Retain unsupported audit and exclude reporter region from validated coverage. Fifth-cycle entry procedure adds generic configuration/guard propagation, with no source locations in discovery. Cost and bidirectional repeat unchanged."
     }
+  },
+  "rust_cycle_five_discovery_checkpoint": {
+    "entry_points": "Version5 discovery first pass completes in 14.2 minutes, 63 selected functions/97 context nodes/16 paths. Plan propagates role-specific pool/control reporter settings and disables history/metrics/speculation for the concrete metadata pager. This is procedure self-report until independent audit; unexpanded families remain explicit.",
+    "bidirectional": "Unchanged version4 repeat completes first pass in 26.0 minutes, 43 selected functions/127 total nodes/19 paths versus prior 67/138/20. Its gap notes incorrectly describe latency-awareness implementation as outside the eligible selection list. The source is in the same production default.rs file; the file is excluded only as performance:not selected in this plan. Prior trial selected its production updater. Preserve this as a discovery omission/misclassification, not a corpus scope change or cheapness claim. No prior finding locations were fed back into live discovery. Whole-file review of selected files may still recover unselected functions; report starting-point coverage separately from reviewer exploration.",
+    "cost_centers": "Unchanged version3 repeat first-pass discovery takes 30.1 minutes, 40 selected functions/145 total nodes/28 paths, versus prior version3 46/122/21 in 24.4 minutes. It explicitly inspects the production latency-awareness module after an earlier test module in the same file. Depth, overlap and concrete-family selection vary despite identical frozen instructions; no prompt-effect or quality conclusion is made before complete findings and path audits."
+  },
+  "rust_cycle_five_bidirectional_checkpoint": {
+    "finding_202": "New coordinator-history retention: run compression preserves one yielded entry per successful consumed page, order/multiplicity, absent coordinators and empty-page timing. Equality must include Arc node identity, exact address and optional shard, not host ID alone. Checked overflow starts another run. Same-target stability supports N->R records plus counters but is conditional; alternating targets can use more storage, iteration still yields N, and producer clones remain. No allocator-byte or throughput estimate is claimed.",
+    "duplicate_reconciliation": {
+      "204": [
+        133,
+        154
+      ],
+      "205": [
+        137
+      ],
+      "203": [
+        175
+      ]
+    },
+    "206": {
+      "observation": "Confirmed low: prepared execution and automatic paging eagerly look up tablet versions and sample a hint that non-V2 selected connections discard. The prepared token remains needed for routing; no claim to eliminate prepared key hashing. Distinct unprepared per-attempt finding161.",
+      "alternative_constraints": "Preferred capability gating with request-local thread-safe lazy memoization must never cache a non-V2 placeholder. Preserve original snapshot and one sampled byte across V2 retries, speculation and automatic pages; later V2 attempt must initialize after earlier non-V2 attempts. Existing final connection framing gate remains authoritative.",
+      "benefit_limits": "One hint-only lookup/sample per execution or whole automatic pager becomes zero only when every selected connection lacks V2. Added capability/cache checks remain; no latency, throughput or measured allocator claim."
+    }
   }
 }
