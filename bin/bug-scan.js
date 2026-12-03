@@ -5503,11 +5503,21 @@ function runnerFor(f, stored = {}) {
 
 /** One agent: run it, price it, record it in agent_runs. */
 async function agentCall({ ctx, prompt, kind, unit, full = false }) {
+  const sourceOnly = ctx.sourceOnly || ['review', 'plan', 'discovery', 'discovery-fix', 'assessment', 'path-audit', 'fix'].includes(kind);
+  if (sourceOnly) {
+    if (full) return { ok: false, error: 'source-only workers cannot use full execution permissions' };
+    const firstLine = prompt.indexOf('\n');
+    prompt = firstLine < 0 ? `${prompt}\n${PERF.SOURCE_ONLY}` : `${prompt.slice(0, firstLine)}\n${PERF.SOURCE_ONLY}${prompt.slice(firstLine)}`;
+  }
   let pid = null;
   const release = ctx.acquire ? await ctx.acquire() : () => {};
   const started = now();
   let r;
-  try { r = await RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
+  try {
+    const workerScan = sourceOnly && ctx.scanId ? getScan(ctx.scanId) : null;
+    const why = workerScan && (limitReason(workerScan) || (kind !== 'path-audit' && workerScan.status !== 'active' ? `scan ${workerScan.id} is ${workerScan.status}` : null));
+    if (why || STOPPING) return { ok: false, error: why || 'worker stopped before admission' };
+    r = await RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
     tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput }); } finally { release(); }
   if (!r.model) r.model = RN.defaultModel(ctx.runner);
   const priced = typeof r.costUsd === 'number' ? { usd: r.costUsd, estimated: false } : usageUsd(r.model || ctx.model, ctx.runner, r.usage);
@@ -5524,8 +5534,8 @@ async function agentCall({ ctx, prompt, kind, unit, full = false }) {
  * Ask the agent, store its JSON reply with `submitArgs`; on a rejected reply, one cheap follow-up agent
  * fixes the JSON from the validator's message. Returns {ok, json, error}.
  */
-async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, shape, check }) {
-  let r = await agentCall({ ctx, prompt, kind, unit });
+async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, shape, check, produce = null }) {
+  let r = produce ? await produce() : await agentCall({ ctx, prompt, kind, unit });
   const reply = prompt.slice(Math.max(0, prompt.lastIndexOf('== REPLY')));
   for (let attempt = 0; ; attempt++) {
     if (!r.ok) return { ok: false, error: r.error || 'agent failed' };
@@ -5536,7 +5546,7 @@ async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, shape, check 
       if (s.ok) return { ok: true, json: j, out: s.out };
       err = s.err;
     }
-    if (attempt >= 1 || STOPPING) return { ok: false, error: err };
+    if (produce || attempt >= 1 || STOPPING) return { ok: false, error: err, invalidReply: true };
     r = await agentCall({ ctx, kind: 'fix', unit, prompt: `Your answer to an automated code-review task was rejected by its validator.
 
 Validator message:
@@ -5605,7 +5615,9 @@ async function reviewLanes(scanId, ctx, lanes) {
       const chunkId = Number((c.out.match(/^CHUNK (\d+)/m) || [])[1]);
       INFLIGHT.chunks.set(chunkId, scanId);
       const keys = Object.keys(RN.extractJson((c.out.match(/^Reply with exactly one JSON object[^\n]*\n(.*)$/m) || [])[1] || '{}') || {});
+      const scan = getScan(scanId), ensemble = isPerf(scan) && scanSpec(scan).performance.strategy === 'ensemble';
       const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'review', unit: chunkId, submitArgs: ['submit', String(scanId), String(chunkId), '--owner', owner],
+        produce: ensemble ? () => perf.reviewChunk(scan, chunkId, c0, c.out, keys) : null,
         shape: 'object {"<path>": [findings], ...}',
         check: (j) => (typeof j !== 'object' || Array.isArray(j) ? 'expected a JSON object keyed by file path'
           : keys.filter((k) => !(k in j)).length ? `missing keys: ${keys.filter((k) => !(k in j)).join(', ')} (give [] for a clean file)` : null) });
@@ -5617,6 +5629,7 @@ async function reviewLanes(scanId, ctx, lanes) {
         res.findings += n;
         log(`chunk ${chunkId}: ${keys.length} file(s), ${n} finding(s)`);
       } else {
+        if (ensemble && r.invalidReply) perf.invalidateReviews(scan, chunkId);
         res.failed++;
         log(`chunk ${chunkId} failed: ${String(r.error).split('\n')[0].slice(0, 300)}`);
         if (!STOPPING) releaseChunk(scanId, chunkId, attempts);
@@ -6061,7 +6074,7 @@ const HELP = `bug-scan.js [-C repo] <command> [...]
 upgrade:   upgrade [--json]     (import all legacy code-scan cache data; source retained as backup)
 performance: perf scan [--profile p] [--detach] | perf findings [--impact high,medium,low] [--confirmation pending,confirmed,rejected] [--benefit-evidence e] [--min-loc N] [--max-loc N] [--scan s] [--json]
            perf show <id> [--scan s] [--json] | perf paths --scan s | perf benchmark start|continue|report [id]
-           advanced profiles: profile register <name> --prompt performance --model m [--strategy entry-points|cost-centers|bidirectional]
+           advanced profiles: profile register <name> --prompt performance --model m [--strategy entry-points|cost-centers|bidirectional|ensemble]
 profiles:  profile register <name> --prompt p|--prompt-file f --model m|runner:m [--effort e] [--runner-args "…"] [--chunk-kb N] [--only g] [--include g] [--exclude g]
                  [--include-tests] [--no-plan] [--no-dismissed] [--note s]     (immutable; a changed spec is the next version name@N)
            profile list [--all-versions] [--retired] [--json] | show <ref> [--full] [--json] | diff <ref> <ref> | default [<ref>] | retire|unretire <ref>

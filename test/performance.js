@@ -159,7 +159,7 @@ test('performance discovery gates planning, validates scope, and records complet
 
 for (const runner of RN.ORDER) test(`combined performance execution and accounting through ${runner}`, (t) => {
   const f = fixture(t, runner); f.profile();
-  const result = f.run(['perf', 'scan', '--profile', 'perf']); assert.match(result, /completed assessed results/);
+  const result = f.run(['perf', 'scan', '--profile', 'perf'], null, { FAKE_REQUIRE_SOURCE_ONLY: '1' }); assert.match(result, /completed assessed results/);
   const data = JSON.parse(f.run(['perf', 'findings', '--json']));
   assert.equal(data.length, 1); assert.equal(data[0].confirmation, 'confirmed'); assert.equal(data[0].performance.alternatives.length, 1);
   assert.deepEqual(data[0].performance.provisional, ['skip serialization']);
@@ -717,4 +717,162 @@ test('qualified label variations do not inflate source-function or path coverage
   assert.ok(report.trials.every((x) => x.coverage.functions === 1 && x.coverage.paths === 1));
   assert.ok(report.overlap.every((x) => x.functions.length === 2 && x.paths.length === 1));
   assert.match(f.sql("SELECT plan_json FROM scans WHERE id=(SELECT scan_id FROM perf_trials WHERE strategy='entry-points')")[0].plan_json, /Callable/);
+});
+
+test('ensemble union preserves exclusive regions, provenance, overlapping paths and unresolved edges', () => {
+  const first = plan(), second = plan();
+  first.targets[0].selected = false;
+  second.targets[0].function = 'qualified::request';
+  second.paths[0].edges.push({ from: 'cost', to: null, kind: 'unresolved', reason: 'external callback', evidence: { path: 'src/a.js', line: 2, quote: 'JSON.parse' } });
+  const merged = P.mergeDiscoveries([{ strategy: 'entry-points', plan: first }, { strategy: 'cost-centers', plan: second },
+    { strategy: 'bidirectional', plan: { targets: [], paths: [], reason: 'No additional targets' } }]);
+  P.validateDiscovery(merged, read, new Set(['src/a.js']));
+  assert.equal(merged.targets.length, 2); assert.equal(merged.targets[0].selected, true);
+  assert.equal(merged.targets[0].origins[1].function, 'qualified::request');
+  assert.equal(merged.paths.length, 2); assert.equal(merged.paths[1].edges.at(-1).to, null);
+  assert.deepEqual(P.snapshot('ensemble').components, P.STRATEGIES.map((s) => P.snapshot(s)));
+  assert.throws(() => P.mergeDiscoveries([{ strategy: 'x', plan: first }, { strategy: 'x', plan: second }]));
+  assert.throws(() => P.mergeCandidates([{ 'src/other.js': [] }], ['src/a.js']));
+});
+
+test('ensemble archive replay retains every ScyllaDB discovery and all 95 observed finding families', () => {
+  const { gunzipSync } = require('node:zlib');
+  const archive = JSON.parse(gunzipSync(fs.readFileSync(path.resolve(__dirname, '../experiments/performance/scylladb-holdout.json.gz'))));
+  const parts = archive.evidence.map((e) => ({ strategy: archive.report.trials.find((t) => t.scan === e.scan).strategy, plan: e.discovery }));
+  const merged = P.mergeDiscoveries(parts);
+  const region = (t) => JSON.stringify([t.path, t.start, t.end]);
+  const expected = new Set(parts.flatMap((p) => p.plan.targets.filter((t) => t.selected !== false).map(region)));
+  assert.deepEqual(new Set(merged.targets.filter((t) => t.selected !== false).map(region)), expected);
+  assert.equal(merged.paths.length, parts.reduce((n, p) => n + p.plan.paths.length, 0));
+  const keys = [...new Set(archive.evidence.flatMap((e) => e.findings.map((f) => f.path)))];
+  const replies = archive.evidence.map((e) => Object.fromEntries(keys.map((k) => [k,
+    e.findings.filter((f) => f.path === k).map((f) => ({ ...f.candidate, replay_finding_id: f.finding_id }))])));
+  const combined = Object.values(P.mergeCandidates(replies, keys)).flat();
+  const groups = require('../experiments/performance/scylladb-identities.json').groups;
+  const canonical = (id) => groups.find((g) => g.findings.includes(id))?.findings[0] ?? id;
+  assert.deepEqual(new Set(combined.map((f) => canonical(f.replay_finding_id))), new Set(archive.report.trials.flatMap((t) => t.confirmed.map(canonical))));
+  assert.equal(new Set(combined.map((f) => canonical(f.replay_finding_id))).size, 95);
+  assert.equal(new Set(archive.report.trials.flatMap((t) => t.confirmed)).size, 95);
+});
+
+function ensembleFixture(f) {
+  f.profile('ensemble', 'ensemble');
+  const file = path.join(f.dir, 'components.json');
+  const titles = ['Repeated payload encoding', 'Redundant index traversal', 'Unnecessary retained buffer'];
+  const data = Object.fromEntries(P.STRATEGIES.map((strategy, i) => [strategy, { plan: plan(),
+    reply: { 'src/a.js': [{ ...candidate, title: titles[i], category: `distinct-${i}` }] } }]));
+  fs.writeFileSync(file, JSON.stringify(data));
+  return { data, file, env: { FAKE_PERF_COMPONENTS: file, FAKE_REQUIRE_SOURCE_ONLY: '1' }, save: () => fs.writeFileSync(file, JSON.stringify(data)) };
+}
+
+test('ensemble independently discovers and reviews three perspectives, then assesses each union candidate once', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  f.run(['run', id], null, x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 3);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, 3);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 3);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n, 3);
+  const stored = JSON.parse(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json);
+  assert.equal(stored.targets.length, 2); assert.equal(stored.paths.length, 3);
+});
+
+test('ensemble failed discovery blocks review and resumes only missing components', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  x.data['cost-centers'].error = 'discovery unavailable'; x.save();
+  assert.notEqual(f.cmd(['run', id], null, x.env).status, 0);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, 0);
+  delete x.data['cost-centers'].error; x.save(); f.run(['continue', '--scan', id]); f.run(['run', id], null, x.env);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 4);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('ensemble keeps successful independent review replies across continuation and repacking', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  x.data['cost-centers'].review_error = 'review unavailable'; x.save();
+  f.cmd(['run', id], null, x.env);
+  assert.notEqual(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n, 0);
+  const before = f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review' AND ok=1")[0].n;
+  assert.equal(before, 2);
+  delete x.data['cost-centers'].review_error; x.save(); f.run(['continue', '--scan', id]); f.run(['run', id], null, x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review' AND ok=1")[0].n, before + 1);
+});
+
+test('ensemble queued discovery honors spending admission and serial concurrency', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble', ['--concurrency', '1', '--max-usd', '0.01']);
+  f.cmd(['run', id], null, { ...x.env, FAKE_SLEEP_MS: '50' });
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, 0);
+});
+
+test('ensemble common candidates receive one independent combined assessment', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  for (const strategy of P.STRATEGIES) x.data[strategy].reply = x.data['entry-points'].reply;
+  x.save(); f.run(['run', id], null, x.env);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, 3);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 1);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n, 1);
+});
+
+test('ensemble rejects unowned component output without silently completing review', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  x.data['cost-centers'].reply['src/b.js'] = []; x.save();
+  f.cmd(['run', id], null, x.env);
+  assert.notEqual(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n, 0);
+  delete x.data['cost-centers'].reply['src/b.js']; x.save(); f.run(['continue', '--scan', id]); f.run(['run', id], null, x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('ensemble independent calls share the configured review and assessment concurrency budget', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble', ['--concurrency', '2']);
+  f.run(['run', id], null, { ...x.env, FAKE_SLEEP_MS: '80' });
+  const calls = f.sql('SELECT kind,started,ended FROM agent_runs');
+  const points = calls.flatMap((r) => [[Date.parse(r.started), 1], [Date.parse(r.ended), -1]])
+    .sort((a,b) => a[0] - b[0] || a[1] - b[1]);
+  let active = 0, peak = 0;
+  for (const [,n] of points) { active += n; peak = Math.max(peak, active); }
+  assert.ok(peak <= 2); assert.equal(peak, 2);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+
+test('ensemble rejects partial or pruned externally submitted discovery', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  assert.notEqual(f.cmd(['perf', 'discovery-submit', id], plan()).status, 0);
+  const merged = P.mergeDiscoveries(P.STRATEGIES.map((strategy) => ({ strategy, plan: x.data[strategy].plan })));
+  const pruned = clone(merged); pruned.targets[0].selected = false;
+  assert.notEqual(f.cmd(['perf', 'discovery-submit', id], pruned).status, 0);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
+  f.apply(id, merged); assert.match(f.run(['perf', 'paths', '--scan', id]), /discovery_source/);
+});
+
+test('ensemble reuses compatible component discoveries without reusing their review results', (t) => {
+  const f = fixture(t), sources = [];
+  for (const strategy of P.STRATEGIES) {
+    f.profile(strategy, strategy); const id = f.start(strategy); f.run(['run', id]); sources.push(id);
+  }
+  const x = ensembleFixture(f), id = f.start('ensemble'); f.run(['run', id], null, x.env);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='discovery'", id)[0].n, 0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='review'", id)[0].n, 3);
+  const p = JSON.parse(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json);
+  assert.deepEqual(p.components.map((c) => c.reused_from.scan), sources);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('ensemble stop prevents queued component workers from starting', async (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble', ['--concurrency', '1']);
+  const child = spawn(process.execPath, [CLI, 'run', String(id)], { cwd: f.repo, env: { ...f.env, ...x.env, FAKE_SLEEP_MS: '700' }, stdio: 'ignore' });
+  const done = new Promise((resolve) => child.once('exit', resolve));
+  t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
+  for (let i=0; i<100 && f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?', id)[0].discovery_state !== 'running'; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  f.run(['stop', '--scan', id]); await done;
+  assert.ok(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n <= 1);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'stopped');
 });

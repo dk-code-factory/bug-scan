@@ -53,7 +53,11 @@ separate verifier command is needed. Pending fix suggestions are provisional. Po
 `$CS perf findings`, `$CS perf show <id>` and `$CS perf paths --scan <id>`. Status, stop, explicit
 `continue --scan <id>`, and `run <id> --detach` reuse the ordinary commands. Never silently resume a
 different commit. Advanced strategy/model/scope changes belong in an immutable profile:
-`profile register p --prompt performance --model <runner:model> --strategy entry-points|cost-centers|bidirectional`.
+`profile register p --prompt performance --model <runner:model> --strategy entry-points|cost-centers|bidirectional|ensemble`.
+Use `ensemble` when complementary coverage across all three methods is requested. Its component
+passes are independent, and every successful candidate is retained for shared assessment.
+Finding agents inspect source only: never run target tests, builds, profiling, benchmarks,
+application code or reproduction scripts.
 The separate experiment is `perf benchmark start|continue|report`; its first Rust round stops before
 additional rounds or ScyllaDB. Do not start that experiment for an ordinary performance-scan request.
 

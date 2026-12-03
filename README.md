@@ -330,8 +330,25 @@ Foreground and background operations are considered. Advanced strategy selection
 ```sh
 bug-scan profile register perf-entry --prompt performance --model codex:MODEL --chunk-kb 40 --strategy entry-points
 bug-scan profile register perf-cost --prompt performance --model codex:MODEL --strategy cost-centers
+bug-scan profile register perf-union --prompt performance --model codex:MODEL --chunk-kb 40 --strategy ensemble
 bug-scan perf scan --profile perf-entry
 ```
+
+The `ensemble` strategy freezes all three component procedures. It runs independent discoveries,
+merges every selected region and complete path without majority voting, and keeps independent
+review perspectives wherever they selected an owned file. Candidate outputs are combined before
+shared finding deduplication and one independent combined assessment per identity. Completed
+component discoveries and review replies persist for continuation; a failed component cannot
+silently become a partial success. Matching pinned component discoveries can be reused without
+reusing reviews from a different profile. All agent calls share the configured concurrency and
+spending limits.
+
+Finding agents inspect source only: no tests, builds, benchmarks, profiling, application execution,
+or reproduction scripts. Runtime benefit stays unknown without existing supported evidence.
+Scanner maintainers still run the scanner's own regression suite separately. The ensemble retains
+complementary findings; it cannot promise exhaustive recall in an arbitrary repository. See the
+[ensemble experiment](experiments/performance/ensemble.md) for the 95-family ScyllaDB baseline and
+fresh-review validation status.
 
 The profile freezes discovery version/instructions and assessment instructions.
 New profiles use the evaluated entry-point revision 4, cost-center revision 3 and bidirectional

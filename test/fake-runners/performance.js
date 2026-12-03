@@ -1,6 +1,8 @@
 'use strict';
 const fs = require('node:fs');
 module.exports = (prompt) => {
+  if (process.env.FAKE_REQUIRE_SOURCE_ONLY && !prompt.includes('SOURCE-ONLY WORKER POLICY: Inspect source only. Never run tests')) throw new Error('source-only worker policy missing');
+  if (process.env.FAKE_PERF_PROMPTS) fs.appendFileSync(process.env.FAKE_PERF_PROMPTS, JSON.stringify(prompt) + '\n');
   const discovery = {
     reason: 'Repeated request serialization',
     targets: [
@@ -20,6 +22,12 @@ module.exports = (prompt) => {
         before: 2, after: 0, support: 'JSON.parse and stringify in cost', artifact: null } }],
   };
   if (prompt.startsWith('PERFORMANCE DISCOVERY')) {
+    if (process.env.FAKE_PERF_COMPONENTS) {
+      const components = JSON.parse(fs.readFileSync(process.env.FAKE_PERF_COMPONENTS, 'utf8'));
+      const strategy = prompt.match(/^Strategy: (.+)$/m)?.[1];
+      if (components[strategy]?.error) throw new Error(components[strategy].error);
+      if (components[strategy]?.plan) return JSON.stringify(components[strategy].plan);
+    }
     if (process.env.FAKE_PERF_BAD_ONCE && !fs.existsSync(process.env.FAKE_PERF_BAD_ONCE)) {
       fs.writeFileSync(process.env.FAKE_PERF_BAD_ONCE, '1'); discovery.paths[0].edges[0].kind = 'direct-call';
       return JSON.stringify(discovery);
@@ -43,6 +51,12 @@ module.exports = (prompt) => {
   }
   if (prompt.includes('== PERFORMANCE STARTING POINTS')) {
     const keys = JSON.parse(prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m)[1]);
+    if (process.env.FAKE_PERF_COMPONENTS) {
+      const components = JSON.parse(fs.readFileSync(process.env.FAKE_PERF_COMPONENTS, 'utf8'));
+      const strategy = prompt.match(/Independent (entry-points|cost-centers|bidirectional) review/)?.[1];
+      if (components[strategy]?.review_error) throw new Error(components[strategy].review_error);
+      if (components[strategy]?.reply) return JSON.stringify(components[strategy].reply);
+    }
     return JSON.stringify(Object.fromEntries(Object.keys(keys).map((k) => [k, process.env.FAKE_PERF_CLEAN ? [] : [{
       line: 2, severity: 'high', type: 'performance', category: 'serialization', title: 'Serialization round trip per item',
       detail: 'request maps cost over every item', evidence: 'src/a.js:1-2', confidence: 0.8, provisional: ['skip serialization'],
