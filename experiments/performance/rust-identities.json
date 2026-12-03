@@ -176,6 +176,22 @@
       ],
       "source": "scylla-proxy/src/proxy.rs:1573 and symmetric response processor",
       "reason": "Same whole matched-rule clone with unused recursive predicate, including boxed conditions and body patterns; retain reaction-only and selected-field alternatives as separate assessments of one bottleneck."
+    },
+    {
+      "findings": [
+        105,
+        206
+      ],
+      "source": "scylla/src/client/execution.rs:77-84",
+      "reason": "Same prepared-execution/pager tablet-version lookup and random-byte sampling before connection selection, discarded on non-V2 connections. Different title phrasing does not define a new bottleneck; preserve independent capability-gating and lazy memoization assessments."
+    },
+    {
+      "findings": [
+        156,
+        197
+      ],
+      "source": "scylla/src/network/connection_pool.rs:406",
+      "reason": "Final cross-cycle source-region audit identifies the same missing-shard fallback vector construction and random probes. Finding197 is a rediscovery of156, with identical cached-populated-indices and allocation-free two-pass alternatives. Cycle-four cumulative novelty was overstated by one; individual trial counts unchanged because these observations occur in different scans."
     }
   ],
   "kept_distinct": [

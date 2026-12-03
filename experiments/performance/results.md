@@ -217,15 +217,19 @@ turnover and best-of-trials selection before freezing procedures for the ScyllaD
 | Bidirectional, revision 4 | 34 | 33 | 63 | 67 | 10 / 10 / 0 | $14.08 | 80.6 min |
 
 Cycle cost: **$44.50**; summed active trial time **3.64 hours**, cross-trial execution-interval union
-**2.76 hours**. Cumulative cost is **$149.06**, with a validated union of **78 bottlenecks, 199 source
+**2.76 hours**. Cumulative cost is **$149.06**, with a validated union of **77 bottlenecks, 199 source
 regions and 112 complete recorded paths**. There are no high-impact findings or rejected candidates.
 Source confirmation is still not measured runtime ground truth. All measured-benefit counts remain zero.
 
-Relative to revision three, entry points gains 21 confirmations and loses 11; cost centers gains 15
-and loses 15; bidirectional gains 13 and loses 14. The current cycle covers 56 of the 78 cross-cycle
-identities, with 19 common to all three variants. Twenty-two observed identities appear only in older
+Relative to revision three, entry points gains 20 confirmations and loses 10; cost centers gains 15
+and loses 15; bidirectional gains 13 and loses 14. The current cycle covers 55 of the 77 cross-cycle
+identities, with 20 common to all three variants. Twenty-two observed identities appear only in older
 trials. Thus the entry-point score increase does not establish comprehensive or repeatable discovery.
-Nine bottlenecks are new to the cross-cycle union after source-based duplicate reconciliation.
+Eight bottlenecks are new to the cross-cycle union after source-based duplicate reconciliation.
+A final source-region audit reconciled findings 156 and 197 as the same missing-shard fallback
+vector construction. This corrects the earlier cumulative union of 78 and novelty count of nine;
+individual trial counts and the selected quality ordering are unchanged. Historical archives retain
+the identity snapshot at export; the final archive includes the reconciliation.
 
 | Revision-4 scope | Entry points: count / score | Cost centers: count / score | Bidirectional: count / score |
 | --- | ---: | ---: | ---: |
@@ -236,9 +240,9 @@ The predeclared ranking uses the whole eligible repository. The scope breakdown 
 connection churn or administrative pipe handling from being mistaken for ordinary query latency.
 Entry points leads both scopes in this cycle; cost centers' best single trial remains revision three.
 
-The new cases include per-page type validation despite cached metadata identity, a configured versus
+New cases include per-page type validation despite cached metadata identity, a configured versus
 clamped replication-factor lookup mismatch, idle latency-statistics scans, NLB completed-task retention,
-source-port retry resolution, reusable administrative line buffers, missing-shard fallback vectors,
+source-port retry resolution, reusable administrative line buffers,
 serialized proxy connection setup, and rack-filter ordering. Assessed/unresolved alternatives are 72/20
 for entry points, 59/9 for cost centers and 61/11 for bidirectional. Ten, five and three candidate
 observations respectively recommend measurement instead of a preferred alternative.
