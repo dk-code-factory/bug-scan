@@ -40,10 +40,11 @@
     {
       "findings": [
         130,
-        144
+        144,
+        168
       ],
       "source": "scylla/src/policies/load_balancing/default.rs:376-435,919-928",
-      "reason": "Both report eager collection/shuffling of later locality groups during non-LWT fallback, even when consumption stops in an earlier group. The helper and fallback caller describe the same cost."
+      "reason": "Both report eager collection/shuffling of later locality groups during non-LWT fallback, even when consumption stops in an earlier group. The helper and fallback caller describe the same cost. Revision-three bidirectional again reports the same overlapping replica buckets and partial-consumption workload; its impact is reassessed low, retained as rating variation."
     },
     {
       "findings": [
@@ -56,10 +57,12 @@
     {
       "findings": [
         107,
-        159
+        159,
+        165,
+        173
       ],
       "source": "scylla/src/cluster/metadata/fetching.rs:786-841",
-      "reason": "The broader serialized-schema-read report includes the previously reported deferred keyspaces SELECT in query_keyspaces. Count the overlapping refresh-latency bottleneck once; retain its broader internal-phase analysis and alternatives in the scan observation."
+      "reason": "The broader serialized-schema-read report includes the previously reported deferred keyspaces SELECT in query_keyspaces. Count the overlapping refresh-latency bottleneck once; retain its broader internal-phase analysis and alternatives in the scan observation. Revision-three bidirectional independently describes the same serialized metadata-read phases, including the lazy keyspace stream and later table/view reads. Revision-three cost-center confirms the same lazy stream and serialized raw-read phases, with fetch/assembly separated in the alternative analysis."
     },
     {
       "findings": [
@@ -76,6 +79,30 @@
       ],
       "source": "scylla/src/routing/locator/precomputed_replicas.rs:135-140",
       "reason": "Both report independent per-token NTS iterator scans across the same rack gaps during replica precomputation. Same workload, repeated traversal and quadratic rack-layout example; preserve both assessed solution designs, count one bottleneck."
+    },
+    {
+      "findings": [
+        140,
+        179
+      ],
+      "source": "scylla/src/client/caching_session.rs:172,196",
+      "reason": "Both report query-text ownership copies discarded on warm borrowed batch-cache hits. The newer report includes the outer Batch clone plus the borrowed-helper clone; count the overlapping cache-hit bottleneck once and retain the expanded copy accounting."
+    },
+    {
+      "findings": [
+        132,
+        176
+      ],
+      "source": "scylla/src/network/connection.rs:1223",
+      "reason": "Both report complete BATCH re-encoding/compression after successful same-connection UNPREPARED recovery. Preserve custom-serializer determinism questions and differences in preferred versus measurement-first decisions; count one bottleneck."
+    },
+    {
+      "findings": [
+        145,
+        180
+      ],
+      "source": "scylla/src/policies/load_balancing/default.rs:3641",
+      "reason": "Both report periodic traversal/locking of every historical UUID latency entry retained for the policy lifetime. Same updater, accumulation and optional latency-awareness workload."
     }
   ],
   "kept_distinct": [
@@ -92,6 +119,20 @@
         148
       ],
       "reason": "Same capacity-hint site, different avoidable resources and workloads: repeated metadata traversal versus oversized allocation requests for null/unset fixed-size values. Caching the hint removes traversal but leaves excess capacity requests. Removing the hint can affect both; their benefits must not be added without checking overlap."
+    },
+    {
+      "findings": [
+        149,
+        175
+      ],
+      "reason": "Changed-feedback state copying versus failure to suppress identical unresolved feedback. The latter also repeats replica resolution and state publication against unchanged immutable topology; structural sharing for real updates does not suppress that pipeline. Savings overlap for copied state and must not be added without matching scenarios."
+    },
+    {
+      "findings": [
+        126,
+        182
+      ],
+      "reason": "Global RF-1 singleton storage duplicates an existing global ring; single-rack datacenter RF>1 tables repeat prefix-compatible replica lists across distinct RFs. Separate branches, stored structures and guards require different reuse changes."
     }
   ]
 }

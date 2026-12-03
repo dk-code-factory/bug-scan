@@ -88,6 +88,16 @@
       ],
       "observation": "Independent variants confirm the same repeated rack-gap traversal but propose different output-equivalent batching algorithms. Counts are reconciled as one bottleneck; both algorithmic alternatives and workload bounds remain visible.",
       "interpretation": "Symbolic quadratic-to-linear work bounds are not numerical wall-clock speedups and do not receive a benefit-per-LOC ratio."
+    },
+    {
+      "finding_ids": [
+        149,
+        150,
+        151,
+        157
+      ],
+      "observation": "Pinned-source spot checks support separate tablet copy-on-write, overlap tail-shift and unchanged-table maintenance scopes. with_connections is synchronous and returns independent values. Its assessment leaves numeric benefit unknown because scoped-guard fallback and concurrent publication can still incur reference-count work.",
+      "interpretation": "No claim of zero atomics or elimination of all tablet copying. Persistent structures and fast guards have their own workload-dependent overhead; static source findings do not establish the winning runtime design."
     }
   ],
   "cycle_two_impact_sensitivity": {
@@ -103,5 +113,70 @@
     "method": "Enumerate all eight common-label assignments, applying one label consistently to each identity across strategies rather than varying shared identities independently.",
     "result": "Cost centers retains the highest revision-two score in all eight assignments, but leads entry points by only one or two points.",
     "limit": "Observed-label sensitivity only; no runtime validation of potential impact."
-  }
+  },
+  "rust_cycle_two_cost_centers": [
+    {
+      "finding_ids": [
+        141
+      ],
+      "observation": "The assessor prefers batching EWMA lock acquisitions while preserving interval drains and floating-point update order. Constant-time bulk decay remains unresolved because concurrent marks and numerical equivalence need a contract. Pinned maybe_tick_meters confirms repeated per-interval work after elapsed periods.",
+      "interpretation": "The preferred alternative reduces lock acquisition work but does not claim to remove the linear interval loop. The more attractive asymptotic alternative is not presented as settled."
+    },
+    {
+      "finding_ids": [
+        143
+      ],
+      "observation": "The preferred terminal-error optimization requires nonempty complete known-node coverage and all initial results to be syntax errors. Broader Invalid/Unauthorized and related error classes remain unresolved because connection context and propagation can differ.",
+      "interpretation": "Source confirmation applies to the narrow repeated deterministic failure workload. Classifying one failed shard or a broad error category as globally terminal would overstate correctness."
+    }
+  ],
+  "rust_cycle_three_bidirectional_checkpoint": [
+    {
+      "finding_ids": [
+        167
+      ],
+      "observation": "Pinned route update code reports every Some(route), including changes confined to backups. The pool notification branch resets backoff and unschedules the old retry. Assessment limits excess attempts to failing/underfilled pools and notes coalescing. Preferred comparison uses final sticky state after the complete host batch.",
+      "interpretation": "Compare after mutations, preserve backup storage and sticky promotion, and do not claim every route update triggers a new connection."
+    },
+    {
+      "finding_ids": [
+        169
+      ],
+      "observation": "Pinned local histogram helpers show mean/count traversal repeated by stddev after snapshot statistics are already computed. The assessment scopes its savings to enabled application snapshot sampling, with medium impact requiring frequent sampling or many sessions.",
+      "interpretation": "This is not per-query work or a measured query-latency improvement."
+    },
+    {
+      "finding_ids": [
+        171,
+        172
+      ],
+      "observation": "The relay assessments distinguish conditional sub-MSS Nagle/delayed-ACK stalls from owned-split allocation paid once per accepted connection. Nagle magnitude is unknown; owned-split impact is low, and a copy_bidirectional alternative retains unresolved behavior questions.",
+      "interpretation": "Do not infer all-traffic latency savings or per-buffer allocation reductions from these findings."
+    }
+  ],
+  "rust_cycle_three_cost_centers": [
+    {
+      "finding_ids": [
+        176,
+        178
+      ],
+      "observation": "Batch recovery and ordinary unprepared-query retries confirm repeated preparation/encoding work, while questions about custom serializer calls, bind-metadata freshness, keyspace switching, coordinator IDs and speculative retention remain unresolved. Batch has an assessed body-equality compression alternative but still requests measurement; query retries have no settled alternative.",
+      "interpretation": "Confirmed work is not a recommendation to cache unconditionally. Measurement-first results remain legitimate assessed outcomes."
+    },
+    {
+      "finding_ids": [
+        180
+      ],
+      "observation": "The assessor retains historical per-UUID statistics, preferring dirty-set/ordered-min tracking over deletion without authoritative shared-policy membership. Membership deletion remains unresolved.",
+      "interpretation": "Dirty-set synchronization adds foreground callback work. Reduced periodic scanning does not establish net CPU improvement; measure both hot-request overhead and high-churn background savings before implementation."
+    },
+    {
+      "finding_ids": [
+        149,
+        175
+      ],
+      "observation": "Identical unresolved tablet feedback repeats resolution and publication against unchanged immutable known_nodes; actual changed feedback has a separate structural-copy cost.",
+      "interpretation": "Treat the triggers separately and avoid summing their overlapping copy savings."
+    }
+  ]
 }
