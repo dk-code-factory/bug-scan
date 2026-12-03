@@ -47,6 +47,7 @@ Total recorded cost: **$26.08**. Total active trial time: **3.42 hours**, summin
 of completed agent intervals. Pauses are excluded; concurrent workers within a trial count once.
 Costs retain rejected replies, corrections, recoveries and both legacy and current path audits.
 They use recorded tokens at scanner prices where runner USD is absent, not a billing statement.
+Supervising conversation and manual analysis are outside scanner-agent usage accounting.
 
 | Phase | Agent calls | Recorded cost |
 | --- | ---: | ---: |

@@ -359,6 +359,51 @@
       "observation": "Confirmed low: prepared execution and automatic paging eagerly look up tablet versions and sample a hint that non-V2 selected connections discard. The prepared token remains needed for routing; no claim to eliminate prepared key hashing. Distinct unprepared per-attempt finding161. Same bottleneck as baseline105, reconciled after source/path matching; not a novel discovery.",
       "alternative_constraints": "Preferred capability gating with request-local thread-safe lazy memoization must never cache a non-V2 placeholder. Preserve original snapshot and one sampled byte across V2 retries, speculation and automatic pages; later V2 attempt must initialize after earlier non-V2 attempts. Existing final connection framing gate remains authoritative.",
       "benefit_limits": "One hint-only lookup/sample per execution or whole automatic pager becomes zero only when every selected connection lacks V2. Added capability/cache checks remain; no latency, throughput or measured allocator claim."
+    },
+    "unchanged_repeat": {
+      "scans": [
+        14,
+        17
+      ],
+      "snapshot_exact_match": true,
+      "confirmed": [
+        33,
+        32
+      ],
+      "impact_scores": [
+        63,
+        59
+      ],
+      "common": 21,
+      "gained": [
+        107,
+        127,
+        132,
+        160,
+        161,
+        166,
+        175,
+        178,
+        185,
+        202,
+        206
+      ],
+      "lost": [
+        115,
+        126,
+        136,
+        143,
+        150,
+        151,
+        153,
+        156,
+        169,
+        190,
+        191,
+        193
+      ],
+      "finding_set_jaccard": 0.4772727272727273,
+      "limits": "Assessment-complete finding comparison; scan17 path audit pending. This pair varies both fresh discovery and fresh review/assessment under the same procedure and execution settings; cannot attribute turnover solely to discovery. One descriptive replication provides no confidence interval or runtime ground truth. Best-of-trials selection remains optimistic."
     }
   },
   "final_identity_audit": {
@@ -375,7 +420,64 @@
     "208": {
       "confirmation": "low, version-specific immutable tablet-schema type checking on every V1/V2 payload before worker dedupe",
       "constraints": "Separate thread-safe lazy caches tied to exact schema/Rust decoding type. Cache and clone failures preserving TypeCheckError propagation, avoid static initialization cycles, retain per-payload decoding and all token/shard/replica checks.",
-      "benefit_limits": "N recursive type checks per version become1; small schemas and payload-dependent frequency make localized impact. No measured speedup. Distinct pager190 validation against changing/cached result metadata."
+      "benefit_limits": "N recursive type checks per version become1; small schemas and payload-dependent frequency make localized impact. No measured speedup. Distinct pager190 validation against changing/cached result metadata.",
+      "source_check": "Pinned tablets.rs257-280 validates before each deserialize; DeserializeValue decoding still performs per-payload structural/semantic checks. TypeCheckError is Arc<dyn Error + Send + Sync> in scylla-cql-core/src/deserialize/mod.rs35, supporting thread-safe cached failure cloning without changing error identity/contents."
+    },
+    "210": {
+      "confirmation": "Confirmed low: periodic maintenance recounts retained old orphans under the cancellation/completion tracker mutex. Healthy connections have none; strict >1024 cutoff closes unhealthy connections, bounding persistent-count scenarios.",
+      "preferred_constraints": "Newest-key shortcut must preserve exact exclusive tuple (cutoff,i16::MAX), including ties and maximum stream ID, return exact error-reporting count, and retain existing lock/order. Only all-old sets qualify; mixed-age sets use old range count.",
+      "alternative_constraints": "Maintained aging counter is assessed but larger: fixed-age API, monotonic cutoffs, pending/aged invariant, late-response decrement and remove-before-ID-reuse required.",
+      "benefit_limits": "Eliminates repeated range entries in stated workloads; mutex, tree navigation, classification/newly aging work remain. No wall-clock benefit or unbounded normal-request impact claim."
+    },
+    "unchanged_repeat": {
+      "scans": [
+        10,
+        16
+      ],
+      "snapshot_exact_match": true,
+      "confirmed": [
+        34,
+        36
+      ],
+      "impact_scores": [
+        62,
+        63
+      ],
+      "common": 23,
+      "gained": [
+        112,
+        113,
+        114,
+        127,
+        160,
+        185,
+        186,
+        191,
+        194,
+        196,
+        207,
+        208,
+        210
+      ],
+      "lost": [
+        126,
+        128,
+        132,
+        134,
+        151,
+        170,
+        174,
+        178,
+        180,
+        181,
+        182
+      ],
+      "finding_set_jaccard": 0.48936170212765956,
+      "limits": "Assessments complete, scan16 path audit pending. Same instructions and execution settings; both discovery and review/assessment are freshly sampled. One descriptive replication, no confidence interval or runtime ground truth."
     }
+  },
+  "rust_cycle_five_entry_points_checkpoint": {
+    "211": "Source-confirmed medium, duplicate198: bounded FuturesOrdered preparation and supervised ordered JoinSet alternatives overlap independent backend waits while preserving accept numbering, source-port binding/reservation, worker/error order, and shutdown. No connection/probe count reduction or steady-state throughput measurement.",
+    "153_failure": "Repeated inexact prepared.rs158 documentation quote rejected. Keep provisional until independent assessment recovery; no manual evidence/verdict substitution."
   }
 }

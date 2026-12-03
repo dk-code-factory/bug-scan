@@ -6,10 +6,11 @@
       "findings": [
         110,
         113,
-        123
+        123,
+        209
       ],
       "source": "scylla/src/network/connection.rs:137-143",
-      "reason": "All report complete frame serialization before reserving bounded writer-channel capacity. Different caller locations and buffer-retention wording describe the same bottleneck."
+      "reason": "All report complete frame serialization before reserving bounded writer-channel capacity. Different caller locations and buffer-retention wording describe the same bottleneck. Final cost-center retest209 confirms the same frame-before-writer-admission bottleneck; count once and retain its error-ordering/queue-reservation alternatives."
     },
     {
       "findings": [
@@ -192,6 +193,14 @@
       ],
       "source": "scylla/src/network/connection_pool.rs:406",
       "reason": "Final cross-cycle source-region audit identifies the same missing-shard fallback vector construction and random probes. Finding197 is a rediscovery of156, with identical cached-populated-indices and allocation-free two-pass alternatives. Cycle-four cumulative novelty was overstated by one; individual trial counts unchanged because these observations occur in different scans."
+    },
+    {
+      "findings": [
+        198,
+        211
+      ],
+      "source": "scylla-proxy/src/proxy.rs:728,943-948",
+      "reason": "Same Doorkeeper accept loop waiting for each real backend connection/probe before accepting the next driver stream. Root and helper reports describe one serialized setup bottleneck; retain ordered bounded preparation alternatives and per-scan cancellation/error constraints."
     }
   ],
   "kept_distinct": [
