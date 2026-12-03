@@ -32,8 +32,8 @@ cannot establish statistical superiority or isolate prompt effects from model va
 The scanner regression suite exercises current-commit selection, preserved older scans, invalid and
 empty discovery, ownership, recovery, compatible sharing, strategy invalidation, historical
 assessment states, provisional suggestions, unknown/symbolic benefits, default bug separation and
-incomplete reports. Fake execution covers all seven runners and the Workflow path. The full suite passes both end-to-end suites, 134 regressions and 73 Node tests, including
-all 46 performance tests.
+incomplete reports. Fake execution covers all seven runners and the Workflow path. The full suite passes both end-to-end suites, 134 regressions and 76 Node tests, including
+all 49 performance tests.
 
 ## Evidence and reproduction
 
@@ -51,6 +51,13 @@ with the read-only exporter:
 BUGSCAN_HOME=/path/to/store bug-scan -C /path/to/target perf benchmark report 1 --json > report.json
 node experiments/performance/export-results.js /path/to/store report.json results.json.gz
 ```
+
+From cycle four, discovery runs concurrently across strategies (at most three calls), followed by
+sequential review/assessment pools and concurrent path audits (at most three calls). The phase width
+is capped by the smallest trial concurrency budget. The first three cycles used sequential strategy
+execution. This scheduling change affects wall time and cache conditions; it does not change discovery
+prompts, the per-trial review budget or validation. Advanced orchestration can use
+`run <scan> --discovery-only` to persist a plan while leaving review pending.
 
 Recorded costs include failed replies, corrections and recovery. Timing uses the union of completed
 agent intervals within each trial, excluding pauses; wall intervals remain available separately.

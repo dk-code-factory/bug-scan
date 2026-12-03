@@ -241,6 +241,49 @@ test('benchmark persists one round per strategy with identical settings and inco
   assert.notEqual(f.cmd(['perf', 'benchmark', 'continue', 1, '--round', 6]).status, 0);
 });
 
+test('discovery-only persists the plan without starting review, and normal execution reuses it', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start();
+  f.run(['run', id, '--discovery-only']);
+  assert.equal(f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?', id)[0].discovery_state, 'done');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n, 0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE scan_id=? AND state='done'", id)[0].n, 0);
+  assert.equal(f.sql('SELECT workflow_task FROM scans WHERE id=?', id)[0].workflow_task, null);
+  assert.deepEqual(f.sql('SELECT kind FROM agent_runs').map((x) => x.kind), ['discovery']);
+  f.run(['run', id]);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM perf_details WHERE state='done'")[0].n, 1);
+});
+
+test('benchmark overlaps discovery and audits with barriers around sequential review pools', (t) => {
+  const f = fixture(t);
+  f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  f.run(['perf', 'benchmark', 'continue', 1], null, { FAKE_SLEEP_MS: '300' });
+  const calls = f.sql('SELECT scan_id,kind,started,ended FROM agent_runs').map((r) => ({ ...r, start: Date.parse(r.started), end: Date.parse(r.ended) }));
+  const discovery = calls.filter((r) => r.kind === 'discovery');
+  const audits = calls.filter((r) => r.kind === 'path-audit');
+  const work = calls.filter((r) => ['review', 'assessment'].includes(r.kind));
+  assert.equal(discovery.length, 3); assert.equal(audits.length, 3);
+  const peak = (rows) => Math.max(...rows.map((r) => rows.filter((x) => x.start <= r.start && x.end > r.start).length));
+  assert.equal(peak(discovery), 3); assert.equal(peak(audits), 3);
+  assert.ok(Math.min(...work.map((r) => r.start)) >= Math.max(...discovery.map((r) => r.end)));
+  assert.ok(Math.min(...audits.map((r) => r.start)) >= Math.max(...work.map((r) => r.end)));
+  for (const r of work) assert.ok(work.every((x) => x.scan_id === r.scan_id || x.end <= r.start || x.start >= r.end));
+  assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])).complete, true);
+});
+
+test('benchmark checks every trial owner before starting parallel discovery', (t) => {
+  const f = fixture(t);
+  f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  const id = f.sql('SELECT MAX(scan_id) id FROM perf_trials')[0].id;
+  f.exec(`UPDATE scans SET workflow_task='pid:${process.pid}' WHERE id=${id}`);
+  assert.match(f.cmd(['perf', 'benchmark', 'continue', 1]).stderr, /already has a runner/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n, 0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM perf_scans WHERE discovery_state='pending'")[0].n, 3);
+});
+
 test('Workflow performance entry uses the identical pinned executor with fake runners', async (t) => {
   const f = fixture(t, 'claude'); f.profile(); const id = f.start();
   const script = fs.readFileSync(path.resolve(__dirname, '../workflows/scan.js'), 'utf8').replace(/^export const meta =/, 'const meta =');

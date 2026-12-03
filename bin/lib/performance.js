@@ -473,6 +473,10 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         return;
       }
     }
+    if (ctx.discoveryOnly) {
+      h.log(`scan ${scan.id}: discovery complete; review remains pending`);
+      return;
+    }
     if (getScan(scan.id).status === 'done') return;
     // Share a single concurrency budget across reviewers and independent assessors.
     let active = 0;
@@ -688,15 +692,39 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     try {
     // Each trial uses exactly the same execution settings and shared accounting, with no spending cap.
     // No target worktree, optimization edits, or profiling execution is needed.
-    for (const t of db().prepare('SELECT * FROM perf_trials WHERE benchmark_id=? ORDER BY round,strategy').all(b.id)) {
+    const trials = db().prepare('SELECT * FROM perf_trials WHERE benchmark_id=? ORDER BY round,strategy').all(b.id);
+    for (const t of trials) if (h.pidAlive(getScan(t.scan_id).workflow_task)) throw new Error(`trial scan ${t.scan_id} already has a runner`);
+    // Discovery and auditing each need one agent per trial. Overlap those phases without
+    // overlapping the review/assessment pools or increasing any trial's concurrency limit.
+    const phaseLanes = Math.min(3, ...trials.map((t) => JSON.parse(getScan(t.scan_id).options_json).lanes || 10));
+    const discoveries = trials.filter((t) => state(t.scan_id)?.discovery_state !== 'done');
+    for (let i = 0; i < discoveries.length && !h.stopping(); i += phaseLanes) {
+      const results = await Promise.allSettled(discoveries.slice(i, i + phaseLanes).map(async (t) => {
+        let s = getScan(t.scan_id);
+        if (h.pidAlive(s.workflow_task)) throw new Error(`trial scan ${s.id} already has a runner`);
+        if (s.status === 'stopped' || s.status === 'active' && !s.workflow_task) h.cmdContinue({ pos: [], f: { scan: String(s.id) } });
+        s = getScan(s.id);
+        if (s.status === 'active') await h.cmdRun({ pos: [String(s.id)], f: { 'discovery-only': true } });
+      }));
+      const failed = results.find((r) => r.status === 'rejected');
+      if (failed) throw failed.reason;
+    }
+    for (const t of trials) {
+      if (h.stopping()) break;
       let s = getScan(t.scan_id);
       if (h.pidAlive(s.workflow_task)) throw new Error(`trial scan ${s.id} already has a runner`);
+      // A failed discovery is resumable on the next invocation, never immediately retried
+      // or converted to a repository-wide review by this execution.
+      if (state(s.id)?.discovery_state !== 'done') continue;
       if (s.status === 'stopped' || s.status === 'active' && !s.workflow_task) h.cmdContinue({ pos: [], f: { scan: String(s.id) } });
       s = getScan(s.id);
       if (s.status === 'active') await h.cmdRun({ pos: [String(s.id)], f: {} });
-      s = getScan(s.id);
-      if (s.status === 'done' && (!t.path_audit_json || a.f.reaudit)) await auditPaths(b, t, s);
-      if (h.stopping()) break;
+    }
+    const audits = trials.filter((t) => getScan(t.scan_id).status === 'done' && (!t.path_audit_json || a.f.reaudit));
+    for (let i = 0; i < audits.length && !h.stopping(); i += phaseLanes) {
+      const results = await Promise.allSettled(audits.slice(i, i + phaseLanes).map((t) => auditPaths(b, t, getScan(t.scan_id))));
+      const failed = results.find((r) => r.status === 'rejected');
+      if (failed) throw failed.reason;
     }
     const report = benchmarkReport(b);
     db().prepare('UPDATE perf_benchmarks SET status=? WHERE id=?').run(report.complete ? 'awaiting-decision' : 'incomplete', b.id);

@@ -271,7 +271,7 @@ function pathMatcher(spec) {
 const BOOL_FLAGS = new Set(['reclaim', 'close', 'no-dismissed', 'all-versions', 'retired', 'include-tests', 'force', 'no-plan', 'replan', 'now', 'all',
   'latest', 'stale', 'no-stale', 'reported', 'unreported', 'primary-only', 'new',
   'ambiguous', 'dry-run', 'json', 'help', 'include-reported', 'include-stale', 'gone', 'include-gone', 'reset-scope', 'inline', 'rules', 'recheck',
-  'reaudit', 'prepare', 'detach', 'reply', 'full', 'uninstall', 'user', 'project', 'matrix', 'allow-unsearched', 'no-preflight']);
+  'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'full', 'uninstall', 'user', 'project', 'matrix', 'allow-unsearched', 'no-preflight']);
 const MULTI_FLAGS = new Set(['include', 'exclude', 'only', 'force-path', 'path', 'severity',
   'category', 'triage', 'confirmation', 'sort', 'label', 'jira']);
 
@@ -5681,6 +5681,7 @@ async function cmdRun(a) {
   let scan = a.pos[0] ? scanByRef(a.pos[0]) : pickScan(a.f);
   if (!scan) die('no active scan — `start`, `restart` or `continue` first');
   const spec = scanSpec(scan);
+  if (a.f['discovery-only'] && !isPerf(scan)) die('--discovery-only requires a performance scan');
   // a registered profile fixes the runner, model and CLI arguments
   if (spec && (a.f.runner || a.f.model)) die(`scan ${scan.id} runs review profile ${scan.profile_name} (${spec.runner}${spec.model ? ` ${spec.model}` : ''}); --runner/--model belong to a profile — register another one`);
   if (scan.status !== 'active') die(`scan ${scan.id} is ${scan.status} — \`continue\` it first`);
@@ -5720,6 +5721,7 @@ async function cmdRun(a) {
   onStopSignals();
   log(`scan ${scan.id}: runner ${ctx.runner}${ctx.model ? ` model ${ctx.model}` : ' (default model)'} — ${ctx.why}`);
   if (isPerf(scan)) {
+    ctx.discoveryOnly = !!a.f['discovery-only'];
     await perf.execute(scan, ctx, lanesMax, (sharedCtx) => reviewLanes(scan.id, sharedCtx, lanesMax));
     if (getScan(scan.id).workflow_task === runnerTask()) db().prepare('UPDATE scans SET workflow_task=NULL WHERE id=?').run(scan.id);
     scanSummary(getScan(scan.id)).forEach(out);
@@ -6073,6 +6075,7 @@ store:     scans [list] [--profile p] [--model m] [--commit c] [--status s] [--l
 compare:   compare <scan> <scan> […] [--severity s] [--type t] [--path p] [--list none|diff|all] [--limit n] [--json]
            (same commit: overlap, disagreements, quality vs cost; same profile at two commits: new / gone / still there)
 runner:    run [scan] [--concurrency N] [--detach]     (runner, model and CLI args come from the scan's profile)
+           --discovery-only persists performance discovery and leaves review pending
            runners  (installed agent CLIs, detected host, what a new scan would use) | run-prompt <file> [--runner r] [--model m] [--effort e] [--full]
            auto-triage run [run] | calibrate run [id] | init run [id]   (same flags; agents are headless CLI processes)
 install:   install [--user|--project|--dir d] [--uninstall]   (render skills into ~/.agents/skills for non-Claude hosts)

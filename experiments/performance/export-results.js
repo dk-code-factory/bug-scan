@@ -27,6 +27,7 @@ try {
         candidate: candidate_json ? JSON.parse(candidate_json) : null,
         provisional: JSON.parse(provisional_json), assessment: assessment_json ? JSON.parse(assessment_json) : null }));
     return { scan: trial.scan, discovery: scan.plan_json ? JSON.parse(scan.plan_json) : null, findings,
+      execution_intervals: db.prepare('SELECT kind,started,ended FROM agent_runs WHERE scan_id=? ORDER BY started').all(trial.scan),
       audits: db.prepare('SELECT protocol_version,plan_hash,response_json,created FROM perf_audit_history WHERE scan_id=? ORDER BY id')
         .all(trial.scan).map(({ response_json, ...audit }) => ({ ...audit, response: JSON.parse(response_json) })) };
   });
