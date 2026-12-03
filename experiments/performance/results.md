@@ -1,12 +1,12 @@
 # Discovery experiment results
 
-**In progress: three Rust cycles are complete; cycle four is running. ScyllaDB comparison has not started.**
+**In progress: four Rust cycles are complete; the fifth and final Rust cycle is running. ScyllaDB comparison has not started.**
 
-Cost centers has the strongest observed single Rust trial on potential-impact score (revision 3,
-62 versus bidirectional's 60 and entry points' 59). All three find 34 distinct bottlenecks in that
-cycle. The comparison remains provisional: unresolved paths and substantial finding turnover
-prevent an unqualified recommendation. Recorded Rust cost through cycle three is **$104.56**,
-with **8.45 active trial hours**. Later cycles and the ScyllaDB holdout are still pending.
+Entry points has the strongest observed single Rust finding score (revision 4: 44 distinct
+confirmations, impact score 78), ahead of bidirectional revision 4 (33 / 63) and cost centers
+revision 3 (34 / 62). Its audit also found one infeasible conditional edge, so this is a provisional
+quality lead with a concrete discovery defect. Recorded Rust cost through cycle four is **$149.06**,
+with **12.09 summed active trial hours**. The final Rust retest and ScyllaDB holdout remain pending.
 
 ## Rust baseline, cycle one
 
@@ -208,33 +208,82 @@ cycle-four evidence identifies a specific higher-value method correction, cycle 
 strategy's strongest frozen procedure unchanged with fresh discovery/review. This tests stochastic
 turnover and best-of-trials selection before freezing procedures for the ScyllaDB holdout.
 
-### Cycle-four checkpoint: assessment complete for bidirectional
+### Completed cycle four
 
-Bidirectional has **34 assessed candidates, 33 distinct confirmations and impact score 63** after
-reconciling a caller/helper recompression duplicate. Its independent path audit is pending, so this
-is not an admitted best-trial result or final cost. Recorded cost before that audit is **$13.48**;
-active trial time is **74.2 minutes**. Cost-center review is running; entry-point review remains queued.
+| Discovery | Candidates | Distinct confirmed | Impact score | Validated function regions | Complete / unresolved / unsupported paths | Cost | Active trial time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Entry points, revision 4 | 45 | 44 | 78 | 85 | 14 / 10 / 1 | $17.89 | 72.6 min |
+| Cost centers, revision 4 | 34 | 34 | 61 | 57 | 9 / 8 / 0 | $12.52 | 65.3 min |
+| Bidirectional, revision 4 | 34 | 33 | 63 | 67 | 10 / 10 / 0 | $14.08 | 80.6 min |
 
-The new cases include per-page schema revalidation despite cached metadata identity, a configured
-versus clamped replication-factor cache-key mismatch, idle latency-statistics scans, and completed
-NLB task retention. The first three concern driver/protocol workloads; NLB concerns an auxiliary
-service's connection churn. Benefits and conditions must stay scoped accordingly.
+Cycle cost: **$44.50**; summed active trial time **3.64 hours**, cross-trial execution-interval union
+**2.76 hours**. Cumulative cost is **$149.06**, with a validated union of **78 bottlenecks, 199 source
+regions and 112 complete recorded paths**. There are no high-impact findings or rejected candidates.
+Source confirmation is still not measured runtime ground truth. All measured-benefit counts remain zero.
+
+Relative to revision three, entry points gains 21 confirmations and loses 11; cost centers gains 15
+and loses 15; bidirectional gains 13 and loses 14. The current cycle covers 56 of the 78 cross-cycle
+identities, with 19 common to all three variants. Twenty-two observed identities appear only in older
+trials. Thus the entry-point score increase does not establish comprehensive or repeatable discovery.
+Nine bottlenecks are new to the cross-cycle union after source-based duplicate reconciliation.
+
+| Revision-4 scope | Entry points: count / score | Cost centers: count / score | Bidirectional: count / score |
+| --- | ---: | ---: | ---: |
+| Driver and protocol | 36 / 63 | 28 / 50 | 27 / 51 |
+| Auxiliary proxy/NLB/CCM workloads | 8 / 15 | 6 / 11 | 6 / 12 |
+
+The predeclared ranking uses the whole eligible repository. The scope breakdown prevents auxiliary
+connection churn or administrative pipe handling from being mistaken for ordinary query latency.
+Entry points leads both scopes in this cycle; cost centers' best single trial remains revision three.
+
+The new cases include per-page type validation despite cached metadata identity, a configured versus
+clamped replication-factor lookup mismatch, idle latency-statistics scans, NLB completed-task retention,
+source-port retry resolution, reusable administrative line buffers, missing-shard fallback vectors,
+serialized proxy connection setup, and rack-filter ordering. Assessed/unresolved alternatives are 72/20
+for entry points, 59/9 for cost centers and 61/11 for bidirectional. Ten, five and three candidate
+observations respectively recommend measurement instead of a preferred alternative.
 
 The replication-factor case has a source-assessed 1–6 LOC preferred alternative, removing one owned
-replica-vector construction per affected selection. It is a construction count, not an allocator
-call count or measured speedup. Metadata-validation reuse needs persistent invalidation across empty
-pages, pending polls and errors. NLB reaping must preserve shutdown ordering and avoid an empty-set
-busy loop; no fixed RSS bound is established. That retention interpretation combines the pinned
-accept loop with Tokio’s [join/removal contract](https://docs.rs/tokio/1.40.0/tokio/task/struct.JoinSet.html#method.poll_join_next),
-checked at the dependency requirement floor, rather than an executed memory test.
+replica-vector construction per affected selection. This counts constructions, not allocator calls or
+measured speedup. Source-port resolution reuse remains unresolved: the default client-routes builder
+disables advanced shard awareness, and explicit overrides still need DNS freshness, address-family and
+custom-translator contracts settled. Proxy setup's symbolic parallel-time estimate assumes equal waits
+and adequate backend capacity; it is not quantified benefit/LOC.
 
-All three new discovery graphs have fewer nodes/edges and lower median per-file path-context size
-than revision three, but whole-file review remains 75 chunks across the three variants. Smaller
-context does not guarantee shorter assessment: bidirectional's 34 assessment calls used $7.98 and
-16,824 summed agent seconds, versus $8.18 / 5,560 seconds for 35 revision-three calls. Candidate
-complexity, model variation and uncontrolled execution throughput prevent a causal timing claim.
-One saved assessment with a literal newline in JSON recovered through deterministic encoding and
-normal source validation, with **no additional model call**. Raw text and verdict remain unchanged.
+The independent entry-point audit found a **real infeasible edge**. It attached configuration reporting
+to a pool-refill path, but the pool configuration explicitly sets that reporter to `None`; the separate
+control-connection configuration installs it. The other 17 edges in that recorded path include a
+supported pool core and unresolved custom translation. The unsupported reporter region is excluded
+from validated coverage. Findings remain independently assessed; this path defect is not erased or
+relabeled as unknown. Other audited paths retain unresolved branches.
+
+All three graphs have fewer nodes/edges and lower median per-file context than revision three, but
+whole-file review remains 75 chunks across the variants. Smaller context did not guarantee shorter
+assessment: bidirectional's 34 assessment calls used $7.98 and 16,824 summed agent seconds, versus
+$8.18 / 5,560 seconds for 35 revision-three calls. Candidate complexity, model variation and uncontrolled
+execution throughput prevent a causal timing claim. One complete saved reply with an unescaped JSON
+newline recovered deterministically with no extra model call. Entry points needed one fresh independent
+assessment for an inexact source quote; its cost remains included.
+
+NLB retention analysis combines the pinned accept loop with Tokio’s
+[join/removal contract](https://docs.rs/tokio/1.40.0/tokio/task/struct.JoinSet.html#method.poll_join_next),
+checked at the dependency requirement floor. It establishes neither allocation bytes nor RSS growth.
+No optimization or target workload was executed.
+
+### Fifth and final Rust cycle
+
+[revision-5.json](revision-5.json) records the completed-cycle decision before admission. The observed
+infeasible edge invokes the protocol's specific-method-correction exception to the planned unchanged
+repeat: entry points version 5 extends its strongest version 4 with **generic concrete-configuration and
+branch-feasibility propagation**. It receives no known finding locations, names or IDs. Cost centers
+repeats version 3 and bidirectional repeats version 4 **unchanged**, with fresh discovery/review. Their
+complete frozen instructions and execution settings were checked for exact equality to the selected trials.
+
+There will be no sixth Rust cycle. The two unchanged repeats provide descriptive repeatability evidence;
+entry points' corrected procedure has no unchanged replication. After final assessment and audits, each
+strategy's best single procedure will be frozen before ScyllaDB discovery. The fifth-cycle starting
+allowance is **$33.37–66.75 / 2.73–5.46 summed active trial hours** (0.75–1.5 times cycle four), not a cap,
+a confidence interval, or a calibrated estimate for the larger holdout.
 
 ## Assessment quality and limits
 
@@ -251,7 +300,7 @@ elapsed-time benefit. One stochastic trial per revision cannot establish statist
 
 Full source evidence, frozen profiles, assessments and audit replies:
 [rust-cycle-1.json.gz](rust-cycle-1.json.gz), [rust-cycle-2.json.gz](rust-cycle-2.json.gz) and
-[rust-cycle-3.json.gz](rust-cycle-3.json.gz). The old whole-path audit dispositions are preserved
+[rust-cycle-3.json.gz](rust-cycle-3.json.gz) and [rust-cycle-4.json.gz](rust-cycle-4.json.gz). The old whole-path audit dispositions are preserved
 separately in [rust-baseline-legacy-audits.json](rust-baseline-legacy-audits.json).
 
 ## ScyllaDB holdout

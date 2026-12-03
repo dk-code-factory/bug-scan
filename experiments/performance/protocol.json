@@ -53,7 +53,14 @@
       "accept unvalidated findings as confirmed"
     ],
     "early_stop": "completed cycles show no new high/medium confirmed bottlenecks and no material coverage/path/alternative-quality improvement for all strategies; otherwise use remaining cycles",
-    "testing_strategy_review": "Cycle-three gains and losses are substantial despite net improvement. Cycle four tests component breadth, concrete implementation coverage and bounded causal expansion. After reviewing cycle four, reserve the fifth and final cycle for a fresh unchanged repeat of the strongest single procedure per strategy, unless cycle-four evidence identifies a specific higher-value method correction. This distinguishes stochastic turnover and best-of-trials selection from prompt improvement before frozen holdout transfer."
+    "testing_strategy_review": "Cycle-three gains and losses are substantial despite net improvement. Cycle four tests component breadth, concrete implementation coverage and bounded causal expansion. After reviewing cycle four, reserve the fifth and final cycle for a fresh unchanged repeat of the strongest single procedure per strategy, unless cycle-four evidence identifies a specific higher-value method correction. This distinguishes stochastic turnover and best-of-trials selection from prompt improvement before frozen holdout transfer.",
+    "final_cycle_decision": {
+      "after_cycle": 4,
+      "entry-points": "Version5 adds generic concrete-configuration/guard feasibility propagation to strongest version4 after one independently audited infeasible path edge. This invokes the predeclared specific-method-correction exception to the planned unchanged repeat.",
+      "cost-centers": "Unchanged fresh repeat of strongest version3; exact prior instructions preserved.",
+      "bidirectional": "Unchanged fresh repeat of strongest version4; exact prior instructions preserved.",
+      "limits": "Final Rust cycle, no sixth round. Entry has no unchanged repeatability estimate; two repeats are descriptive single replications, not statistical confidence intervals. Select best single procedure after final review and freeze before ScyllaDB."
+    }
   },
   "evaluation": {
     "quality_first": [

@@ -5,8 +5,8 @@ uses a separate versioned profile. Reviewer, combined independent assessment, mo
 40KB chunk size and pinned source commit stay the same. The experiment changes discovery procedures;
 it does not compare alternative implementations of target optimizations.
 
-The work is in progress. [Results](results.md) include three completed cycles with independent assessments and consistent
-edge/root audits; cycle four is running. ScyllaDB discovery has not started. Do not interpret this
+The work is in progress. [Results](results.md) include four completed cycles with independent assessments and consistent
+edge/root audits; the fifth and final Rust cycle is running. ScyllaDB discovery has not started. Do not interpret this
 checkpoint as a final winner.
 
 ## Testing strategy
@@ -39,7 +39,7 @@ all 52 performance tests.
 
 - [protocol.json](protocol.json): commits, fixed settings, cycle admission and holdout protocol.
 - [revision-2.json](revision-2.json), [revision-3.json](revision-3.json) and
-  [revision-4.json](revision-4.json): improved procedures and their rationale.
+  [revision-4.json](revision-4.json) and [revision-5.json](revision-5.json): procedures, rationale and final-cycle repeat/correction decisions.
 - [rust-identities.json](rust-identities.json): post-assessment identity reconciliation.
 - [assessment-review.json](assessment-review.json): substantive disagreements and interpretation limits.
 - [rust-baseline-legacy-audits.json](rust-baseline-legacy-audits.json): retained old whole-path
