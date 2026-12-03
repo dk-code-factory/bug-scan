@@ -143,6 +143,22 @@
       ],
       "source": "scylla-proxy/src/frame.rs:435; scylla-proxy/src/proxy.rs:1213-1221",
       "reason": "Reader/writer and forwarding caller describe the same recompression of unchanged compressed frames in both directions. Retain separate assessed envelope/reusable-buffer designs, count one bottleneck."
+    },
+    {
+      "findings": [
+        141,
+        200
+      ],
+      "source": "scylla/src/observability/metrics.rs:208-212",
+      "reason": "Same synchronous replay of all missed five-second EWMA intervals on resumed requests. Query versus execute roots converge on the same request meter; retain all independently assessed batching/closed-form designs and correctness limits."
+    },
+    {
+      "findings": [
+        196,
+        201
+      ],
+      "source": "scylla-ccm-bridge/src/logged_cmd.rs:229-240",
+      "reason": "Same owned-line storage churn in stream_reader. The stdout-only debug-filtered case is a subset of the full stdout/stderr pipe-drain report; reusable storage addresses both. Preserve stderr capture and error/delimiter constraints."
     }
   ],
   "kept_distinct": [
@@ -205,6 +221,14 @@
         193
       ],
       "reason": "RF-1 duplicate storage, rack-gap traversal overlap and single-rack RF-prefix duplication occur during background precomputation. Clamped-RF lookup instead misses an existing exact-key ring during foreground random selection. Reusing precomputation storage does not repair this lookup key; its fix preserves clamped weighting while passing the configured RF."
+    },
+    {
+      "findings": [
+        136,
+        189,
+        195
+      ],
+      "reason": "Concurrent same-target resolution duplicates overlapping lookups; source-port retries repeat already completed lookups serially after local collision-class errors. Pending-flight sharing cannot eliminate later serial resolutions, and attempt-scoped reuse introduces separate DNS freshness, address-family selection and custom translator constraints. Do not add benefits across overlapping refill scenarios."
     }
   ]
 }
