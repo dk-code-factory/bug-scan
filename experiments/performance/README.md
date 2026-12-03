@@ -30,11 +30,16 @@ source-validated coverage and alternative quality, with cost used last. Coverage
 validated union of observed results, never absolute recall. One stochastic trial per revision
 cannot establish statistical superiority or isolate prompt effects from model variance.
 
+New ordinary profiles use the exact evaluated procedure snapshots; existing explicit profiles and
+their repeats retain their original snapshots. The packaged resource is included in `npm pack`.
+Explicit benchmark revision recipes replace the advanced procedure instead of stacking on a
+promoted default.
+
 The scanner regression suite exercises current-commit selection, preserved older scans, invalid and
 empty discovery, ownership, recovery, compatible sharing, strategy invalidation, historical
 assessment states, provisional suggestions, unknown/symbolic benefits, default bug separation and
-incomplete reports. Fake execution covers all seven runners and the Workflow path. The full suite passes both end-to-end suites, 134 regressions and 81 Node tests, including
-all 54 performance tests.
+incomplete reports. Fake execution covers all seven runners and the Workflow path. The full suite passes both end-to-end suites, 134 regressions and 83 Node tests, including
+all 56 performance tests.
 
 ## Evidence and reproduction
 

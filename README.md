@@ -333,8 +333,15 @@ bug-scan profile register perf-cost --prompt performance --model codex:MODEL --s
 bug-scan perf scan --profile perf-entry
 ```
 
-The profile freezes discovery version/instructions and assessment instructions. Discovery persists
-qualified functions, full source regions, hotness hypotheses, confidence and complete call paths.
+The profile freezes discovery version/instructions and assessment instructions.
+New profiles use the evaluated entry-point revision 4, cost-center revision 3 and bidirectional
+revision 4 procedures; bidirectional remains the default. Existing profiles and their repeats keep
+their original snapshots. The [experiment record](experiments/performance/results.md) retains the
+selection evidence and limitations. Explicit benchmark revision files replace the advanced procedure
+without stacking it on the promoted default.
+
+Discovery persists qualified functions, full source regions, hotness hypotheses, confidence and
+complete call paths.
 Each edge carries a checked source quote; branch, async, recursion and unresolved dispatch remain
 explicit. Context-only functions can be retained without selecting their files for review. A failed
 or invalid discovery blocks review and stays resumable. Discovery gets one bounded format correction;

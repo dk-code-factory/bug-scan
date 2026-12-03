@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const BUILTIN_STRATEGIES = require('./performance-strategies.json').strategies;
 
 // Performance state is additive. Shared scans, claims, observations and triage remain owned by
 // bug-scan.js; this module owns discovery and the independent finding/alternative assessment.
@@ -46,9 +47,13 @@ Rejected findings must have alternatives:[], preferred:null. Preferred is an alt
 an assessed alternative without unresolved correctness questions can be preferred. Otherwise supply
 a concrete measurement. Static work counts do not establish wall-clock speedup.`;
 
-function snapshot(strategy = 'bidirectional') {
+function baselineSnapshot(strategy = 'bidirectional') {
   if (!STRATEGIES.includes(strategy)) throw new Error(`strategy must be ${STRATEGIES.join('|')}`);
   return { version: 1, strategy, instructions: `${DIRECTIONS[strategy]}\n${DISCOVERY}`, assessment: ASSESSMENT };
+}
+function snapshot(strategy = 'bidirectional') {
+  if (!STRATEGIES.includes(strategy)) throw new Error(`strategy must be ${STRATEGIES.join('|')}`);
+  return JSON.parse(JSON.stringify(BUILTIN_STRATEGIES[strategy]));
 }
 function isPerformance(spec) { return !!spec?.performance; }
 function createLaneBudget(lanes, parent = null) {
@@ -789,7 +794,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     db().prepare("UPDATE perf_benchmarks SET status='active' WHERE id=?").run(b.id);
     for (const strategy of STRATEGIES) {
       const spec = { ...settings.spec, prompt: h.builtinPrompt('performance'), planner: true, chunkKb: 40,
-        performance: snapshot(strategy), reviewer: { agent: h.pluginText('agents/reviewer.md'), reply: h.pluginText('prompts/performance-reviewer.md') } };
+        performance: revision ? baselineSnapshot(strategy) : snapshot(strategy), reviewer: { agent: h.pluginText('agents/reviewer.md'), reply: h.pluginText('prompts/performance-reviewer.md') } };
       if (revision) {
         spec.performance.version = revision.versions?.[strategy] || revision.version;
         spec.performance.instructions += `\n== REVISED DISCOVERY PROCEDURE ==\n${revision.strategies[strategy]}`;

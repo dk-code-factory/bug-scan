@@ -17,6 +17,42 @@ const plan = () => JSON.parse(fake('PERFORMANCE DISCOVERY'));
 const assessment = () => RN.extractJson(fake('PERFORMANCE ASSESSMENT'));
 const read = (p) => { assert.equal(p, 'src/a.js'); return source.trimEnd().split('\n'); };
 const clone = (o) => JSON.parse(JSON.stringify(o));
+
+test('ordinary strategy snapshots are the exact evaluated frozen procedures and independent copies', () => {
+  const { gunzipSync } = require('node:zlib');
+  const report = JSON.parse(gunzipSync(fs.readFileSync(path.resolve(__dirname, '../experiments/performance/rust-cycle-5.json.gz')))).report;
+  const recipe = require('../experiments/performance/best-rust-procedures.json');
+  for (const strategy of P.STRATEGIES) {
+    const selected = report.trials.find((t) => t.scan === recipe.source_trials[strategy].scan).strategy_snapshot;
+    assert.deepEqual(P.snapshot(strategy), selected);
+    const copy = P.snapshot(strategy); copy.instructions = 'changed';
+    assert.deepEqual(P.snapshot(strategy), selected);
+  }
+  assert.equal(P.snapshot().strategy, 'bidirectional');
+});
+
+test('old explicit profiles and their repeats retain baseline snapshots after builtin promotion', (t) => {
+  const f = fixture(t), oldRoot = path.join(f.dir, 'old-plugin');
+  for (const dir of ['bin', 'agents', 'prompts', 'profiles']) fs.cpSync(path.resolve(__dirname, '..', dir), path.join(oldRoot, dir), { recursive: true });
+  const data = require('../bin/lib/performance-strategies.json');
+  const previous = clone(data);
+  for (const spec of Object.values(previous.strategies)) {
+    spec.version = 1; spec.instructions = spec.instructions.split('\n== REVISED DISCOVERY PROCEDURE ==\n')[0];
+  }
+  fs.writeFileSync(path.join(oldRoot, 'bin/lib/performance-strategies.json'), JSON.stringify(previous));
+  const registered = RN.spawnSyncIn(process.execPath, [path.join(oldRoot, 'bin/bug-scan.js'), 'profile', 'register', 'perf', '--prompt', 'performance', '--model', 'codex:m1', '--chunk-kb', '40'],
+    { cwd: f.repo, env: f.env, input: '', encoding: 'utf8' });
+  assert.equal(registered.status, 0, registered.stderr);
+  const old = f.start('perf@1');
+  const frozen = f.sql('SELECT spec_json FROM review_profiles WHERE name=\'perf\' AND version=1')[0].spec_json;
+  assert.equal(JSON.parse(frozen).performance.version, 1);
+  f.profile('perf'); const next = f.start('perf@2'); assert.notEqual(old, next);
+  assert.deepEqual(JSON.parse(f.sql('SELECT spec_json FROM review_profiles WHERE name=\'perf\' AND version=2')[0].spec_json).performance, P.snapshot());
+  f.run(['run', old]);
+  const repeat = Number(f.run(['repeat', old]).match(/^scan (\d+)/m)[1]);
+  assert.equal(f.sql('SELECT p.spec_json FROM scans s JOIN review_profiles p ON p.id=s.profile_id WHERE s.id=?', repeat)[0].spec_json, frozen);
+  assert.equal(f.sql('SELECT spec_json FROM review_profiles WHERE name=\'perf\' AND version=1')[0].spec_json, frozen);
+});
 function fixture(t, runner = 'codex') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bugscan-perf-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -609,7 +645,11 @@ test('best strategy revisions can be transferred to a distinct target benchmark'
   fs.writeFileSync(file, JSON.stringify(revision));
   f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--revision-file', file, '--prepare']);
   const report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
-  for (const t of report.trials) { assert.equal(t.strategy_snapshot.version, revision.versions[t.strategy]); assert.match(t.strategy_snapshot.instructions, /Best/); }
+  for (const t of report.trials) {
+    assert.equal(t.strategy_snapshot.version, revision.versions[t.strategy]); assert.match(t.strategy_snapshot.instructions, /Best/);
+    assert.equal(t.strategy_snapshot.instructions.split('\n== REVISED DISCOVERY PROCEDURE ==\n').length, 2);
+    assert.equal(t.strategy_snapshot.instructions.endsWith(revision.strategies[t.strategy]), true);
+  }
 });
 
 test('benchmark validated union honors reviewed duplicate identities without losing observations', (t) => {
