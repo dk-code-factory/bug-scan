@@ -308,6 +308,12 @@
         "https://docs.rs/tokio/1.54.1/tokio/task/struct.JoinSet.html#method.join_next"
       ],
       "interpretation": "Tokio documents cancellation-safe join_next and removal on successful joining; source stores JoinHandles and removes ready entries when joined. This supports retention/cancellation reasoning at the dependency requirement floor and current documentation, not an allocation-byte or RSS measurement. Target workloads were not executed."
+    },
+    "214": {
+      "source": "https://docs.rs/tokio/1.40.0/tokio/io/struct.BufReader.html",
+      "implementation": "https://github.com/tokio-rs/tokio/blob/tokio-1.40.0/tokio/src/io/util/buf_reader.rs#L101",
+      "verified": "Docs support buffering repeated small socket reads and warn that dropping/recreating a reader can lose read-ahead. Source poll_fill_buf123-137 publishes the bytes from one ready inner poll_read without a read_exact-to-capacity loop; large reads can bypass its buffer. This supports persistent ownership and no wait-to-fill constraints, not the modeled read count or a runtime speedup.",
+      "version_limit": "Pinned proxy requires Tokio1.40 semver;1.40.0 contract checked, not claimed as an installed/locked version. No target compilation/workload."
     }
   },
   "rust_cycle_four_cost_centers_checkpoint": {
@@ -478,6 +484,85 @@
   },
   "rust_cycle_five_entry_points_checkpoint": {
     "211": "Source-confirmed medium, duplicate198: bounded FuturesOrdered preparation and supervised ordered JoinSet alternatives overlap independent backend waits while preserving accept numbering, source-port binding/reservation, worker/error order, and shutdown. No connection/probe count reduction or steady-state throughput measurement.",
-    "153_failure": "Repeated inexact prepared.rs158 documentation quote rejected. Keep provisional until independent assessment recovery; no manual evidence/verdict substitution."
+    "153_failure": "Initial inexact prepared.rs158 documentation quote was rejected and remained provisional. After main review/assessment ended, normal run15 continuation retried only153 in one fresh independent combined assessment with validator feedback. Source-valid recovery confirmed low: second partition-key extraction is once per multi-page query/continuation setup, not per page/retry. All prior calls remain charged; no manual quote/verdict substitution.",
+    "212": {
+      "observation": "Medium conditional history-size/snapshot-frequency finding; attempt/fiber maps use insert/get_mut/remove, while event traversal controls vector order. Keep request BTreeMap because into_values exposes request-ID order.",
+      "benefit_limits": "Modeled expected hash-index work replaces ordered-tree maintenance; hashing/random-state/capacity overhead may regress tiny histories and loses logarithmic worst-case guarantee. No measured speedup or numeric benefit-per-LOC. Distinct177 owned-payload cloning."
+    },
+    "213": {
+      "observation": "Duplicate128192, source-confirmed medium recompression. Preferred raw-wire envelope keeps eager validation and decompression, invalidates for every processor, preserves codec/metadata compatibility, header lengths, public decoded frame/feedback APIs and original observed wire_body_len.",
+      "benefit_limits": "One compression removed, not decompression. Retains extra compressed bytes through unbounded queues/delays; no net-memory or runtime benefit established. Lazy decoding alternative remains unresolved because it can bypass malformed-compressed-frame rejection."
+    },
+    "214": {
+      "observation": "Medium workload-dependent unbuffered TCP read pattern in both frame-receiver loops; persistent BufReader preferred, introduced only after shard discovery/handoff and owned for entire worker lifetime.",
+      "correctness": "Preserve frame order, raw-byte buffering, per-frame validation/compression state/wire lengths, shutdown and cancellation. Recreating per frame would lose read-ahead. No wait for buffer fill.",
+      "benefit_limits": "2K to1 successful underlying reads is a conditional burst model, not syscall measurement or guarantee: short reads/fragmentation/sparse or large traffic alter it. Adds two directional buffers and copying of small bodies. DuplexStream does not have TCP syscall cost. Custom BytesMut decoder is unresolved due retention/limits/large-frame policy."
+    }
+  },
+  "final_best_trial_impact_sensitivity": {
+    "scans": {
+      "entry-points": 12,
+      "cost-centers": 16,
+      "bidirectional": 14
+    },
+    "basis": "For each canonical identity use one consistent impact label across strategies. Allow every source-confirmed impact rating observed in any of five Rust cycles; shared contributions cancel. Pairwise bounds exhaust all independent assignments without a probabilistic interpretation.",
+    "variable_identities": {
+      "100": [
+        1,
+        2
+      ],
+      "108": [
+        1,
+        2
+      ],
+      "170": [
+        1,
+        2
+      ],
+      "126": [
+        1,
+        2
+      ],
+      "130": [
+        1,
+        2
+      ],
+      "137": [
+        1,
+        2
+      ],
+      "169": [
+        1,
+        2
+      ],
+      "191": [
+        1,
+        2
+      ]
+    },
+    "pairwise_score_difference_bounds": [
+      {
+        "a": "entry-points",
+        "b": "cost-centers",
+        "a_minus_b_min": 13,
+        "a_minus_b_max": 18,
+        "shared": 25
+      },
+      {
+        "a": "entry-points",
+        "b": "bidirectional",
+        "a_minus_b_min": 15,
+        "a_minus_b_max": 17,
+        "shared": 28
+      },
+      {
+        "a": "cost-centers",
+        "b": "bidirectional",
+        "a_minus_b_min": -1,
+        "a_minus_b_max": 2,
+        "shared": 20
+      }
+    ],
+    "limits": "Sensitivity of this proxy score only; ratings are same-model judgments, not runtime ground truth or confidence intervals."
   }
 }

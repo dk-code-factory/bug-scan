@@ -141,10 +141,11 @@
     {
       "findings": [
         128,
-        192
+        192,
+        213
       ],
       "source": "scylla-proxy/src/frame.rs:435; scylla-proxy/src/proxy.rs:1213-1221",
-      "reason": "Reader/writer and forwarding caller describe the same recompression of unchanged compressed frames in both directions. Retain separate assessed envelope/reusable-buffer designs, count one bottleneck."
+      "reason": "Reader/writer and forwarding caller describe the same recompression of unchanged compressed frames in both directions. Retain separate assessed envelope/reusable-buffer designs, count one bottleneck. Final entry report213 includes speculative lazy decompression, but its assessed preferred envelope removes the same redundant recompression; lazy decoding remains unresolved because it could accept malformed frames."
     },
     {
       "findings": [
@@ -278,6 +279,13 @@
         206
       ],
       "reason": "Both concern tablet-V2 capability gating, but 161 is per-attempt unprepared-query key extraction/hashing and 206 is once-per-prepared-execution/pager tablet-version lookup and random sampling. Prepared routing still needs its token. Fixing one caller does not remove the other; a broader deferred-provider change could cover both, without adding overlapping benefits."
+    },
+    {
+      "findings": [
+        177,
+        212
+      ],
+      "reason": "Both reconstruct structured history, but177 concerns error-payload clones from disposable owned snapshots and212 unused ordered attempt/fiber indexes in both snapshot APIs. Changing indexes leaves payload cloning; moving owned errors leaves index maintenance. Models exclude the other work."
     }
   ]
 }
