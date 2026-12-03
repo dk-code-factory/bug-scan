@@ -33,8 +33,14 @@ module.exports = (prompt) => {
     if (process.env.FAKE_PERF_REJECT) return JSON.stringify({ ...assessment, confirmation: 'rejected', alternatives: [], preferred: null });
     return `ASSESSING_ALTERNATIVES\n${JSON.stringify(assessment)}`;
   }
-  if (prompt.startsWith('PERFORMANCE PATH AUDIT')) return process.env.FAKE_PERF_AUDIT
-    ? fs.readFileSync(process.env.FAKE_PERF_AUDIT, 'utf8') : JSON.stringify({ paths: [{ id: 'request', status: 'validated', reason: 'caller map references cost' }] });
+  if (prompt.startsWith('PERFORMANCE PATH AUDIT')) {
+    if (process.env.FAKE_PERF_AUDIT) return fs.readFileSync(process.env.FAKE_PERF_AUDIT, 'utf8');
+    const plan = JSON.parse(prompt.slice(prompt.lastIndexOf('Discovery: ') + 'Discovery: '.length));
+    return JSON.stringify({ paths: plan.paths.map((p) => ({ id: p.id, root_validated: true,
+      status: p.edges.some((e) => e.kind === 'unresolved') ? 'unresolved' : 'validated', reason: 'caller references checked',
+      edges: p.edges.map((e, index) => ({ index, status: e.kind === 'unresolved' ? 'unresolved' : 'validated', reason: 'source checked' })),
+    })) });
+  }
   if (prompt.includes('== PERFORMANCE STARTING POINTS')) {
     const keys = JSON.parse(prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m)[1]);
     return JSON.stringify(Object.fromEntries(Object.keys(keys).map((k) => [k, process.env.FAKE_PERF_CLEAN ? [] : [{

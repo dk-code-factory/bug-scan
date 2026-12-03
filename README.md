@@ -418,6 +418,11 @@ Execution stops after the prepared round for a decision. Further rounds require 
 }
 ```
 
+Use `perf benchmark continue 1 --reaudit` to recheck path semantics under the current edge/root
+audit protocol; prior audit replies remain in `perf_audit_history`. Reports retain validated core
+function coverage even when a side branch is unresolved, and separate best single trials from
+cumulative discoveries. Reviewed duplicate groups define the finding union.
+
 Each round retains its revision rationale, independent strategy profile, source commit and execution
 settings. Extra cycles and ScyllaDB execution require a separate user request; they are not scheduled
 by the ordinary first-round command. Reports keep incomplete discovery/review, pending assessment,

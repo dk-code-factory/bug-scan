@@ -188,6 +188,9 @@ function migrate(d) {
   CREATE TABLE IF NOT EXISTS perf_alternatives (
     finding_id INTEGER NOT NULL, scan_id INTEGER NOT NULL, ordinal INTEGER NOT NULL, payload_json TEXT NOT NULL,
     PRIMARY KEY(finding_id,scan_id,ordinal));
+  CREATE TABLE IF NOT EXISTS perf_audit_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, scan_id INTEGER NOT NULL, protocol_version INTEGER NOT NULL,
+    plan_hash TEXT NOT NULL, response_json TEXT NOT NULL, created TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS perf_benchmarks (
     id INTEGER PRIMARY KEY AUTOINCREMENT, commit_sha TEXT NOT NULL, settings_json TEXT NOT NULL,
     created TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active');
@@ -677,7 +680,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const pid = tx(() => {
       const current = h.cfgGet(runnerKey);
       if (current && current !== h.runnerTask() && h.pidAlive(current)) throw new Error(`benchmark ${b.id} already has a runner (${current})`);
-      const pid = a.f.detach ? h.detachSelf(logPath, ['perf','benchmark','continue', String(b.id)]) : process.pid;
+      const pid = a.f.detach ? h.detachSelf(logPath, ['perf','benchmark','continue', String(b.id), ...(a.f.reaudit ? ['--reaudit'] : [])]) : process.pid;
       h.cfgSet(runnerKey, h.runnerTask(pid));
       return pid;
     });
@@ -692,7 +695,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       s = getScan(s.id);
       if (s.status === 'active') await h.cmdRun({ pos: [String(s.id)], f: {} });
       s = getScan(s.id);
-      if (s.status === 'done' && !t.path_audit_json) await auditPaths(b, t, s);
+      if (s.status === 'done' && (!t.path_audit_json || a.f.reaudit)) await auditPaths(b, t, s);
       if (h.stopping()) break;
     }
     const report = benchmarkReport(b);
@@ -737,15 +740,17 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const r = await agentCall({ ctx, prompt, kind: 'path-audit', unit: `benchmark-${b.id}` });
     if (!r.ok) { h.log(`path audit failed: ${r.error}`); return; }
     const audit = RN.extractJson(r.text), plan = JSON.parse(scan.plan_json);
-    const ids = new Set(audit?.paths?.map((p) => p.id));
+    db().prepare('INSERT INTO perf_audit_history(scan_id,protocol_version,plan_hash,response_json,created) VALUES(?,?,?,?,?)')
+      .run(scan.id, 2, state(scan.id).plan_hash, JSON.stringify({ raw: r.text, parsed: audit }), now());
+    const ids = new Set(Array.isArray(audit?.paths) ? audit.paths.map((p) => p.id) : []);
     if (!Array.isArray(audit?.paths) || ids.size !== plan.paths.length || audit.paths.length !== plan.paths.length
       || plan.paths.some((p) => !ids.has(p.id)) || audit.paths.some((p) => !['validated', 'unsupported', 'unresolved'].includes(p.status) || !p.reason)) {
       h.log('path audit rejected: expected a disposition for every path'); return;
     }
     for (const p of plan.paths) {
       const disposition = audit.paths.find((x) => x.id === p.id);
-      if (disposition.edges !== undefined) {
-        const edgeIds = new Set(disposition.edges?.map((e) => e.index));
+      {
+        const edgeIds = new Set(Array.isArray(disposition.edges) ? disposition.edges.map((e) => e.index) : []);
         if (!Array.isArray(disposition.edges) || edgeIds.size !== p.edges.length || disposition.edges.length !== p.edges.length
           || p.edges.some((_, i) => !edgeIds.has(i)) || disposition.edges.some((e) => !['validated','unresolved','unsupported'].includes(e.status) || !e.reason)
           || typeof disposition.root_validated !== 'boolean') {

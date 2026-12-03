@@ -523,3 +523,13 @@ test('benchmark validated union honors reviewed duplicate identities without los
   assert.ok(report.overlap.every((x) => x.findings.length === 1));
   assert.equal(report.trials.find((x) => x.scan === trial).finding_identities[0].finding_id, duplicate);
 });
+
+test('explicit reaudits retain previous replies and do not rerun discovery or assessment', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
+  const before = f.sql("SELECT kind,COUNT(*) n FROM agent_runs WHERE kind!='path-audit' GROUP BY kind");
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_audit_history')[0].n, 3);
+  f.run(['perf', 'benchmark', 'continue', 1, '--reaudit']);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_audit_history')[0].n, 6);
+  assert.deepEqual(f.sql("SELECT kind,COUNT(*) n FROM agent_runs WHERE kind!='path-audit' GROUP BY kind"), before);
+});
