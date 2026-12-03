@@ -8,6 +8,11 @@
       "interpretation": "Confirmation is credible; the broad recommendation remains conditional on accepting changed error ordering. Do not treat an assessed status as proof of a behavior-preserving fix. The cost-center assessment is more conservative on this question."
     },
     {
+      "finding_ids": [99],
+      "observation": "Entry-point assessment requests a controlled occupancy experiment; cost-center prefers an ordered free-block summary; bidirectional prefers a last-successful-block hint. All retain authoritative bitmap claims and fallback scanning.",
+      "interpretation": "The tradeoffs include release-side atomic traffic, shared hint contention and retained slot storage. Source confirms redundant prefix scans but cannot establish the fastest design. The measurement-first answer provides a concrete way to settle that choice."
+    },
+    {
       "finding_ids": [102, 104, 109],
       "observation": "Assessments retain unresolved questions for codec destination APIs, speculative-policy staleness and compatibility-cache invalidation instead of turning all confirmed bottlenecks into final fixes.",
       "interpretation": "This separation is useful. Existing source can support avoidable work without resolving dependency API contracts, acceptable freshness or deployment compatibility."

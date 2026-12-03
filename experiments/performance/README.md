@@ -5,8 +5,9 @@ uses a separate versioned profile. Reviewer, combined independent assessment, mo
 40KB chunk size and pinned source commit stay the same. The experiment changes discovery procedures;
 it does not compare alternative implementations of target optimizations.
 
-The work is in progress. Baseline assessments are complete; consistent edge/root audits precede
-cycle two. ScyllaDB discovery has not started. Do not interpret this checkpoint as a final winner.
+The work is in progress. [Baseline results](results.md) include complete assessments and consistent
+edge/root audits; cycle two is running. ScyllaDB discovery has not started. Do not interpret this
+checkpoint as a final winner.
 
 ## Testing strategy
 
@@ -31,9 +32,8 @@ cannot establish statistical superiority or isolate prompt effects from model va
 The scanner regression suite exercises current-commit selection, preserved older scans, invalid and
 empty discovery, ownership, recovery, compatible sharing, strategy invalidation, historical
 assessment states, provisional suggestions, unknown/symbolic benefits, default bug separation and
-incomplete reports. Fake execution covers all seven runners and the Workflow path. The latest
-focused run passes all 44 performance tests; the last full suite passed both end-to-end suites,
-134 regressions and 69 Node tests.
+incomplete reports. Fake execution covers all seven runners and the Workflow path. The full suite passes both end-to-end suites, 134 regressions and 71 Node tests, including
+all 44 performance tests.
 
 ## Evidence and reproduction
 
@@ -49,7 +49,7 @@ with the read-only exporter:
 
 ```sh
 BUGSCAN_HOME=/path/to/store bug-scan -C /path/to/target perf benchmark report 1 --json > report.json
-node experiments/performance/export-results.js /path/to/store report.json results.json
+node experiments/performance/export-results.js /path/to/store report.json results.json.gz
 ```
 
 Recorded costs include failed replies, corrections and recovery. Timing uses the union of completed

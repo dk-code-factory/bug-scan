@@ -5,6 +5,7 @@
 // The input report is produced by `perf benchmark report ID --json` for the same store.
 const fs = require('node:fs');
 const path = require('node:path');
+const { gzipSync } = require('node:zlib');
 const { DatabaseSync } = require('node:sqlite');
 const [store, reportFile, destination] = process.argv.slice(2);
 if (!store || !reportFile || !destination) throw new Error('usage: export-results.js STORE REPORT.json DESTINATION.json');
@@ -31,7 +32,8 @@ try {
   });
   db.exec('COMMIT');
   fs.mkdirSync(path.dirname(path.resolve(destination)), { recursive: true });
-  fs.writeFileSync(destination, JSON.stringify({ exported_at: new Date().toISOString(),
+  const output = JSON.stringify({ exported_at: new Date().toISOString(),
     scope: 'Static source analysis only. Confirmed does not mean measured speedup or runtime-tested optimization.',
-    report, evidence: trials }, null, 2) + '\n');
+    report, evidence: trials }, null, 2) + '\n';
+  fs.writeFileSync(destination, destination.endsWith('.gz') ? gzipSync(output, { level: 9 }) : output);
 } finally { db.close(); }
