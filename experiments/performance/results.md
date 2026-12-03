@@ -109,6 +109,12 @@ impact; one score point reflects reassessment, not new discovery. Bidirectional 
 locator rebuilding, replica precomputation, proxy framing, fallback planning and batch preparation/recovery.
 Overlapping caller/callee and broad/narrow reports are reconciled in [rust-identities.json](rust-identities.json).
 
+As a rating-sensitivity check, three identities vary between low and medium across observations
+(metadata-size traversal, UDT lookup allocation and named-map validation). Applying each of the eight
+combinations consistently to shared identities leaves cost centers ahead of entry points by only
+one or two impact points. Thus its weighted lead survives observed rating variation, but is narrow.
+This diagnostic uses observed labels; it does not validate those labels against runtime impact.
+
 Lower cost or shorter duration cannot be attributed solely to procedure changes: pipeline repairs,
 cache warmth and model variation affect this comparison. Assessed/unresolved alternatives are
 53/13 for entry points, 49/11 for cost centers and 33/8 for bidirectional. Seven, three and six

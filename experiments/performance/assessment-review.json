@@ -63,7 +63,8 @@
     "Path granularity differs: fully validated means the recorded edges from the declared root, not every possible end-to-end product route. Callback roots and unresolved upstream dispatch need explicit interpretation; path counts alone cannot rank discovery quality.",
     "Cycle one includes validator/schema recovery costs. Later-cycle cost improvements may reflect pipeline repair as well as better discovery.",
     "Trials execute in a fixed order and cache warmth is not controlled. Usage retains cache tokens; cost differences cannot be attributed solely to discovery procedure.",
-    "The frozen ScyllaDB transfer is a holdout check; results on two repositories do not establish general superiority."
+    "The frozen ScyllaDB transfer is a holdout check; results on two repositories do not establish general superiority.",
+    "Selecting the strongest single trial after tuning creates selection optimism. The frozen ScyllaDB transfer checks portability but remains one stochastic holdout trial per strategy, not an estimate of repeat-run reliability."
   ],
   "rust_cycle_two_entry_points": [
     {
@@ -88,5 +89,19 @@
       "observation": "Independent variants confirm the same repeated rack-gap traversal but propose different output-equivalent batching algorithms. Counts are reconciled as one bottleneck; both algorithmic alternatives and workload bounds remain visible.",
       "interpretation": "Symbolic quadratic-to-linear work bounds are not numerical wall-clock speedups and do not receive a benefit-per-LOC ratio."
     }
-  ]
+  ],
+  "cycle_two_impact_sensitivity": {
+    "disagreeing_identities": [
+      100,
+      108,
+      122
+    ],
+    "observed_levels": [
+      "low",
+      "medium"
+    ],
+    "method": "Enumerate all eight common-label assignments, applying one label consistently to each identity across strategies rather than varying shared identities independently.",
+    "result": "Cost centers retains the highest revision-two score in all eight assignments, but leads entry points by only one or two points.",
+    "limit": "Observed-label sensitivity only; no runtime validation of potential impact."
+  }
 }
