@@ -1,0 +1,99 @@
+{
+  "basis": "Legacy whole-path dispositions retained before consistent edge/root re-audit. Missing audits remain missing; these are not used as current coverage scores.",
+  "trials": [
+    {
+      "strategy": "bidirectional",
+      "round": 1,
+      "scan_id": 5,
+      "path_audit": null
+    },
+    {
+      "strategy": "cost-centers",
+      "round": 1,
+      "scan_id": 4,
+      "path_audit": {
+        "paths": [
+          {
+            "id": "p1",
+            "status": "unresolved",
+            "reason": "Pinned source confirms session.rs:911 -> prepared.rs:703 -> row.rs:532 -> row.rs:553. Each polled execute_unpaged call scans bind metadata, creates a Vec with estimated capacity, and invokes serialization once before request execution; retries reuse serialized values. Concrete application SerializeRow implementation remains unresolved. Allocation growth depends on serialized values."
+          },
+          {
+            "id": "p2",
+            "status": "unresolved",
+            "reason": "Session callback binding and ordinary single-fiber branch match execution.rs:489-507,594. Connection constructs ExecuteV2 at connection.rs:1079; SerializableRequest dispatch reaches its serializer and QueryParameters. Each submitted EXECUTE constructs a frame and copies nonempty bind bytes. Retry decisions can repeat submissions; UNPREPARED permits another EXECUTE after successful repreparation. Compression requires configured compression and uses a separate body buffer. LZ4 temporary-buffer copying and Snappy resize/truncate are visible; external codec implementation edges remain unresolved."
+          },
+          {
+            "id": "p3",
+            "status": "validated",
+            "reason": "Prepared-execution chain reaches RouterHandle::send_request. connection.rs:137-149 serializes before reserving channel capacity, then submits and awaits concrete ResponseFuture. stream_slots.rs:93,102-124 confirms bitmap scan from first block, atomic claims, and selected-slot locking. ResponseFuture::poll calls poll_response, which locks slot on each poll and updates waker only while waiting. Segments initialize through OnceLock. Repetition follows admitted submissions and actual polls; occupancy, contention, and poll counts remain workload-dependent."
+          },
+          {
+            "id": "p4",
+            "status": "unresolved",
+            "reason": "Prepared callback reaches Connection::send_request; connection.rs:1411-1429 parses only after successful router delivery, including delivered database-error responses. frame/mod.rs:257-262 decompresses only with response COMPRESSION flag and configured codec; otherwise skips decoding or returns NoCompressionNegotiated. Trace, warning, and custom-payload parsing follow their flags. Decompress returns owned Vec bytes, but external LZ4 and Snappy implementation edges remain unresolved. Transport-failed attempts never reach this parsing boundary."
+          },
+          {
+            "id": "p5",
+            "status": "unresolved",
+            "reason": "connection.rs:1552-1584 drives reader, writer, orphaner, and keepaliver concurrently through FuturesUnordered. Reader loops over frames; nonnegative stream IDs reach complete. Writer calls write_all per dequeued frame and flush after each coalesced group, with configured yield/sleep branches. Frame reader uses static bytes only for matching four-byte Void RESULT; other nonempty bodies require owned storage. Completion wakes only when a waker exists. Buffered split transport and optional TLS wrappers are visible, but external AsyncRead/AsyncWrite implementation edges remain unresolved. Body-read iterations and allocation prevalence depend on traffic."
+          },
+          {
+            "id": "p6",
+            "status": "validated",
+            "reason": "Router drives keepaliver; connection.rs:1739-1779 gates probes on enabled interval, consumes initial instant tick, then awaits interval ticks or notifications. Each selected trigger submits uncompressed, untraced Options through shared frame, stream-allocation, and ResponseFuture machinery. Options serializer writes no body. SessionConfig default interval is 30 seconds at session.rs:501. Probes run serially per connection; hints can coalesce, hints reset interval, and failures terminate keepaliver. Cost repeats across enabled connections; significant runtime hotness is unproven."
+          },
+          {
+            "id": "p7",
+            "status": "unresolved",
+            "reason": "result.rs:93,134-137 establishes concrete RawRowIterator dispatch before generic R::deserialize. Raw next scans column specifications until row completion or first framing error; exhaustion skips scanning. FrameSlice::read_cql_bytes delegates to borrowed-slice parsing without payload copying. Successful consumed rows incur column-count framing work before decoding. Application-selected R and downstream decoding costs remain unresolved; this work follows row consumption, not every received row."
+          },
+          {
+            "id": "p8",
+            "status": "unresolved",
+            "reason": "worker.rs:652,769,427-432 and PendingFetches::poll confirm deferred schema future is actually polled. Partial schema fetch requires partial plan, free schema slot, due tick, and pending request. fetching.rs:669-702 skips disabled fetching and avoids rereading dropped-only or filtered-out requests. Full schema level reaches UDT sorting, table parsing, and listed recursive type branches; maps, key sorting, and partition-key specification clones are visible. Recorded f52 callback edge remains unresolved; source shows separate increment/decrement visitor arguments at 1073 and 1104. Repetition depends on schema events and retry scheduling, not foreground query count."
+          },
+          {
+            "id": "p9",
+            "status": "unresolved",
+            "reason": "worker.rs:363-379 schedules full fetch when no full fetch runs and full plan is owed or a FullMetadata periodic tick is due; PendingFetches::poll drives stored query_metadata future. fetching.rs:175-192 joins configured keyspace, topology, and optional client-route work. Full schema level reaches UDT sorting and table/type reconstruction; Minimal and Disabled bypass those algorithms. Keyspace scope follows configuration. Recorded f52 callback edge remains unresolved, with separate visitor arguments visible at 1073 and 1104. Refresh/recovery repetition is source-supported; actual frequency and performance significance remain workload-dependent."
+          }
+        ]
+      }
+    },
+    {
+      "strategy": "entry-points",
+      "round": 1,
+      "scan_id": 3,
+      "path_audit": {
+        "paths": [
+          {
+            "id": "p1",
+            "status": "unresolved",
+            "reason": "Pinned source confirms bounded traversal: session.rs:911-929 serializes values, then awaits execute; :2145-2170 binds concrete EXECUTE callback. execution.rs:448-507 dispatches ordinary/speculative fibers; SharedPlan::next forwards iteration. connection.rs:1079-1101 constructs ExecuteV2; frame/mod.rs:83-87 selects direct serialization only when compression=None. StreamSlots submission reaches writer through paired channel, not direct call. Response parsing resumes after response future completes; RESULT decoding is opcode-conditional. Retries/speculation can repeat attempts without reserializing input values. Caller serializer, configured policies and concrete transport remain unresolved. Repetition supported; workload hotness unmeasured.; discovery retains unresolved dispatch"
+          },
+          {
+            "id": "p2",
+            "status": "unresolved",
+            "reason": "session.rs:1188-1192 serializes once per execute_iter construction. pager.rs:1240-1273 binds and awaits first-page callback on caller task; :1280-1349 spawns remaining-page worker only for MorePages. Both callbacks reach execute_raw_with_consistency through fetch_one_page and execution core. Remaining-page loop fetches before sending through bounded slot; receiver drop is detected at handoff. Fresh plans and coordinator preference apply per page; retries/speculation remain conditional. Shared EXECUTE serialization, channel and parsing edges match source; compression=None remains traversal condition. Caller serializer, retry policy and transport destinations remain unresolved. Page frequency and hotness remain workload-dependent.; discovery retains unresolved dispatch"
+          },
+          {
+            "id": "p3",
+            "status": "unresolved",
+            "reason": "pager.rs:1584-1605 polls future awaiting QueryPager::next, then invokes caller-selected RowT deserializer. :960-1035 checks page exhaustion and polls slot receiver only when another page is needed; initial page needs no channel receive. RawRowLendingIterator::next at deserialize/result.rs:53-84 scans every column before returning ColumnIterator. FrameSlice::read_cql_bytes delegates to read_bytes_opt, which reads length and slices payload without decoding contents. Successful rows repeat scan; pending polls need not deserialize rows. RowT dispatch remains unresolved. Structural per-row/per-page costs supported; consumer rate and runtime hotness unmeasured.; discovery retains unresolved dispatch"
+          },
+          {
+            "id": "p4",
+            "status": "unresolved",
+            "reason": "connection.rs:1552-1584 concurrently polls reader, writer, orphaner and keepaliver through FuturesUnordered. Writer drains submission channel and flushes after coalescing; reader repeatedly reads frames and completes nonnegative stream slots. Frame reader selects stack/static handling for matching four-byte RESULT Void body, otherwise buffer handling. Keepalives require configured interval; ticks or hints send uncompressed Options through shared submission path. Orphaner checks immediately, then on one-second interval; old-orphan range count scales with matching entries. Generic transport reads/writes/flushes remain unresolved. Frame and maintenance repetition supported; traffic, cancellation load and performance significance unmeasured.; discovery retains unresolved dispatch"
+          },
+          {
+            "id": "p5",
+            "status": "unresolved",
+            "reason": "worker.rs:769-782 starts and polls pending fetches; :418-420 schedules topology fetch only with free slot and pending flag, while full fetch takes precedence. fetching.rs:289-360 polls system.peers and system.local query streams through select and buffered collection. control_connection.rs:207-225 obtains cached-or-new preparation, serializes values and creates fixed-connection pager. pager.rs:553-606 selects one target, fallthrough retry policy and no speculation; :1390-1412 fetches first page before conditionally spawning remaining-page worker. Shared EXECUTE edges hold with compression=None condition. Serializer expansion and transport remain unresolved. These queries supply empty values; payload serialization/allocation hotness cannot be inferred. Event rate, page count and runtime hotness unmeasured.; discovery retains unresolved dispatch"
+          }
+        ]
+      }
+    }
+  ]
+}
