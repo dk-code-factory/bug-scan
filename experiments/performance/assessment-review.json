@@ -230,7 +230,8 @@
     "finding_192": "Duplicate of 128. Preferred original-wire-body envelopes preserve eager decompression, public frame layouts/equality, logical body lengths, feedback and callback semantics. Any transform invalidates reuse, including identity callbacks. This avoids one compression call only for unchanged forwarding and adds retained compressed payloads to potentially unbounded queues; exact allocation/runtime benefits remain unknown.",
     "finding_194": "New auxiliary NLB connection-churn retention, not a measured RSS leak. The preferred accept/completion select guards an empty JoinSet against busy looping, consumes join errors without stopping acceptance, and preserves abort-and-await-before-shutdown ordering. Handlers do not acquire the task-set mutex, so holding it across select has no handler dependency. A timer reaper also handles idle periods, with latency/wakeup tradeoffs. Neither alternative removes per-connection task allocation or guarantees a fixed backlog/RSS bound.",
     "scope_interpretation": "Proxy, NLB and CCM findings concern their own auxiliary/harness workloads. Equal whole-repository profile scope makes them eligible, but they must not be presented as ordinary database-query latency findings. Final comparison should retain a primary driver/protocol versus auxiliary scope breakdown alongside the predeclared whole-repository scores.",
-    "format_recovery_169": "The independent reply is substantively complete, but one evidence string contains an unescaped literal newline. A deterministic parser now only encodes literal control characters in complete JSON strings; the saved raw text, verdict and quote values remain unchanged. Existing unique-literal location normalization extends the matching evidence range by its final blank line. Offline full source/assessment validation passes; native continuation can recover the same assessment without another model call. No partial, truncated, unsupported or semantically edited reply is accepted."
+    "format_recovery_169": "The independent reply is substantively complete, but one evidence string contains an unescaped literal newline. A deterministic parser now only encodes literal control characters in complete JSON strings; the saved raw text, verdict and quote values remain unchanged. Existing unique-literal location normalization extends the matching evidence range by its final blank line. Offline full source/assessment validation passed; native run 14 then recovered the same assessment in under a second, leaving exactly 34 assessment calls and 34 completed candidates. No partial, truncated, unsupported or semantically edited reply is accepted.",
+    "finding_193": "New foreground cache-key mismatch, distinct from background replica-precomputation costs 126/127/182. Configured RF=3, two nodes in one rack and no RF=2 cache entry makes the clamped lookup miss the existing RF=3 ring. Preferred 1\u20136 production LOC keeps clamped weighting/index arithmetic but looks up requested RF, preserving full-node first-occurrence ordering. One owned replica-vector construction becomes zero for that affected selection; deduplication/traversal also disappear on a hit. This counts vector constructions, not allocator calls or wall-clock speedup. A direct-iterator alternative avoids vector collection on misses but retains the cache mismatch."
   },
   "discovery_context_size_review": {
     "basis": "UTF-8 compact JSON of targets/paths selected by the existing reviewContext rule for each selected file; complete overlapping paths retained. Excludes surrounding prompt text and native source reads. Counts all context nodes, not just selected starting points.",
@@ -297,5 +298,16 @@
       }
     ],
     "interpretation": "Revision four reduces total nodes/edges and median per-file context for all three variants, but the largest cost-center context grows. Whole-file review remains 75 chunks total across the three strategies (entry 30, cost 22, bidirectional 23 versus 29/20/26 previously). No causal runtime or quality improvement is inferred until complete assessment and audits."
+  },
+  "dependency_contract_checks": {
+    "finding_194": {
+      "repository_requirement": "Pinned scylla-proxy/Cargo.toml:24 requires tokio 1.40 (compatible 1.x range, no resolved version assumed here).",
+      "primary_sources": [
+        "https://docs.rs/tokio/1.40.0/tokio/task/struct.JoinSet.html#method.join_next",
+        "https://docs.rs/tokio/1.40.0/src/tokio/task/join_set.rs.html",
+        "https://docs.rs/tokio/1.54.1/tokio/task/struct.JoinSet.html#method.join_next"
+      ],
+      "interpretation": "Tokio documents cancellation-safe join_next and removal on successful joining; source stores JoinHandles and removes ready entries when joined. This supports retention/cancellation reasoning at the dependency requirement floor and current documentation, not an allocation-byte or RSS measurement. Target workloads were not executed."
+    }
   }
 }

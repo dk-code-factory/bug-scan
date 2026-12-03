@@ -208,6 +208,34 @@ cycle-four evidence identifies a specific higher-value method correction, cycle 
 strategy's strongest frozen procedure unchanged with fresh discovery/review. This tests stochastic
 turnover and best-of-trials selection before freezing procedures for the ScyllaDB holdout.
 
+### Cycle-four checkpoint: assessment complete for bidirectional
+
+Bidirectional has **34 assessed candidates, 33 distinct confirmations and impact score 63** after
+reconciling a caller/helper recompression duplicate. Its independent path audit is pending, so this
+is not an admitted best-trial result or final cost. Recorded cost before that audit is **$13.48**;
+active trial time is **74.2 minutes**. Cost-center review is running; entry-point review remains queued.
+
+The new cases include per-page schema revalidation despite cached metadata identity, a configured
+versus clamped replication-factor cache-key mismatch, idle latency-statistics scans, and completed
+NLB task retention. The first three concern driver/protocol workloads; NLB concerns an auxiliary
+service's connection churn. Benefits and conditions must stay scoped accordingly.
+
+The replication-factor case has a source-assessed 1–6 LOC preferred alternative, removing one owned
+replica-vector construction per affected selection. It is a construction count, not an allocator
+call count or measured speedup. Metadata-validation reuse needs persistent invalidation across empty
+pages, pending polls and errors. NLB reaping must preserve shutdown ordering and avoid an empty-set
+busy loop; no fixed RSS bound is established. That retention interpretation combines the pinned
+accept loop with Tokio’s [join/removal contract](https://docs.rs/tokio/1.40.0/tokio/task/struct.JoinSet.html#method.poll_join_next),
+checked at the dependency requirement floor, rather than an executed memory test.
+
+All three new discovery graphs have fewer nodes/edges and lower median per-file path-context size
+than revision three, but whole-file review remains 75 chunks across the three variants. Smaller
+context does not guarantee shorter assessment: bidirectional's 34 assessment calls used $7.98 and
+16,824 summed agent seconds, versus $8.18 / 5,560 seconds for 35 revision-three calls. Candidate
+complexity, model variation and uncontrolled execution throughput prevent a causal timing claim.
+One saved assessment with a literal newline in JSON recovered through deterministic encoding and
+normal source validation, with **no additional model call**. Raw text and verdict remain unchanged.
+
 ## Assessment quality and limits
 
 The [assessment review](assessment-review.json) records substantive disagreements. For frame

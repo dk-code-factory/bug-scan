@@ -196,6 +196,15 @@
         190
       ],
       "reason": "Per-row boundary rescanning and per-page schema validation occur in the same typed-stream pipeline but are different work with different repetition and correctness constraints. Metadata-identity validation caching does not eliminate row framing scans."
+    },
+    {
+      "findings": [
+        126,
+        127,
+        182,
+        193
+      ],
+      "reason": "RF-1 duplicate storage, rack-gap traversal overlap and single-rack RF-prefix duplication occur during background precomputation. Clamped-RF lookup instead misses an existing exact-key ring during foreground random selection. Reusing precomputation storage does not repair this lookup key; its fix preserves clamped weighting while passing the configured RF."
     }
   ]
 }
