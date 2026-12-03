@@ -1,0 +1,56 @@
+{
+  "purpose": "Fresh independent ensemble reviews against observed ScyllaDB union; baseline findings not supplied to workers",
+  "admitted_at": "2026-12-03T18:28:16.718757+00:00",
+  "scan": {
+    "id": 4,
+    "commit_sha": "30e234b09ee5ab6e4a2779680ae1ec81bc856cc8",
+    "profile_hash": "7ed741caf179",
+    "created": "2026-12-03T18:21:03.299Z"
+  },
+  "code_commit": "54114cb",
+  "baseline": "scylladb-holdout.json.gz",
+  "baseline_families": 95,
+  "discovery_reuse": {
+    "entry-points": 1,
+    "cost-centers": 2,
+    "bidirectional": 3
+  },
+  "selected_files": 52,
+  "selected_regions": 114,
+  "paths": 52,
+  "planned_review_calls": {
+    "entry-points": 19,
+    "cost-centers": 24,
+    "bidirectional": 18
+  },
+  "settings": {
+    "chunkKb": 40,
+    "dismissedContext": true,
+    "model": "codex:gpt-6.1-sol",
+    "planner": true,
+    "runner": "codex",
+    "runnerArgs": [],
+    "scope": {
+      "exclude": [],
+      "include": [],
+      "includeTests": false,
+      "only": []
+    },
+    "v": 1
+  },
+  "profile_spec_sha256": "f367f7f1d64ade2c6318234cd302b392ef317bf753df385f96a45118a6c87dba",
+  "source_only": "No target tests, builds, profiling, benchmarks, application code or reproduction scripts. Scanner regression tests run separately.",
+  "target_status_at_start": "",
+  "state": "running",
+  "verification": {
+    "command": "npm test",
+    "code_commit": "54114cb",
+    "cli_e2e": "pass",
+    "runner_e2e": "pass",
+    "regressions": 134,
+    "node_tests": 95,
+    "performance_cases": 68,
+    "test_log_sha256": "027d7750d19c29858a18ce6c3271f9d900926dcf36e6c06e80fd53d027fc4c49",
+    "result": "pass"
+  }
+}

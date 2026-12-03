@@ -39,7 +39,8 @@ path dispositions remain visible; unioning does not magically validate them.
 Integration checks cover independent perspectives, shared-candidate assessment once, failed
 component discovery, retained review replies through continuation/repacking, unowned findings,
 partial/pruned externally submitted discovery, compatible component reuse, concurrency and spending.
-Source-only prompt checks cover all seven runner paths. The full scanner suite is running.
+Source-only prompt checks cover all seven runner paths. The full scanner suite passed both
+end-to-end suites, 134 regressions and 95 Node tests, including 68 performance cases.
 
 ## Fresh ScyllaDB review trial
 
@@ -52,7 +53,7 @@ of those exact source regions. Two regions belong to the previously documented u
 
 Packing creates 45 ownership chunks and 61 independent review calls (19 entry, 24 cost, 18 bidi),
 the same review-call count as the original three trials. Shared candidate assessment can avoid
-reassessing duplicates. Fresh independent reviews and combined assessments are pending. The
+reassessing duplicates. Fresh independent reviews and combined assessments are running. The
 95-family baseline is used only after execution to reconcile coverage, missed findings and new
 findings. A fresh run can still miss known findings because model output varies; report that
 honestly rather than relabeling historical results as new detections.
