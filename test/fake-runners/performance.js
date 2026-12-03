@@ -33,7 +33,8 @@ module.exports = (prompt) => {
     if (process.env.FAKE_PERF_REJECT) return JSON.stringify({ ...assessment, confirmation: 'rejected', alternatives: [], preferred: null });
     return `ASSESSING_ALTERNATIVES\n${JSON.stringify(assessment)}`;
   }
-  if (prompt.startsWith('PERFORMANCE PATH AUDIT')) return JSON.stringify({ paths: [{ id: 'request', status: 'validated', reason: 'caller map references cost' }] });
+  if (prompt.startsWith('PERFORMANCE PATH AUDIT')) return process.env.FAKE_PERF_AUDIT
+    ? fs.readFileSync(process.env.FAKE_PERF_AUDIT, 'utf8') : JSON.stringify({ paths: [{ id: 'request', status: 'validated', reason: 'caller map references cost' }] });
   if (prompt.includes('== PERFORMANCE STARTING POINTS')) {
     const keys = JSON.parse(prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m)[1]);
     return JSON.stringify(Object.fromEntries(Object.keys(keys).map((k) => [k, process.env.FAKE_PERF_CLEAN ? [] : [{

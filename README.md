@@ -361,7 +361,8 @@ Remaining cost/time stays unknown without a defensible estimation basis.
 Three states are independent: source confirmation (`pending`, `confirmed`, `rejected`), each solution's
 assessment (`assessed`, `unresolved`), and benefit evidence (`static-work-reduction`, `modeled`,
 `measured`, `unknown`). A confirmed bottleneck establishes neither a measured speedup nor a tested
-fix. Unknown benefits have no numerical estimates. Measured results require an existing artifact
+fix. Unknown benefits have no numerical estimates. Source-supported static work reductions may retain
+symbolic before/after expressions or unknown numerical magnitude without claiming a speedup. Measured results require an existing artifact
 with checked source evidence at the pinned commit; the scanner never executes a profiling workload.
 Alternatives retain correctness constraints/questions, tradeoffs, assumptions, confidence, a
 production LOC range and benefit scope/workload/units. A preferred alternative must be assessed
@@ -377,6 +378,8 @@ finding and scan. Performance cannot automatically merge with correctness findin
 and default global bug totals exclude performance; `--type performance` or an explicit performance
 `--scan` exposes them. Use `perf findings` for bottleneck-first output and assessment-aware filters
 (`--impact`, `--confirmation`, `--benefit-evidence`, `--min-loc`, `--max-loc`, plus shared filters).
+Raw assessment replies are retained privately; resumed independent assessments receive validator
+errors so a bad quote or schema cannot repeatedly consume work without feedback.
 
 ### Performance strategy experiment
 
@@ -401,8 +404,23 @@ confirmed findings, false positives, alternative-assessment quality and usage. V
 coverage is not absolute recall. Quality takes priority; cost distinguishes close results.
 
 Execution stops after the prepared round for a decision. Further rounds require an explicit
-`perf benchmark continue 1 --round 2` (up to four total per strategy). No extra rounds or ScyllaDB
-execution are scheduled automatically. Reports keep incomplete discovery/review, pending assessment,
+`perf benchmark continue 1 --round 2` (up to five total per strategy). Use `--revision-file revision.json` with a requested new round to freeze assessed improvements:
+
+```json
+{
+  "version": 2,
+  "rationale": "What the previous completed results showed, and why each procedure changes",
+  "strategies": {
+    "entry-points": "Revised entry-point discovery procedure",
+    "cost-centers": "Revised cost-center discovery procedure",
+    "bidirectional": "Revised reconciliation procedure"
+  }
+}
+```
+
+Each round retains its revision rationale, independent strategy profile, source commit and execution
+settings. Extra cycles and ScyllaDB execution require a separate user request; they are not scheduled
+by the ordinary first-round command. Reports keep incomplete discovery/review, pending assessment,
 failed path audit, empty results and completed assessed results distinct.
 
 ## Spending limits

@@ -238,7 +238,7 @@ test('benchmark persists one round per strategy with identical settings and inco
   assert.equal(report.union.confirmed_findings, 1); assert.equal(report.trials[0].coverage.findings, 1); assert.ok(report.actual_cost > 0);
   assert.ok(report.next_experiment_projection.cost.length === 2); assert.equal(f.sql('SELECT status FROM perf_benchmarks')[0].status, 'awaiting-decision');
   assert.equal(f.sql('SELECT MAX(round) n FROM perf_trials')[0].n, 1);
-  assert.notEqual(f.cmd(['perf', 'benchmark', 'continue', 1, '--round', 5]).status, 0);
+  assert.notEqual(f.cmd(['perf', 'benchmark', 'continue', 1, '--round', 6]).status, 0);
 });
 
 test('Workflow performance entry uses the identical pinned executor with fake runners', async (t) => {
@@ -406,4 +406,120 @@ test('discovery repairs invalid schema with a bounded, separately accounted corr
   const artifact = path.join(f.env.BUGSCAN_HOME, 'scans', String(id), 'performance-discovery-reply.json');
   assert.equal(fs.statSync(artifact).mode & 0o777, 0o600);
   assert.equal(JSON.parse(fs.readFileSync(artifact, 'utf8')).text.length > 0, true);
+});
+
+test('source-supported static reductions can remain unquantified without a fabricated benefit per LOC', () => {
+  for (const [before, after] of [[null, null], ['N allocations', 'one allocation']]) {
+    const a = assessment(); Object.assign(a.alternatives[0].benefit, { before, after });
+    P.validateAssessment(a, read);
+    assert.equal(a.alternatives[0].benefit.quantified, false);
+    assert.equal(a.alternatives[0].benefit_per_loc, undefined);
+  }
+  const measured = assessment(); Object.assign(measured.alternatives[0].benefit, { evidence: 'measured', before: 'N allocations', after: 'one allocation' });
+  assert.throws(() => P.validateAssessment(measured, read));
+  const mixed = assessment(); Object.assign(mixed.alternatives[0].benefit, { before: 3, after: null });
+  assert.throws(() => P.validateAssessment(mixed, read));
+});
+
+test('assessment recovery receives validator error and preserves raw replies privately', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  f.exec("UPDATE perf_details SET state='failed',error='evidence quote does not match src/a.js:2'");
+  f.run(['continue', '--scan', id]);
+  const prompt = f.run(['perf', 'assessment-claim', id, '--owner', 'recover']);
+  assert.match(prompt, /Previous attempt failed validation: evidence quote does not match/);
+  f.run(['continue', '--scan', id, '--reclaim']); f.run(['run', id]);
+  const artifacts = path.join(f.env.BUGSCAN_HOME, 'scans', String(id), 'assessments');
+  const files = fs.readdirSync(artifacts); assert.equal(files.length, 1);
+  assert.equal(fs.statSync(path.join(artifacts, files[0])).mode & 0o777, 0o600);
+});
+
+test('five explicit improvement cycles retain frozen strategy revisions and execution settings', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1', '--effort', 'low']);
+  const commit = f.git('rev-parse', 'HEAD');
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', commit]);
+  const original = f.sql('SELECT p.spec_json FROM perf_trials t JOIN scans s ON s.id=t.scan_id JOIN review_profiles p ON p.id=s.profile_id WHERE t.round=1');
+  for (let round = 2; round <= 5; round++) {
+    const revision = { version: round, rationale: `Observed gaps from round ${round - 1}`, strategies: Object.fromEntries(P.STRATEGIES.map((s) => [s, `Cycle ${round} procedure for ${s}`])) };
+    const file = path.join(f.dir, `revision-${round}.json`); fs.writeFileSync(file, JSON.stringify(revision));
+    f.run(['perf', 'benchmark', 'continue', 1, '--round', round, '--revision-file', file]);
+    const report = JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])); assert.equal(report.complete, true);
+    for (const trial of report.trials.filter((x) => x.round === round)) {
+      assert.equal(trial.execution.model, 'codex:m1'); assert.equal(trial.execution.effort, 'low'); assert.equal(trial.execution.chunk_kb, 40);
+      assert.equal(trial.strategy_snapshot.version, round); assert.match(trial.strategy_snapshot.instructions, new RegExp(`Cycle ${round}`));
+      assert.equal(trial.revision.rationale, revision.rationale);
+    }
+  }
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_trials')[0].n, 15);
+  assert.deepEqual(f.sql('SELECT p.spec_json FROM perf_trials t JOIN scans s ON s.id=t.scan_id JOIN review_profiles p ON p.id=s.profile_id WHERE t.round=1'), original);
+  assert.notEqual(f.cmd(['perf', 'benchmark', 'continue', 1, '--round', 6]).status, 0);
+});
+
+test('old four-round trial stores upgrade without losing their retained rows', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  const original = f.sql('SELECT benchmark_id,strategy,round,scan_id,path_audit_json FROM perf_trials');
+  f.exec(`ALTER TABLE perf_trials RENAME TO perf_trials_new;
+    CREATE TABLE perf_trials (benchmark_id INTEGER NOT NULL,strategy TEXT NOT NULL,round INTEGER NOT NULL CHECK(round BETWEEN 1 AND 4),scan_id INTEGER NOT NULL,path_audit_json TEXT,PRIMARY KEY(benchmark_id,strategy,round));
+    INSERT INTO perf_trials SELECT benchmark_id,strategy,round,scan_id,path_audit_json FROM perf_trials_new;
+    DROP TABLE perf_trials_new;`);
+  f.run(['perf', 'benchmark', 'report', 1, '--json']);
+  assert.deepEqual(f.sql('SELECT benchmark_id,strategy,round,scan_id,path_audit_json FROM perf_trials'), original);
+  assert.deepEqual(f.sql('SELECT * FROM perf_trials_v1_backup'), original);
+});
+
+test('assessment source offsets can correct unique literal quotes without changing their text', () => {
+  const a = assessment(); a.evidence[0].line = 1;
+  assert.throws(() => P.validateAssessment(a, read));
+  P.locateAssessmentEvidence(a, read); P.validateAssessment(a, read);
+  assert.equal(a.evidence[0].submitted_line, 1); assert.equal(a.evidence[0].line, 2);
+  const duplicate = assessment(); duplicate.evidence[0].line = 3;
+  P.locateAssessmentEvidence(duplicate, () => [source.trimEnd().split('\n')[1], source.trimEnd().split('\n')[1]]);
+  assert.equal(duplicate.evidence[0].line, 3);
+  const invented = assessment(); invented.evidence[0].quote = 'invented source';
+  P.locateAssessmentEvidence(invented, read); assert.throws(() => P.validateAssessment(invented, read));
+});
+
+test('validated core functions retain coverage when an audited side branch remains unresolved', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  const discovery = plan(); discovery.paths[0].edges.push({ from: 'entry', to: null, kind: 'unresolved', reason: 'callback receiver unknown', evidence: { path: 'src/a.js', line: 1, quote: 'items.map(cost)' } });
+  const dfile = path.join(f.dir, 'discovery.json'); fs.writeFileSync(dfile, JSON.stringify(discovery));
+  const audit = { paths: [{ id: 'request', status: 'unresolved', reason: 'core call proven, side branch unknown', root_validated: true,
+    edges: [{ index: 0, status: 'validated', reason: 'map references cost' }, { index: 1, status: 'unresolved', reason: 'unknown receiver' }] }] };
+  const afile = path.join(f.dir, 'audit.json'); fs.writeFileSync(afile, JSON.stringify(audit));
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')], null, { FAKE_PERF_DISCOVERY: dfile, FAKE_PERF_AUDIT: afile });
+  const report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.equal(report.complete, true); assert.equal(report.union.functions, 2); assert.equal(report.union.paths, 0);
+  assert.ok(report.trials.every((t) => t.path_completeness.unresolved === 1 && t.coverage.functions === 1));
+  assert.equal(report.overlap.length, 3); assert.ok(report.overlap.every((o) => o.functions.length === 2));
+  assert.ok(report.strategies.every((s) => s.best_trial.round === 1)); assert.equal(report.recommendation, null);
+});
+
+test('best strategy revisions can be transferred to a distinct target benchmark', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  const file = path.join(f.dir, 'best.json');
+  const revision = { version: 5, versions: { 'entry-points': 3, 'cost-centers': 4, bidirectional: 2 }, rationale: 'Transfer each strategy best trial without target-specific findings',
+    strategies: Object.fromEntries(P.STRATEGIES.map((s) => [s, `Best ${s} procedure`])) };
+  fs.writeFileSync(file, JSON.stringify(revision));
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--revision-file', file, '--prepare']);
+  const report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  for (const t of report.trials) { assert.equal(t.strategy_snapshot.version, revision.versions[t.strategy]); assert.match(t.strategy_snapshot.instructions, /Best/); }
+});
+
+test('benchmark validated union honors reviewed duplicate identities without losing observations', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
+  const original = f.sql('SELECT id FROM findings')[0].id;
+  f.exec(`INSERT INTO findings(fingerprint,first_scan,last_scan,commit_sha,path,line,severity,category,title,created,updated,type)
+    SELECT fingerprint||'-duplicate',first_scan,last_scan,commit_sha,path,line,severity,category,'Different wording for same bottleneck',created,updated,type FROM findings WHERE id=${original};`);
+  const duplicate = f.sql('SELECT MAX(id) id FROM findings')[0].id;
+  const trial = f.sql("SELECT scan_id FROM perf_trials WHERE strategy='cost-centers'")[0].scan_id;
+  f.exec(`UPDATE seen SET finding_id=${duplicate} WHERE finding_id=${original} AND scan_id=${trial};
+    UPDATE perf_details SET finding_id=${duplicate} WHERE finding_id=${original} AND scan_id=${trial};
+    UPDATE perf_alternatives SET finding_id=${duplicate} WHERE finding_id=${original} AND scan_id=${trial};`);
+  assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', '--json'])).union.confirmed_findings, 2);
+  f.run(['dupes', 'merge', original, duplicate]);
+  const report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.equal(report.union.confirmed_findings, 1);
+  assert.ok(report.overlap.every((x) => x.findings.length === 1));
+  assert.equal(report.trials.find((x) => x.scan === trial).finding_identities[0].finding_id, duplicate);
 });

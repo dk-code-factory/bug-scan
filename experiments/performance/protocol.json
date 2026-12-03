@@ -1,0 +1,36 @@
+{
+  "objective": "Improve all three static performance-discovery procedures, retest for up to five cycles, then compare strongest per-strategy revisions on scylladb/scylladb",
+  "strategies": ["entry-points", "cost-centers", "bidirectional"],
+  "rust_commit": "edcbab6d4835cdbf35822cf360a93d009d8798c8",
+  "holdout_repository": "https://github.com/scylladb/scylladb",
+  "holdout_commit": "30e234b09ee5ab6e4a2779680ae1ec81bc856cc8",
+  "execution": {
+    "model": "codex:gpt-6.1-sol",
+    "effort": "existing profile default; same host configuration for all variants",
+    "runner_arguments": [],
+    "chunk_kb": 40,
+    "spending_cap": null,
+    "review": "all selected production files, whole-file ownership, no review reuse between trials",
+    "assessment": "independent combined confirmation and alternatives assessment for every candidate",
+    "profiling": "none; static evidence and existing source artifacts only",
+    "target_modifications": "none"
+  },
+  "cycles": {
+    "maximum": 5,
+    "initial_cycle": "baseline plus runtime/schema recovery, retaining all failure costs",
+    "next_cycle_admission": "review preceding completed reports; record observed failure/coverage gaps and separate revised procedure for every strategy",
+    "allowed_improvements": ["operation-family coverage", "cost-family/subsystem coverage", "dispatch resolution", "caller/async path precision", "pruning unsupported hotness hypotheses", "source-evidence precision"],
+    "forbidden_shortcuts": ["seed known finding locations into discovery", "claim absolute recall", "invent numerical speedups", "skip costly selected targets", "accept unvalidated findings as confirmed"],
+    "early_stop": "completed cycles show no new high/medium confirmed bottlenecks and no material coverage/path/alternative-quality improvement for all strategies; otherwise use remaining cycles"
+  },
+  "evaluation": {
+    "quality_first": ["confirmed potential-impact-weighted bottlenecks (high=3, medium=2, low=1)", "confirmed bottleneck count", "false positives", "validated reachable function coverage", "assessed alternatives and unresolved correctness questions"],
+    "cost_tiebreaker": "recorded actual agent usage, including invalid replies and recoveries; cost last",
+    "coverage": "validated union of discoveries and confirmed bottlenecks across all completed trials; no absolute recall claim",
+    "paths": "independent edge/root audit; unresolved side branches stay unresolved while supported core remains countable",
+    "benefits": "confirmation, alternative status, evidence kind and numerical magnitude stay distinct; no benefit/LOC for symbolic or unknown magnitude",
+    "timing": "union of agent execution intervals per trial; keep elapsed wall intervals separately",
+    "winner_transfer": "select best completed single revision per strategy, freeze procedures before holdout discovery; same Codex settings and 40KB chunks on ScyllaDB"
+  },
+  "deliverables": ["per-cycle comparison and revision rationale", "best revision for each strategy", "Rust results with actual cost/duration and coverage limits", "ScyllaDB comparison at pinned holdout commit", "PR implementation and regression verification"]
+}
