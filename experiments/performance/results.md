@@ -1,33 +1,52 @@
 # Discovery experiment results
 
-**Five Rust cycles are complete. The frozen ScyllaDB comparison is running.**
+**Five Rust cycles and the frozen ScyllaDB holdout are complete.**
 
-For Rust, **entry points is the provisional choice for finding yield**: its strongest single trial
-confirms 44 distinct bottlenecks, ahead of cost centers' 36 and bidirectional's 33. Its impact-score
-lead survives assigning shared findings consistent observed impact labels. This is source-based
-static evidence, not measured performance or a universal strategy winner. Its best plan retains one
-audited infeasible conditional edge, excluded from validated coverage.
+**Use entry points for Rust finding yield; cost centers has a narrow ScyllaDB yield lead.**
+Entry points confirms 44 distinct Rust bottlenecks versus 36 and 33. On the unseen ScyllaDB
+holdout, cost centers confirms 39 versus entry points' 38 and bidirectional's 36. Entry points
+has the shortest active ScyllaDB trial. There is no demonstrated universal winner: the holdout
+has one trial per strategy, unresolved paths, and a known cost-center dispatch error. The native
+recommendation remains inconclusive. Confirmation means source-supported avoidable work, not
+measured speedup or a runtime-tested fix.
 
-| Best audited Rust procedure | Source cycle | Distinct confirmed | Impact score | Cost | Active time |
+| Repository / evaluated procedure | Source cycle | Distinct confirmed | Impact score | Cost | Active time |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Entry points, revision 4 | 4 | 44 | 78 | $17.89 | 72.6 min |
-| Cost centers, revision 3 | 5 | 36 | 63 | $14.17 | 53.3 min |
-| Bidirectional, revision 4 | 4 | 33 | 63 | $14.08 | 80.6 min |
+| Rust — entry points, revision 4 | 4 | 44 | 78 | $17.89 | 72.6 min |
+| Rust — cost centers, revision 3 | 5 | 36 | 63 | $14.17 | 53.3 min |
+| Rust — bidirectional, revision 4 | 4 | 33 | 63 | $14.08 | 80.6 min |
+| ScyllaDB — entry points, frozen revision 4 | holdout | 38 | 69 | $18.09 | 68.1 min |
+| ScyllaDB — cost centers, frozen revision 3 | holdout | 39 | 72 | $17.41 | 103.6 min |
+| ScyllaDB — bidirectional, frozen revision 4 | holdout | 36 | 66 | $16.89 | 90.7 min |
 
-All five cycles cost **$187.69**, with **14.36 summed active trial hours**. They establish an observed
-union of **83 bottlenecks, 209 validated source regions and 146 complete recorded paths**. Times count
-concurrent calls within each trial once and exclude pauses; they are not supervising-conversation
-wall time. Costs include every recorded scanner model call, correction and recovery, excluding the
-supervising conversation/manual analysis. No measured speedups or runtime-tested fixes are claimed.
+All five Rust cycles cost **$187.69**, with **14.36 summed active trial hours**, establishing an
+observed union of **83 bottlenecks, 209 validated source regions and 146 complete recorded paths**.
+The ScyllaDB holdout cost **$52.39**, with **4.37 summed active trial hours**, and observed
+**95 bottleneck families, 112 source regions and 23 complete paths**. All eighteen trials total
+**$240.08 and 18.73 summed active trial hours**. Active time counts concurrent calls within each
+trial once and excludes pauses; summing trials counts their overlap separately. Costs include
+failed calls, corrections and recovery, but exclude supervising chat/manual analysis, whose cost
+is unknown here. These are recorded scanner costs, not a billing statement.
 
-The next experiment transfers [exact frozen procedures](best-rust-procedures.json) to ScyllaDB commit
-`30e234b09ee5ab6e4a2779680ae1ec81bc856cc8`, without holdout-specific tuning. A reference allowance is
-**$34.61–69.23 and 2.58–5.16 summed active hours**, using 0.75–1.5 times the selected Rust trials'
-actual usage. This is neither a cap nor a calibration for the larger target. The native report also
-retains its all-round-average projection; the reference here uses the procedures actually transferred.
-ScyllaDB actual usage will replace this allowance. All three snapshots and execution settings were
-checked identical to their selected Rust sources before execution; only the target commit and
-shared worker scheduling differ.
+ScyllaDB used **1.98 hours of active scanner wall time** across overlapping trials, over an
+actual **4.93-hour elapsed span** (11:47:37–16:43:19 UTC, December 3). The approximately
+**2.94-hour inactive gap** primarily reflects waiting to continue the failed bidirectional
+assessment after the first controller stopped. That delay is real and is not hidden inside
+active-time figures. Per-trial elapsed times also include discovery barriers and shared-lane waits.
+
+[Exact procedures](best-rust-procedures.json) were frozen and committed before holdout discovery.
+Full profile specifications match their selected Rust sources, including model, inherited high
+effort, 40KB chunks, scope, review and assessment prompts. Only target commit and shared scheduling
+differ. Both target source trees remain unchanged.
+
+No further experiment is scheduled. A same-target repeat reference is **$39.29–78.58 and
+3.28–6.56 summed active hours**, based on 0.75–1.5 times the completed holdout's actual usage.
+This range is not a confidence interval, spending cap or estimate for an arbitrary larger target.
+The prior selected-Rust reference was $34.61–69.23 / 2.58–5.16 active hours; the completed holdout
+fell within it. Supervising work and pauses remain outside that projection.
+
+See the [completed holdout comparison](#completed-scylladb-holdout),
+[completion audit](completion-audit.md) and [verification record](verification.json).
 
 ## Rust baseline, cycle one
 
@@ -329,12 +348,11 @@ Full source evidence, frozen profiles, assessments and audit replies:
 [rust-cycle-3.json.gz](rust-cycle-3.json.gz) and [rust-cycle-4.json.gz](rust-cycle-4.json.gz). The old whole-path audit dispositions are preserved
 separately in [rust-baseline-legacy-audits.json](rust-baseline-legacy-audits.json).
 
-## ScyllaDB holdout
+## Holdout preparation checkpoint after cycle four
 
-Prepared at `30e234b09ee5ab6e4a2779680ae1ec81bc856cc8`, in a separate scanner store, with the
-same model and 40KB chunks. Discovery has not started. Each strategy's strongest single Rust revision
-will be frozen before this comparison. Both target checkouts are clean; no target profiling workload
-is executed.
+The ScyllaDB checkout and separate scanner store were prepared at
+`30e234b09ee5ab6e4a2779680ae1ec81bc856cc8` before the final Rust cycle. Discovery waited until
+strongest-procedure selection and freeze. The completed comparison appears below.
 
 ## Completed fifth and final Rust cycle
 
@@ -415,10 +433,143 @@ idle capacity between strategy pools. Rust trials used the earlier sequential po
 runtime comparisons have this scheduling confound. No holdout prompt tuning, extra Rust rounds,
 optimization implementation or target profiling workloads are authorized by this experiment protocol.
 
-**Holdout results are pending.** The native report remains inconclusive because selected Rust plans
-have unresolved branches and entry's known unsupported edge. Entry is an observed Rust yield leader,
-not an unqualified general winner. Target source remains unchanged.
+**Holdout results are complete below.** Entry remains the observed Rust yield leader; cost centers
+has a narrow ScyllaDB yield lead. The native recommendation gates remain inconclusive because
+selected plans retain unresolved/unsupported path evidence. Target source remains unchanged.
 
 The final [five-cycle evidence archive](rust-cycle-5.json.gz) reconciles all identities and includes
 all discovery plans, source evidence, combined assessments, alternatives, audit histories, usage and
 execution intervals. Earlier archives retain the identity snapshot at their export time.
+
+## Completed ScyllaDB holdout
+
+Commit: `30e234b09ee5ab6e4a2779680ae1ec81bc856cc8`. One frozen trial per strategy; no ScyllaDB
+prompt tuning, additional rounds, target patches, builds or profiling workloads. Full source-profile
+hashes are in [verification.json](verification.json). The [evidence archive](scylladb-holdout.json.gz)
+contains all three discovery plans, all 117 candidate/assessment observations, alternatives,
+path audits and 186 charged model-call intervals. All reviews, assessments and audits are complete;
+recorded cost is complete. One cost-center discovery correction and one fresh bidirectional
+assessment recovery are included.
+
+| Discovery | Files / selected functions | Candidates / distinct confirmed | Impact score | Validated regions | Complete / unresolved / unsupported paths | Cost | Active / elapsed time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Entry points | 21 / 48 | 39 / 38 | 69 | 48 | 5 / 6 / 0 | $18.09 | 68.1 / 108.0 min |
+| Cost centers | 25 / 39 | 41 / 39 | 72 | 37 | 10 / 7 / 1 | $17.41 | 103.6 / 109.6 min |
+| Bidirectional | 22 / 44 | 37 / 36 | 66 | 44 | 8 / 15 / 0 | $16.89 | 90.7 / 295.7 min |
+
+Cost centers leads observed ScyllaDB yield by one distinct confirmation. Its impact-score lead is
+not an artifact of inconsistent shared labels: assigning each shared identity one consistent
+observed label leaves cost centers ahead of entry points by five points and bidirectional by
+seven. Only TTL page copying (medium/high) and numeric TTL conversion (low/medium) vary. Entry
+points remains two points ahead of bidirectional under the same check. These bounds use observed
+labels, not runtime impact validation or statistical confidence intervals.
+
+The reconciled union contains 95 bottleneck families. Four occur in all three trials. Pairwise
+intersection is six for entry/cost, eight for entry/bidirectional and eight for cost/bidirectional.
+Strategy-exclusive counts are entry 28, cost 29 and bidirectional 24. Observed-union finding coverage
+is respectively **40.0%, 41.1% and 37.9%**. None measures repository-wide recall.
+The [identity ledger](scylladb-identities.json) records four manual duplicate groups. Existing shared
+identity #21 spans UpdateItem versus PutItem LWT preparation on different forwarding sites; treating
+these as separate API bottlenecks changes union to 96 and cost/bidirectional overlap to seven,
+without changing individual trial counts or ranking. Preserve the separate API observations and
+alternatives; their correctness conclusions are not interchangeable.
+
+For a comparable Rust denominator, the three selected single trials cover a union of **58**
+bottlenecks, not the all-fifteen-trial union of 83. Their observed-union shares are entry 75.9%,
+cost 62.1% and bidirectional 56.9%; exclusive counts are nine, nine and three. The much lower
+ScyllaDB overlap shows that each strategy still supplies different useful coverage. It does not
+prove discovery is less accurate on a larger repository. Rust selection is post-selection evidence;
+ScyllaDB is an unseen, single-round transfer, with substantial stochastic variance already visible
+in the unchanged Rust repeats.
+
+### Coverage and path quality
+
+Entry points follows Alternator Scan/Query/GetItem, expiration, compaction, hints and vector-service
+monitoring/recovery/DNS. It selects the most validated regions but leaves ordinary CQL SELECT,
+modification execution and most coordinator/replica read internals unexpanded. Its own coverage
+notes admit those gaps; they do not mean these paths are cheap.
+
+Cost centers spreads across CDC, internode compression, encryption, gossip, LDAP refresh, tablet
+balancing, tracing, task polling, batchlog replay and rate limiting. One ListExports path chooses
+the two-argument row visitor despite `send_clustering_key` being enabled; the actual dispatch uses
+the three-argument overload. The audit excludes that unreachable branch, leaving 37/39 selected
+regions validated. Independent assessment #96 detects the wrong branch, checks the real overload,
+and confirms its map-copy bottleneck through that corrected route. Discovery remains unchanged,
+with the unsupported edge visible.
+
+Bidirectional adds CQL BATCH/EXECUTE, Alternator writes, Wasm UDFs, replica/memtable/logstor writes,
+SSTable random reads, S3/GCS backup, staging views and scyllatop monitoring. Its 15 unresolved paths
+retain dependency/dispatch boundaries; supported reachable cores still count. Two of its 36
+confirmations concern the scyllatop auxiliary CLI. Excluding those leaves 34 / impact score 63;
+they are not query-engine speedups. Entry and cost-center holdout findings concern server or
+server maintenance paths. Neither full recorded paths nor function counts have equal granularity
+across strategies; shorter declared roots must not earn automatic quality preference.
+
+The union is 112 exact source regions and 23 complete recorded paths. Differing range boundaries
+can describe overlapping semantic functions. No path denominator establishes absolute coverage.
+All remaining unknown dispatch and external transport boundaries remain explicit.
+
+### Assessment quality and false-positive limits
+
+All 117 candidate observations were confirmed, with duplicate observations reconciled. There were
+no rejected findings and no measured benefits. This is not a demonstrated zero false-positive
+rate: the experiment has no independent runtime ground truth or sampled negative corpus, and
+same-model review/assessment can share errors. [Manual assessment review](scylladb-assessment-review.json)
+records substantive constraints, narrowed claims and pinned external API checks.
+
+| Discovery | Assessed / unresolved alternatives | Preferred / measurement-first observations | Cost | Active time |
+| --- | ---: | ---: | ---: | ---: |
+| Entry points | 78 / 3 | 39 / 0 | $18.09 | 68.1 min |
+| Cost centers | 64 / 25 | 35 / 6 | $17.41 | 103.6 min |
+| Bidirectional | 66 / 12 | 35 / 2 | $16.89 | 90.7 min |
+
+These are raw alternative/observation counts, not distinct safe fixes. Entry's higher assessed
+fraction does not prove better correctness review. Cost-center assessments leave LDAP revocation
+visibility, inherited-grant caching and cipher-provider reset contracts unresolved. They recommend
+specific measurement or design validation rather than presenting an unsafe cache as final.
+
+Both cost centers and bidirectional identify ordinary PutItem's double serialization. The preferred
+one-line ownership transfer uses the first serialized value after unchanged size accounting;
+its high potential impact has a normal write-path basis. TTL page copying also has a concrete
+reference-only alternative, while its high/medium rating remains workload dependent. No speedup
+percentage follows from either source observation.
+
+Assessment narrows candidate overstatements: COUNT retains empty objects rather than complete
+matching output items; the second GCS finalization PUT is empty only for aligned tails. The parser
+threshold finding concerns byte-versus-buffer classification and preemption/fairness, not fewer
+parser instructions. Broader index pushdown can subsume generic virtual-table storage savings;
+whole-pool reuse can subsume order-only DNS replacement. Do not add overlapping benefit estimates.
+
+Bidirectional #58 initially failed because it cited an untracked Seastar submodule file. Normal
+continuation ran one fresh independent assessment; failed usage remains charged. Manual inspection
+of the exact pinned gitlink confirms forwarding into owned value construction and owning-string
+copy versus move semantics. The DNS hash-frequency alternative also has a compatible native
+address hash at that revision. Dependency headers were downloaded outside the target checkout;
+no submodules were initialized and no target workloads executed. Contract checks support static
+correctness reasoning, not runtime-tested patches.
+
+### Usage and next decision
+
+| Phase | Calls | Recorded cost |
+| --- | ---: | ---: |
+| Discovery, including one correction | 4 | $6.41 |
+| Whole-file review | 61 | $12.24 |
+| Combined independent assessment, including one recovery | 118 | $32.01 |
+| Independent edge/root audit | 3 | $1.73 |
+| Total | 186 | $52.39 |
+
+The aggregate review/assessment budget was ten agents, shared across trials while each trial kept
+its own ten-agent limit. Discovery and path audits overlapped at most three calls. Compared with
+Rust's sequential review pools, this changes scheduling, cache conditions and wall time. Active
+and elapsed time are both reported above; no causal prompt-speed claim follows from their difference.
+
+The first controller completed entry/cost and stopped with one failed bidirectional assessment.
+Continuation began at 16:33:50 UTC, after the earlier work ended at 13:37:16. Final audit completed
+at 16:43:19. All incomplete states are now resolved; the native report still says inconclusive
+because unresolved/unsupported path evidence prevents its stricter recommendation gate.
+
+Choose entry points for another Rust-focused scan; evaluate cost centers first when prioritizing
+ScyllaDB finding yield. Retain all three procedures: each has exclusive source-confirmed results.
+No additional round or optimization implementation starts automatically. A same-target repeat
+reference is $39.29–78.58 / 3.28–6.56 summed active hours, based on 0.75–1.5 times actual holdout
+usage; timing excludes supervising pauses and the range is uncalibrated for a different target.

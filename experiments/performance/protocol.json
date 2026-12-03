@@ -105,5 +105,35 @@
     },
     "verified": "Complete performance snapshot equality (including assessment prompt) and runner/model/effort/arguments/scope/40KB chunk equality against each selected source trial. Effective per-scan and aggregate lane limit10. Target clean at start.",
     "limits": "Single frozen holdout round; no tuning on target results. Entry best-finding-yield revision retains an audited infeasible conditional edge; its region was excluded from validated coverage. Fifth entry guard revision had fewer findings and did not replace it."
+  },
+  "holdout_result": {
+    "complete": true,
+    "usage_complete": true,
+    "cost_usd": 52.3857492,
+    "summed_active_trial_seconds": 15742.955,
+    "global_active_seconds": 7143.860999822617,
+    "elapsed_seconds": 17741.763000011444,
+    "inactive_seconds": 10597.902000188828,
+    "observed_union": {
+      "functions": 112,
+      "paths": 23,
+      "confirmed_findings": 95
+    },
+    "native_recommendation": null,
+    "interpretation": "Entry points leads Rust yield; cost centers has a narrow ScyllaDB yield lead. No universal superiority established. Unresolved/unsupported paths keep native recommendation inconclusive.",
+    "recovery": "One cost-center discovery correction; bidirectional assessment58 resumed independently after citing an untracked Seastar header. All failed calls charged. No new round or holdout tuning.",
+    "evidence": "scylladb-holdout.json.gz",
+    "next_repeat_reference": {
+      "cost": [
+        39.2893119,
+        78.5786238
+      ],
+      "duration_seconds": [
+        11807.21625,
+        23614.4325
+      ],
+      "basis": "observed cost/duration per completed round, 0.75\u20131.5\u00d7 workload allowance; not a guarantee"
+    },
+    "additional_execution_scheduled": false
   }
 }
