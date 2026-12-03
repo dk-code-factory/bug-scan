@@ -36,6 +36,9 @@ in the plans. This corrects two Rust trait-label aliases previously counted as d
 the original label-based union of 64 to 62. Different range bounds remain distinct; the count is
 not a claim of absolute semantic coverage. The evidence archive contains the corrected report and
 unchanged source plans and assessments.
+Path granularity also differs across strategies: a fully validated declared callback-root path
+does not establish every upstream product route. Read complete-path counts alongside root/dispatch
+evidence and confirmed bottlenecks, rather than treating shorter paths as better coverage.
 
 Total recorded cost: **$26.08**. Total active trial time: **3.42 hours**, summing each trial's union
 of completed agent intervals. Pauses are excluded; concurrent workers within a trial count once.
@@ -74,12 +77,13 @@ settings stay fixed. The next cycle's results must show whether breadth improved
 
 ### Cycle-two checkpoint
 
-Bidirectional is complete; cost-center discovery is running and entry-point discovery is queued.
+Bidirectional and cost-center trials are complete; entry-point discovery is running.
 This is not a completed three-way cycle comparison.
 
 | Completed trial | Candidates | Distinct confirmed | Impact score | Validated function regions | Complete / unresolved paths | Cost | Active time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Bidirectional, revision 2 | 20 | 19 | 36 | 37 | 6 / 8 | $8.99 | 32.9 min |
+| Cost centers, revision 2 | 29 | 29 | 56 | 34 | 15 / 6 | $11.57 | 32.8 min |
 
 Relative to its own baseline, this trial gains ten confirmations and loses four; nine confirmations
 are new to the cross-strategy baseline union. Added areas include schema-only locator rebuilding,
@@ -90,6 +94,13 @@ The broader procedure produced a stronger single-run yield, but it did not prese
 result. The next revision must be based on the complete cycle's coverage gaps. Lower cost and shorter
 duration cannot be attributed solely to procedure changes: pipeline repairs, cache warmth and model
 variation also affect this comparison.
+
+Cost-center gains 22 confirmations relative to its own baseline and loses two. Fourteen confirmations
+are new to the previously observed union, bringing the checkpoint union to 42. Added areas include
+pool publication, cache preparation, reconnect resolution, metrics maintenance, proxy conditions and
+null/unset value capacity. Its retained findings include a low-to-medium reassessment of UDT lookup
+allocation impact; one point of its score increase reflects that label change, not new discovery.
+Potential-impact ratings therefore remain a source of model variation.
 
 ## Assessment quality and limits
 

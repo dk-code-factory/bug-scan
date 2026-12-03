@@ -5,9 +5,11 @@
     { "findings": [110, 113, 123], "source": "scylla/src/network/connection.rs:137-143", "reason": "All report complete frame serialization before reserving bounded writer-channel capacity. Different caller locations and buffer-retention wording describe the same bottleneck." },
     { "findings": [111, 115], "source": "scylla/src/network/connection.rs:1122-1124", "reason": "Both report independent PREPARE requests during concurrent UNPREPARED recovery for the same statement." },
     { "findings": [100, 116, 121], "source": "scylla-cql-core/src/serialize/row.rs:527-533", "reason": "All report recursive capacity-hint traversal of unchanged prepared bind metadata before each invocation's value serialization; retries reuse serialized values. The prepared-statement caller and core serializer identify the same repeated work." },
-    { "findings": [101, 117, 120], "source": "scylla-cql/src/deserialize/result.rs:63-79", "reason": "All report RawRowLendingIterator's framing scan followed by typed row deserialization reading the same cell boundaries. The pager caller and lending iterator implementation are one bottleneck." }
+    { "findings": [101, 117, 120], "source": "scylla-cql/src/deserialize/result.rs:63-79", "reason": "All report RawRowLendingIterator's framing scan followed by typed row deserialization reading the same cell boundaries. The pager caller and lending iterator implementation are one bottleneck." },
+    { "findings": [130, 144], "source": "scylla/src/policies/load_balancing/default.rs:376-435,919-928", "reason": "Both report eager collection/shuffling of later locality groups during non-LWT fallback, even when consumption stops in an earlier group. The helper and fallback caller describe the same cost." }
   ],
   "kept_distinct": [
-    { "findings": [101, 112], "reason": "Same double-scan pattern in separate implementations: scylla-cql RawRowLendingIterator versus scylla-cql-core RawRowIterator. They require changes in separate implementations." }
+    { "findings": [101, 112], "reason": "Same double-scan pattern in separate implementations: scylla-cql RawRowLendingIterator versus scylla-cql-core RawRowIterator. They require changes in separate implementations." },
+    { "findings": [100, 148], "reason": "Same capacity-hint site, different avoidable resources and workloads: repeated metadata traversal versus oversized allocation requests for null/unset fixed-size values. Caching the hint removes traversal but leaves excess capacity requests. Removing the hint can affect both; their benefits must not be added without checking overlap." }
   ]
 }

@@ -39,6 +39,7 @@
     "One stochastic execution per revision cannot separate prompt improvement from run-to-run model variation.",
     "The best single revision is reported separately from the union of all trials; cumulative discoveries are not a deployable single-run strategy.",
     "Alternative counts are descriptive and do not establish correctness or benefit quality.",
+    "Path granularity differs: fully validated means the recorded edges from the declared root, not every possible end-to-end product route. Callback roots and unresolved upstream dispatch need explicit interpretation; path counts alone cannot rank discovery quality.",
     "Cycle one includes validator/schema recovery costs. Later-cycle cost improvements may reflect pipeline repair as well as better discovery.",
     "Trials execute in a fixed order and cache warmth is not controlled. Usage retains cache tokens; cost differences cannot be attributed solely to discovery procedure.",
     "The frozen ScyllaDB transfer is a holdout check; results on two repositories do not establish general superiority."
