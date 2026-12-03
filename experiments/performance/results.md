@@ -1,10 +1,11 @@
 # Discovery experiment results
 
-**In progress: cycle two is running. ScyllaDB comparison has not started.**
+**In progress: two Rust cycles are complete; cycle three is running. ScyllaDB comparison has not started.**
 
-Bidirectional is the strongest observed Rust baseline on confirmed impact and distinct bottlenecks.
-This is a provisional quality lead: unresolved dispatch prevents an unqualified recommendation,
-and each strategy found source-supported work the others missed. Up to five improvement cycles
+Cost centers has the strongest observed single Rust trial on potential-impact score (revision 2).
+Entry points finds more distinct bottlenecks and covers more function regions in that cycle.
+The quality comparison remains provisional: unresolved dispatch prevents an unqualified recommendation,
+and individual trials lose findings found in earlier runs. Up to five improvement cycles
 will be considered before transferring each strategy's strongest single revision to ScyllaDB.
 
 ## Rust baseline, cycle one
@@ -75,32 +76,59 @@ Cycle two freezes separate improved procedures in [revision-2.json](revision-2.j
 These procedures receive no known finding IDs or source locations. Execution, review and assessment
 settings stay fixed. The next cycle's results must show whether breadth improved or merely added cost.
 
-### Cycle-two checkpoint
+### Completed cycle two
 
-Bidirectional and cost-center trials are complete; entry-point discovery is running.
-This is not a completed three-way cycle comparison.
-
-| Completed trial | Candidates | Distinct confirmed | Impact score | Validated function regions | Complete / unresolved paths | Cost | Active time |
+| Discovery, revision 2 | Candidates | Distinct confirmed | Impact score | Validated function regions | Complete / unresolved paths | Cost | Active time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Bidirectional, revision 2 | 20 | 19 | 36 | 37 | 6 / 8 | $8.99 | 32.9 min |
-| Cost centers, revision 2 | 29 | 29 | 56 | 34 | 15 / 6 | $11.57 | 32.8 min |
+| Entry points | 32 | 31 | 53 | 92 | 20 / 2 | $13.99 | 55.6 min |
+| Cost centers | 29 | 29 | 56 | 34 | 15 / 6 | $11.57 | 32.8 min |
+| Bidirectional | 20 | 19 | 36 | 37 | 6 / 8 | $8.99 | 32.9 min |
 
-Relative to its own baseline, this trial gains ten confirmations and loses four; nine confirmations
-are new to the cross-strategy baseline union. Added areas include schema-only locator rebuilding,
-replica precomputation, proxy framing, fallback planning and batch preparation/recovery. No candidate
-was rejected, no path was marked unsupported, and eight paths retain unresolved dispatch.
+Cycle cost: **$34.55**, active time **2.02 hours**. Cumulative two-cycle cost is **$60.63**,
+active time **5.44 hours**. The cumulative validated union is **54 bottlenecks, 129 source
+regions and 48 complete recorded paths**. These are observed coverage denominators, not absolute recall.
+All candidates were source-confirmed; no path was marked unsupported. Same-model assessors can share errors.
 
-The broader procedure produced a stronger single-run yield, but it did not preserve every prior
-result. The next revision must be based on the complete cycle's coverage gaps. Lower cost and shorter
-duration cannot be attributed solely to procedure changes: pipeline repairs, cache warmth and model
-variation also affect this comparison.
+Relative to their own baselines, entry points gains 25 distinct confirmations and loses four,
+cost centers gains 22 and loses two, and bidirectional gains ten and loses four. Respectively,
+the trials add 12, 14 and nine bottlenecks beyond the previously observed cross-strategy union
+(in the actual bidirectional → cost-center → entry-point execution order).
+The stronger procedures did not preserve every previous result. Best single trials stay separate
+from cumulative union coverage.
 
-Cost-center gains 22 confirmations relative to its own baseline and loses two. Fourteen confirmations
-are new to the previously observed union, bringing the checkpoint union to 42. Added areas include
-pool publication, cache preparation, reconnect resolution, metrics maintenance, proxy conditions and
-null/unset value capacity. Its retained findings include a low-to-medium reassessment of UDT lookup
-allocation impact; one point of its score increase reflects that label change, not new discovery.
-Potential-impact ratings therefore remain a source of model variation.
+Entry points adds tablet-state updates, explicit refresh queues, connection selection, cache
+preparation, conditional tracing and batch staging. Its broad 147-node plan needed one literal
+source-quote correction; one combined assessment needed a fresh recovery for an inexact quote.
+Those calls remain charged. The completed audit supports all 92 selected regions and 20 complete
+paths; configurable routing/retry branches leave two paths unresolved. Complete paths still describe
+their declared roots, not every possible upstream route.
+
+Cost centers adds pool publication, cache preparation, reconnect resolution, metrics maintenance,
+proxy conditions and null/unset value capacity. Its UDT lookup finding changes from low to medium
+impact; one score point reflects reassessment, not new discovery. Bidirectional adds schema-only
+locator rebuilding, replica precomputation, proxy framing, fallback planning and batch preparation/recovery.
+Overlapping caller/callee and broad/narrow reports are reconciled in [rust-identities.json](rust-identities.json).
+
+Lower cost or shorter duration cannot be attributed solely to procedure changes: pipeline repairs,
+cache warmth and model variation affect this comparison. Assessed/unresolved alternatives are
+53/13 for entry points, 49/11 for cost centers and 33/8 for bidirectional. Seven, three and six
+candidate observations respectively recommend measurement rather than a preferred alternative.
+
+### Cycle-three improvements
+
+[revision-3.json](revision-3.json) retains each complete revision-2 procedure and adds:
+
+- Entry points: lifecycle and conditional/error branches for each operation family, consumer-side
+  traversal, service queues, replacement and maintenance, while preserving reuse boundaries.
+- Cost centers: repeated framing/validation without allocations, serial independent waits and
+  missed timer work; trace full producer-consumer pipelines and revisit unexpanded families.
+- Bidirectional: reconcile conditional lifecycles and zero-allocation costs; make a final pass over
+  unmatched families instead of letting dominant submission paths consume discovery.
+
+All three now explicitly recheck verbatim pinned call-site evidence and root activation. Unknown
+upstream dispatch stays visible. No previous finding IDs, titles or source locations enter the recipes.
+Cycle three starts from a **$25.91–51.82 / 1.52–3.03 active-hour** projection (0.75–1.5 times cycle two);
+it is an uncertainty range, not a cap or a calibrated ScyllaDB estimate.
 
 ## Assessment quality and limits
 
@@ -116,7 +144,7 @@ counts, source confirmation and numerical static work reductions are separate fr
 elapsed-time benefit. One stochastic trial per revision cannot establish statistical superiority.
 
 Full source evidence, frozen profiles, assessments and audit replies:
-[rust-cycle-1.json.gz](rust-cycle-1.json.gz). The old whole-path audit dispositions are preserved
+[rust-cycle-1.json.gz](rust-cycle-1.json.gz) and [rust-cycle-2.json.gz](rust-cycle-2.json.gz). The old whole-path audit dispositions are preserved
 separately in [rust-baseline-legacy-audits.json](rust-baseline-legacy-audits.json).
 
 ## ScyllaDB holdout

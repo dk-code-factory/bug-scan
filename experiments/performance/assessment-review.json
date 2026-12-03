@@ -2,46 +2,91 @@
   "basis": "Manual comparison of saved independent combined assessments; no target changes or runtime validation",
   "rust_baseline": [
     {
-      "finding_ids": [110, 113, 123],
+      "finding_ids": [
+        110,
+        113,
+        123
+      ],
       "observation": "All three variants confirm framing before writer admission. Entry-point and bidirectional assessments prefer a broad admission-first change; the cost-center assessment marks it unresolved and prefers a narrower path.",
       "source_supported_constraint": "Reordering encoding and channel reservation changes serialization-error precedence relative to channel closure and timeout. The broad-change assessments describe this as an explicit behavior change, but no acceptance decision is established by source.",
       "interpretation": "Confirmation is credible; the broad recommendation remains conditional on accepting changed error ordering. Do not treat an assessed status as proof of a behavior-preserving fix. The cost-center assessment is more conservative on this question."
     },
     {
-      "finding_ids": [99],
+      "finding_ids": [
+        99
+      ],
       "observation": "Entry-point assessment requests a controlled occupancy experiment; cost-center prefers an ordered free-block summary; bidirectional prefers a last-successful-block hint. All retain authoritative bitmap claims and fallback scanning.",
       "interpretation": "The tradeoffs include release-side atomic traffic, shared hint contention and retained slot storage. Source confirms redundant prefix scans but cannot establish the fastest design. The measurement-first answer provides a concrete way to settle that choice."
     },
     {
-      "finding_ids": [102, 104, 109],
+      "finding_ids": [
+        102,
+        104,
+        109
+      ],
       "observation": "Assessments retain unresolved questions for codec destination APIs, speculative-policy staleness and compatibility-cache invalidation instead of turning all confirmed bottlenecks into final fixes.",
       "interpretation": "This separation is useful. Existing source can support avoidable work without resolving dependency API contracts, acceptable freshness or deployment compatibility."
     },
     {
-      "finding_ids": [101, 112, 117, 120],
+      "finding_ids": [
+        101,
+        112,
+        117,
+        120
+      ],
       "observation": "The row-boundary findings concern length parsing, not duplicated payload decoding or copying. Proposed caches add storage and ownership costs; fused parsing must preserve partial-consumption and error semantics.",
       "interpretation": "Static operation counts alone cannot select the fastest alternative. A representative row-width and decoder-cost measurement remains necessary before implementation."
     }
   ],
   "rust_cycle_two_bidirectional": [
     {
-      "finding_ids": [130, 131],
+      "finding_ids": [
+        130,
+        131
+      ],
       "observation": "Fallback group materialization and latency-aware exhaustion are separate bottlenecks. Finding 130 scopes its collection savings to non-exhausting latency configurations. Finding 131 explicitly excludes upstream replica collection/shuffling from its savings and keeps changed predicate-evaluation timing unresolved.",
       "interpretation": "These estimates must not be added together without matching workloads. The combined assessments identified their interaction rather than counting the same upstream work twice."
     },
     {
-      "finding_ids": [132],
+      "finding_ids": [
+        132
+      ],
       "observation": "The assessor rejected unconditional batch-frame reuse as a settled alternative because custom serializers have no explicit determinism guarantee. It retained that alternative as unresolved, preferring explicit opt-in and also assessing equality-checked compression memoization.",
       "interpretation": "Source confirmation stays conditional on the workload; suppressed serializer calls require an explicit contract. This is evidence of useful correctness analysis, not a runtime-validated implementation."
     }
   ],
   "testing_limits": [
     "One stochastic execution per revision cannot separate prompt improvement from run-to-run model variation.",
+    "Independent workers use the same configured model and can share interpretation errors. The validated union is the experiment's source-accepted set, not independent human or runtime ground truth.",
     "The best single revision is reported separately from the union of all trials; cumulative discoveries are not a deployable single-run strategy.",
     "Alternative counts are descriptive and do not establish correctness or benefit quality.",
     "Path granularity differs: fully validated means the recorded edges from the declared root, not every possible end-to-end product route. Callback roots and unresolved upstream dispatch need explicit interpretation; path counts alone cannot rank discovery quality.",
     "Cycle one includes validator/schema recovery costs. Later-cycle cost improvements may reflect pipeline repair as well as better discovery.",
     "Trials execute in a fixed order and cache warmth is not controlled. Usage retains cache tokens; cost differences cannot be attributed solely to discovery procedure.",
     "The frozen ScyllaDB transfer is a holdout check; results on two repositories do not establish general superiority."
+  ],
+  "rust_cycle_two_entry_points": [
+    {
+      "finding_ids": [
+        122
+      ],
+      "observation": "The recovered assessment retains exact pinned documentation evidence. It distinguishes map cardinality from marker count when names repeat, preserves marker-order serialization and deterministic extra-key errors, and limits cached validation to metadata/counts held by one immutable owner. A local scan-only alternative remains assessed but may add quadratic comparisons.",
+      "interpretation": "The source-quote failure was an evidence-format failure, not a rejected bottleneck. The fresh run is charged, and no runtime speedup follows from eliminating a temporary set."
+    },
+    {
+      "finding_ids": [
+        163
+      ],
+      "observation": "For first-row batch staging without token routing, unconditional bypass remains unresolved because serializers may be stateful and retries currently reuse staged bytes. The preferred alternative is an explicit option preserving current behavior by default.",
+      "interpretation": "This is a conditional recommendation with an API/behavior choice, not proof that deleting the cache is safe."
+    },
+    {
+      "finding_ids": [
+        127,
+        164
+      ],
+      "observation": "Independent variants confirm the same repeated rack-gap traversal but propose different output-equivalent batching algorithms. Counts are reconciled as one bottleneck; both algorithmic alternatives and workload bounds remain visible.",
+      "interpretation": "Symbolic quadratic-to-linear work bounds are not numerical wall-clock speedups and do not receive a benefit-per-LOC ratio."
+    }
   ]
 }
