@@ -103,6 +103,30 @@
       ],
       "source": "scylla/src/policies/load_balancing/default.rs:3641",
       "reason": "Both report periodic traversal/locking of every historical UUID latency entry retained for the policy lifetime. Same updater, accumulation and optional latency-awareness workload."
+    },
+    {
+      "findings": [
+        135,
+        184
+      ],
+      "source": "scylla-cql-core/src/deserialize/value.rs:535",
+      "reason": "Both report ASCII validation followed by redundant UTF-8 validation of the same immutable payload in String and borrowed str decoders. Same implementations and row/collection workloads; neither removes owned String allocation."
+    },
+    {
+      "findings": [
+        122,
+        170
+      ],
+      "source": "scylla-cql-core/src/serialize/row.rs:200",
+      "reason": "Both report rebuilding the unused-column tracking HashSet for each named HashMap/BTreeMap row. Recovery of the rejected evidence quote confirms the same bottleneck; contexts and independently assessed alternatives remain scan-specific."
+    },
+    {
+      "findings": [
+        104,
+        187
+      ],
+      "source": "scylla/src/policies/speculative_execution.rs:112; scylla/src/observability/metrics.rs:384",
+      "reason": "The percentile-policy caller and histogram helper describe the same synchronous snapshot/quantile computation per configured idempotent request, including requests that never speculate. No exact dependency allocation count or measured speedup is inferred."
     }
   ],
   "kept_distinct": [
@@ -133,6 +157,13 @@
         182
       ],
       "reason": "Global RF-1 singleton storage duplicates an existing global ring; single-rack datacenter RF>1 tables repeat prefix-compatible replica lists across distinct RFs. Separate branches, stored structures and guards require different reuse changes."
+    },
+    {
+      "findings": [
+        141,
+        186
+      ],
+      "reason": "Idle catch-up repeats interval ticks/locks; normal recording increments separate pending counters for the same EWMA event stream. Removing per-event atomics does not by itself eliminate the catch-up loop. Proposed shared tick serialization interacts with both; do not add savings without matching workloads."
     }
   ]
 }

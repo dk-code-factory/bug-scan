@@ -178,5 +178,35 @@
       "observation": "Identical unresolved tablet feedback repeats resolution and publication against unchanged immutable known_nodes; actual changed feedback has a separate structural-copy cost.",
       "interpretation": "Treat the triggers separately and avoid summing their overlapping copy savings."
     }
+  ],
+  "rust_cycle_three_entry_points": [
+    {
+      "finding_ids": [
+        183
+      ],
+      "observation": "Collection serialization uses the shared row buffer and has amortized-linear growth. The preferred fixed-width capacity hint remains advisory, uses checked best-effort reservation and preserves serializer calls and errors. Nullable/empty/custom values can overallocate.",
+      "interpretation": "Benefit assumes large successful native collections, not a general guarantee. Compare against null-heavy memory costs; do not conflate growth events with per-element allocations."
+    },
+    {
+      "finding_ids": [
+        185
+      ],
+      "observation": "Sparse pair updates become independent host/connection filters and can fetch a full rectangle. Exact filtering remains unresolved because it would also stop surfacing malformed surplus-row errors. A streaming alternative is assessed; the next action remains measurement.",
+      "interpretation": "Source supports row amplification under sparse multi-ID batches. It does not settle changing query/error semantics or prove lower latency."
+    },
+    {
+      "finding_ids": [
+        186
+      ],
+      "observation": "Preferred reuse of the lifetime count removes three pending increments but requires serialized tick batches and gives the three EWMAs a common event boundary. The assessment explicitly records schedule-dependent boundary changes and slow-path blocking.",
+      "interpretation": "The source work reduction is concrete. Runtime evaluation must include high-rate recording and idle catch-up bursts, not only atomics removed."
+    },
+    {
+      "finding_ids": [
+        188
+      ],
+      "observation": "Legacy metadata pages repeat small column specifications. Both alternatives retain unresolved descriptor-invariance questions across supported versions and connection lifetimes; no alternative is preferred. The proposed experiment includes mixed-version transitions and an extension-enabled control.",
+      "interpretation": "Low potential impact and measurement-first. Do not enable metadata omission on the basis of confirmation alone."
+    }
   ]
 }

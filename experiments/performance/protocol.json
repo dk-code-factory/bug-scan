@@ -19,10 +19,11 @@
     "profiling": "none; static evidence and existing source artifacts only",
     "target_modifications": "none",
     "scheduling": {
-      "cycles_1_to_3": "Sequential strategies with per-trial discovery, review/assessment, and audit.",
       "subsequent_cycles_and_holdout": "At most three independent discoveries concurrently, then sequential review/assessment pools, then at most three independent path audits concurrently. Phase width cannot exceed the smallest configured trial lane budget.",
       "reason": "Cycle-three discovery alone spent 31+24 sequential minutes before entry-point discovery. Overlap independent single-agent phases without changing prompts, models, review/assessment lane limits or validation.",
-      "comparability": "Scheduling and cache warmth affect runtime/cost. Active trial time is summed per trial and is not elapsed wall time when phases overlap."
+      "comparability": "Scheduling and cache warmth affect runtime/cost. Active trial time is summed per trial and is not elapsed wall time when phases overlap.",
+      "cycles_1_to_2": "Sequential strategies with per-trial discovery, review/assessment, and audit.",
+      "cycle_3_transition": "Main strategy trials remained sequential. After the runtime review, a single assessment recovery overlapped the final trial tail; the two pending path audits then ran concurrently within the existing lane budget."
     }
   },
   "cycles": {
@@ -44,7 +45,8 @@
       "skip costly selected targets",
       "accept unvalidated findings as confirmed"
     ],
-    "early_stop": "completed cycles show no new high/medium confirmed bottlenecks and no material coverage/path/alternative-quality improvement for all strategies; otherwise use remaining cycles"
+    "early_stop": "completed cycles show no new high/medium confirmed bottlenecks and no material coverage/path/alternative-quality improvement for all strategies; otherwise use remaining cycles",
+    "testing_strategy_review": "Cycle-three gains and losses are substantial despite net improvement. Cycle four tests component breadth, concrete implementation coverage and bounded causal expansion. After reviewing cycle four, reserve the fifth and final cycle for a fresh unchanged repeat of the strongest single procedure per strategy, unless cycle-four evidence identifies a specific higher-value method correction. This distinguishes stochastic turnover and best-of-trials selection from prompt improvement before frozen holdout transfer."
   },
   "evaluation": {
     "quality_first": [

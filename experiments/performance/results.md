@@ -1,12 +1,12 @@
 # Discovery experiment results
 
-**In progress: two Rust cycles are complete; cycle three is running. ScyllaDB comparison has not started.**
+**In progress: three Rust cycles are complete; cycle four is running. ScyllaDB comparison has not started.**
 
-Cost centers has the strongest observed single Rust trial on potential-impact score (revision 2).
-Entry points finds more distinct bottlenecks and covers more function regions in that cycle.
-The quality comparison remains provisional: unresolved dispatch prevents an unqualified recommendation,
-and individual trials lose findings found in earlier runs. Up to five improvement cycles
-will be considered before transferring each strategy's strongest single revision to ScyllaDB.
+Cost centers has the strongest observed single Rust trial on potential-impact score (revision 3,
+62 versus bidirectional's 60 and entry points' 59). All three find 34 distinct bottlenecks in that
+cycle. The comparison remains provisional: unresolved paths and substantial finding turnover
+prevent an unqualified recommendation. Recorded Rust cost through cycle three is **$104.56**,
+with **8.45 active trial hours**. Later cycles and the ScyllaDB holdout are still pending.
 
 ## Rust baseline, cycle one
 
@@ -136,6 +136,67 @@ upstream dispatch stays visible. No previous finding IDs, titles or source locat
 Cycle three starts from a **$25.91–51.82 / 1.52–3.03 active-hour** projection (0.75–1.5 times cycle two);
 it is an uncertainty range, not a cap or a calibrated ScyllaDB estimate.
 
+### Completed cycle three
+
+| Discovery, revision 3 | Candidates | Distinct confirmed | Impact score | Validated function regions | Complete / unresolved paths | Cost | Active time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Entry points | 35 | 34 | 59 | 128 | 17 / 6 | $15.71 | 71.9 min |
+| Cost centers | 34 | 34 | 62 | 46 | 11 / 10 | $13.51 | 52.7 min |
+| Bidirectional | 34 | 34 | 60 | 81 | 11 / 3 | $14.70 | 55.8 min |
+
+Cycle cost: **$43.93**, active trial time **3.01 hours**. The cumulative validated union is
+**69 bottlenecks, 186 function regions and 87 complete recorded paths**. No high-impact finding,
+rejected candidate or unsupported path was recorded. These same-model source assessments are not
+independent runtime ground truth. No alternative has measured benefit evidence.
+
+Relative to their own previous trials, entry points gains 12 and loses nine confirmations,
+cost centers gains 15 and loses ten, and bidirectional gains 20 and loses five. Together they
+add 15 bottlenecks to the cross-cycle union. This turnover motivates a repeatability check rather
+than treating every score change as a method improvement. Shared identities are reconciled consistently
+within this report; their representative IDs can change when new source evidence extends a duplicate group.
+
+Entry points adds collection-buffer growth, sparse route-pair reads, metrics recording and metadata
+response handling. Cost centers adds unchanged-state work, historical error conversion and retry
+preparation. Bidirectional expands connection repair, conditional routing updates, monitoring and
+auxiliary service work. Scope and guards matter: connection setup is not per-query work, optional
+metrics need their feature/workload, and broader state-copy findings overlap narrower causes without
+being automatically additive.
+
+Assessed/unresolved alternatives are 56/14 for entry points, 57/15 for cost centers and 59/11 for
+bidirectional. Nine, five and nine candidate observations respectively recommend measurement.
+All alternatives for retry serialization reuse and legacy metadata omission retain unresolved
+correctness conditions; confirmation does not promote them to safe recommendations. Both entry
+points and bidirectional required one literal-source-quote assessment recovery; all charges remain included.
+
+Discovery returned valid plans on the first attempt for all three variants, but took 40.4, 24.4 and
+31.4 minutes respectively. Dense paths and remaining component/implementation gaps motivated the
+next method change. Main trials were sequential; late assessment recovery and the last two path
+audits overlapped after the scheduling change. Active trial sums therefore differ from elapsed wall time.
+
+### Cycle-four improvements and final-cycle testing strategy
+
+[revision-4.json](revision-4.json) freezes complete separate procedures after reviewing all completed
+cycle-three plans, assessments and audits:
+
+- Entry points inventories runtime components before tracing the primary API deeply; auxiliary
+  services keep their own workload scopes and distinct consumers/lifecycle variants receive attention.
+- Cost centers revisits unexpanded component/cost groups, concrete parallel implementations and work
+  before unchanged-state guards. Independent I/O issuance is distinguished from mutable result assembly.
+- Bidirectional starts with a cost inventory before an independent operation inventory, then retains
+  their supported union. This tests whether entry-first ordering anchors the second pass.
+
+All three constrain irrelevant helper expansion while preserving complete operation-to-cost evidence,
+full selected function regions, recurrence guards and exact source quotes. No known finding IDs,
+titles or locations enter the recipes. Three independent discoveries now overlap; review/assessment
+pools stay sequential to preserve the shared lane limit, followed by concurrent independent path audits.
+This scheduling change affects timing comparisons with earlier cycles.
+
+Cycle four starts from **$32.95–65.89 / 2.26–4.51 active trial hours**, using 0.75–1.5 times cycle three.
+Elapsed time should benefit from overlapping phases, but no speedup is assumed. Unless completed
+cycle-four evidence identifies a specific higher-value method correction, cycle five will repeat each
+strategy's strongest frozen procedure unchanged with fresh discovery/review. This tests stochastic
+turnover and best-of-trials selection before freezing procedures for the ScyllaDB holdout.
+
 ## Assessment quality and limits
 
 The [assessment review](assessment-review.json) records substantive disagreements. For frame
@@ -150,7 +211,8 @@ counts, source confirmation and numerical static work reductions are separate fr
 elapsed-time benefit. One stochastic trial per revision cannot establish statistical superiority.
 
 Full source evidence, frozen profiles, assessments and audit replies:
-[rust-cycle-1.json.gz](rust-cycle-1.json.gz) and [rust-cycle-2.json.gz](rust-cycle-2.json.gz). The old whole-path audit dispositions are preserved
+[rust-cycle-1.json.gz](rust-cycle-1.json.gz), [rust-cycle-2.json.gz](rust-cycle-2.json.gz) and
+[rust-cycle-3.json.gz](rust-cycle-3.json.gz). The old whole-path audit dispositions are preserved
 separately in [rust-baseline-legacy-audits.json](rust-baseline-legacy-audits.json).
 
 ## ScyllaDB holdout
