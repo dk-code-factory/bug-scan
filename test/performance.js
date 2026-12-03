@@ -533,3 +533,13 @@ test('explicit reaudits retain previous replies and do not rerun discovery or as
   assert.equal(f.sql('SELECT COUNT(*) n FROM perf_audit_history')[0].n, 6);
   assert.deepEqual(f.sql("SELECT kind,COUNT(*) n FROM agent_runs WHERE kind!='path-audit' GROUP BY kind"), before);
 });
+
+test('a live benchmark audit keeps recorded cost incomplete after scan workers finish', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
+  assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', '--json'])).actual_cost_complete, true);
+  f.exec(`INSERT INTO config(key,value) VALUES('perf_benchmark_runner:1','pid:${process.pid}') ON CONFLICT(key) DO UPDATE SET value=excluded.value;`);
+  const report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.equal(report.complete, true); assert.equal(report.actual_cost_complete, false);
+  assert.equal(report.next_experiment_projection.cost, null);
+});

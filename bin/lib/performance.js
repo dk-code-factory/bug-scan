@@ -654,7 +654,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           .run(commit, JSON.stringify({ baseProfile: base.id, spec: base.spec, chunkKb: 40, maxRounds: 5 }), now());
         return d.prepare('SELECT * FROM perf_benchmarks WHERE id=?').get(Number(r.lastInsertRowid));
       });
-      out(`performance benchmark ${b.id}, Rust commit ${commit}; round 1 only; allowance $30–90 / 1–3 hours (historical ordinary scans, not a cap)`);
+      out(`performance benchmark ${b.id}, pinned commit ${commit}; round 1 only; allowance $30–90 / 1–3 hours (historical ordinary scans, not a cap)`);
       addRound(b, 1, revision);
     } else {
       b = a.pos[0] ? db().prepare('SELECT * FROM perf_benchmarks WHERE id=?').get(Number(a.pos[0]))
@@ -891,7 +891,11 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const distinguishable = top?.best_trial && next?.best_trial && bestOrder(top.best_trial, next.best_trial) !== 0;
     const recommendation = complete && allFindings.size && distinguishable
       && strategyResults.every((t) => t.best_trial && !t.best_trial.path_completeness.unresolved && !t.best_trial.path_completeness.unsupported) ? top.strategy : null;
-    const known = data.every((t) => t.usage.every((u) => !u.unknown)) && data.every((t) => !h.pidAlive(getScan(t.scan).workflow_task));
+    // Path audits run under the benchmark reservation after scan workers have exited. An external
+    // report must still label the recorded cost as incomplete while that runner is alive.
+    const benchmarkRunner = h.cfgGet(`perf_benchmark_runner:${b.id}`);
+    const externalRunner = benchmarkRunner && benchmarkRunner !== h.runnerTask() && h.pidAlive(benchmarkRunner);
+    const known = !externalRunner && data.every((t) => t.usage.every((u) => !u.unknown)) && data.every((t) => !h.pidAlive(getScan(t.scan).workflow_task));
     const totalCost = data.reduce((n, t) => n + t.usage.reduce((sum, u) => sum + (u.usd || 0), 0), 0);
     const rounds = Math.max(1, ...data.map((t) => t.round));
     const overlap = [];

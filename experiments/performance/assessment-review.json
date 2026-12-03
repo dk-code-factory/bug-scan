@@ -1,0 +1,28 @@
+{
+  "basis": "Manual comparison of saved independent combined assessments; no target changes or runtime validation",
+  "rust_baseline": [
+    {
+      "finding_ids": [110, 113, 123],
+      "observation": "All three variants confirm framing before writer admission. Entry-point and bidirectional assessments prefer a broad admission-first change; the cost-center assessment marks it unresolved and prefers a narrower path.",
+      "source_supported_constraint": "Reordering encoding and channel reservation changes serialization-error precedence relative to channel closure and timeout. The broad-change assessments describe this as an explicit behavior change, but no acceptance decision is established by source.",
+      "interpretation": "Confirmation is credible; the broad recommendation remains conditional on accepting changed error ordering. Do not treat an assessed status as proof of a behavior-preserving fix. The cost-center assessment is more conservative on this question."
+    },
+    {
+      "finding_ids": [102, 104, 109],
+      "observation": "Assessments retain unresolved questions for codec destination APIs, speculative-policy staleness and compatibility-cache invalidation instead of turning all confirmed bottlenecks into final fixes.",
+      "interpretation": "This separation is useful. Existing source can support avoidable work without resolving dependency API contracts, acceptable freshness or deployment compatibility."
+    },
+    {
+      "finding_ids": [101, 112, 117, 120],
+      "observation": "The row-boundary findings concern length parsing, not duplicated payload decoding or copying. Proposed caches add storage and ownership costs; fused parsing must preserve partial-consumption and error semantics.",
+      "interpretation": "Static operation counts alone cannot select the fastest alternative. A representative row-width and decoder-cost measurement remains necessary before implementation."
+    }
+  ],
+  "testing_limits": [
+    "One stochastic execution per revision cannot separate prompt improvement from run-to-run model variation.",
+    "The best single revision is reported separately from the union of all trials; cumulative discoveries are not a deployable single-run strategy.",
+    "Alternative counts are descriptive and do not establish correctness or benefit quality.",
+    "Cycle one includes validator/schema recovery costs. Later-cycle cost improvements may reflect pipeline repair as well as better discovery.",
+    "The frozen ScyllaDB transfer is a holdout check; results on two repositories do not establish general superiority."
+  ]
+}

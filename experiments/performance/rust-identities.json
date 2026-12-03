@@ -1,0 +1,13 @@
+{
+  "commit": "edcbab6d4835cdbf35822cf360a93d009d8798c8",
+  "purpose": "Post-assessment reconciliation only; never supplied to discovery workers",
+  "groups": [
+    { "findings": [110, 113, 123], "source": "scylla/src/network/connection.rs:137-143", "reason": "All report complete frame serialization before reserving bounded writer-channel capacity. Different caller locations and buffer-retention wording describe the same bottleneck." },
+    { "findings": [111, 115], "source": "scylla/src/network/connection.rs:1122-1124", "reason": "Both report independent PREPARE requests during concurrent UNPREPARED recovery for the same statement." },
+    { "findings": [100, 121], "source": "scylla-cql-core/src/serialize/row.rs:527-533", "reason": "Both report recursive capacity-hint traversal of unchanged prepared bind metadata before each invocation's value serialization; retries reuse serialized values." },
+    { "findings": [101, 117, 120], "source": "scylla-cql/src/deserialize/result.rs:63-79", "reason": "All report RawRowLendingIterator's framing scan followed by typed row deserialization reading the same cell boundaries. The pager caller and lending iterator implementation are one bottleneck." }
+  ],
+  "kept_distinct": [
+    { "findings": [101, 112], "reason": "Same double-scan pattern in separate implementations: scylla-cql RawRowLendingIterator versus scylla-cql-core RawRowIterator. They require changes in separate implementations." }
+  ]
+}
