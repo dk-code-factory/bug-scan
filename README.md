@@ -336,7 +336,13 @@ bug-scan perf scan --profile perf-entry
 
 The `ensemble` strategy freezes all three component procedures. It runs independent discoveries,
 merges every selected region and complete path without majority voting, and keeps independent
-review perspectives wherever they selected an owned file. Candidate outputs are combined before
+review perspectives wherever they selected an owned file. New ensemble profiles also run an
+independent whole-file coverage pass over every ownership chunk. It checks eight frozen cost
+families and records literal source evidence and inspection notes for every nonblank 240-line
+region, including helpers outside discovered functions. Missing or invalid region records block
+submission; continuation reuses valid passes and retries missing ones. This record demonstrates
+inspection, not exhaustive recall. Stored v1 profiles and exact repeats retain their three passes.
+Candidate outputs are combined before
 shared finding deduplication and one independent combined assessment per identity. Completed
 component discoveries and review replies persist for continuation; a failed component cannot
 silently become a partial success. Matching pinned component discoveries can be reused without

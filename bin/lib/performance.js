@@ -14,6 +14,23 @@ const DIRECTIONS = {
   'cost-centers': 'Start at expensive repeated operations (allocation, copying, parsing, synchronization, I/O, algorithms) and trace callers back to product operations.',
   bidirectional: 'Independently explore frequent product entry points downwards and expensive repeated operations upwards; reconcile both sets of call paths.',
 };
+function ensembleReview() {
+  return { version: 1, windowLines: 240,
+    checks: ['copies', 'materialization', 'reuse', 'guards', 'concurrency', 'algorithms', 'io', 'retention'],
+    perspectives: Object.fromEntries(STRATEGIES.map((s) => [s, `${DIRECTIONS[s]} Review complete owned files and helpers. Report every independently supported bottleneck; there is no top-N limit. Do not stop after the first obvious candidate or assume another pass covers a branch.`])),
+    instructions: `Independently review EVERY supplied source region of EVERY owned file, including helpers outside selected functions. The discovery paths establish starting context, not the inspection boundary. Do not assume other reviewers found anything; no other candidates are supplied.
+Walk each region and trace its repeated operations and callers. Then check these cost families across the whole file:
+copies: owning parameters, captures, adapters and temporaries whose ownership can be borrowed or transferred safely;
+materialization: decoding, encoding, linearization, intermediate collections and result representations, including work whose output is immediately discarded;
+reuse: repeated stable preparation, metadata construction or lookups within loops, batches, cache hits and repeated operations;
+guards: work before a disabled-feature, no-op, eligibility, filter or failure guard; check the order of expensive work and its consumers;
+concurrency: serialized independent awaits or small operations that can be bounded, batched or pipelined without changing consistency, ordering or lifetimes;
+algorithms: repeated scans, sorting, prefix removal, fanout and data-dependent amplification;
+io: transfer/request granularity, retry amplification and work continuing after its result cannot be used;
+retention: unnecessary ownership, delayed cleanup and repeated background work after the last consumer.
+For every supplied region, record all check names, a concrete inspection note, and a literal source quote inside that region. Declarations and comments may explain why a region contains no executable work. This ledger records inspection, not proof that no finding exists. Trace across region boundaries as needed; functions are not split into separate ownership units.
+Report ALL source-supported independent bottlenecks, including secondary work in a function with an obvious primary cost. Keep distinct costs separate, retain workload/guard assumptions and omit unsupported speculation. No count quota or minimum impact score. Evidence is static; never invent runtime speedups. ${SOURCE_ONLY}` };
+}
 const DISCOVERY = `Analyze only the pinned Git commit, using git show COMMIT:path or the supplied pinned-source mirror for every source read.
 Cover repeated foreground AND background operations. Select qualified functions and their full line
 regions as review starting points, with hotness rationale and confidence. Inspect callers and callees.
@@ -55,9 +72,9 @@ function baselineSnapshot(strategy = 'bidirectional') {
 }
 function snapshot(strategy = 'bidirectional') {
   if (!SCAN_STRATEGIES.includes(strategy)) throw new Error(`strategy must be ${SCAN_STRATEGIES.join('|')}`);
-  if (strategy === 'ensemble') return { version: 1, strategy, components: STRATEGIES.map((s) => snapshot(s)),
+  if (strategy === 'ensemble') return { version: 2, strategy, components: STRATEGIES.map((s) => snapshot(s)),
     instructions: 'Run every frozen component independently. Preserve the union of targets and complete paths without consensus pruning. Independently review each relevant perspective; combine candidates before independent assessment. A failed component blocks completion. Never claim exhaustive repository recall.',
-    assessment: ASSESSMENT };
+    review: ensembleReview(), assessment: ASSESSMENT };
   return JSON.parse(JSON.stringify(BUILTIN_STRATEGIES[strategy]));
 }
 function mergeDiscoveries(parts) {
@@ -98,6 +115,35 @@ function mergeCandidates(replies, keys) {
     }
   }
   return combined;
+}
+function coverageUnits(items, read, windowLines) {
+  if (!Number.isInteger(windowLines) || windowLines < 1 || windowLines > 2000) throw new Error('coverage window must be 1..2000 source lines');
+  const units = [];
+  for (const item of items) {
+    if (item.slice !== undefined) throw new Error('coverage review requires whole-file ownership');
+    const lines = read(item.path);
+    for (let start=1; start<=lines.length; start+=windowLines) {
+      const end=Math.min(lines.length,start+windowLines-1);
+      if (lines.slice(start-1,end).some((line) => line.trim())) units.push({ id: `w${units.length+1}`, path:item.path, start, end });
+    }
+  }
+  return units;
+}
+function validateCoverage(reply, units, checks, read, keys) {
+  const findings = mergeCandidates([reply?.findings], keys);
+  if (!Array.isArray(reply.coverage) || reply.coverage.length !== units.length) throw new Error('coverage review must account for every source region');
+  const seen = new Set(), expected = new Map(units.map((u) => [u.id,u]));
+  for (const row of reply.coverage) {
+    const unit=expected.get(row?.id);
+    if (!unit || seen.has(row.id)) throw new Error('coverage region is unknown or repeated');
+    seen.add(row.id); requireText(row.note, 'coverage inspection note');
+    if (!Array.isArray(row.checked) || row.checked.length !== checks.length || new Set(row.checked).size !== checks.length || checks.some((c) => !row.checked.includes(c))) throw new Error('coverage review must record every frozen cost check');
+    if (row.evidence?.path !== unit.path) throw new Error('coverage evidence must belong to its owned source region');
+    locateAssessmentEvidence({ evidence:[row.evidence] }, read);
+    sourceEvidence(row.evidence, read);
+    if (row.evidence.line < unit.start || (row.evidence.end_line ?? row.evidence.line) > unit.end) throw new Error('coverage evidence is outside its source region');
+  }
+  return findings;
 }
 function validateEnsemble(plan) {
   if (!Array.isArray(plan.components) || plan.components.length !== STRATEGIES.length
@@ -596,13 +642,26 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     applyDiscovery(scan, mergeDiscoveries(results.map((r) => r.value)));
   }
   function reviewPasses(scan, items, prompt) {
-    const components = scanSpec(scan).performance.components;
-    if (scanSpec(scan).performance.strategy !== 'ensemble') return null;
+    const performance=scanSpec(scan).performance, components=performance.components;
+    if (performance.strategy !== 'ensemble') return null;
     const plan = JSON.parse(scan.plan_json), original = reviewContext(scan, items);
     if (!prompt.includes(original)) throw new Error('ensemble review is missing its complete discovery context');
-    return components.filter((c) => plan.targets.some((t) => items.some((it) => it.path === t.path)
-      && t.origins?.some((o) => o.strategy === c.strategy && o.selected !== false))).map((c) => ({ strategy: c.strategy,
-      prompt: prompt.replace(original, reviewContext(scan, items, c.strategy)) + `\nIndependent ${c.strategy} review. ${DIRECTIONS[c.strategy]} Review all owned source, including lifecycle, error and background branches; do not assume other passes will find an issue. No other pass's candidates are supplied. ${SOURCE_ONLY}` }));
+    const protocol=performance.review;
+    if (performance.version >= 2 && !protocol) throw new Error('ensemble v2 requires its frozen coverage review protocol');
+    if (protocol && (protocol.version !== 1 || !Array.isArray(protocol.checks) || !protocol.checks.length
+      || new Set(protocol.checks).size !== protocol.checks.length || protocol.checks.some((c) => typeof c !== 'string' || !c.trim())
+      || typeof protocol.instructions !== 'string' || !protocol.instructions.trim()
+      || STRATEGIES.some((s) => typeof protocol.perspectives?.[s] !== 'string' || !protocol.perspectives[s].trim()))) throw new Error('invalid frozen ensemble review protocol');
+    const passes=components.filter((c) => plan.targets.some((t) => items.some((it) => it.path === t.path)
+      && t.origins?.some((o) => o.strategy === c.strategy && o.selected !== false))).map((c) => ({ strategy: c.strategy, trackAttempts:!!protocol,
+      prompt: prompt.replace(original, reviewContext(scan, items, c.strategy)) + `\nIndependent ${c.strategy} review. ${protocol ? protocol.perspectives[c.strategy] : DIRECTIONS[c.strategy]} Review all owned source, including lifecycle, error and background branches; do not assume other passes will find an issue. No other pass's candidates are supplied. ${SOURCE_ONLY}` }));
+    if (protocol) {
+      const read=readAt(scan), units=coverageUnits(items, read, protocol.windowLines);
+      const keys=Object.fromEntries(items.map((it) => [it.path,[]]));
+      passes.push({ strategy:'coverage', units, checks:protocol.checks, read, trackAttempts:true,
+        prompt: `${prompt}\n== PERFORMANCE COVERAGE REVIEW ==\n${protocol.instructions}\nRequired source regions: ${JSON.stringify(units)}\nFrozen check names: ${JSON.stringify(protocol.checks)}\n== COVERAGE REPLY FORMAT (replaces the earlier bare-file reply format) ==\nReturn exactly one JSON object with findings and coverage. findings has exactly the earlier owned-file keys and ordinary candidate arrays. coverage has one row per required region, with its id, checked (every frozen check name), a concrete note, and literal evidence inside that region. Example shape:\n${JSON.stringify({ findings:keys, coverage:[{id:'w1',checked:protocol.checks,note:'Describe actual source inspection and constraints',evidence:{path:items[0].path,line:1,end_line:1,quote:'literal source'}}] })}\nAccount for EVERY required region, not only the example w1. Do not include previous finding descriptions or any results from other passes.` });
+    }
+    return passes;
   }
   function reviewArtifact(scan, chunk) {
     const row = db().prepare('SELECT items_json FROM chunks WHERE scan_id=? AND id=?').get(scan.id, chunk);
@@ -617,15 +676,35 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const results = await Promise.allSettled(passes.map(async (pass) => {
       const file = path.join(directory, `${pass.strategy}.json`), key = specHash({ profile: scan.profile_hash,
         discovery: state(scan.id).plan_hash, items: chunk.items_json, context: chunk.context_json, strategy: pass.strategy });
+      const parse = (text) => {
+        const reply=RN.extractJson(text);
+        if (!pass.units) return mergeCandidates([reply],keys);
+        const findings=validateCoverage(reply,pass.units,pass.checks,pass.read,keys);
+        pass.coverage=reply.coverage;
+        return findings;
+      };
       if (fs.existsSync(file)) {
-        try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); if (saved.key === key) return mergeCandidates([RN.extractJson(saved.text)], keys); } catch (e) { /* fresh independent review */ }
+        try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); if (saved.key === key) return parse(saved.text); } catch (e) { /* fresh independent review */ }
       }
       const r = await agentCall({ ctx, prompt: pass.prompt, kind: 'review', unit: `${chunkId}:${pass.strategy}` });
       if (!r.ok) throw new Error(r.error || 'component review failed');
-      const reply = mergeCandidates([RN.extractJson(r.text)], keys);
       fs.mkdirSync(directory, { recursive: true });
+      let attempt;
+      if (pass.trackAttempts) {
+        const dir=path.join(directory,'attempts'); fs.mkdirSync(dir,{recursive:true});
+        attempt=path.join(dir,`${pass.strategy}-${specHash([key,now(),r.text])}.json`);
+        fs.writeFileSync(attempt,JSON.stringify({ key,strategy:pass.strategy,text:r.text,saved:now(),
+          ...(pass.units ? {coverage_units:pass.units,coverage_checks:pass.checks} : {}) }),{mode:0o600});
+      }
+      let reply;
+      try { reply=parse(r.text); }
+      catch (e) {
+        if (attempt) { const record=JSON.parse(fs.readFileSync(attempt,'utf8')); record.validation_error=e.message; fs.writeFileSync(attempt,JSON.stringify(record),{mode:0o600}); }
+        throw e;
+      }
       const tmp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ key, strategy: pass.strategy, text: r.text, saved: now() }), { mode: 0o600 });
+      fs.writeFileSync(tmp, JSON.stringify({ key, strategy: pass.strategy, text: r.text, saved: now(),
+        ...(pass.units ? {coverage_units:pass.units,coverage_checks:pass.checks,validated_coverage:pass.coverage} : {}) }), { mode: 0o600 });
       fs.renameSync(tmp, file);
       return reply;
     }));
@@ -633,7 +712,9 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     return failed ? { ok: false, error: failed.reason.message } : { ok: true, text: JSON.stringify(mergeCandidates(results.map((r) => r.value), keys)) };
   }
   function invalidateReviews(scan, chunkId) {
-    if (scanSpec(scan).performance.strategy === 'ensemble') fs.rmSync(reviewArtifact(scan, chunkId), { recursive: true, force: true });
+    if (scanSpec(scan).performance.strategy !== 'ensemble') return;
+    const dir=reviewArtifact(scan,chunkId);
+    if (fs.existsSync(dir)) for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) fs.rmSync(path.join(dir,file),{force:true});
   }
   async function execute(scan, ctx, lanes, review) {
     recover(scan.id);
@@ -1138,4 +1219,4 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     details, summary, findings, show, paths, command, reviewChunk, invalidateReviews };
 }
 
-module.exports = { STRATEGIES, SCAN_STRATEGIES, SOURCE_ONLY, mergeDiscoveries, mergeCandidates, RUST_COMMIT, snapshot, isPerformance, createLaneBudget, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };
+module.exports = { STRATEGIES, SCAN_STRATEGIES, SOURCE_ONLY, mergeDiscoveries, mergeCandidates, coverageUnits, validateCoverage, RUST_COMMIT, snapshot, isPerformance, createLaneBudget, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };

@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs');
+const path = require('node:path');
 module.exports = (prompt) => {
   if (process.env.FAKE_REQUIRE_SOURCE_ONLY && !prompt.includes('SOURCE-ONLY WORKER POLICY: Inspect source only. Never run tests')) throw new Error('source-only worker policy missing');
   if (process.env.FAKE_PERF_PROMPTS) fs.appendFileSync(process.env.FAKE_PERF_PROMPTS, JSON.stringify(prompt) + '\n');
@@ -51,6 +52,21 @@ module.exports = (prompt) => {
   }
   if (prompt.includes('== PERFORMANCE STARTING POINTS')) {
     const keys = JSON.parse(prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m)[1]);
+    if (prompt.includes('== PERFORMANCE COVERAGE REVIEW ==')) {
+      const component=process.env.FAKE_PERF_COMPONENTS ? JSON.parse(fs.readFileSync(process.env.FAKE_PERF_COMPONENTS,'utf8')).coverage || {} : {};
+      if (component.review_error) throw new Error(component.review_error);
+      const units=JSON.parse(prompt.match(/^Required source regions: (.+)$/m)[1]), checks=JSON.parse(prompt.match(/^Frozen check names: (.+)$/m)[1]);
+      const coverage=units.map((u) => {
+        const lines=fs.readFileSync(path.resolve(process.cwd(),u.path),'utf8').split('\n');
+        let line=u.start; while (!lines[line-1].trim()) line++;
+        return {id:u.id,checked:checks,note:'Fixture source inspected for all frozen checks',evidence:{path:u.path,line,end_line:line,quote:lines[line-1]}};
+      });
+      if (component.omit) coverage.pop();
+      if (component.bad_quote) coverage[0].evidence.quote='not literal source';
+      if (component.skip_check) coverage[0].checked=checks.slice(1);
+      const findings=component.reply || Object.fromEntries(Object.keys(keys).map((k) => [k,[]]));
+      return JSON.stringify({findings,coverage});
+    }
     if (process.env.FAKE_PERF_COMPONENTS) {
       const components = JSON.parse(fs.readFileSync(process.env.FAKE_PERF_COMPONENTS, 'utf8'));
       const strategy = prompt.match(/Independent (entry-points|cost-centers|bidirectional) review/)?.[1];

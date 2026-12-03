@@ -62,12 +62,20 @@ try {
       SUM(usd_estimated) estimated_price_calls FROM agent_runs WHERE scan_id=? GROUP BY kind`).all(scanId),
   };
   const plan = scan.plan_json ? JSON.parse(scan.plan_json) : null;
-  const replies = [], base = path.join(store,'scans',String(scanId),'ensemble-reviews');
+  const replies = [], reviewAttempts=[], base = path.join(store,'scans',String(scanId),'ensemble-reviews');
   if (fs.existsSync(base)) for (const chunk of fs.readdirSync(base)) {
     const dir=path.join(base,chunk); if (!fs.statSync(dir).isDirectory()) continue;
     for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) {
       const r=JSON.parse(fs.readFileSync(path.join(dir,file),'utf8'));
-      replies.push({ context:chunk,key:r.key,strategy:r.strategy,saved:r.saved,response:RN.extractJson(r.text) });
+      replies.push({ context:chunk,key:r.key,strategy:r.strategy,saved:r.saved,response:RN.extractJson(r.text),
+        ...(r.coverage_units ? {coverage_units:r.coverage_units,coverage_checks:r.coverage_checks,validated_coverage:r.validated_coverage} : {}) });
+    }
+    const attempts=path.join(dir,'attempts');
+    if (fs.existsSync(attempts)) for (const file of fs.readdirSync(attempts).filter((f) => f.endsWith('.json'))) {
+      const r=JSON.parse(fs.readFileSync(path.join(attempts,file),'utf8')), record={context:chunk,artifact:file,key:r.key,strategy:r.strategy,saved:r.saved,
+        validation_error:r.validation_error ?? null,...(r.coverage_units ? {coverage_units:r.coverage_units,coverage_checks:r.coverage_checks} : {})};
+      try { record.response=RN.extractJson(r.text); } catch(e) { record.parse_error=e.message; record.text=r.text; }
+      reviewAttempts.push(record);
     }
   }
   const assessments = [], assessmentBase = path.join(store,'scans',String(scanId),'assessments');
@@ -81,7 +89,7 @@ try {
   db.exec('COMMIT');
   const relevant = new Set([...expected,...findings.map((f) => f.finding_id),...confirmed]);
   const identities=[...mapping].filter(([id,p]) => relevant.has(id) || relevant.has(p)).map(([finding_id,primary_id]) => ({finding_id,primary_id}));
-  const output=JSON.stringify({ exported_at:new Date().toISOString(),summary,profile,discovery:plan,findings,identities,execution_intervals:intervals,independent_review_replies:replies,independent_assessment_replies:assessments },null,2)+'\n';
+  const output=JSON.stringify({ exported_at:new Date().toISOString(),summary,profile,discovery:plan,findings,identities,execution_intervals:intervals,independent_review_replies:replies,independent_review_attempts:reviewAttempts,independent_assessment_replies:assessments },null,2)+'\n';
   fs.writeFileSync(destination,destination.endsWith('.gz') ? gzipSync(output,{level:9}) : output);
   console.log(JSON.stringify(summary));
 } finally { db.close(); }
