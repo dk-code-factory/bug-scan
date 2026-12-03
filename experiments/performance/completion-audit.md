@@ -27,11 +27,11 @@ Runtime performance improvements and target profiling are outside this task.
 | Additive migrations and preservation of old bug/performance data | `migrate` adds performance tables; retained four-round stores upgrade additively. Existing CLI/runner suites, 134 regression checks and old-profile compatibility tests passed. |
 | Both execution paths, fake runners and existing full suite | Full `npm test` passed at production commit `011770a`: both shell end-to-end suites, 134 regression checks, 83 Node tests including 56 performance cases. Workflow and all seven runners covered. Later experiment-document changes do not alter executable source. `npm pack --dry-run --json` includes the strategy resource. |
 | Target repositories unchanged; no optimization patches, builds or profiling workloads | Final `git status --porcelain` is empty for both targets and matches their initially empty status files; recorded in `verification.json`. Plans and assessments prohibit target edits/execution; native worker evidence and final status checks support the boundary. |
-| Create PR | Open, ready PR #42: https://github.com/dk-code-factory/bug-scan/pull/42. Final head/body verification follows the final evidence commit. No merge authorized or performed. |
+| Create PR | Open, ready PR #42: https://github.com/dk-code-factory/bug-scan/pull/42. Evidence commit `3d8da77` is pushed; Git remote and GitHub API verified the matching head, final results body, open/ready state and unmerged status. No merge authorized or performed. |
 
 Final checks: holdout controller and child processes exited; native report has `complete=true`,
 `actual_cost_complete=true`, all three scans done, no pending assessments, and all three audits.
 Native recommendation remains inconclusive because path uncertainty is retained. Exact full source
 profile equality is rechecked in `verification.json`. Both target Git statuses are empty. Latest
 production code remains the fully tested `011770a`; subsequent changes contain experiment evidence
-and documentation. Final publication head/body checks are recorded after pushing this evidence.
+and documentation. Publication checks passed for evidence commit `3d8da77`: local Git, remote branch and PR head matched; the PR body contains final holdout counts and total cost. PR remains open, ready and unmerged. The publication check is repeated at handoff after this audit note.

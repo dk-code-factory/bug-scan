@@ -55,5 +55,16 @@
     "best-rust-procedures.json": "c261d8462d3b9f35a35fde1ba59f8ebe2c1473d88fbb52ee7182d1576643b710"
   },
   "diff_check": "pass",
-  "artifact_checks": "JSON, gzip round-trip, report identity, 117 done observations, 186 intervals, three completed trials/audits, complete costs, local Markdown links"
+  "artifact_checks": "JSON, gzip round-trip, report identity, 117 done observations, 186 intervals, three completed trials/audits, complete costs, local Markdown links",
+  "publication": {
+    "url": "https://github.com/dk-code-factory/bug-scan/pull/42",
+    "evidence_commit": "3d8da77ee5f76cf41ba11f409b74126e2b8b24f0",
+    "local_remote_pr_head_equal": true,
+    "state": "open",
+    "draft": false,
+    "merged": false,
+    "final_results_body_verified": true,
+    "verified_at": "2026-12-03T16:48:57.630485+00:00",
+    "handoff_check": "Repeat head equality after publishing this verification note."
+  }
 }
