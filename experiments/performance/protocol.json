@@ -24,6 +24,13 @@
       "comparability": "Scheduling and cache warmth affect runtime/cost. Active trial time is summed per trial and is not elapsed wall time when phases overlap.",
       "cycles_1_to_2": "Sequential strategies with per-trial discovery, review/assessment, and audit.",
       "cycle_3_transition": "Main strategy trials remained sequential. After the runtime review, a single assessment recovery overlapped the final trial tail; the two pending path audits then ran concurrently within the existing lane budget."
+    },
+    "observed_host_default": {
+      "model": "gpt-6.1-sol",
+      "model_reasoning_effort": "high",
+      "config_mtime": "2026-12-01T22:19:26.574348+00:00",
+      "basis": "Profile effort remains null, so the native Codex CLI inherits its unchanged host default. No runner or model setting changed between variants.",
+      "checked_on": "2026-12-03"
     }
   },
   "cycles": {

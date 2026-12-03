@@ -12,7 +12,9 @@ with **8.45 active trial hours**. Later cycles and the ScyllaDB holdout are stil
 
 Pinned commit: `edcbab6d4835cdbf35822cf360a93d009d8798c8`. All profiles use
 `codex:gpt-6.1-sol`, the existing host effort default, no extra runner arguments, 40KB chunks,
-all selected production files, and no spending cap. Every candidate received an independent
+all selected production files, and no spending cap. The profile effort is null; the native Codex CLI
+inherits the host default, observed as `high` on December 3 (configuration mtime December 1).
+Every candidate received an independent
 combined confirmation and alternatives assessment. All three plans received the same edge/root audit.
 
 | Discovery | Candidates | Distinct confirmed | Impact score | Validated functions | Complete / unresolved paths | Cost | Active time |
@@ -151,7 +153,11 @@ independent runtime ground truth. No alternative has measured benefit evidence.
 
 Relative to their own previous trials, entry points gains 12 and loses nine confirmations,
 cost centers gains 15 and loses ten, and bidirectional gains 20 and loses five. Together they
-add 15 bottlenecks to the cross-cycle union. This turnover motivates a repeatability check rather
+add 15 bottlenecks to the cross-cycle union. The three current best trials together cover 58 of
+the 69 observed identities; 11 appeared only in older trials. Fifteen identities occur in all three
+current trials. Pairwise intersections are 18 (bidirectional/cost centers), 25 (bidirectional/entry points)
+and 16 (cost centers/entry points), so the variants remain complementary. These are observed-union
+coverage counts, not absolute recall. This turnover motivates a repeatability check rather
 than treating every score change as a method improvement. Shared identities are reconciled consistently
 within this report; their representative IDs can change when new source evidence extends a duplicate group.
 
@@ -164,6 +170,10 @@ being automatically additive.
 
 Assessed/unresolved alternatives are 56/14 for entry points, 57/15 for cost centers and 59/11 for
 bidirectional. Nine, five and nine candidate observations respectively recommend measurement.
+A shared-label sensitivity check enumerates all 64 low/medium assignments observed for six identities
+across completed trials. Applying each label consistently leaves cost centers 2–4 points ahead of
+bidirectional and 3–6 ahead of entry points. This checks rating variation, not runtime impact or repeatability.
+
 All alternatives for retry serialization reuse and legacy metadata omission retain unresolved
 correctness conditions; confirmation does not promote them to safe recommendations. Both entry
 points and bidirectional required one literal-source-quote assessment recovery; all charges remain included.
@@ -171,7 +181,8 @@ points and bidirectional required one literal-source-quote assessment recovery; 
 Discovery returned valid plans on the first attempt for all three variants, but took 40.4, 24.4 and
 31.4 minutes respectively. Dense paths and remaining component/implementation gaps motivated the
 next method change. Main trials were sequential; late assessment recovery and the last two path
-audits overlapped after the scheduling change. Active trial sums therefore differ from elapsed wall time.
+audits overlapped after the scheduling change. Active trial sums therefore differ from elapsed wall time. The union of completed cycle-three execution
+intervals is **2.84 hours**, excluding inactive pauses and counting concurrent agents once across trials.
 
 ### Cycle-four improvements and final-cycle testing strategy
 

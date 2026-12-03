@@ -208,5 +208,18 @@
       "observation": "Legacy metadata pages repeat small column specifications. Both alternatives retain unresolved descriptor-invariance questions across supported versions and connection lifetimes; no alternative is preferred. The proposed experiment includes mixed-version transitions and an extension-enabled control.",
       "interpretation": "Low potential impact and measurement-first. Do not enable metadata omission on the basis of confirmation alone."
     }
-  ]
+  ],
+  "cycle_three_impact_sensitivity": {
+    "basis": "All confirmed observations through cycle three, canonical identities from the final cycle-three report. Shared identities receive a common impact label across strategies; enumerate only the low/medium labels actually observed, not arbitrary independent per-trial changes.",
+    "varying_identities": [
+      100,
+      108,
+      170,
+      130,
+      137,
+      169
+    ],
+    "consistent_assignments": 64,
+    "result": "Cost centers leads every assignment: 2\u20134 points ahead of bidirectional and 3\u20136 ahead of entry points. Bidirectional leads entry points by 1\u20132. This supports the observed ranking under label variation but does not validate runtime impact, discovery repeatability or unobserved false positives."
+  }
 }
