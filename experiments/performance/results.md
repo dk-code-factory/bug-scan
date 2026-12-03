@@ -27,14 +27,32 @@ from inflating confirmed counts. All discovered edges remain either supported or
 the independent audits found no unsupported paths. Supported core functions remain countable even
 when an external or generic side branch leaves a complete path unresolved.
 
-The validated union contains **19 bottlenecks, 64 functions and 7 complete paths**. This denominator
+The validated union contains **19 bottlenecks, 62 function regions and 7 complete paths**. This denominator
 describes these observed trials, not repository-wide recall. Bidirectional has four exclusive
 bottlenecks, cost centers two, and entry points four. Shared findings account for the rest.
+
+Function overlap uses exact pinned source regions (path, start, end), retaining qualified labels
+in the plans. This corrects two Rust trait-label aliases previously counted as distinct, reducing
+the original label-based union of 64 to 62. Different range bounds remain distinct; the count is
+not a claim of absolute semantic coverage. The evidence archive contains the corrected report and
+unchanged source plans and assessments.
 
 Total recorded cost: **$26.08**. Total active trial time: **3.42 hours**, summing each trial's union
 of completed agent intervals. Pauses are excluded; concurrent workers within a trial count once.
 Costs retain rejected replies, corrections, recoveries and both legacy and current path audits.
 They use recorded tokens at scanner prices where runner USD is absent, not a billing statement.
+
+| Phase | Agent calls | Recorded cost |
+| --- | ---: | ---: |
+| Discovery, including corrections/recovery | 8 | $4.46 |
+| Whole-file review | 30 | $5.31 |
+| Combined independent assessment, including recovery | 56 | $14.69 |
+| Legacy and current path audits | 5 | $1.62 |
+
+There were 34 candidate observations, including duplicates, but 56 assessment calls. Thus the
+baseline contains 22 additional assessment calls and five discovery calls beyond one per trial.
+Validator/schema repair and recovery are material costs. Later cost reductions cannot all be
+attributed to discovery improvements.
 
 The next Rust cycle's starting projection was **$19.56–39.12 and 2.57–5.13 active hours**, using
 0.75–1.5 times this baseline. Broader discovery can exceed that allowance; it is not a cap or a
@@ -53,6 +71,25 @@ Cycle two freezes separate improved procedures in [revision-2.json](revision-2.j
 
 These procedures receive no known finding IDs or source locations. Execution, review and assessment
 settings stay fixed. The next cycle's results must show whether breadth improved or merely added cost.
+
+### Cycle-two checkpoint
+
+Bidirectional is complete; cost-center discovery is running and entry-point discovery is queued.
+This is not a completed three-way cycle comparison.
+
+| Completed trial | Candidates | Distinct confirmed | Impact score | Validated function regions | Complete / unresolved paths | Cost | Active time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bidirectional, revision 2 | 20 | 19 | 36 | 37 | 6 / 8 | $8.99 | 32.9 min |
+
+Relative to its own baseline, this trial gains ten confirmations and loses four; nine confirmations
+are new to the cross-strategy baseline union. Added areas include schema-only locator rebuilding,
+replica precomputation, proxy framing, fallback planning and batch preparation/recovery. No candidate
+was rejected, no path was marked unsupported, and eight paths retain unresolved dispatch.
+
+The broader procedure produced a stronger single-run yield, but it did not preserve every prior
+result. The next revision must be based on the complete cycle's coverage gaps. Lower cost and shorter
+duration cannot be attributed solely to procedure changes: pipeline repairs, cache warmth and model
+variation also affect this comparison.
 
 ## Assessment quality and limits
 

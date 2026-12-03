@@ -770,6 +770,9 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
   }
   function benchmarkReport(b) {
     const trials = db().prepare('SELECT * FROM perf_trials WHERE benchmark_id=? ORDER BY round,strategy').all(b.id);
+    // Qualified labels vary across agents (notably trait syntax). Match physical regions at this
+    // pinned commit; retain submitted labels in the frozen plans. Different bounds stay distinct.
+    const targetIdentity = (t) => `${t.path}:${t.start}-${t.end}`;
     const canonical = (id) => db().prepare(`SELECT p.finding_id FROM dupe_groups g JOIN dupe_groups p ON p.group_id=g.group_id
       JOIN findings f ON f.id=p.finding_id WHERE g.finding_id=? AND p.is_primary=1 AND f.type='performance'`).get(id)?.finding_id || id;
     const allFunctions = new Set(), allPaths = new Set(), allFindings = new Set();
@@ -794,13 +797,13 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         reached.forEach((n) => supported.add(n));
       }
       const functions = new Set([...supported]
-        .map((id) => plan.targets.find((x) => x.id === id)).filter((x) => x.selected !== false).map((x) => `${x.path}:${x.function}`));
+        .map((id) => plan.targets.find((x) => x.id === id)).filter((x) => x.selected !== false).map(targetIdentity));
       // Normalize path identities across strategies; agent-local ids do not determine overlap.
       const paths = new Set(plan.paths.filter((p) => validated.has(p.id)).map((p) => specHash({
-        root: plan.targets.filter((x) => x.id === p.nodes[0]).map((x) => `${x.path}:${x.function}`),
+        root: plan.targets.filter((x) => x.id === p.nodes[0]).map(targetIdentity),
         edges: p.edges.map((e) => ({ kind: e.kind, path: e.evidence.path, line: e.evidence.line,
-          from: plan.targets.filter((x) => x.id === e.from).map((x) => `${x.path}:${x.function}`),
-          to: e.to === null ? null : plan.targets.filter((x) => x.id === e.to).map((x) => `${x.path}:${x.function}`) })).sort((a,z) => JSON.stringify(a).localeCompare(JSON.stringify(z))),
+          from: plan.targets.filter((x) => x.id === e.from).map(targetIdentity),
+          to: e.to === null ? null : plan.targets.filter((x) => x.id === e.to).map(targetIdentity) })).sort((a,z) => JSON.stringify(a).localeCompare(JSON.stringify(z))),
       })));
       const results = db().prepare('SELECT * FROM perf_details WHERE scan_id=?').all(scan.id);
       const confirmed = new Set(results.filter((r) => r.confirmation === 'confirmed').map((r) => canonical(r.finding_id)));
@@ -851,7 +854,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         paths: t.paths.filter((x) => !data.some((o) => o.strategy !== t.strategy && o.paths.includes(x))),
         findings: t.confirmed.filter((x) => !data.some((o) => o.strategy !== t.strategy && o.confirmed.includes(x))) };
       const previous = data.find((p) => p.strategy === t.strategy && p.round === t.round - 1);
-      t.change_from_previous_cycle = previous ? {
+      const comparable = previous && [previous, t].every((p) => p.status === 'done' && p.path_audit && !p.pending_assessments);
+      t.change_from_previous_cycle = comparable ? {
         confirmed_gained: t.confirmed.filter((id) => !previous.confirmed.includes(id)),
         confirmed_lost: previous.confirmed.filter((id) => !t.confirmed.includes(id)),
         impact_score_delta: t.confirmed_impact_score - previous.confirmed_impact_score,
@@ -913,6 +917,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       next_experiment_projection: !known || !complete ? { cost: null, duration_seconds: null, basis: 'insufficient completed usage' }
         : { cost: [totalCost / rounds * 0.75, totalCost / rounds * 1.5], duration_seconds: [data.reduce((n, t) => n + t.duration_seconds, 0) / rounds * 0.75, data.reduce((n, t) => n + t.duration_seconds, 0) / rounds * 1.5], basis: 'observed cost/duration per completed round, 0.75–1.5× workload allowance; not a guarantee' },
       union: { functions: allFunctions.size, paths: allPaths.size, confirmed_findings: allFindings.size }, strategies: strategyResults, trials: data,
+      function_identity_basis: 'exact pinned source regions (path, start, end); labels retained in plans, differing range bounds remain distinct',
       decision_required: true, remaining_rounds_per_strategy: Math.max(0, 5 - rounds) };
   }
   function reportBenchmark(b, f) {

@@ -422,6 +422,10 @@ Use `perf benchmark continue 1 --reaudit` to recheck path semantics under the cu
 audit protocol; prior audit replies remain in `perf_audit_history`. Reports retain validated core
 function coverage even when a side branch is unresolved, and separate best single trials from
 cumulative discoveries. Reviewed duplicate groups define the finding union.
+Function overlap uses exact pinned source regions (path, start, end), preserving qualified labels
+in the frozen plans; different range bounds stay distinct. This avoids counting trait-label aliases
+as different functions. Cycle deltas are available only after both trials finish assessment and path
+auditing, so pending audits do not appear as lost coverage.
 
 Each round retains its revision rationale, independent strategy profile, source commit and execution
 settings. Extra cycles and ScyllaDB execution require a separate user request; they are not scheduled

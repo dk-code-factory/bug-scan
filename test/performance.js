@@ -543,3 +543,31 @@ test('a live benchmark audit keeps recorded cost incomplete after scan workers f
   assert.equal(report.complete, true); assert.equal(report.actual_cost_complete, false);
   assert.equal(report.next_experiment_projection.cost, null);
 });
+
+test('pending trial audits do not report baseline coverage as lost', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
+  f.run(['perf', 'benchmark', 'continue', 1, '--round', 2, '--prepare']);
+  const pending = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.equal(pending.complete, false);
+  assert.ok(pending.trials.filter((x) => x.round === 2).every((x) => x.change_from_previous_cycle === null));
+  f.run(['perf', 'benchmark', 'continue', 1]);
+  const complete = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.ok(complete.trials.filter((x) => x.round === 2).every((x) => x.change_from_previous_cycle.validated_functions_lost.length === 0));
+});
+
+test('qualified label variations do not inflate source-function or path coverage', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  for (const trial of f.sql('SELECT strategy,scan_id FROM perf_trials')) {
+    const discovery = plan();
+    if (trial.strategy === 'entry-points') discovery.targets[1].function = '<module::Cost as Callable>::cost';
+    f.apply(trial.scan_id, discovery);
+  }
+  f.run(['perf', 'benchmark', 'continue', 1]);
+  const report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.equal(report.union.functions, 2); assert.equal(report.union.paths, 1);
+  assert.ok(report.trials.every((x) => x.coverage.functions === 1 && x.coverage.paths === 1));
+  assert.ok(report.overlap.every((x) => x.functions.length === 2 && x.paths.length === 1));
+  assert.match(f.sql("SELECT plan_json FROM scans WHERE id=(SELECT scan_id FROM perf_trials WHERE strategy='entry-points')")[0].plan_json, /Callable/);
+});

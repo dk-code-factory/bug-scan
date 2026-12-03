@@ -23,11 +23,24 @@
       "interpretation": "Static operation counts alone cannot select the fastest alternative. A representative row-width and decoder-cost measurement remains necessary before implementation."
     }
   ],
+  "rust_cycle_two_bidirectional": [
+    {
+      "finding_ids": [130, 131],
+      "observation": "Fallback group materialization and latency-aware exhaustion are separate bottlenecks. Finding 130 scopes its collection savings to non-exhausting latency configurations. Finding 131 explicitly excludes upstream replica collection/shuffling from its savings and keeps changed predicate-evaluation timing unresolved.",
+      "interpretation": "These estimates must not be added together without matching workloads. The combined assessments identified their interaction rather than counting the same upstream work twice."
+    },
+    {
+      "finding_ids": [132],
+      "observation": "The assessor rejected unconditional batch-frame reuse as a settled alternative because custom serializers have no explicit determinism guarantee. It retained that alternative as unresolved, preferring explicit opt-in and also assessing equality-checked compression memoization.",
+      "interpretation": "Source confirmation stays conditional on the workload; suppressed serializer calls require an explicit contract. This is evidence of useful correctness analysis, not a runtime-validated implementation."
+    }
+  ],
   "testing_limits": [
     "One stochastic execution per revision cannot separate prompt improvement from run-to-run model variation.",
     "The best single revision is reported separately from the union of all trials; cumulative discoveries are not a deployable single-run strategy.",
     "Alternative counts are descriptive and do not establish correctness or benefit quality.",
     "Cycle one includes validator/schema recovery costs. Later-cycle cost improvements may reflect pipeline repair as well as better discovery.",
+    "Trials execute in a fixed order and cache warmth is not controlled. Usage retains cache tokens; cost differences cannot be attributed solely to discovery procedure.",
     "The frozen ScyllaDB transfer is a holdout check; results on two repositories do not establish general superiority."
   ]
 }
