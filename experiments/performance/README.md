@@ -32,8 +32,8 @@ cannot establish statistical superiority or isolate prompt effects from model va
 The scanner regression suite exercises current-commit selection, preserved older scans, invalid and
 empty discovery, ownership, recovery, compatible sharing, strategy invalidation, historical
 assessment states, provisional suggestions, unknown/symbolic benefits, default bug separation and
-incomplete reports. Fake execution covers all seven runners and the Workflow path. The full suite passes both end-to-end suites, 134 regressions and 76 Node tests, including
-all 49 performance tests.
+incomplete reports. Fake execution covers all seven runners and the Workflow path. The full suite passes both end-to-end suites, 134 regressions and 79 Node tests, including
+all 52 performance tests.
 
 ## Evidence and reproduction
 

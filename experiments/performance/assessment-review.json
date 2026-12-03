@@ -62,9 +62,10 @@
     "Alternative counts are descriptive and do not establish correctness or benefit quality.",
     "Path granularity differs: fully validated means the recorded edges from the declared root, not every possible end-to-end product route. Callback roots and unresolved upstream dispatch need explicit interpretation; path counts alone cannot rank discovery quality.",
     "Cycle one includes validator/schema recovery costs. Later-cycle cost improvements may reflect pipeline repair as well as better discovery.",
-    "Trials execute in a fixed order and cache warmth is not controlled. Usage retains cache tokens; cost differences cannot be attributed solely to discovery procedure.",
+    "Review/assessment pools execute in a fixed strategy order; from cycle four, discoveries and audits overlap. Cache warmth is not controlled. Usage retains cache tokens; cost differences cannot be attributed solely to discovery procedure.",
     "The frozen ScyllaDB transfer is a holdout check; results on two repositories do not establish general superiority.",
-    "Selecting the strongest single trial after tuning creates selection optimism. The frozen ScyllaDB transfer checks portability but remains one stochastic holdout trial per strategy, not an estimate of repeat-run reliability."
+    "Selecting the strongest single trial after tuning creates selection optimism. The frozen ScyllaDB transfer checks portability but remains one stochastic holdout trial per strategy, not an estimate of repeat-run reliability.",
+    "Bidirectional inventories are two explicit passes within one discovery worker, not context-isolated agents. Emitted inventories and ordering are process self-reports; source/range and independent path audits validate evidence, not cognitive independence. Cost-first ordering tests an anchoring hypothesis, not proof that anchoring is eliminated."
   ],
   "rust_cycle_two_entry_points": [
     {
@@ -221,5 +222,80 @@
     ],
     "consistent_assignments": 64,
     "result": "Cost centers leads every assignment: 2\u20134 points ahead of bidirectional and 3\u20136 ahead of entry points. Bidirectional leads entry points by 1\u20132. This supports the observed ranking under label variation but does not validate runtime impact, discovery repeatability or unobserved false positives."
+  },
+  "rust_cycle_four_bidirectional_checkpoint": {
+    "finding_189": "Same bottleneck as 136. The whole-helper shared future is unresolved because late joiners inherit the earlier timeout/fallback progress. Preferred raw-primary-flight sharing retains independent caller deadlines and fallback handling; cancellation/generation cleanup and per-caller random selection remain constraints. N-to-1 resolver calls do not establish DNS packets or latency savings.",
+    "finding_190": "New per-page type-check reuse, distinct from per-row boundary scanning. Preferred comparison keeps both metadata owners alive and latches invalidation across empty pages, pending polls and parsing failures; cached validation is RowT-specific. The alternative assumes custom type_check follows schema-validation semantics and has no invocation-count-dependent behavior. Benefits require many pages with identical cached metadata and nontrivial type checks.",
+    "finding_191": "Idle updater scans are kept distinct from historical UUID accumulation. Source tick computes minimum from stored values/counts; time-based retry-period eligibility is tested separately in fast_enough, so elapsed time alone does not require a minimum rescan. Dirty-flag alternatives add foreground atomic contention and help report-free intervals; continuous traffic may retain every scan and add overhead. No net runtime gain is measured.",
+    "finding_192": "Duplicate of 128. Preferred original-wire-body envelopes preserve eager decompression, public frame layouts/equality, logical body lengths, feedback and callback semantics. Any transform invalidates reuse, including identity callbacks. This avoids one compression call only for unchanged forwarding and adds retained compressed payloads to potentially unbounded queues; exact allocation/runtime benefits remain unknown.",
+    "finding_194": "New auxiliary NLB connection-churn retention, not a measured RSS leak. The preferred accept/completion select guards an empty JoinSet against busy looping, consumes join errors without stopping acceptance, and preserves abort-and-await-before-shutdown ordering. Handlers do not acquire the task-set mutex, so holding it across select has no handler dependency. A timer reaper also handles idle periods, with latency/wakeup tradeoffs. Neither alternative removes per-connection task allocation or guarantees a fixed backlog/RSS bound.",
+    "scope_interpretation": "Proxy, NLB and CCM findings concern their own auxiliary/harness workloads. Equal whole-repository profile scope makes them eligible, but they must not be presented as ordinary database-query latency findings. Final comparison should retain a primary driver/protocol versus auxiliary scope breakdown alongside the predeclared whole-repository scores.",
+    "format_recovery_169": "The independent reply is substantively complete, but one evidence string contains an unescaped literal newline. A deterministic parser now only encodes literal control characters in complete JSON strings; the saved raw text, verdict and quote values remain unchanged. Existing unique-literal location normalization extends the matching evidence range by its final blank line. Offline full source/assessment validation passes; native continuation can recover the same assessment without another model call. No partial, truncated, unsupported or semantically edited reply is accepted."
+  },
+  "discovery_context_size_review": {
+    "basis": "UTF-8 compact JSON of targets/paths selected by the existing reviewContext rule for each selected file; complete overlapping paths retained. Excludes surrounding prompt text and native source reads. Counts all context nodes, not just selected starting points.",
+    "trials": [
+      {
+        "scan": 9,
+        "strategy": "entry-points",
+        "cycle": 3,
+        "selected_files": 36,
+        "total_nodes": 200,
+        "edges_including_overlap": 318,
+        "file_context_median_bytes": 27250.0,
+        "file_context_max_bytes": 86742
+      },
+      {
+        "scan": 10,
+        "strategy": "cost-centers",
+        "cycle": 3,
+        "selected_files": 22,
+        "total_nodes": 122,
+        "edges_including_overlap": 204,
+        "file_context_median_bytes": 7199.5,
+        "file_context_max_bytes": 28492
+      },
+      {
+        "scan": 11,
+        "strategy": "bidirectional",
+        "cycle": 3,
+        "selected_files": 31,
+        "total_nodes": 167,
+        "edges_including_overlap": 256,
+        "file_context_median_bytes": 18381,
+        "file_context_max_bytes": 77732
+      },
+      {
+        "scan": 12,
+        "strategy": "entry-points",
+        "cycle": 4,
+        "selected_files": 33,
+        "total_nodes": 152,
+        "edges_including_overlap": 275,
+        "file_context_median_bytes": 11557,
+        "file_context_max_bytes": 59845
+      },
+      {
+        "scan": 13,
+        "strategy": "cost-centers",
+        "cycle": 4,
+        "selected_files": 24,
+        "total_nodes": 100,
+        "edges_including_overlap": 157,
+        "file_context_median_bytes": 6432.5,
+        "file_context_max_bytes": 38956
+      },
+      {
+        "scan": 14,
+        "strategy": "bidirectional",
+        "cycle": 4,
+        "selected_files": 26,
+        "total_nodes": 138,
+        "edges_including_overlap": 208,
+        "file_context_median_bytes": 10632.0,
+        "file_context_max_bytes": 42484
+      }
+    ],
+    "interpretation": "Revision four reduces total nodes/edges and median per-file context for all three variants, but the largest cost-center context grows. Whole-file review remains 75 chunks total across the three strategies (entry 30, cost 22, bidirectional 23 versus 29/20/26 previously). No causal runtime or quality improvement is inferred until complete assessment and audits."
   }
 }

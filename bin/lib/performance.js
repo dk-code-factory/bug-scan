@@ -51,6 +51,33 @@ function snapshot(strategy = 'bidirectional') {
   return { version: 1, strategy, instructions: `${DIRECTIONS[strategy]}\n${DISCOVERY}`, assessment: ASSESSMENT };
 }
 function isPerformance(spec) { return !!spec?.performance; }
+function extractAssessment(text, extractJson) {
+  // Encode only literal control characters inside complete JSON strings. Preserve the values
+  // (including evidence whitespace), keep the raw reply on disk, and still validate every field.
+  const s = String(text || '').trim();
+  const candidates = [s, ...[...s.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].reverse().map((m) => m[1].trim())];
+  for (const candidate of candidates) {
+    try { return JSON.parse(candidate); } catch (e) { /* try encoding literal controls */ }
+    let quoted = false, escaped = false, encoded = '';
+    for (const ch of candidate) {
+      if (quoted && !escaped && ch.charCodeAt(0) < 32) {
+        encoded += JSON.stringify(ch).slice(1, -1);
+        continue;
+      }
+      encoded += ch;
+      if (escaped) escaped = false;
+      else if (quoted && ch === '\\') escaped = true;
+      else if (ch === '"') quoted = !quoted;
+    }
+    if (encoded === candidate) continue;
+    try {
+      const a = JSON.parse(encoded);
+      if (a && typeof a === 'object' && !Array.isArray(a)) a.format_normalization = 'escaped literal control characters in JSON strings';
+      return a;
+    } catch (e) { /* no changes to values, structure or incomplete replies */ }
+  }
+  return extractJson(text);
+}
 function requireText(v, name) { if (typeof v !== 'string' || !v.trim()) throw new Error(`${name} is required`); }
 function confidence(v) { if (!Number.isFinite(v) || v < 0 || v > 1) throw new Error('confidence must be 0..1'); }
 function range(start, end, lines, name) {
@@ -400,7 +427,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           try {
             const previous = JSON.parse(fs.readFileSync(file, 'utf8'));
             if (previous.context_key !== contextKey(scan)) continue;
-            const a = locateAssessmentEvidence(RN.extractJson(previous.text), readAt(scan));
+            const a = locateAssessmentEvidence(extractAssessment(previous.text, RN.extractJson), readAt(scan));
             validateAssessment(a, readAt(scan));
             recovered = a;
           } catch (e) { /* invalid saved result: obtain a fresh independent combined assessment */ }
@@ -422,7 +449,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       const temporary = `${artifact}.${process.pid}.tmp`;
       fs.writeFileSync(temporary, JSON.stringify({ context_key: contextKey(scan), finding: detail.finding_id, text: r.text, saved: now() }), { mode: 0o600 });
       fs.renameSync(temporary, artifact);
-      submitAssessment(scan, detail.finding_id, owner, locateAssessmentEvidence(RN.extractJson(r.text), readAt(scan)));
+      submitAssessment(scan, detail.finding_id, owner, locateAssessmentEvidence(extractAssessment(r.text, RN.extractJson), readAt(scan)));
     } catch (e) {
       db().prepare("UPDATE perf_details SET state='failed',error=?,owner=NULL,updated=? WHERE scan_id=? AND finding_id=? AND owner=?")
         .run(e.message, now(), scan.id, detail.finding_id, owner);
@@ -964,4 +991,4 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     details, summary, findings, show, paths, command };
 }
 
-module.exports = { STRATEGIES, RUST_COMMIT, snapshot, isPerformance, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };
+module.exports = { STRATEGIES, RUST_COMMIT, snapshot, isPerformance, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };

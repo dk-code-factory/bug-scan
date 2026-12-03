@@ -476,6 +476,45 @@ test('assessment recovery receives validator error and preserves raw replies pri
   assert.equal(fs.statSync(path.join(artifacts, files[0])).mode & 0o777, 0o600);
 });
 
+test('assessment parsing encodes literal controls without changing verdicts, evidence or structure', () => {
+  const a = assessment(); a.rationale = 'Quotes " and escaped backslashes \\ remain literal';
+  Object.assign(a.evidence[0], { line: 1, end_line: 2, quote: source.trimEnd() });
+  const raw = JSON.stringify(a).replaceAll('\\n', '\n');
+  assert.throws(() => JSON.parse(raw));
+  for (const reply of [raw, `Narrative with "quotes"\n\`\`\`json\n${raw}\n\`\`\``]) {
+    const parsed = P.extractAssessment(reply, RN.extractJson);
+    assert.match(parsed.format_normalization, /literal control/);
+    delete parsed.format_normalization; assert.deepEqual(parsed, a);
+    P.validateAssessment(parsed, read);
+  }
+  assert.deepEqual(P.extractAssessment(JSON.stringify(a), RN.extractJson), a);
+  assert.throws(() => P.validateAssessment(P.extractAssessment(raw.slice(0, -1), RN.extractJson), read));
+  const unsupported = raw.replace('items.map(cost)', 'invented work');
+  assert.throws(() => P.validateAssessment(P.extractAssessment(unsupported, RN.extractJson), read), /quote does not match/);
+});
+
+for (const saved of [false, true]) test(`literal-newline assessment ${saved ? 'recovery reuses the independent saved reply' : 'succeeds in its original independent run'}`, (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const a = assessment(); Object.assign(a.evidence[0], { line: 1, end_line: 2, quote: source.trimEnd() });
+  const raw = JSON.stringify(a).replaceAll('\\n', '\n');
+  const dir = path.join(f.env.BUGSCAN_HOME, 'scans', String(id), 'assessments');
+  if (saved) {
+    const detail = f.sql('SELECT finding_id FROM perf_details WHERE scan_id=?', id)[0];
+    const key = f.sql('SELECT context_key FROM perf_scans WHERE scan_id=?', id)[0].context_key;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${detail.finding_id}-saved.json`), JSON.stringify({ context_key: key, text: raw }), { mode: 0o600 });
+    f.exec("UPDATE perf_details SET state='failed',error='confirmation must be confirmed|rejected'");
+  }
+  const replyFile = path.join(f.dir, 'reply.json'); fs.writeFileSync(replyFile, raw);
+  f.run(['run', id], undefined, { FAKE_PERF_ASSESSMENT: replyFile });
+  const detail = f.sql('SELECT state,confirmation,assessment_json FROM perf_details WHERE scan_id=?', id)[0];
+  assert.equal(detail.state, 'done'); assert.equal(detail.confirmation, 'confirmed');
+  assert.match(JSON.parse(detail.assessment_json).format_normalization, /literal control/);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='assessment'", id)[0].n, saved ? 0 : 1);
+  const files = fs.readdirSync(dir); assert.equal(files.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, files[0]), 'utf8')).text, raw);
+});
+
 test('five explicit improvement cycles retain frozen strategy revisions and execution settings', (t) => {
   const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1', '--effort', 'low']);
   const commit = f.git('rev-parse', 'HEAD');

@@ -127,6 +127,22 @@
       ],
       "source": "scylla/src/policies/speculative_execution.rs:112; scylla/src/observability/metrics.rs:384",
       "reason": "The percentile-policy caller and histogram helper describe the same synchronous snapshot/quantile computation per configured idempotent request, including requests that never speculate. No exact dependency allocation count or measured speedup is inferred."
+    },
+    {
+      "findings": [
+        136,
+        189
+      ],
+      "source": "scylla/src/client/client_routes.rs:432-434",
+      "reason": "Both report independent resolution and address-vector collection for concurrent same-target pool-refill attempts. Same recurrence and effective DNS destination; no DNS-packet count or connection-recovery speedup is inferred."
+    },
+    {
+      "findings": [
+        128,
+        192
+      ],
+      "source": "scylla-proxy/src/frame.rs:435; scylla-proxy/src/proxy.rs:1213-1221",
+      "reason": "Reader/writer and forwarding caller describe the same recompression of unchanged compressed frames in both directions. Retain separate assessed envelope/reusable-buffer designs, count one bottleneck."
     }
   ],
   "kept_distinct": [
@@ -164,6 +180,22 @@
         186
       ],
       "reason": "Idle catch-up repeats interval ticks/locks; normal recording increments separate pending counters for the same EWMA event stream. Removing per-event atomics does not by itself eliminate the catch-up loop. Proposed shared tick serialization interacts with both; do not add savings without matching workloads."
+    },
+    {
+      "findings": [
+        145,
+        180,
+        191
+      ],
+      "reason": "Historical UUID retention increases each scan with stale entries; unconditional idle ticks repeat a full scan even with no new measurements. Dirty-gating idle ticks leaves historical-entry work on dirty ticks, while pruning old entries leaves idle scans of active entries. Their idle historical-host savings overlap and must not be added."
+    },
+    {
+      "findings": [
+        101,
+        117,
+        190
+      ],
+      "reason": "Per-row boundary rescanning and per-page schema validation occur in the same typed-stream pipeline but are different work with different repetition and correctness constraints. Metadata-identity validation caching does not eliminate row framing scans."
     }
   ]
 }
