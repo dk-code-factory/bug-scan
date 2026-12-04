@@ -501,6 +501,48 @@ test('repeating a reused review retains its donor candidate and provisional cont
   assert.equal(JSON.parse(f.run(['perf', 'findings', '--scan', repeat, '--json'])).length, 1);
 });
 
+for (const sameCategory of [false, true]) test(`candidate payloads follow assigned finding IDs after historical reuse (${sameCategory ? 'same' : 'different'} categories)`, (t) => {
+  const f = fixture(t); f.profile();
+  const first = f.start(); f.apply(first);
+  f.submit(first, f.claim(first), [{ ...candidate, category: 'owning-copy', title: 'Prior request preparation' }]);
+  f.run(['run', first]);
+  const historical = f.sql('SELECT finding_id FROM perf_details WHERE scan_id=?', first)[0].finding_id;
+
+  const id = f.start('perf', ['--force']); f.apply(id);
+  const reports = [
+    { ...candidate, category: 'owning-copy', title: 'Repeated request preparation', detail: 'Copy payload.', provisional: ['Transfer ownership.'] },
+    { ...candidate, category: sameCategory ? 'owning-copy' : 'unused-preparation', title: 'Repeated request preparation', detail: 'Prepare before guard.', provisional: ['Check the guard first.'] },
+  ];
+  f.submit(id, f.claim(id), reports);
+  const rows = f.sql('SELECT finding_id,candidate_json,provisional_json FROM perf_details WHERE scan_id=? ORDER BY finding_id', id);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].finding_id, historical);
+  for (let i = 0; i < rows.length; i++) {
+    assert.equal(JSON.parse(rows[i].candidate_json).detail, reports[i].detail);
+    assert.equal(JSON.parse(rows[i].candidate_json).category, reports[i].category);
+    assert.deepEqual(JSON.parse(rows[i].provisional_json), reports[i].provisional);
+    const prompt = f.run(['perf', 'assessment-claim', id, '--owner', `assessor-${i}`]);
+    assert.match(prompt, new RegExp(`^ASSESSMENT ${rows[i].finding_id}\\n`));
+    assert.ok(prompt.includes(reports[i].detail));
+    assert.ok(prompt.includes(reports[i].provisional[0]));
+    f.run(['perf', 'assessment-submit', id, rows[i].finding_id, '--owner', `assessor-${i}`], assessment());
+  }
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('reports sharing one assigned identity retain its first submitted assessment payload', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id);
+  const reports = [
+    { ...candidate, detail: 'First source observation.', provisional: ['First suggestion.'] },
+    { ...candidate, detail: 'Later source observation.', provisional: ['Later suggestion.'] },
+  ];
+  f.submit(id, f.claim(id), reports);
+  const rows = f.sql('SELECT candidate_json,provisional_json FROM perf_details WHERE scan_id=?', id);
+  assert.equal(rows.length, 1);
+  assert.equal(JSON.parse(rows[0].candidate_json).detail, reports[0].detail);
+  assert.deepEqual(JSON.parse(rows[0].provisional_json), reports[0].provisional);
+});
+
 test('discovery repairs invalid schema with a bounded, separately accounted correction', (t) => {
   const f = fixture(t); f.profile();
   const id = f.start(); f.run(['run', id], null, { FAKE_PERF_BAD_ONCE: path.join(f.dir, 'bad-once') });

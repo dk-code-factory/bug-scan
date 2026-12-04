@@ -2059,6 +2059,7 @@ function cmdSubmit(a) {
     // what this scan itself reported; the findings row is the merged record across scans
     const seenIns = d.prepare(`INSERT INTO seen(finding_id,scan_id,profile_id,severity,type,category,line,end_line,title,confidence)
       VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(finding_id,scan_id) DO NOTHING`);
+    const submittedCandidates = new Map();
     let added = 0, updated = 0;
     for (const f of clean) {
       if (scan.kind === 'cal') {
@@ -2075,6 +2076,7 @@ function cmdSubmit(a) {
       const fp = sha1([...(performance ? ['performance'] : []), f.path, f.category, normTitle(f.title), snippet, String(f.line)].join('\n'), 20);
       const ex = d.prepare('SELECT id, triage, note, profile_name, last_scan, gone_scan FROM findings WHERE fingerprint=?').get(fp) ||
         similarFinding(d, f, snippet, scanId);
+      let findingId = ex?.id;
       if (ex && Math.max(ex.last_scan || 0, ex.gone_scan || 0) > scanId) {
         // Keep the historical observation without changing a newer scan's merged record.
         seenIns.run(ex.id, scanId, scan.profile_id, f.severity, f.type, f.category, f.line, f.end_line, f.title, f.confidence);
@@ -2104,10 +2106,14 @@ function cmdSubmit(a) {
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(fp, scanId, scanId, scan.commit_sha, f.path, f.line, f.end_line,
           f.severity, f.category, f.title, f.detail, f.evidence, snippet, f.confidence, fr.blob_sha, fr.unit, scan.profile_name, now(), now(), f.type);
         seenIns.run(r.lastInsertRowid, scanId, scan.profile_id, f.severity, f.type, f.category, f.line, f.end_line, f.title, f.confidence);
+        findingId = Number(r.lastInsertRowid);
         added++;
       }
+      // Keep the report assigned to this identity, including after fuzzy historical reuse.
+      // The first observation wins, matching seenIns and the assessment queue's insert semantics.
+      if (performance && !submittedCandidates.has(findingId)) submittedCandidates.set(findingId, f);
     }
-    if (performance) perf.enqueue(scan, clean);
+    if (performance) perf.enqueue(scan, submittedCandidates);
     // progress is per file: a file is reviewed once all its slices are in
     const fr = d.prepare('SELECT * FROM files WHERE scan_id=? AND path=?').get(scanId, file);
     let state = 'reviewed';

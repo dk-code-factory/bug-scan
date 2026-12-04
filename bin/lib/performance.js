@@ -467,11 +467,11 @@ function create(h) {
       finalize(scan.id);
     });
   }
-  function enqueue(scan, candidates = []) {
+  function enqueue(scan, candidates = new Map()) {
     const observations = db().prepare(`SELECT x.*,f.path FROM seen x JOIN findings f ON f.id=x.finding_id
       WHERE x.scan_id=? AND x.type='performance'`).all(scan.id);
     for (const o of observations) {
-      const candidate = candidates.find((c) => c.path === o.path && c.title === o.title && c.line === o.line);
+      const candidate = candidates.get(o.finding_id);
       const previous = candidate ? null : db().prepare(`SELECT d.candidate_json,d.provisional_json FROM perf_details d
         JOIN files f ON f.reuse_scan_id=d.scan_id WHERE d.finding_id=? AND f.scan_id=? AND f.path=?`).get(o.finding_id, scan.id, o.path);
       db().prepare(`INSERT OR IGNORE INTO perf_details(finding_id,scan_id,provisional_json,candidate_json,updated) VALUES(?,?,?,?,?)`)
