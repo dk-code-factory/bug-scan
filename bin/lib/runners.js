@@ -154,19 +154,31 @@ const RUNNERS = {
     parse(stdout) {
       let text = '', err = null;
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+      let sawUsage = false, missingUsage = false;
+      const validCount = (v) => Number.isSafeInteger(v) && v >= 0;
       for (const e of jsonLines(stdout)) {
         const it = e.item || {};
         if (/^item\./.test(e.type || '') && (it.type === 'agent_message' || it.item_type === 'agent_message') && it.text) text = it.text;
-        if (e.type === 'turn.completed' && e.usage) {
+        if (e.type === 'turn.completed') {
+          const u = e.usage;
+          if (!u || !validCount(u.input_tokens) || !validCount(u.output_tokens)
+            || (u.cached_input_tokens !== undefined && !validCount(u.cached_input_tokens))
+            || (u.cached_input_tokens || 0) > u.input_tokens) {
+            missingUsage = true;
+            continue;
+          }
+          sawUsage = true;
           // input_tokens includes the cached part
-          const cached = num(e.usage.cached_input_tokens);
-          usage.input += Math.max(0, num(e.usage.input_tokens) - cached);
+          const cached = u.cached_input_tokens || 0;
+          usage.input += u.input_tokens - cached;
           usage.cacheRead += cached;
-          usage.output += num(e.usage.output_tokens);
+          usage.output += u.output_tokens;
         }
         if (e.type === 'turn.failed' || e.type === 'error') err = (e.error && e.error.message) || e.message || 'error';
       }
-      return { text, error: text ? null : err, usage, costUsd: null, model: null };
+      // Interrupted streams can contain useful text without any terminal usage. Keep cost unknown;
+      // an explicit all-zero usage event remains a reported zero, distinct from missing accounting.
+      return { text, error: text ? null : err, usage: sawUsage && !missingUsage ? usage : null, costUsd: null, model: null };
     },
   },
   gemini: {

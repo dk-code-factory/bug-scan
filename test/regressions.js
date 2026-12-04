@@ -13,6 +13,38 @@ const ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(ROOT, 'bin/bug-scan.js');
 const bug = { line: 1, severity: 'high', type: 'logic', category: 'logic', title: 'missing validation allows invalid data' };
 
+test('Codex missing terminal usage remains unknown while complete zero and aggregate usage remain known', () => {
+  const encode = (events) => events.map((e) => JSON.stringify(e)).join('\n');
+  const parse = (events) => RN.RUNNERS.codex.parse(encode(events));
+  const message = { type: 'item.completed', item: { type: 'agent_message', text: '{"ok":true}' } };
+  for (const events of [[], [{ type: 'error', message: '429 Too Many Requests' }], [message],
+    [{ type: 'turn.completed' }], [{ type: 'turn.completed', usage: {} }],
+    [{ type: 'turn.completed', usage: { input_tokens: 100 } }]]) {
+    assert.equal(parse(events).usage, null);
+  }
+  assert.equal(parse([message]).text, '{"ok":true}');
+  const turn = (input, cached, output) => ({ type: 'turn.completed', usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output } });
+  assert.deepEqual(parse([turn(0, 0, 0)]).usage, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  assert.deepEqual(parse([turn(400, 300, 50), turn(200, 100, 25)]).usage,
+    { input: 200, output: 75, cacheRead: 400, cacheWrite: 0 });
+  assert.equal(parse([turn(400, 300, 50), { type: 'turn.completed' }]).usage, null);
+});
+
+test('Codex response without usage is stored as unpriced rather than a free scan', (t) => {
+  const f = fixture(t);
+  t.after(installRunner(f, 'codex', `
+    if (process.argv.includes('--version')) { console.log('codex-fixture'); process.exit(0); }
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({'src/a.js':[]})}}));
+  `));
+  f.run(['profile', 'register', 'p', '--prompt', 'default', '--model', 'codex:gpt-6.1-sol', '--chunk-kb', '8', '--no-plan']);
+  const scan = f.start('p'); f.run(['run', scan]);
+  const rows = f.sql('SELECT ok,input_tokens,output_tokens,cache_read,cache_write,usd,usd_estimated FROM agent_runs WHERE scan_id=?', scan);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].ok, 1, 'response delivery and usage availability are independent');
+  for (const key of ['input_tokens', 'output_tokens', 'cache_read', 'cache_write', 'usd']) assert.equal(rows[0][key], null, key);
+  assert.equal(rows[0].usd_estimated, 1);
+});
+
 function fixture(t, files = { 'src/a.js': 'function a() { return 1; }\n' }, storeName = 'acme-private-project') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-regression-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
