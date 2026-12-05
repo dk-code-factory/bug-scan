@@ -471,13 +471,13 @@ function create(h) {
   function applyDiscovery(scan, plan) {
     const s = state(scan.id);
     if (!s) throw new Error('not a performance scan');
-    if (h.hasClaimedChunks(scan.id) || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state='reviewed' LIMIT 1").get(scan.id)) throw new Error('cannot replace discovery after review begins');
+    if (h.hasClaimedChunks(scan.id) || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw new Error('cannot replace discovery after review begins (including reused reviews)');
     const eligible = new Set(db().prepare("SELECT path FROM files WHERE scan_id=? AND (state!='excluded' OR reason='performance: not selected')").all(scan.id).map((f) => f.path));
     validateDiscovery(plan, readAt(scan), eligible);
     if (scanSpec(scan).performance.strategy === 'ensemble') validateEnsemble(plan);
     const hash = specHash(plan);
     tx((d) => {
-      if (h.hasClaimedChunks(scan.id) || d.prepare("SELECT 1 FROM files WHERE scan_id=? AND state='reviewed' LIMIT 1").get(scan.id)) throw new Error('cannot replace discovery after review begins');
+      if (h.hasClaimedChunks(scan.id) || d.prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw new Error('cannot replace discovery after review begins (including reused reviews)');
       const selected = new Set(plan.targets.filter((t) => t.selected !== false).map((t) => t.path));
       const files = d.prepare('SELECT * FROM files WHERE scan_id=?').all(scan.id);
       const prior = d.prepare(`SELECT f.* FROM files f JOIN scans s ON s.id=f.scan_id JOIN perf_scans p ON p.scan_id=s.id
@@ -708,6 +708,22 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const row = db().prepare('SELECT items_json FROM chunks WHERE scan_id=? AND id=?').get(scan.id, chunk);
     return path.join(h.stateDir(), 'scans', String(scan.id), 'ensemble-reviews', specHash(row.items_json));
   }
+  function reviewKey(scan, chunk, strategy) {
+    return specHash({ profile: scan.profile_hash, discovery: state(scan.id).plan_hash,
+      items: chunk.items_json, context: chunk.context_json, strategy });
+  }
+  function validateSubmission(scan, chunkId) {
+    const performance = scanSpec(scan).performance;
+    if (performance.strategy !== 'ensemble' || performance.version < 2 && !performance.review) return;
+    const chunk = db().prepare('SELECT items_json,context_json FROM chunks WHERE scan_id=? AND id=?').get(scan.id, chunkId);
+    const items = JSON.parse(chunk.items_json);
+    const coverage = reviewPasses(scan, items, reviewContext(scan, items)).find((pass) => pass.strategy === 'coverage');
+    const file = path.join(reviewArtifact(scan, chunkId), 'coverage.json');
+    if (!fs.existsSync(file)) throw new Error('validated ensemble coverage required before submission; run the scan to complete its independent reviews');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (saved.key !== reviewKey(scan, chunk, 'coverage')) throw new Error('ensemble coverage does not match the current review context');
+    validateCoverage(RN.extractJson(saved.text), coverage.units, coverage.checks, coverage.read, items.map((it) => it.path));
+  }
   async function reviewChunk(scan, chunkId, ctx, prompt, keys) {
     const chunk = db().prepare('SELECT items_json,context_json FROM chunks WHERE scan_id=? AND id=?').get(scan.id, chunkId);
     const passes = reviewPasses(scan, JSON.parse(chunk.items_json), prompt);
@@ -715,8 +731,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     if (!passes.length) return { ok: false, error: 'ensemble chunk has no discovery perspectives' };
     const directory = reviewArtifact(scan, chunkId);
     const results = await Promise.allSettled(passes.map(async (pass) => {
-      const file = path.join(directory, `${pass.strategy}.json`), key = specHash({ profile: scan.profile_hash,
-        discovery: state(scan.id).plan_hash, items: chunk.items_json, context: chunk.context_json, strategy: pass.strategy });
+      const file = path.join(directory, `${pass.strategy}.json`), key = reviewKey(scan, chunk, pass.strategy);
       const parse = (text) => {
         const reply=RN.extractJson(text);
         if (!pass.units) return mergeCandidates([reply],keys);
@@ -1059,6 +1074,10 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const reviewFailure = reviews.find((r) => r.status === 'rejected');
     if (reviewFailure) throw reviewFailure.reason;
     const audits = trials.filter((t) => getScan(t.scan_id).status === 'done' && (!t.path_audit_json || a.f.reaudit));
+    if (a.f.reaudit) tx((d) => {
+      for (const trial of audits) d.prepare('UPDATE perf_trials SET path_audit_json=NULL WHERE benchmark_id=? AND strategy=? AND round=?').run(b.id, trial.strategy, trial.round);
+      d.prepare("UPDATE perf_benchmarks SET status='incomplete' WHERE id=?").run(b.id);
+    });
     for (let i = 0; i < audits.length && !h.stopping(); i += phaseLanes) {
       const results = await Promise.allSettled(audits.slice(i, i + phaseLanes).map((t) => auditPaths(b, t, getScan(t.scan_id))));
       const failed = results.find((r) => r.status === 'rejected');
@@ -1300,7 +1319,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     }
   }
   return { initialize, applyDiscovery, state, contextKey, discoveryPrompt, reviewContext, enqueue, finalize, recover, execute,
-    details, summary, findings, show, paths, command, reviewChunk, invalidateReviews };
+    details, summary, findings, show, paths, command, reviewChunk, invalidateReviews, validateSubmission };
 }
 
 module.exports = { STRATEGIES, SCAN_STRATEGIES, SOURCE_ONLY, mergeDiscoveries, mergeCandidates, coverageUnits, validateCoverage, RUST_COMMIT, snapshot, profileSnapshot, isPerformance, createLaneBudget, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };

@@ -89,7 +89,18 @@ function emit() {
 }
 const ms = Number(process.env.FAKE_SLEEP_MS || 0);
 const gate = process.env.FAKE_WORKER_GATE;
-if (gate) {
+const barrier = process.env.FAKE_WORKER_BARRIER;
+if (barrier) {
+  const kind = prompt.startsWith('PERFORMANCE DISCOVERY') ? 'discovery' : prompt.startsWith('PERFORMANCE PATH AUDIT') ? 'path-audit' : 'work';
+  const parties = JSON.parse(process.env.FAKE_WORKER_PARTIES || '{}')[kind] || 1;
+  fs.mkdirSync(barrier, { recursive: true });
+  fs.writeFileSync(path.join(barrier, `${kind}-${process.pid}`), '');
+  const deadline = setTimeout(() => { console.error(`fake ${kind} barrier timed out`); process.exit(1); }, 10000);
+  const poll = setInterval(() => {
+    if (fs.readdirSync(barrier).filter((name) => name.startsWith(`${kind}-`)).length < parties) return;
+    clearInterval(poll); clearTimeout(deadline); emit();
+  }, 10);
+} else if (gate) {
   fs.appendFileSync(`${gate}.started`, `${process.pid}\n`);
   const deadline = setTimeout(() => { console.error('fake worker gate timed out'); process.exit(1); }, 10000);
   const poll = setInterval(() => {

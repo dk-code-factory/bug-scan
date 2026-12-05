@@ -25,6 +25,7 @@ async function waitFor(predicate, message) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
+const workerBarrier = (f, parties) => ({ FAKE_WORKER_BARRIER: path.join(f.dir, 'worker-barrier'), FAKE_WORKER_PARTIES: JSON.stringify(parties) });
 
 test('ordinary strategy snapshots are the exact evaluated frozen procedures and independent copies', () => {
   const { gunzipSync } = require('node:zlib');
@@ -422,7 +423,7 @@ test('benchmark overlaps trials within phase barriers and a shared review budget
   const f = fixture(t);
   f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
   f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
-  f.run(['perf', 'benchmark', 'continue', 1], null, { FAKE_SLEEP_MS: '300' });
+  f.run(['perf', 'benchmark', 'continue', 1], null, workerBarrier(f, { discovery: 3, work: 2, 'path-audit': 3 }));
   const calls = f.sql('SELECT scan_id,kind,started,ended FROM agent_runs').map((r) => ({ ...r, start: Date.parse(r.started), end: Date.parse(r.ended) }));
   const discovery = calls.filter((r) => r.kind === 'discovery');
   const audits = calls.filter((r) => r.kind === 'path-audit');
@@ -441,7 +442,7 @@ test('benchmark aggregate review and assessment never exceed the smallest config
   f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
   f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
   f.exec("UPDATE scans SET options_json=json_set(options_json,'$.lanes',2)");
-  f.run(['perf', 'benchmark', 'continue', 1], null, { FAKE_SLEEP_MS: '300' });
+  f.run(['perf', 'benchmark', 'continue', 1], null, workerBarrier(f, { discovery: 2, work: 2, 'path-audit': 2 }));
   const calls = f.sql('SELECT scan_id,kind,started,ended FROM agent_runs').map((r) => ({ ...r, start: Date.parse(r.started), end: Date.parse(r.ended) }));
   const peak = (rows) => Math.max(...rows.map((r) => rows.filter((x) => x.start <= r.start && x.end > r.start).length));
   assert.equal(peak(calls), 2);
@@ -593,12 +594,20 @@ test('ordinary model benchmark publication excludes static performance scans', (
 
 test('concurrent perf scan selection creates only one matching open scan', async (t) => {
   const f = fixture(t); f.profile();
-  const launch = () => new Promise((resolve, reject) => {
+  const children = [];
+  const launch = async () => {
     const child = spawn(process.execPath, [CLI, 'perf', 'scan', '--profile', 'perf', '--prepare'], { cwd: f.repo, env: f.env });
+    children.push(child);
     let out = '', err = ''; child.stdout.on('data', (b) => { out += b; }); child.stderr.on('data', (b) => { err += b; });
-    child.on('error', reject); child.on('close', (code) => { assert.equal(code, 0, err); resolve(Number(out.match(/(?:starting|resuming) performance scan (\d+)/)[1])); });
-  });
-  const ids = await Promise.all([launch(), launch()]); assert.equal(ids[0], ids[1]); assert.equal(f.sql('SELECT COUNT(*) n FROM scans')[0].n, 1);
+    const [code] = await once(child, 'close', { signal: AbortSignal.timeout(10000) });
+    assert.equal(code, 0, err);
+    return Number(out.match(/(?:starting|resuming) performance scan (\d+)/)[1]);
+  };
+  try {
+    const ids = await Promise.all([launch(), launch()]); assert.equal(ids[0], ids[1]); assert.equal(f.sql('SELECT COUNT(*) n FROM scans')[0].n, 1);
+  } finally {
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
 });
 
 test('review and independent assessment share one total concurrency budget', (t) => {
@@ -626,6 +635,26 @@ test('repeating a reused review retains its donor candidate and provisional cont
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?', repeat)[0].status, 'active');
   f.run(['run', repeat]); assert.equal(f.sql('SELECT status FROM scans WHERE id=?', repeat)[0].status, 'done');
   assert.equal(JSON.parse(f.run(['perf', 'findings', '--scan', repeat, '--json'])).length, 1);
+});
+
+test('replacement discovery cannot discard an already inherited review context', (t) => {
+  const f = fixture(t); f.profile(); const first = f.start(); f.run(['run', first]);
+  const reused = f.start();
+  assert.equal(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'", reused)[0].state, 'unchanged');
+  const before = f.sql('SELECT plan_json FROM scans WHERE id=?', reused)[0].plan_json;
+  const observations = f.sql('SELECT * FROM seen WHERE scan_id=?', reused);
+  const details = f.sql('SELECT * FROM perf_details WHERE scan_id=?', reused);
+  assert.equal(observations.length, 1); assert.equal(details.length, 1);
+  const changed = plan(); changed.reason = 'A distinct discovery context';
+  for (const replacement of [{ targets: [], paths: [], reason: 'none' }, changed]) {
+    const result = f.cmd(['perf', 'discovery-submit', reused], replacement);
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /including reused reviews/);
+    assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', reused)[0].plan_json, before);
+    assert.deepEqual(f.sql('SELECT * FROM seen WHERE scan_id=?', reused), observations);
+    assert.deepEqual(f.sql('SELECT * FROM perf_details WHERE scan_id=?', reused), details);
+  }
+  f.run(['run', reused]);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', reused)[0].status, 'done');
 });
 
 for (const sameCategory of [false, true]) test(`candidate payloads follow assigned finding IDs after historical reuse (${sameCategory ? 'same' : 'different'} categories)`, (t) => {
@@ -850,6 +879,24 @@ test('explicit reaudits retain previous replies and do not rerun discovery or as
   assert.deepEqual(f.sql("SELECT kind,COUNT(*) n FROM agent_runs WHERE kind!='path-audit' GROUP BY kind"), before);
 });
 
+test('failed requested reaudits invalidate prior completion while preserving history', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
+  const original = f.sql('SELECT * FROM perf_audit_history');
+  const invalid = path.join(f.dir, 'invalid-audit.json'); fs.writeFileSync(invalid, JSON.stringify({ paths: [] }));
+  for (const env of [{ FAKE_PERF_AUDIT: invalid }, { FAKE_FAIL: 'audit runner unavailable' }]) {
+    f.run(['perf', 'benchmark', 'continue', 1, '--reaudit'], null, env);
+    const report = JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json']));
+    assert.equal(report.complete, false); assert.equal(report.recommendation, null);
+    assert.ok(report.trials.every((trial) => trial.path_audit === null));
+    assert.ok(report.strategies.every((strategy) => strategy.best_trial === null));
+    assert.equal(f.sql('SELECT status FROM perf_benchmarks')[0].status, 'incomplete');
+    assert.deepEqual(f.sql('SELECT * FROM perf_audit_history WHERE id<=3'), original);
+    f.run(['perf', 'benchmark', 'continue', 1]);
+    assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])).complete, true);
+  }
+});
+
 test('a live benchmark audit keeps recorded cost incomplete after scan workers finish', (t) => {
   const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
   f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
@@ -987,6 +1034,21 @@ test('incomplete coverage blocks submission and resumes only its missing review 
   assert.equal(fs.readdirSync(path.join(dir,'attempts')).length,6);
 });
 
+test('direct clean ensemble submissions require validated coverage before updating files', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  f.run(['run', id, '--discovery-only'], null, x.env);
+  const chunk = f.claim(id, 'external');
+  for (const args of [[], ['--file', 'src/a.js']]) {
+    const result = f.cmd(['submit', id, chunk, '--owner', 'external', ...args], args.length ? [] : { 'src/a.js': [] });
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /validated ensemble coverage required/);
+    assert.notEqual(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'", id)[0].state, 'reviewed');
+    assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details WHERE scan_id=?', id)[0].n, 0);
+    assert.notEqual(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  }
+  f.run(['release', id, '--owner', 'external']); f.run(['run', id], null, x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
 test('coverage spans complete owned files beyond discovery regions', (t) => {
   const f=fixture(t),x=ensembleFixture(f),text=source+Array.from({length:260},(_,i)=>`// context ${i}`).join('\n')+'\n';
   fs.writeFileSync(path.join(f.repo,'src/a.js'),text);f.commit();const id=f.start('ensemble');f.run(['run',id],null,x.env);
@@ -1074,7 +1136,7 @@ test('ensemble rejects unowned component output without silently completing revi
 
 test('ensemble independent calls share the configured review and assessment concurrency budget', (t) => {
   const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble', ['--concurrency', '1']);
-  f.run(['run', id, '--concurrency', '2'], null, { ...x.env, FAKE_SLEEP_MS: '80' });
+  f.run(['run', id, '--concurrency', '2'], null, { ...x.env, ...workerBarrier(f, { discovery: 2, work: 2 }) });
   const calls = f.sql('SELECT kind,started,ended FROM agent_runs');
   const points = calls.flatMap((r) => [[Date.parse(r.started), 1], [Date.parse(r.ended), -1]])
     .sort((a,b) => a[0] - b[0] || a[1] - b[1]);

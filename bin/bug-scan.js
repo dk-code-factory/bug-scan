@@ -2014,6 +2014,7 @@ function cmdSubmit(a) {
   }
   const performance = isPerf(scan);
   if (performance && perf.state(scanId)?.discovery_state !== 'done') die('successful discovery required before performance review');
+  if (performance) perf.validateSubmission(scan, chunkId);
   const performanceBlob = performance ? d.prepare('SELECT blob_sha FROM files WHERE scan_id=? AND path=?').get(scanId, file)?.blob_sha : null;
   const performanceLines = performanceBlob ? catBlob(performanceBlob).replace(/\n$/, '').split('\n').length : 0;
   const errs = [];
