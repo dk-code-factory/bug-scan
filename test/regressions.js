@@ -97,6 +97,17 @@ test('stopped planners cannot settle follower plans before their final plan arri
   assert.equal(f.sql("SELECT state FROM files WHERE scan_id=2 AND path='test/a.js'")[0].state, 'pending');
 });
 
+test('immediately stopped Workflow planners release followers without losing the cancellation task (scan 25)', (t) => {
+  const f = fixture(t);
+  for (const name of ['a', 'b']) f.run(['profile', 'register', name, '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8']);
+  f.run(['start', '--profile', 'a,b']); f.run(['set-run', 1, 'workflow-cancelled']);
+  assert.match(f.run(['stop', '--scan', 1, '--now']), /TASK workflow-cancelled/);
+  assert.equal(f.sql('SELECT workflow_task FROM scans WHERE id=1')[0].workflow_task, null);
+  const resumed = f.run(['continue', '--scan', 2]); assert.doesNotMatch(resumed, /waits for the plan/);
+  assert.match(f.run(['claim', 2, '--owner', 'follower']), /^CHUNK/);
+  assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=2')[0].options_json).planAdopted, 'none');
+});
+
 test('Workflow heuristic fallback settles the leader before follower lanes launch (scan 25)', async () => {
   let settled = false, followerReviewed = false, leadCalls = 0, followerCalls = 0;
   const r = await workflow('scan', { cli: CLI, root: ROOT, scanId: 1, plan: true, workers: 1, lanes: 1,

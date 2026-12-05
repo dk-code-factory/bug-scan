@@ -1539,6 +1539,9 @@ function cmdStop(a) {
       if (now_) {
         d.prepare("UPDATE chunks SET state='void' WHERE scan_id=? AND state='claimed'").run(scan.id);
         d.prepare("UPDATE files SET state=CASE WHEN slices_done='[]' THEN 'pending' ELSE 'partial' END WHERE scan_id=? AND state='in_progress'").run(scan.id);
+        if (scan.workflow_task && !/^pid:/.test(scan.workflow_task)) {
+          d.prepare('UPDATE scans SET workflow_task=NULL WHERE id=? AND workflow_task=?').run(scan.id, scan.workflow_task);
+        }
       }
     });
     out(`scan ${scan.id} ${a.f.close ? 'closed' : 'stopped'}; workers stop claiming new chunks${now_ ? ', claimed chunks released' : ' and in-flight chunks finish'}`);

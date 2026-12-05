@@ -520,6 +520,9 @@ function create(h) {
     }
   }
   function finalize(id) {
+    // A pending file cannot complete the scan. Avoid a write reservation on idle
+    // lanes; the transaction below still rechecks every condition before done.
+    if (state(id)?.discovery_state !== 'done' || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('pending','partial','in_progress') LIMIT 1").get(id)) return false;
     return tx(() => {
       if (state(id)?.discovery_state !== 'done') return false;
       const pending = db().prepare("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND state!='done'").get(id).n;
