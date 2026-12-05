@@ -459,6 +459,11 @@ all selected files without a spending cap, independently assesses every candidat
 discovery path. `--prepare` prepares trials without execution. `--commit` allows a separate fixture
 experiment. No target repository changes, optimization implementation, or profiling workloads occur.
 
+A combined assessment reply that fails parsing, schema validation, or source validation gets one
+fresh attempt with validator feedback, subject to the trial's concurrency and spending limits. Both
+replies are retained privately. Runner failures and invalid second replies leave the assessment
+pending for continuation.
+
 The initial planning allowance is **$30–90 and 1–3 hours**, based on ordinary historical scans. The
 report replaces it with actual phase usage, durations and a range for the next experiment based on
 completed trials. It leads with a strategy recommendation and evidence, or an explicit inconclusive
