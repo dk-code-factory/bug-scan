@@ -39,6 +39,7 @@ module.exports = (prompt) => {
     return JSON.stringify(discovery);
   }
   if (prompt.startsWith('PERFORMANCE ASSESSMENT')) {
+    if (process.env.FAKE_PERF_ASSESSMENT_CORRECTED && prompt.includes('Previous attempt failed validation:')) return fs.readFileSync(process.env.FAKE_PERF_ASSESSMENT_CORRECTED, 'utf8');
     if (process.env.FAKE_PERF_ASSESSMENT) return fs.readFileSync(process.env.FAKE_PERF_ASSESSMENT, 'utf8');
     if (process.env.FAKE_PERF_REJECT) return JSON.stringify({ ...assessment, confirmation: 'rejected', alternatives: [], preferred: null });
     return `ASSESSING_ALTERNATIVES\n${JSON.stringify(assessment)}`;

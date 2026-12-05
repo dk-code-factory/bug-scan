@@ -387,8 +387,11 @@ Review produces candidates with `type=performance`; suggested fixes remain provi
 independent worker per candidate first confirms the repeated operation and avoidable work, rejects
 unsupported findings without solution analysis, and otherwise develops and assesses alternatives
 in that same run. Assessment can start while other files are still being reviewed. Reviewers and
-assessors share the scan's concurrency limit. Failed assessments stay pending for recovery and never
-publish a final recommendation. `status` reports discovery, review and assessment progress, selected
+assessors share the scan's concurrency limit. A reply that fails parsing or source/schema validation
+gets one fresh combined assessment with the validator error, under the same permissions, concurrency
+and spending limits. Both raw replies are retained privately. Runner failures and still-invalid
+assessments stay pending for recovery and never publish a final recommendation.
+`status` reports discovery, review and assessment progress, selected
 files/functions, confirming versus assessing alternatives, pending/failed work, and phase usage.
 Remaining cost/time stays unknown without a defensible estimation basis.
 
