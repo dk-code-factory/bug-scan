@@ -51,20 +51,22 @@ test('finalization excludes concurrent submissions across both completion counts
 });
 
 test('audit-only continuation terminates workers and clears its reservation on signals (scan 25)', { timeout: 15000 }, async (t) => {
+  let child, ready;
+  t.after(() => {
+    if (child) child.kill('SIGKILL');
+    if (ready && fs.existsSync(ready)) for (const pid of fs.readFileSync(ready, 'utf8').trim().split('\n').map(Number)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+  });
   const f = fixture(t); f.profile('base');
   f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
-  const ready = path.join(f.dir, 'audit-worker'), bin = path.join(f.dir, 'slow-auditor');
+  ready = path.join(f.dir, 'audit-worker');
+  const bin = path.join(f.dir, 'slow-auditor');
   fs.writeFileSync(bin, `#!${process.execPath}\nconst fs=require('node:fs');
     if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
     const prompt=fs.readFileSync(0,'utf8');if(!prompt.startsWith('PERFORMANCE PATH AUDIT'))throw Error('expected audit-only work');
     fs.appendFileSync(${JSON.stringify(ready)},process.pid+'\\n');setInterval(()=>{},1000);`, { mode: 0o755 });
-  const child = spawn(process.execPath, [CLI, 'perf', 'benchmark', 'continue', 1, '--reaudit'],
+  child = spawn(process.execPath, [CLI, 'perf', 'benchmark', 'continue', 1, '--reaudit'],
     { cwd: f.repo, env: { ...f.env, BUGSCAN_CODEX_BIN: bin }, stdio: 'ignore' });
   const done = once(child, 'close');
-  t.after(() => {
-    child.kill('SIGKILL');
-    if (fs.existsSync(ready)) for (const pid of fs.readFileSync(ready, 'utf8').trim().split('\n').map(Number)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
-  });
   await waitFor(() => fs.existsSync(ready), 'audit worker did not start');
   const pids = fs.readFileSync(ready, 'utf8').trim().split('\n').map(Number);
   child.kill('SIGTERM');
