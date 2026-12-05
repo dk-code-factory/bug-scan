@@ -231,6 +231,40 @@ test('legacy performance descriptions remain unavailable and latest pending asse
   assert.notEqual(f.cmd(['perf', 'show', id, '--scan', 999]).status, 0);
 });
 
+test('automatic bulk retyping preserves performance findings and assessed recommendations', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.run(['run', scan]);
+  const before = f.sql('SELECT id,type,type_locked FROM findings')[0];
+  assert.equal(before.type, 'performance'); assert.equal(before.type_locked, 0);
+  const assessed = JSON.parse(f.run(['perf', 'findings', '--json']))[0];
+  f.run(['retype', '--auto', '--force']);
+  assert.deepEqual(f.sql('SELECT id,type,type_locked FROM findings')[0], before);
+  assert.deepEqual(JSON.parse(f.run(['perf', 'findings', '--json']))[0].performance, assessed.performance);
+  assert.match(f.run(['perf', 'show', before.id]), /Latest recorded assessment/);
+  assert.match(f.run(['query']), /no findings match/);
+  assert.match(f.run(['status', scan]), /all findings \(open\+confirmed\): 0/);
+});
+
+test('ordinary performance queries scope confirmation to the selected observation', (t) => {
+  const f = fixture(t); f.profile(); const old = f.start(); f.run(['run', old]);
+  const id = f.sql('SELECT id FROM findings')[0].id;
+  f.profile('next', 'entry-points'); const next = f.start('next'); f.apply(next); f.submit(next, f.claim(next));
+  assert.equal(f.sql('SELECT confirmation FROM findings WHERE id=?', id)[0].confirmation, 'confirmed');
+  const query = (...args) => f.run(['query', ...args]);
+  assert.match(query('--scan', next, '--confirmation', 'confirmed'), /no findings match/);
+  const pending = JSON.parse(query('--scan', next, '--confirmation', 'unchecked', '--format', 'json'));
+  assert.equal(pending.length, 1); assert.equal(pending[0].confirmation, null);
+  assert.doesNotMatch(query('--scan', next), /\topen C\t/);
+  assert.equal(JSON.parse(query('--type', 'performance', '--format', 'json'))[0].confirmation, null);
+  assert.equal(JSON.parse(query('--type', 'performance', '--profile', 'next', '--format', 'json'))[0].confirmation, null);
+  assert.equal(JSON.parse(query('--scan', old, '--confirmation', 'confirmed', '--format', 'json'))[0].confirmation, 'confirmed');
+  assert.equal(JSON.parse(query('--type', 'performance', '--profile', 'perf', '--format', 'json'))[0].confirmation, 'confirmed');
+  f.exec(`UPDATE perf_details SET state='failed' WHERE finding_id=${id} AND scan_id=${next}`);
+  assert.match(query('--scan', next, '--confirmation', 'confirmed'), /no findings match/);
+  f.exec(`UPDATE perf_details SET state='done',confirmation='rejected' WHERE finding_id=${id} AND scan_id=${next}`);
+  assert.equal(JSON.parse(query('--scan', next, '--confirmation', 'not_confirmed', '--format', 'json'))[0].confirmation, 'not_confirmed');
+  assert.equal(JSON.parse(query('--scan', old, '--format', 'json'))[0].confirmation, 'confirmed');
+});
+
 test('perf scan resumes only matching current commit/profile and preserves older open scans', (t) => {
   const f = fixture(t); f.profile(); const first = f.start();
   assert.equal(f.start(), first);

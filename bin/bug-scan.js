@@ -3542,6 +3542,17 @@ function loadFindings(f, { defaultTriage = ['open', 'confirmed'] } = {}) {
   const d = db();
   const where = [];
   const params = [];
+  const scanIds = (v) => listFlag(v).map((r) => scanByRef(r).id);
+  const selectedScans = f.scan ? scanIds(f.scan) : null;
+  const selectedProfiles = f.profile ? listFlag(f.profile).flatMap((ref) => !/[@#]/.test(ref) && d.prepare('SELECT 1 FROM review_profiles WHERE name=?').get(ref)
+    ? d.prepare('SELECT id FROM review_profiles WHERE name=?').all(ref).map((p) => p.id) : [getProfile(ref).id]) : null;
+  // Performance confirmation belongs to the newest observation within the selected scope.
+  const confirmation = `CASE WHEN findings.type='performance' THEN
+    (SELECT CASE p.confirmation WHEN 'confirmed' THEN 'confirmed' WHEN 'rejected' THEN 'not_confirmed' ELSE NULL END
+      FROM perf_details p JOIN seen x ON x.finding_id=p.finding_id AND x.scan_id=p.scan_id
+      WHERE p.finding_id=findings.id${selectedScans ? ` AND p.scan_id IN (${selectedScans.join(',')})` : ''}
+      ${selectedProfiles ? `AND x.profile_id IN (${selectedProfiles.join(',')})` : ''}
+      ORDER BY p.scan_id DESC LIMIT 1) ELSE findings.confirmation END`;
   const sev = listFlag(f.severity);
   if (sev) {
     const expanded = sev.flatMap((s) => (s.endsWith('+') ? SEVERITIES.filter((x) => SEV_RANK[x] >= SEV_RANK[s.slice(0, -1)]) : [s]));
@@ -3565,27 +3576,21 @@ function loadFindings(f, { defaultTriage = ['open', 'confirmed'] } = {}) {
     const bad = conf.filter((c) => !CONFIRMATION.includes(c));
     if (bad.length) die(`--confirmation must be one of ${CONFIRMATION.join('|')}|all`);
     const vals = conf.filter((c) => c !== 'unchecked');
-    const ors = vals.length ? [`confirmation IN (${vals.map(() => '?').join(',')})`] : [];
-    if (conf.includes('unchecked')) ors.push('confirmation IS NULL');
+    const ors = vals.length ? [`${confirmation} IN (${vals.map(() => '?').join(',')})`] : [];
+    if (conf.includes('unchecked')) ors.push(`${confirmation} IS NULL`);
     where.push(`(${ors.join(' OR ')})`); params.push(...vals);
   }
   if (f.ids) {
     const ids = listFlag(f.ids).map(Number);
     where.push(`id IN (${ids.map(() => '?').join(',')})`); params.push(...ids);
   }
-  const scanIds = (v) => listFlag(v).map((r) => scanByRef(r).id);
   if (f.scan) {
-    const ids = scanIds(f.scan);
+    const ids = selectedScans;
     where.push(`id IN (SELECT finding_id FROM seen WHERE scan_id IN (${ids.map(() => '?').join(',')}))`); params.push(...ids);
   }
   if (f.profile) {
-    // bare name = every version of it; name@N, #id or a hash = that version
-    const ors = [];
-    for (const ref of listFlag(f.profile)) {
-      if (!/[@#]/.test(ref) && db().prepare('SELECT 1 FROM review_profiles WHERE name=?').get(ref)) { ors.push('profile_id IN (SELECT id FROM review_profiles WHERE name=?)'); params.push(ref); }
-      else { ors.push('profile_id=?'); params.push(getProfile(ref).id); }
-    }
-    where.push(`id IN (SELECT finding_id FROM seen WHERE ${ors.join(' OR ')})`);
+    where.push(`id IN (SELECT finding_id FROM seen WHERE profile_id IN (${selectedProfiles.map(() => '?').join(',')}))`);
+    params.push(...selectedProfiles);
   }
   if (f['seen-by-all']) for (const id of scanIds(f['seen-by-all'])) { where.push('id IN (SELECT finding_id FROM seen WHERE scan_id=?)'); params.push(id); }
   if (f['not-seen-by']) for (const id of scanIds(f['not-seen-by'])) { where.push('id NOT IN (SELECT finding_id FROM seen WHERE scan_id=?)'); params.push(id); }
@@ -3610,10 +3615,12 @@ function loadFindings(f, { defaultTriage = ['open', 'confirmed'] } = {}) {
   if (f.group) { where.push('id IN (SELECT finding_id FROM dupe_groups WHERE group_id=?)'); params.push(Number(f.group)); }
   if (f['primary-only']) where.push('id NOT IN (SELECT finding_id FROM dupe_groups WHERE is_primary=0)');
   const sql = `SELECT findings.*,
+    ${confirmation} AS observation_confirmation,
     (SELECT group_concat(x.tracker || ':' || x.key, ' ') FROM filings x WHERE x.finding_id=findings.id AND x.kind!='skipped') AS reported_as,
     (SELECT group_id FROM dupe_groups g WHERE g.finding_id=findings.id) AS dupe_group
     FROM findings ${where.length ? 'WHERE ' + where.join(' AND ') : ''}`;
   let rows = d.prepare(sql).all(...params);
+  rows.forEach((r) => { r.confirmation = r.observation_confirmation; delete r.observation_confirmation; });
   const pm = pathMatcher(f.path);
   if (pm) rows = rows.filter((r) => pm(r.path));
   if (f.stale || f['no-stale'] || f.format === 'json' || f.format === 'csv' || f.format === 'md') {
@@ -3805,7 +3812,7 @@ function cmdRetype(a) {
       for (const id of ids) {
         const r = get.get(id);
         if (!r || r.type_locked) continue;
-        if (r.type && !a.f.force) { counts[r.type] = (counts[r.type] || 0) + 1; continue; }
+        if (r.type === 'performance' || r.type && !a.f.force) { counts[r.type] = (counts[r.type] || 0) + 1; continue; }
         const t = typeFromCategory(r.category, r.title);
         counts[t] = (counts[t] || 0) + 1;
         if (t !== r.type) { st.run(t, id); changed++; }
