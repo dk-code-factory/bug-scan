@@ -1,0 +1,83 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+module.exports = (prompt) => {
+  if (process.env.FAKE_REQUIRE_SOURCE_ONLY && !prompt.includes('SOURCE-ONLY WORKER POLICY: Inspect source only. Never run tests')) throw new Error('source-only worker policy missing');
+  if (process.env.FAKE_PERF_PROMPTS) fs.appendFileSync(process.env.FAKE_PERF_PROMPTS, JSON.stringify(prompt) + '\n');
+  const discovery = {
+    reason: 'Repeated request serialization',
+    targets: [
+      { id: 'entry', path: 'src/a.js', function: 'request', start: 1, end: 1, hotness: 'per request', confidence: 0.8 },
+      { id: 'cost', path: 'src/a.js', function: 'cost', start: 2, end: 2, hotness: 'per item per request', confidence: 0.8 },
+    ],
+    paths: [{ id: 'request', operation: 'request', frequency: 'once per item per request', kind: 'foreground', nodes: ['entry', 'cost'],
+      edges: [{ from: 'entry', to: 'cost', kind: 'call', evidence: { path: 'src/a.js', line: 1, quote: 'items.map(cost)' } }] }],
+  };
+  const assessment = {
+    confirmation: 'confirmed', rationale: 'Serialization round trip for each item', impact: 'high',
+    impact_description: 'For batch requests, every plain-value item is serialized and parsed. Avoidable work grows with batch size and payload size; runtime impact is unmeasured.',
+    evidence: [{ path: 'src/a.js', line: 2, quote: 'JSON.parse(JSON.stringify(value))' }],
+    next_action: 'Evaluate ownership-preserving copy on representative requests', preferred: 'copy', selection_rationale: 'removes serialization work', measurement: null,
+    alternatives: [{ id: 'copy', change: 'copy values without serialization', status: 'assessed', correctness: ['preserve isolation and nested values'],
+      questions: [], tradeoffs: ['more explicit copying code'], assumptions: ['plain values'], confidence: 0.7, loc: { min: 2, max: 6 },
+      benefit: { evidence: 'static-work-reduction', metric: 'serialization passes', unit: 'passes/item', scope: 'one item', workload: 'plain values',
+        before: 2, after: 0, support: 'JSON.parse and stringify in cost', artifact: null } }],
+  };
+  if (prompt.startsWith('PERFORMANCE DISCOVERY')) {
+    if (process.env.FAKE_PERF_COMPONENTS) {
+      const components = JSON.parse(fs.readFileSync(process.env.FAKE_PERF_COMPONENTS, 'utf8'));
+      const strategy = prompt.match(/^Strategy: (.+)$/m)?.[1];
+      if (components[strategy]?.error) throw new Error(components[strategy].error);
+      if (components[strategy]?.plan) return JSON.stringify(components[strategy].plan);
+    }
+    if (process.env.FAKE_PERF_BAD_ONCE && !fs.existsSync(process.env.FAKE_PERF_BAD_ONCE)) {
+      fs.writeFileSync(process.env.FAKE_PERF_BAD_ONCE, '1'); discovery.paths[0].edges[0].kind = 'direct-call';
+      return JSON.stringify(discovery);
+    }
+    if (process.env.FAKE_PERF_DISCOVERY) return fs.readFileSync(process.env.FAKE_PERF_DISCOVERY, 'utf8');
+    if (process.env.FAKE_PERF_EMPTY) return JSON.stringify({ targets: [], paths: [], reason: 'No repeated candidates' });
+    return JSON.stringify(discovery);
+  }
+  if (prompt.startsWith('PERFORMANCE ASSESSMENT')) {
+    if (process.env.FAKE_PERF_ASSESSMENT) return fs.readFileSync(process.env.FAKE_PERF_ASSESSMENT, 'utf8');
+    if (process.env.FAKE_PERF_REJECT) return JSON.stringify({ ...assessment, confirmation: 'rejected', alternatives: [], preferred: null });
+    return `ASSESSING_ALTERNATIVES\n${JSON.stringify(assessment)}`;
+  }
+  if (prompt.startsWith('PERFORMANCE PATH AUDIT')) {
+    if (process.env.FAKE_PERF_AUDIT) return fs.readFileSync(process.env.FAKE_PERF_AUDIT, 'utf8');
+    const plan = JSON.parse(prompt.slice(prompt.lastIndexOf('Discovery: ') + 'Discovery: '.length));
+    return JSON.stringify({ paths: plan.paths.map((p) => ({ id: p.id, root_validated: true,
+      status: p.edges.some((e) => e.kind === 'unresolved') ? 'unresolved' : 'validated', reason: 'caller references checked',
+      edges: p.edges.map((e, index) => ({ index, status: e.kind === 'unresolved' ? 'unresolved' : 'validated', reason: 'source checked' })),
+    })) });
+  }
+  if (prompt.includes('== PERFORMANCE STARTING POINTS')) {
+    const keys = JSON.parse(prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m)[1]);
+    if (prompt.includes('== PERFORMANCE COVERAGE REVIEW ==')) {
+      const component=process.env.FAKE_PERF_COMPONENTS ? JSON.parse(fs.readFileSync(process.env.FAKE_PERF_COMPONENTS,'utf8')).coverage || {} : {};
+      if (component.review_error) throw new Error(component.review_error);
+      const units=JSON.parse(prompt.match(/^Required source regions: (.+)$/m)[1]), checks=JSON.parse(prompt.match(/^Frozen check names: (.+)$/m)[1]);
+      const coverage=units.map((u) => {
+        const lines=fs.readFileSync(path.resolve(process.cwd(),u.path),'utf8').split('\n');
+        let line=u.start; while (!lines[line-1].trim()) line++;
+        return {id:u.id,checked:checks,note:'Fixture source inspected for all frozen checks',evidence:{path:u.path,line,end_line:line,quote:lines[line-1]}};
+      });
+      if (component.omit) coverage.pop();
+      if (component.bad_quote) coverage[0].evidence.quote='not literal source';
+      if (component.skip_check) coverage[0].checked=checks.slice(1);
+      const findings=component.reply || Object.fromEntries(Object.keys(keys).map((k) => [k,[]]));
+      return JSON.stringify({findings,coverage});
+    }
+    if (process.env.FAKE_PERF_COMPONENTS) {
+      const components = JSON.parse(fs.readFileSync(process.env.FAKE_PERF_COMPONENTS, 'utf8'));
+      const strategy = prompt.match(/Independent (entry-points|cost-centers|bidirectional) review/)?.[1];
+      if (components[strategy]?.review_error) throw new Error(components[strategy].review_error);
+      if (components[strategy]?.reply) return JSON.stringify(components[strategy].reply);
+    }
+    return JSON.stringify(Object.fromEntries(Object.keys(keys).map((k) => [k, process.env.FAKE_PERF_CLEAN ? [] : [{
+      line: 2, severity: 'high', type: 'performance', category: 'serialization', title: 'Serialization round trip per item',
+      detail: 'request maps cost over every item', evidence: 'src/a.js:1-2', confidence: 0.8, provisional: ['skip serialization'],
+    }]])));
+  }
+  return null;
+};

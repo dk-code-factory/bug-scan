@@ -23,6 +23,8 @@ const indirect = prompt.match(/^Read the file (\S+) completely/);
 if (indirect) prompt = fs.readFileSync(indirect[1], 'utf8');
 
 function answer() {
+  const performance = require('./performance')(prompt);
+  if (performance !== null) return performance;
   if (/^PING/.test(prompt)) return 'PONG';
   if (prompt.includes('DIRECTORY DIGEST')) return 'Here is the plan:\n```json\n{"units": [{"name": "net", "globs": ["src/net/"], "priority": 10, "hint": "buffers"}]}\n```';
   const objKeys = prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m);
@@ -86,4 +88,23 @@ function emit() {
   }
 }
 const ms = Number(process.env.FAKE_SLEEP_MS || 0);
-if (ms) setTimeout(emit, ms); else emit();
+const gate = process.env.FAKE_WORKER_GATE;
+const barrier = process.env.FAKE_WORKER_BARRIER;
+if (barrier) {
+  const kind = prompt.startsWith('PERFORMANCE DISCOVERY') ? 'discovery' : prompt.startsWith('PERFORMANCE PATH AUDIT') ? 'path-audit' : 'work';
+  const parties = JSON.parse(process.env.FAKE_WORKER_PARTIES || '{}')[kind] || 1;
+  fs.mkdirSync(barrier, { recursive: true });
+  fs.writeFileSync(path.join(barrier, `${kind}-${process.pid}`), '');
+  const deadline = setTimeout(() => { console.error(`fake ${kind} barrier timed out`); process.exit(1); }, 10000);
+  const poll = setInterval(() => {
+    if (fs.readdirSync(barrier).filter((name) => name.startsWith(`${kind}-`)).length < parties) return;
+    clearInterval(poll); clearTimeout(deadline); emit();
+  }, 10);
+} else if (gate) {
+  fs.appendFileSync(`${gate}.started`, `${process.pid}\n`);
+  const deadline = setTimeout(() => { console.error('fake worker gate timed out'); process.exit(1); }, 10000);
+  const poll = setInterval(() => {
+    if (!fs.existsSync(`${gate}.release`)) return;
+    clearInterval(poll); clearTimeout(deadline); emit();
+  }, 10);
+} else if (ms) setTimeout(emit, ms); else emit();

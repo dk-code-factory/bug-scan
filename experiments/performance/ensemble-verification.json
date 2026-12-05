@@ -1,0 +1,65 @@
+{
+  "verified_at": "2026-12-03T19:46:20.802523+00:00",
+  "production_commit": "54114cba355731788e337952ba019922af12a8ba",
+  "production_tree_still_matches_tested_commit": true,
+  "full_suite": {
+    "command": "npm test",
+    "code_commit": "54114cb",
+    "cli_e2e": "pass",
+    "runner_e2e": "pass",
+    "regressions": 134,
+    "node_tests": 95,
+    "performance_cases": 68,
+    "test_log_sha256": "027d7750d19c29858a18ce6c3271f9d900926dcf36e6c06e80fd53d027fc4c49",
+    "result": "pass"
+  },
+  "exporter_checks": {
+    "syntax": "pass",
+    "complete_observations": 150,
+    "review_replies": 61,
+    "assessment_replies_including_invalid_attempts": 152,
+    "charged_calls": 213,
+    "all_costs_known": true,
+    "native_fresh_view_families": 110,
+    "native_retained_view_families": 128,
+    "historical_retention_is_not_fresh_recovery": true,
+    "ledger_groups_match_native_groups": true,
+    "missed_families_all_in_reviewed_files": true,
+    "preferred_alternatives_assessed_without_open_questions": true,
+    "measured_benefits": 0
+  },
+  "profile_hash": "7ed741caf179",
+  "profile_raw_spec_sha256": "c8717f4cc2a0336443cf6fc0a4b455fb22712eca39d6b10a6c243ed0b08008ad",
+  "original_metadata_profile_sha256_reproduced": true,
+  "target_status": {
+    "rust": {
+      "porcelain": "",
+      "checkout_head": "f5333589f4b0015c8828e528951b87743c46df44"
+    },
+    "scylladb": {
+      "porcelain": "",
+      "checkout_head": "30e234b09ee5ab6e4a2779680ae1ec81bc856cc8"
+    }
+  },
+  "source_only_worker_policy": "No target tests, builds, profiling, application or reproduction execution; all seven runner paths covered by scanner policy checks. Existing test source may be read.",
+  "workflow_task": null,
+  "scan_complete": true,
+  "usage_complete": true,
+  "pending_assessments": 0,
+  "discovery_semantic_audits": "Reused component audits:112 supported selected regions;23 validated,28 unresolved,1 unsupported path. No new ensemble audit claim.",
+  "diff_check": "pass",
+  "publication": {
+    "url": "https://github.com/dk-code-factory/bug-scan/pull/42",
+    "merge_authorized": false
+  },
+  "artifact_sha256": {
+    "scylladb-ensemble.json.gz": "f62199e2f3b6d3fbd7f08214c66d228c65a23a8cc28c5800485d1cbb88482c8e",
+    "scylladb-holdout.json.gz": "86807317efd3ec322990b25921dc24981fd43cd0e2fc995a76639f8bcfcb8d3e",
+    "ensemble-trial.json": "26d4d52d160d7834892f6b7d822da0a707603b9d116f577dde327afc02c9158a",
+    "ensemble-identities.json": "458024feb0dc0695057e6060a0a48e063df69b8ebc1dbddb48759d8106884776",
+    "ensemble-assessment-review.json": "fe19c99cad46f31193155c99c535f07006193deacbdb3e239fd6d5b5c80b22d9",
+    "ensemble.md": "75995f283c1d912a63a278e12a563545f9d4e504e3d9f68a73c1468f7dbbca0d",
+    "evaluate-ensemble.js": "f126de53d9dcaebfb31b35040264e9684c3971f6f10a5f1e4b52686b817f7d62"
+  },
+  "local_markdown_links": "pass"
+}

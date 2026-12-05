@@ -22,5 +22,9 @@ scanned source, findings, and worker transcripts out of the report and preserve 
   (`--scan <id|label|profile>` for one; `--all` or `$CS scans [--profile p] [--status s]` for the list).
 - File-level questions: `$CS files [--scan s] [--state pending|in_progress|partial|reviewed|excluded|unchanged] [--path dir/|glob|file]`.
   The `reason` column explains exclusions (test, generated/vendored, docs, unknown-ext, plan: …).
+- Performance scans show discovery → review → assessment, selected files/functions, pending and
+  failed assessments, confirming/assessing-alternatives activity, and phase costs. Report a pending
+  assessment as pending, not as a completed recommendation. `$CS perf benchmark report [id]` shows
+  strategy-experiment progress and validated-union coverage, with incomplete/inconclusive states.
 
 Relay the output in 1–3 lines. Do not read the database or source files.

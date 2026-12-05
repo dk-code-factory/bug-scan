@@ -40,7 +40,7 @@ To have agents check findings in bulk (verdict, severity, fix size, existing iss
 ## Types
 
 `$CS retype <ids|filters> --set <type> [--note "why"]` — set the type (locked against rescans). Types:
-crash memory-safety leak concurrency data-integrity logic error-handling integer validation security dos other.
+crash memory-safety leak concurrency data-integrity logic error-handling integer validation security dos performance other.
 
 "Classify / retype findings": run `$CS retype --auto [filters]` (fills untyped, unlocked findings from their
 category; `--force` recomputes all unlocked ones), then `$CS retype --list-other [filters]`, decide each

@@ -1,6 +1,6 @@
 ---
 name: findings
-description: Browse bug-scan results — filter, sort and export findings by severity, type, category, directory or file, triage state, reported/unreported, scan, staleness, confidence or text; show one finding in full; run arbitrary read-only SQL over the store. Use for "show critical bugs", "what did the scan find in src/net", "unreported memory issues sorted by file", "export findings as csv", "details of #42".
+description: Browse, select batches and export bug-scan results, including performance findings by triggering scenario, assessed fix proposal and estimated production LOC. Show finding evidence and alternatives. Use for "show critical bugs", "pull performance findings affecting large batches with fixes under 30 LOC", "export findings as csv", or "details of #42".
 ---
 
 # bug-scan: findings
@@ -19,11 +19,41 @@ supervising agent. This path permits inspecting bug-scan's own code and minimal 
 scanned source, findings, and worker transcripts out of the report and preserve worker permissions.
 
 Translate the request into flags; run once; relay. Don't read source to re-check findings unless
-the user asks you to investigate a specific one.
+the user asks you to investigate or address the selected findings.
+
+For performance results use `$CS perf findings`: scenario/impact description, source location and
+scan/commit, confirmation, and an assessed recommended proposal with production LOC, or a concrete
+investigation needed. `$CS perf show <id>` shows evidence and all separately assessed alternatives,
+including historical observations; `$CS perf paths --scan <id>` shows persisted discovery.
+
+For batch requests, apply structured filters first, then read scenario descriptions across the full
+matching set. Example: `$CS perf findings --confirmation confirmed --recommendation assessed --max-loc 30 --sort loc --format json --out <file>`.
+Read the complete export before selecting findings by scenario; use `--text` for literal matching
+when useful, not as a substitute for semantic selection. Report selected IDs with reasons; derive
+exclusion counts from the complete pre-filter set when reporting them, never from a limited page.
+Keep each selected finding ID, scan/commit and
+proposal ID with its constraints and evidence in the handoff. An "address them" request authorizes
+continuing with the requested work, rather than stopping at a shortlist; browsing alone does not.
+Do not imply every result is ready to implement or that its production workload is known.
+
+`--recommendation assessed|investigate|pending|rejected` describes the available action;
+`--confirmation pending|confirmed|rejected` describes source support. Neither replaces triage.
+`--max-loc` bounds the recommended proposal's upper estimate, `--min-loc` its lower estimate; unknown
+estimates are excluded. LOC counts production lines added+changed+removed, excluding tests, and
+is not a complete effort estimate. `--sort loc` orders by upper estimate, unknown last. If the user
+asks for ANY suitable alternative instead of the recommendation, inspect all alternatives explicitly
+and retain the chosen proposal ID; the LOC filters apply only to the recommendation.
+`--text` also searches impact descriptions, assessment reasoning and proposed changes. Path/triage/
+scan filters, `--json`, and `--format md|csv|json --out <file>` apply. Advanced filters retain
+`--impact high,medium,low` and `--benefit-evidence static-work-reduction,modeled,measured,unknown`;
+do not treat severity or different benefit metrics as a universal performance ranking.
+Pending suggestions remain provisional; source-confirmed does not mean measured, and assessed
+proposals are not runtime-tested. Finding/verification agents inspect source only: no target tests,
+builds, profiling or reproduction. Ordinary query/global bug totals exclude performance by default.
 
 `$CS query` flags (all combinable):
 - `--severity critical,high` or `--severity high+` · `--type crash,leak` (fixed types: crash memory-safety leak
-  concurrency data-integrity logic error-handling integer validation security dos other) · `--category memory,leak` (substring of the reviewer's free-form tag)
+  concurrency data-integrity logic error-handling integer validation security dos performance other) · `--category memory,leak` (substring of the reviewer's free-form tag)
 - `--path src/net/` (dir) · `--path 'src/**/*.cc'` (glob) · `--path src/a.cc` (file)
 - `--triage open,confirmed` (default) · `--triage all` · `--triage false_positive`
 - `--confirmation confirmed|not_confirmed|unchecked` (comma list; default: any) — table marks `C` / `NC`

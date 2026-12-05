@@ -1,0 +1,81 @@
+{
+  "version": 5,
+  "versions": {
+    "entry-points": 4,
+    "cost-centers": 3,
+    "bidirectional": 4
+  },
+  "rationale": "Freeze strongest completed single Rust trial per strategy after five cycles, using the predeclared quality-first ranking. Transfer exact procedures without holdout-specific tuning or finding seeds. Entry selection retains its independently audited limitations; this is best observed finding yield, not proven general superiority.",
+  "source_commit": "edcbab6d4835cdbf35822cf360a93d009d8798c8",
+  "frozen_at": "2026-12-03T11:47:06.854585+00:00",
+  "source_trials": {
+    "entry-points": {
+      "scan": 12,
+      "round": 4,
+      "strategy_version": 4,
+      "confirmed": 44,
+      "confirmed_impact_score": 78,
+      "false_positives": 0,
+      "validated_functions": 85,
+      "assessed_alternatives": 72,
+      "path_completeness": {
+        "validated": 14,
+        "unresolved": 10,
+        "unsupported": 1,
+        "total": 25
+      },
+      "cost": 17.8944484,
+      "duration_seconds": 4353.103,
+      "selection_basis": "confirmed impact (high=3, medium=2, low=1), confirmed count, false positives, validated function coverage, assessed alternatives; cost last",
+      "instructions_sha256": "43cb1db5a8da57758bae4bab107a8f85ef2692727a118d42fa6c051e1aed6a80",
+      "assessment_sha256": "f0fdf5ab9968b3b7d4997b4cde82ecd499fe0d3f24c058a99451a039c449d790"
+    },
+    "cost-centers": {
+      "scan": 16,
+      "round": 5,
+      "strategy_version": 3,
+      "confirmed": 36,
+      "confirmed_impact_score": 63,
+      "false_positives": 0,
+      "validated_functions": 40,
+      "assessed_alternatives": 64,
+      "path_completeness": {
+        "validated": 20,
+        "unresolved": 8,
+        "unsupported": 0,
+        "total": 28
+      },
+      "cost": 14.1729564,
+      "duration_seconds": 3197.75,
+      "selection_basis": "confirmed impact (high=3, medium=2, low=1), confirmed count, false positives, validated function coverage, assessed alternatives; cost last",
+      "instructions_sha256": "8917da473ce3b596a88e281f86c31ca7c738ca18275d2d9d662419ffd776a562",
+      "assessment_sha256": "f0fdf5ab9968b3b7d4997b4cde82ecd499fe0d3f24c058a99451a039c449d790"
+    },
+    "bidirectional": {
+      "scan": 14,
+      "round": 4,
+      "strategy_version": 4,
+      "confirmed": 33,
+      "confirmed_impact_score": 63,
+      "false_positives": 0,
+      "validated_functions": 67,
+      "assessed_alternatives": 61,
+      "path_completeness": {
+        "validated": 10,
+        "unresolved": 10,
+        "unsupported": 0,
+        "total": 20
+      },
+      "cost": 14.0849324,
+      "duration_seconds": 4835.204,
+      "selection_basis": "confirmed impact (high=3, medium=2, low=1), confirmed count, false positives, validated function coverage, assessed alternatives; cost last",
+      "instructions_sha256": "fe55c0fcd43856114b97c69bb729eb210fb56eca9d7aa3de8e8d9b5c756fa697",
+      "assessment_sha256": "f0fdf5ab9968b3b7d4997b4cde82ecd499fe0d3f24c058a99451a039c449d790"
+    }
+  },
+  "strategies": {
+    "entry-points": "Establish a component-by-operation matrix before following the primary API deeply. Enumerate public/product operations and service task entry points for every runtime component, including consumption and maintenance APIs. Cover point/range, submission/consumption, buffered/streamed, prepared/unprepared, individual/bulk, cache-hit/miss and lifecycle variants when present. Mark each family present, absent or untraced with source reasons. Trace representative repeated operations downward to cost-bearing work, preserving distinct work in error, retry, cancellation, capability and replacement branches. Budget attention across components before expanding any dominant request graph. Revisit operation families represented only by wrappers, a single implementation, or a conditional branch; inspect their concrete built-in data/consumer implementations and service event loops. Check per-operation/per-node construction, monitoring/history snapshots, state publication, periodic catch-up and connection repair as separate operations. Do not treat primary-library frequency as a prerequisite for an auxiliary service's own repeated workload. Reconcile the final selected paths with the operation matrix; record deliberately unexpanded families without labeling them cheap. Treat this as a bounded static discovery investigation, not a whole-program call-graph dump. First inventory components and repeated workloads across all eligible production directories. Include auxiliary deployed services in their own workloads; a component need not be called by the primary library to have repeated operations. Separate runtime workloads from build-time generation, administrative tools and one-time startup. Keep normal foreground, background, bulk/reuse, optional configuration, error/retry/recovery and reconnect recurrence distinct. For each retained workload, follow producer and consumer work, actual ownership/copy depth, equality/no-op guards, caches and reuse boundaries. Inspect distinct parallel implementations and overloads before assuming one represents the others. Resolve concrete receivers, closure bindings, queue wiring and spawned tasks; arbitrary external dispatch remains explicitly unresolved. Select complete cost-bearing function regions. Forwarders provide path context only. Preserve a source-supported operation-to-cost path and root activation; never shorten upstream evidence to improve path scores. Retain branches, recursion and async transitions explicitly. Use short exact literal call-site quotes reread from the pinned commit with accurate line ranges. Put a concise recurrence/workload rationale on each selected target and shared limitations in coverage_notes. Avoid elaborating unrelated helper branches or repeating prose across targets. Complete one final bounded gap pass: trace material omitted families or document source-based exclusions/unexpanded work. Hotness is a hypothesis; no runtime percentages or speedups. Do not use known finding IDs, titles or previously reported locations as discovery seeds.",
+    "cost-centers": "Start with a tree-wide static cost inventory across eligible production directories, rather than a preselected entry API. Search for allocation/clone/copy/formatting, repeated serialization/parsing, sorting/searching and collection rebuilding, lock/atomic/channel operations, buffer growth, hashing, repeated polling/timers/coalescing delays, graph traversal, fanout and repeated metadata/cache work. Group matches by subsystem and cost family; retain representative repeated sites from every plausible group, including background tasks and scaling-sensitive work. Trace each retained site's actual callers upward to an operation and document why it repeats; drop one-time initialization and unavoidable protocol work unless a normal repeated caller or avoidable scaling cost is evidenced. Resolve concrete trait/closure implementations and async transitions using receiver/argument evidence. Do not filter away an entire subsystem because its first examined site was cheap. Record cost-family/subsystem inventory and rejected or untraced groups in coverage_notes. Extend the cost inventory beyond allocations to repeated framing/validation/decoding, redundant logical passes over the same input, serial waits for independent work, and replay/catch-up of missed periodic work. Trace an entire producer-consumer pipeline around each site: a zero-copy or allocation-free function may still rescan bytes or metadata. Revisit unexpanded generic collection/row consumers, batch/cached variants, conditional observability/history, event aggregation and error/capability fallback families. Inspect state ownership, copy depth, unchanged-state guards and retained historical entries before claiming expensive repetition. Keep both normal-path costs and source-supported scaling/layout-dependent background costs, with separate workload assumptions. End with subsystem-by-cost-family coverage and explicit reasons for any remaining unexplored group. Before submitting the plan, reread every evidence line range from the pinned commit and copy a short exact literal call-site slice with its true start/end lines, preserving comments and whitespace. Resolve each declared root activation from public operation, loop, scheduler or task wiring where source permits; retain unknown upstream dispatch explicitly rather than shortening a path to improve validation counts. Separate startup, steady-state, reconnect, maintenance, feature/capability and error/recovery recurrence. Preserve workload guards and existing caching/reuse boundaries. Select full cost-bearing functions; include forwarding/context functions only to establish reachable edges. Record unexpanded families so absence is not mistaken for cheapness.",
+    "bidirectional": "Perform two separate inventories before reconciling. Pass A is cost-first: sweep eligible production components for repeated allocation/copy, validation/framing and other zero-allocation passes, collections/state rebuilds, synchronization, I/O/waits, timers, historical-state growth and work before unchanged-state guards. Trace representative cost sites upward to operations. Record this inventory before Pass B. Pass B independently enumerates public/product and service operations across runtime components, including buffered/streamed consumers, individual/bulk and prepared/unprepared forms, cache/reuse, optional instrumentation, maintenance, connection repair and error/retry/cancellation branches; trace repeated operations downward. Give both passes coverage across components before deeply expanding a dominant chain. Reconcile by pinned source region, actual operation and workload. Preserve the union of source-supported one-pass-only discoveries; agreement is not an eligibility requirement. Recheck unmatched costs for omitted operation families and unmatched operations for unexpanded cost-bearing implementations. Inspect full producer-consumer/state-update lifecycles, preserving existing guards/reuse and concrete queue/task activation. Auxiliary deployed services retain their own workload scope. A final bounded gap pass addresses parallel implementations, lifecycle and other inventory omissions without expanding every helper into the plan. Record both inventories, reconciliation and remaining gaps separately in coverage_notes. Treat this as a bounded static discovery investigation, not a whole-program call-graph dump. First inventory components and repeated workloads across all eligible production directories. Include auxiliary deployed services in their own workloads; a component need not be called by the primary library to have repeated operations. Separate runtime workloads from build-time generation, administrative tools and one-time startup. Keep normal foreground, background, bulk/reuse, optional configuration, error/retry/recovery and reconnect recurrence distinct. For each retained workload, follow producer and consumer work, actual ownership/copy depth, equality/no-op guards, caches and reuse boundaries. Inspect distinct parallel implementations and overloads before assuming one represents the others. Resolve concrete receivers, closure bindings, queue wiring and spawned tasks; arbitrary external dispatch remains explicitly unresolved. Select complete cost-bearing function regions. Forwarders provide path context only. Preserve a source-supported operation-to-cost path and root activation; never shorten upstream evidence to improve path scores. Retain branches, recursion and async transitions explicitly. Use short exact literal call-site quotes reread from the pinned commit with accurate line ranges. Put a concise recurrence/workload rationale on each selected target and shared limitations in coverage_notes. Avoid elaborating unrelated helper branches or repeating prose across targets. Complete one final bounded gap pass: trace material omitted families or document source-based exclusions/unexpanded work. Hotness is a hypothesis; no runtime percentages or speedups. Do not use known finding IDs, titles or previously reported locations as discovery seeds."
+  }
+}

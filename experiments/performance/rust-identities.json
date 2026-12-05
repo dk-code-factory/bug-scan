@@ -1,0 +1,291 @@
+{
+  "commit": "edcbab6d4835cdbf35822cf360a93d009d8798c8",
+  "purpose": "Post-assessment reconciliation only; never supplied to discovery workers",
+  "groups": [
+    {
+      "findings": [
+        110,
+        113,
+        123,
+        209
+      ],
+      "source": "scylla/src/network/connection.rs:137-143",
+      "reason": "All report complete frame serialization before reserving bounded writer-channel capacity. Different caller locations and buffer-retention wording describe the same bottleneck. Final cost-center retest209 confirms the same frame-before-writer-admission bottleneck; count once and retain its error-ordering/queue-reservation alternatives."
+    },
+    {
+      "findings": [
+        111,
+        115
+      ],
+      "source": "scylla/src/network/connection.rs:1122-1124",
+      "reason": "Both report independent PREPARE requests during concurrent UNPREPARED recovery for the same statement."
+    },
+    {
+      "findings": [
+        100,
+        116,
+        121
+      ],
+      "source": "scylla-cql-core/src/serialize/row.rs:527-533",
+      "reason": "All report recursive capacity-hint traversal of unchanged prepared bind metadata before each invocation's value serialization; retries reuse serialized values. The prepared-statement caller and core serializer identify the same repeated work."
+    },
+    {
+      "findings": [
+        101,
+        117,
+        120
+      ],
+      "source": "scylla-cql/src/deserialize/result.rs:63-79",
+      "reason": "All report RawRowLendingIterator's framing scan followed by typed row deserialization reading the same cell boundaries. The pager caller and lending iterator implementation are one bottleneck."
+    },
+    {
+      "findings": [
+        130,
+        144,
+        168
+      ],
+      "source": "scylla/src/policies/load_balancing/default.rs:376-435,919-928",
+      "reason": "Both report eager collection/shuffling of later locality groups during non-LWT fallback, even when consumption stops in an earlier group. The helper and fallback caller describe the same cost. Revision-three bidirectional again reports the same overlapping replica buckets and partial-consumption workload; its impact is reassessed low, retained as rating variation."
+    },
+    {
+      "findings": [
+        133,
+        154,
+        204
+      ],
+      "source": "scylla/src/network/connection.rs:1285",
+      "reason": "Both report sequential independent PREPARE waits for distinct unprepared nonempty-value batch entries in Connection::prepare_batch. Fifth-cycle bidirectional independently confirms the same distinct-query wait loop; preserve bounded-concurrency and error/cancellation constraints in that observation."
+    },
+    {
+      "findings": [
+        107,
+        159,
+        165,
+        173
+      ],
+      "source": "scylla/src/cluster/metadata/fetching.rs:786-841",
+      "reason": "The broader serialized-schema-read report includes the previously reported deferred keyspaces SELECT in query_keyspaces. Count the overlapping refresh-latency bottleneck once; retain its broader internal-phase analysis and alternatives in the scan observation. Revision-three bidirectional independently describes the same serialized metadata-read phases, including the lazy keyspace stream and later table/view reads. Revision-three cost-center confirms the same lazy stream and serialized raw-read phases, with fetch/assembly separated in the alternative analysis."
+    },
+    {
+      "findings": [
+        109,
+        160
+      ],
+      "source": "scylla/src/cluster/metadata/fetching.rs:1819",
+      "reason": "Both include repeated unsupported consistency-column preparation before fallback. The newer report covers other unsupported Scylla-specific metadata probes too; count the overlapping probe/capability bottleneck once while preserving the expanded scope and unresolved invalidation questions."
+    },
+    {
+      "findings": [
+        127,
+        164
+      ],
+      "source": "scylla/src/routing/locator/precomputed_replicas.rs:135-140",
+      "reason": "Both report independent per-token NTS iterator scans across the same rack gaps during replica precomputation. Same workload, repeated traversal and quadratic rack-layout example; preserve both assessed solution designs, count one bottleneck."
+    },
+    {
+      "findings": [
+        140,
+        179
+      ],
+      "source": "scylla/src/client/caching_session.rs:172,196",
+      "reason": "Both report query-text ownership copies discarded on warm borrowed batch-cache hits. The newer report includes the outer Batch clone plus the borrowed-helper clone; count the overlapping cache-hit bottleneck once and retain the expanded copy accounting."
+    },
+    {
+      "findings": [
+        132,
+        176
+      ],
+      "source": "scylla/src/network/connection.rs:1223",
+      "reason": "Both report complete BATCH re-encoding/compression after successful same-connection UNPREPARED recovery. Preserve custom-serializer determinism questions and differences in preferred versus measurement-first decisions; count one bottleneck."
+    },
+    {
+      "findings": [
+        145,
+        180
+      ],
+      "source": "scylla/src/policies/load_balancing/default.rs:3641",
+      "reason": "Both report periodic traversal/locking of every historical UUID latency entry retained for the policy lifetime. Same updater, accumulation and optional latency-awareness workload."
+    },
+    {
+      "findings": [
+        135,
+        184
+      ],
+      "source": "scylla-cql-core/src/deserialize/value.rs:535",
+      "reason": "Both report ASCII validation followed by redundant UTF-8 validation of the same immutable payload in String and borrowed str decoders. Same implementations and row/collection workloads; neither removes owned String allocation."
+    },
+    {
+      "findings": [
+        122,
+        170
+      ],
+      "source": "scylla-cql-core/src/serialize/row.rs:200",
+      "reason": "Both report rebuilding the unused-column tracking HashSet for each named HashMap/BTreeMap row. Recovery of the rejected evidence quote confirms the same bottleneck; contexts and independently assessed alternatives remain scan-specific."
+    },
+    {
+      "findings": [
+        104,
+        187
+      ],
+      "source": "scylla/src/policies/speculative_execution.rs:112; scylla/src/observability/metrics.rs:384",
+      "reason": "The percentile-policy caller and histogram helper describe the same synchronous snapshot/quantile computation per configured idempotent request, including requests that never speculate. No exact dependency allocation count or measured speedup is inferred."
+    },
+    {
+      "findings": [
+        136,
+        189
+      ],
+      "source": "scylla/src/client/client_routes.rs:432-434",
+      "reason": "Both report independent resolution and address-vector collection for concurrent same-target pool-refill attempts. Same recurrence and effective DNS destination; no DNS-packet count or connection-recovery speedup is inferred."
+    },
+    {
+      "findings": [
+        128,
+        192,
+        213
+      ],
+      "source": "scylla-proxy/src/frame.rs:435; scylla-proxy/src/proxy.rs:1213-1221",
+      "reason": "Reader/writer and forwarding caller describe the same recompression of unchanged compressed frames in both directions. Retain separate assessed envelope/reusable-buffer designs, count one bottleneck. Final entry report213 includes speculative lazy decompression, but its assessed preferred envelope removes the same redundant recompression; lazy decoding remains unresolved because it could accept malformed frames."
+    },
+    {
+      "findings": [
+        141,
+        200
+      ],
+      "source": "scylla/src/observability/metrics.rs:208-212",
+      "reason": "Same synchronous replay of all missed five-second EWMA intervals on resumed requests. Query versus execute roots converge on the same request meter; retain all independently assessed batching/closed-form designs and correctness limits."
+    },
+    {
+      "findings": [
+        196,
+        201
+      ],
+      "source": "scylla-ccm-bridge/src/logged_cmd.rs:229-240",
+      "reason": "Same owned-line storage churn in stream_reader. The stdout-only debug-filtered case is a subset of the full stdout/stderr pipe-drain report; reusable storage addresses both. Preserve stderr capture and error/delimiter constraints."
+    },
+    {
+      "findings": [
+        175,
+        203
+      ],
+      "source": "scylla/src/cluster/state.rs:868-899; scylla/src/routing/locator/tablets.rs:759",
+      "reason": "Both report raw-duplicate feedback with unresolved replicas failing duplicate suppression under unchanged immutable known-node topology. Same repeated resolution, replacement and publication pipeline; preserve per-scan independent alternatives and batch/affected-table copy accounting."
+    },
+    {
+      "findings": [
+        137,
+        205
+      ],
+      "source": "scylla-proxy/src/proxy.rs:1573 and symmetric response processor",
+      "reason": "Same whole matched-rule clone with unused recursive predicate, including boxed conditions and body patterns; retain reaction-only and selected-field alternatives as separate assessments of one bottleneck."
+    },
+    {
+      "findings": [
+        105,
+        206
+      ],
+      "source": "scylla/src/client/execution.rs:77-84",
+      "reason": "Same prepared-execution/pager tablet-version lookup and random-byte sampling before connection selection, discarded on non-V2 connections. Different title phrasing does not define a new bottleneck; preserve independent capability-gating and lazy memoization assessments."
+    },
+    {
+      "findings": [
+        156,
+        197
+      ],
+      "source": "scylla/src/network/connection_pool.rs:406",
+      "reason": "Final cross-cycle source-region audit identifies the same missing-shard fallback vector construction and random probes. Finding197 is a rediscovery of156, with identical cached-populated-indices and allocation-free two-pass alternatives. Cycle-four cumulative novelty was overstated by one; individual trial counts unchanged because these observations occur in different scans."
+    },
+    {
+      "findings": [
+        198,
+        211
+      ],
+      "source": "scylla-proxy/src/proxy.rs:728,943-948",
+      "reason": "Same Doorkeeper accept loop waiting for each real backend connection/probe before accepting the next driver stream. Root and helper reports describe one serialized setup bottleneck; retain ordered bounded preparation alternatives and per-scan cancellation/error constraints."
+    }
+  ],
+  "kept_distinct": [
+    {
+      "findings": [
+        101,
+        112
+      ],
+      "reason": "Same double-scan pattern in separate implementations: scylla-cql RawRowLendingIterator versus scylla-cql-core RawRowIterator. They require changes in separate implementations."
+    },
+    {
+      "findings": [
+        100,
+        148
+      ],
+      "reason": "Same capacity-hint site, different avoidable resources and workloads: repeated metadata traversal versus oversized allocation requests for null/unset fixed-size values. Caching the hint removes traversal but leaves excess capacity requests. Removing the hint can affect both; their benefits must not be added without checking overlap."
+    },
+    {
+      "findings": [
+        149,
+        175
+      ],
+      "reason": "Changed-feedback state copying versus failure to suppress identical unresolved feedback. The latter also repeats replica resolution and state publication against unchanged immutable topology; structural sharing for real updates does not suppress that pipeline. Savings overlap for copied state and must not be added without matching scenarios."
+    },
+    {
+      "findings": [
+        126,
+        182
+      ],
+      "reason": "Global RF-1 singleton storage duplicates an existing global ring; single-rack datacenter RF>1 tables repeat prefix-compatible replica lists across distinct RFs. Separate branches, stored structures and guards require different reuse changes."
+    },
+    {
+      "findings": [
+        141,
+        186
+      ],
+      "reason": "Idle catch-up repeats interval ticks/locks; normal recording increments separate pending counters for the same EWMA event stream. Removing per-event atomics does not by itself eliminate the catch-up loop. Proposed shared tick serialization interacts with both; do not add savings without matching workloads."
+    },
+    {
+      "findings": [
+        145,
+        180,
+        191
+      ],
+      "reason": "Historical UUID retention increases each scan with stale entries; unconditional idle ticks repeat a full scan even with no new measurements. Dirty-gating idle ticks leaves historical-entry work on dirty ticks, while pruning old entries leaves idle scans of active entries. Their idle historical-host savings overlap and must not be added."
+    },
+    {
+      "findings": [
+        101,
+        117,
+        190
+      ],
+      "reason": "Per-row boundary rescanning and per-page schema validation occur in the same typed-stream pipeline but are different work with different repetition and correctness constraints. Metadata-identity validation caching does not eliminate row framing scans."
+    },
+    {
+      "findings": [
+        126,
+        127,
+        182,
+        193
+      ],
+      "reason": "RF-1 duplicate storage, rack-gap traversal overlap and single-rack RF-prefix duplication occur during background precomputation. Clamped-RF lookup instead misses an existing exact-key ring during foreground random selection. Reusing precomputation storage does not repair this lookup key; its fix preserves clamped weighting while passing the configured RF."
+    },
+    {
+      "findings": [
+        136,
+        189,
+        195
+      ],
+      "reason": "Concurrent same-target resolution duplicates overlapping lookups; source-port retries repeat already completed lookups serially after local collision-class errors. Pending-flight sharing cannot eliminate later serial resolutions, and attempt-scoped reuse introduces separate DNS freshness, address-family selection and custom translator constraints. Do not add benefits across overlapping refill scenarios."
+    },
+    {
+      "findings": [
+        161,
+        206
+      ],
+      "reason": "Both concern tablet-V2 capability gating, but 161 is per-attempt unprepared-query key extraction/hashing and 206 is once-per-prepared-execution/pager tablet-version lookup and random sampling. Prepared routing still needs its token. Fixing one caller does not remove the other; a broader deferred-provider change could cover both, without adding overlapping benefits."
+    },
+    {
+      "findings": [
+        177,
+        212
+      ],
+      "reason": "Both reconstruct structured history, but177 concerns error-payload clones from disposable owned snapshots and212 unused ordered attempt/fiber indexes in both snapshot APIs. Changing indexes leaves payload cloning; moving owned errors leaves index maintenance. Models exclude the other work."
+    }
+  ]
+}

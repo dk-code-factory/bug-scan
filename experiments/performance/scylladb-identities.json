@@ -1,0 +1,82 @@
+{
+  "commit": "30e234b09ee5ab6e4a2779680ae1ec81bc856cc8",
+  "purpose": "Post-assessment reconciliation only; never supplied to discovery workers",
+  "groups": [
+    {
+      "findings": [
+        8,
+        17
+      ],
+      "source": "transport/server.cc:1814-1817; cql3/query_processor.cc:795-796",
+      "reason": "Caller and callee both report the discarded remote PREPARED response and its copied metadata. Count once, retaining each independent assessment."
+    },
+    {
+      "findings": [
+        27,
+        88
+      ],
+      "source": "auth/cache.cc:135-140; auth/service.cc:214-215",
+      "reason": "Refresh-loop and permission-loader reports identify the same repeated resource-independent LDAP membership lookup. Both assessments retain unresolved freshness/revocation semantics."
+    },
+    {
+      "findings": [
+        25,
+        91
+      ],
+      "source": "tasks/task_handler.cc:131-162; tasks/task_manager.cc:71-85",
+      "reason": "Recursive status polling recomputes live subtree progress once per ancestor, including an initially discarded root status. Caller and aggregator are one bottleneck."
+    },
+    {
+      "findings": [
+        93,
+        99
+      ],
+      "source": "vector_search/dns.cc:125-127; vector_search/clients.cc:119-131",
+      "reason": "Both identify order-only DNS changes publishing identical endpoint multisets and rebuilding both client pools."
+    }
+  ],
+  "identity_limits": [
+    {
+      "finding": 21,
+      "reason": "Existing shared identity covers UpdateItem in cost-centers and PutItem in bidirectional. Both repeat operation preparation on LWT shard forwarding, but different methods and alternatives apply. Keep these observations distinct in the evidence; family-level overlap is conservative and does not prove equivalent API coverage. Counting them as separate API bottlenecks adds one to the union and removes one pairwise overlap; individual trial counts are unchanged."
+    }
+  ],
+  "kept_distinct": [
+    {
+      "findings": [
+        4,
+        76
+      ],
+      "reason": "Separate request-body copies at pool dispatch and at every node attempt; eliminating one does not eliminate the other."
+    },
+    {
+      "findings": [
+        26,
+        25,
+        92
+      ],
+      "reason": "Finished-progress rescanning, repeated live-subtree aggregation and retained-failure subtree copying are separate costs. Their optimization benefits may overlap and must not be added blindly."
+    },
+    {
+      "findings": [
+        44,
+        95
+      ],
+      "reason": "Index-specific filtering avoids unrelated index requests/row generation; generic partition-range filtering only avoids storing unrelated emitted mutations. Full index pushdown subsumes part of the narrower storage saving."
+    },
+    {
+      "findings": [
+        78,
+        93
+      ],
+      "reason": "Whole-pool replacement on a genuine partial endpoint change differs from publication on a pure address-order permutation. Endpoint reuse can subsume permutation-only replacement; benefits are not additive."
+    },
+    {
+      "findings": [
+        19,
+        50
+      ],
+      "reason": "Repeated serialization of each item attribute differs from an extra contiguous staging copy within one scalar serialization."
+    }
+  ]
+}

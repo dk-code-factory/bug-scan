@@ -1,0 +1,1431 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const { spawn, spawnSync } = require('node:child_process');
+const { once } = require('node:events');
+const { DatabaseSync } = require('node:sqlite');
+const RN = require('../bin/lib/runners');
+const P = require('../bin/lib/performance');
+const CLI = path.resolve(__dirname, '../bin/bug-scan.js');
+const source = 'function request(items) { return items.map(cost); }\nfunction cost(value) { return JSON.parse(JSON.stringify(value)); }\n';
+const candidate = { line: 2, severity: 'high', type: 'performance', category: 'serialization', title: 'Serialization round trip per item', detail: 'per request', provisional: ['skip serialization'] };
+const fake = require('./fake-runners/performance');
+const plan = () => JSON.parse(fake('PERFORMANCE DISCOVERY'));
+const assessment = () => RN.extractJson(fake('PERFORMANCE ASSESSMENT'));
+const read = (p) => { assert.equal(p, 'src/a.js'); return source.trimEnd().split('\n'); };
+const clone = (o) => JSON.parse(JSON.stringify(o));
+async function waitFor(predicate, message) {
+  const deadline = Date.now() + 5000;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, message);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+const workerBarrier = (f, parties) => ({ FAKE_WORKER_BARRIER: path.join(f.dir, 'worker-barrier'), FAKE_WORKER_PARTIES: JSON.stringify(parties) });
+
+test('ordinary strategy snapshots are the exact evaluated frozen procedures and independent copies', () => {
+  const { gunzipSync } = require('node:zlib');
+  const report = JSON.parse(gunzipSync(fs.readFileSync(path.resolve(__dirname, '../experiments/performance/rust-cycle-5.json.gz')))).report;
+  const recipe = require('../experiments/performance/best-rust-procedures.json');
+  for (const strategy of P.STRATEGIES) {
+    const selected = report.trials.find((t) => t.scan === recipe.source_trials[strategy].scan).strategy_snapshot;
+    assert.deepEqual(P.snapshot(strategy), selected);
+    const copy = P.snapshot(strategy); copy.instructions = 'changed';
+    assert.deepEqual(P.snapshot(strategy), selected);
+  }
+  assert.equal(P.snapshot().strategy, 'bidirectional');
+});
+
+test('old explicit profiles and their repeats retain baseline snapshots after builtin promotion', (t) => {
+  const f = fixture(t), oldRoot = path.join(f.dir, 'old-plugin');
+  for (const dir of ['bin', 'agents', 'prompts', 'profiles']) fs.cpSync(path.resolve(__dirname, '..', dir), path.join(oldRoot, dir), { recursive: true });
+  const data = require('../bin/lib/performance-strategies.json');
+  const previous = clone(data);
+  for (const spec of Object.values(previous.strategies)) {
+    spec.version = 1; spec.instructions = spec.instructions.split('\n== REVISED DISCOVERY PROCEDURE ==\n')[0];
+  }
+  fs.writeFileSync(path.join(oldRoot, 'bin/lib/performance-strategies.json'), JSON.stringify(previous));
+  const oldCli = path.join(oldRoot, 'bin/bug-scan.js');
+  fs.writeFileSync(oldCli, fs.readFileSync(oldCli, 'utf8').replace('PERF.profileSnapshot(f.strategy)', 'PERF.snapshot(f.strategy)'));
+  const registered = RN.spawnSyncIn(process.execPath, [path.join(oldRoot, 'bin/bug-scan.js'), 'profile', 'register', 'perf', '--prompt', 'performance', '--model', 'codex:m1', '--chunk-kb', '40'],
+    { cwd: f.repo, env: f.env, input: '', encoding: 'utf8' });
+  assert.equal(registered.status, 0, registered.stderr);
+  const old = f.start('perf@1');
+  const frozen = f.sql('SELECT spec_json FROM review_profiles WHERE name=\'perf\' AND version=1')[0].spec_json;
+  assert.equal(JSON.parse(frozen).performance.version, 1);
+  f.profile('perf'); const next = f.start('perf@2'); assert.notEqual(old, next);
+  assert.deepEqual(JSON.parse(f.sql('SELECT spec_json FROM review_profiles WHERE name=\'perf\' AND version=2')[0].spec_json).performance, P.profileSnapshot());
+  f.run(['run', old]);
+  const repeat = Number(f.run(['repeat', old]).match(/^scan (\d+)/m)[1]);
+  assert.equal(f.sql('SELECT p.spec_json FROM scans s JOIN review_profiles p ON p.id=s.profile_id WHERE s.id=?', repeat)[0].spec_json, frozen);
+  assert.equal(f.sql('SELECT spec_json FROM review_profiles WHERE name=\'perf\' AND version=1')[0].spec_json, frozen);
+});
+function fixture(t, runner = 'codex') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bugscan-perf-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo'), store = path.join(dir, 'store'), bin = path.join(dir, 'agent');
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'src/a.js'), source);
+  fs.writeFileSync(path.join(repo, 'src/b.js'), 'function background() { return 1; }\n');
+  fs.writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${path.resolve(__dirname, 'fake-runners/fake-agent.js')}' '${runner}' "$@"\n`, { mode: 0o755 });
+  const env = { ...process.env, BUGSCAN_HOME: store, BUGSCAN_RUNNER: runner, BUGSCAN_DETECT: 'env', [`BUGSCAN_${runner.toUpperCase()}_BIN`]: bin,
+    NODE_NO_WARNINGS: '1', CODEX_HOME: path.join(dir, 'codex'), CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
+  for (const k of Object.keys(env)) if (k.startsWith('CODESCAN_') || k.startsWith('FAKE_')) delete env[k];
+  for (const k of ['CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED']) delete env[k];
+  const git = (...args) => { const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  git('init', '-q', '-b', 'main'); git('config', 'user.email', 'test@example.com'); git('config', 'user.name', 'Test');
+  const commit = () => { git('add', '.'); git('commit', '-qm', 'fixture'); return git('rev-parse', 'HEAD'); }; commit();
+  const cmd = (args, input, extra = {}) => RN.spawnSyncIn(process.execPath, [CLI, ...args.map(String)], { cwd: repo, env: { ...env, ...extra }, input: input == null ? '' : JSON.stringify(input), encoding: 'utf8', maxBuffer: 8 << 20 });
+  const run = (args, input, extra) => { const r = cmd(args, input, extra); assert.equal(r.status, 0, r.stderr || r.stdout); return r.stdout; };
+  const sql = (q, ...args) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { d.exec('PRAGMA busy_timeout=5000'); return d.prepare(q).all(...args); } finally { d.close(); } };
+  const exec = (q) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { d.exec(q); } finally { d.close(); } };
+  const profile = (name = 'perf', strategy = 'bidirectional', extra = []) => run(['profile', 'register', name, '--prompt', 'performance', '--model', runner === 'claude' ? 'opus' : `${runner}:m1`, '--chunk-kb', '40', '--strategy', strategy, ...extra]);
+  const start = (name = 'perf', extra = []) => Number(run(['perf', 'scan', '--profile', name, '--prepare', ...extra]).match(/(?:starting|resuming) performance scan (\d+)/)[1]);
+  const apply = (id, p = plan()) => run(['perf', 'discovery-submit', id], p);
+  const claim = (id, owner = 'reviewer') => Number(run(['claim', id, '--inline', '--reply', '--owner', owner]).match(/^CHUNK (\d+)/m)?.[1]);
+  const submit = (id, chunk, findings = [candidate], owner = 'reviewer') => run(['submit', id, chunk, '--owner', owner], { 'src/a.js': findings });
+  return { dir, repo, env, run, cmd, sql, exec, git, commit, profile, start, apply, claim, submit };
+}
+
+test('discovery validates ranges, quotes, connectivity, explicit dispatch and overlapping paths', () => {
+  const p = plan(); P.validateDiscovery(p, read, new Set(['src/a.js']));
+  p.paths.push({ ...clone(p.paths[0]), id: 'overlapping' }); P.validateDiscovery(p, read, new Set(['src/a.js']));
+  for (const mutation of [
+    (x) => { x.targets[0].end = 3; },
+    (x) => { x.targets[0].start = 0; },
+    (x) => { x.targets[0].confidence = 2; },
+    (x) => { x.paths[0].edges[0].evidence.quote = 'invented'; },
+    (x) => { x.paths[0].edges[0].evidence.line = 2; },
+    (x) => { x.paths[0].edges = []; },
+    (x) => { x.paths[0].edges[0].kind = 'unresolved'; },
+    (x) => { x.paths[0].edges[0].to = 'unknown'; },
+  ]) { const bad = plan(); mutation(bad); assert.throws(() => P.validateDiscovery(bad, read, new Set(['src/a.js']))); }
+  for (const kind of ['branch', 'async', 'recursion']) { const x = plan(); x.paths[0].edges[0].kind = kind; P.validateDiscovery(x, read, new Set(['src/a.js'])); }
+  const unresolved = plan(); unresolved.paths[0].edges.push({ from: 'entry', to: null, kind: 'unresolved', reason: 'dynamic callback', evidence: { path: 'src/a.js', line: 1, quote: 'items.map(cost)' } });
+  P.validateDiscovery(unresolved, read, new Set(['src/a.js']));
+  P.validateDiscovery({ targets: [], paths: [], reason: 'none' }, read, new Set());
+});
+
+test('assessment keeps confirmation, solution status and benefit evidence distinct', () => {
+  const a = assessment(); P.validateAssessment(a, read);
+  assert.equal(a.alternatives[0].benefit_per_loc.max, 1);
+  const unknown = assessment(); Object.assign(unknown.alternatives[0].benefit, { evidence: 'unknown', before: null, after: null });
+  P.validateAssessment(unknown, read); assert.equal(unknown.alternatives[0].benefit_per_loc, undefined);
+  for (const mutation of [
+    (x) => { x.confirmation = 'rejected'; },
+    (x) => { x.alternatives[0].status = 'unresolved'; },
+    (x) => { x.alternatives[0].questions = ['ownership unknown']; },
+    (x) => { x.alternatives[0].benefit.evidence = 'unknown'; },
+    (x) => { x.alternatives[0].benefit.evidence = 'measured'; },
+    (x) => { x.alternatives[0].loc.min = -1; },
+    (x) => { x.impact = 'critical'; },
+  ]) { const bad = assessment(); mutation(bad); assert.throws(() => P.validateAssessment(bad, read)); }
+  const rejected = assessment(); Object.assign(rejected, { confirmation: 'rejected', alternatives: [], preferred: null }); P.validateAssessment(rejected, read);
+  const measure = assessment(); Object.assign(measure, { alternatives: [], preferred: null, measurement: 'Measure serializer CPU per request across representative payloads' }); P.validateAssessment(measure, read);
+});
+
+test('new assessment contracts require scenario descriptions and preserve evaluated discovery', () => {
+  for (const strategy of P.SCAN_STRATEGIES) {
+    const { assessment, assessmentVersion, ...discovery } = P.profileSnapshot(strategy);
+    const { assessment: previous, ...evaluated } = P.snapshot(strategy);
+    assert.deepEqual(discovery, evaluated);
+    assert.equal(assessmentVersion, 2); assert.notEqual(assessment, previous);
+  }
+  const a = assessment(); delete a.next_action;
+  P.validateAssessment(a, read, 2);
+  for (const description of [undefined, '', '  ', 123]) {
+    const bad = { ...a, impact_description: description };
+    assert.throws(() => P.validateAssessment(bad, read, 2), /impact description/);
+  }
+  const legacy = assessment(); delete legacy.impact_description;
+  P.validateAssessment(legacy, read); // Historical frozen contracts are still valid.
+  const rejected = { ...a, confirmation: 'rejected', alternatives: [], preferred: null };
+  delete rejected.impact_description; P.validateAssessment(rejected, read, 2);
+});
+
+test('performance bulk selection searches scenarios, binds LOC to assessed proposals and exports complete results', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.apply(scan);
+  f.submit(scan, f.claim(scan), [candidate, { ...candidate, category: 'allocation', title: 'Transient representation creates redundant allocation' }]);
+  const owner = 'assessor';
+  const first = Number(f.run(['perf', 'assessment-claim', scan, '--owner', owner]).match(/ASSESSMENT (\d+)/)[1]);
+  const a = assessment(); delete a.next_action;
+  a.impact_description = 'Large batches\n\twith wide payloads repeat unnecessary serialization; runtime impact unmeasured.';
+  f.run(['perf', 'assessment-submit', scan, first, '--owner', owner], a);
+  const second = Number(f.run(['perf', 'assessment-claim', scan, '--owner', owner]).match(/ASSESSMENT (\d+)/)[1]);
+  const investigate = { ...assessment(), preferred: null, alternatives: [], measurement: 'Inspect ownership across callers before choosing a copy strategy' };
+  f.run(['perf', 'assessment-submit', scan, second, '--owner', owner], investigate);
+  const selected = JSON.parse(f.run(['perf', 'findings', '--text', 'wide payloads', '--recommendation', 'assessed', '--max-loc', 6, '--json']));
+  assert.deepEqual(selected.map((x) => x.id), [first]);
+  assert.equal(selected[0].scan_id, scan); assert.equal(selected[0].commit_sha, f.git('rev-parse', 'HEAD'));
+  assert.equal(selected[0].path, 'src/a.js'); assert.equal(selected[0].line, 2);
+  assert.equal(selected[0].recommendation.alternative_id, 'copy');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_alternatives WHERE finding_id=? AND scan_id=?', first, scan)[0].n, 1);
+  const text = f.run(['perf', 'findings', '--max-loc', 6]);
+  assert.match(text, /1 excluded because recommended-proposal LOC is unknown/);
+  assert.match(text, /Large batches with wide payloads/); assert.doesNotMatch(text, /impact high|static-work-reduction|Evaluate ownership/);
+  assert.match(text, /src\/a.js:2/);
+  const unresolved = JSON.parse(f.run(['perf', 'findings', '--recommendation', 'investigate', '--json']));
+  assert.deepEqual(unresolved.map((x) => x.id), [second]); assert.equal(unresolved[0].estimated_loc, null);
+  assert.equal(unresolved[0].recommendation.action, investigate.measurement);
+  assert.deepEqual(JSON.parse(f.run(['perf', 'findings', '--sort', 'loc', '--json'])).map((x) => x.id), [first, second]);
+  assert.equal(selected[0].performance.assessment.alternatives, undefined); // Proposals have one public home.
+  assert.equal(selected[0].performance.provisional_json, undefined);
+  assert.notEqual(f.cmd(['perf', 'findings', '--min-loc', 7, '--max-loc', 6]).status, 0);
+  assert.notEqual(f.cmd(['perf', 'findings', '--recommendation', 'ready']).status, 0);
+  for (const format of ['json', 'md', 'csv']) {
+    const file = path.join(f.dir, `findings.${format}`);
+    f.run(['perf', 'findings', '--format', format, '--out', file]);
+    const exported = fs.readFileSync(file, 'utf8');
+    assert.match(exported, /Transient representation/);
+    if (format === 'json') assert.equal(JSON.parse(exported).length, 2);
+    if (format === 'csv') { assert.match(exported, /^id,title,path,line/); assert.match(exported, /impact_description,recommendation_status,proposal_id/); }
+    if (format === 'md') { assert.match(exported, /^### #/); assert.match(exported, /Correctness constraints: preserve isolation/); }
+  }
+  const empty = path.join(f.dir, 'empty.json');
+  f.run(['perf', 'findings', '--text', 'absent', '--json', '--out', empty]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(empty, 'utf8')), []);
+  const detail = f.run(['perf', 'show', first]);
+  assert.match(detail, /Latest recorded assessment: scan/); assert.match(detail, /Proposal copy \(recommended\)/);
+  assert.match(detail, /Correctness constraints: preserve isolation/); assert.match(detail, /Supported estimate: 2 → 0 passes\/item/);
+  assert.doesNotMatch(detail, /"confirmation"|skip serialization/);
+  const verify = f.run(['verify-prompt', first, '--repo', 'owner/repo', '--base', f.git('rev-parse', 'HEAD'), '--worktree', f.repo]);
+  assert.match(verify, /SOURCE-ONLY WORKER POLICY/);
+  assert.doesNotMatch(verify, /You may add a temporary test|Build\/test only|write a minimal test/);
+  const validation = path.join(f.dir, 'validation.json');
+  const checked = spawnSync(process.execPath, [path.resolve(__dirname, '../experiments/performance/validate-assessments.js'), f.env.BUGSCAN_HOME, String(scan), f.repo, validation], { env: f.env, encoding: 'utf8' });
+  assert.equal(checked.status, 0, checked.stderr || checked.stdout);
+  assert.equal(JSON.parse(fs.readFileSync(validation, 'utf8')).validation_ok, true);
+});
+
+test('legacy performance descriptions remain unavailable and latest pending assessments do not inherit old recommendations', (t) => {
+  const f = fixture(t); f.profile(); const old = f.start(); f.run(['run', old]);
+  const id = f.sql('SELECT id FROM findings')[0].id;
+  const legacy = assessment(); delete legacy.impact_description;
+  f.exec(`UPDATE perf_details SET assessment_json='${JSON.stringify(legacy).replace(/'/g, "''")}' WHERE scan_id=${old}`);
+  assert.match(f.run(['perf', 'show', id]), /Impact description unavailable/);
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--json']))[0].impact_description, null);
+  f.profile('next', 'entry-points'); const next = f.start('next'); f.apply(next);
+  f.submit(next, f.claim(next), [{ ...candidate, detail: 'next-scan-only detail' }]);
+  const latest = JSON.parse(f.run(['perf', 'findings', '--json']))[0];
+  assert.equal(latest.scan_id, next); assert.equal(latest.confirmation, 'pending');
+  assert.equal(latest.detail, 'next-scan-only detail');
+  assert.equal(latest.recommendation.status, 'pending'); assert.equal(latest.estimated_loc, null);
+  const detail = f.run(['perf', 'show', id]);
+  assert.match(detail, new RegExp(`Historical assessment: scan ${old}`));
+  assert.match(detail, new RegExp(`Latest recorded assessment: scan ${next}`));
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--scan', old, '--json']))[0].recommendation.status, 'assessed');
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--profile', 'perf', '--json']))[0].scan_id, old);
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--profile', 'perf', '--json']))[0].detail, 'request maps cost over every item');
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--profile', 'next', '--json']))[0].scan_id, next);
+  f.run(['profile', 'register', 'bugs', '--prompt', 'default', '--model', 'codex:m1', '--no-plan']);
+  const bugScan = Number(f.run(['start', '--profile', 'bugs', '--force']).match(/^scan (\d+)/m)[1]);
+  assert.ok(bugScan > next);
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--latest', '--json']))[0].scan_id, next);
+  fs.appendFileSync(path.join(f.repo, 'src/a.js'), '// changed\n'); f.commit();
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--scan', old, '--stale', '--json']))[0].stale, 1);
+  assert.deepEqual(JSON.parse(f.run(['perf', 'findings', '--scan', old, '--no-stale', '--json'])), []);
+  assert.notEqual(f.cmd(['perf', 'show', id, '--scan', 999]).status, 0);
+});
+
+test('automatic bulk retyping preserves performance findings and assessed recommendations', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.run(['run', scan]);
+  const before = f.sql('SELECT id,type,type_locked FROM findings')[0];
+  assert.equal(before.type, 'performance'); assert.equal(before.type_locked, 0);
+  const assessed = JSON.parse(f.run(['perf', 'findings', '--json']))[0];
+  f.run(['retype', '--auto', '--force']);
+  assert.deepEqual(f.sql('SELECT id,type,type_locked FROM findings')[0], before);
+  assert.deepEqual(JSON.parse(f.run(['perf', 'findings', '--json']))[0].performance, assessed.performance);
+  assert.match(f.run(['perf', 'show', before.id]), /Latest recorded assessment/);
+  assert.match(f.run(['query']), /no findings match/);
+  assert.match(f.run(['status', scan]), /all findings \(open\+confirmed\): 0/);
+});
+
+test('ordinary performance queries scope confirmation to the selected observation', (t) => {
+  const f = fixture(t); f.profile(); const old = f.start(); f.run(['run', old]);
+  const id = f.sql('SELECT id FROM findings')[0].id;
+  f.profile('next', 'entry-points'); const next = f.start('next'); f.apply(next); f.submit(next, f.claim(next));
+  assert.equal(f.sql('SELECT confirmation FROM findings WHERE id=?', id)[0].confirmation, 'confirmed');
+  const query = (...args) => f.run(['query', ...args]);
+  assert.match(query('--scan', next, '--confirmation', 'confirmed'), /no findings match/);
+  const pending = JSON.parse(query('--scan', next, '--confirmation', 'unchecked', '--format', 'json'));
+  assert.equal(pending.length, 1); assert.equal(pending[0].confirmation, null);
+  assert.doesNotMatch(query('--scan', next), /\topen C\t/);
+  assert.equal(JSON.parse(query('--type', 'performance', '--format', 'json'))[0].confirmation, null);
+  assert.equal(JSON.parse(query('--type', 'performance', '--profile', 'next', '--format', 'json'))[0].confirmation, null);
+  assert.equal(JSON.parse(query('--scan', old, '--confirmation', 'confirmed', '--format', 'json'))[0].confirmation, 'confirmed');
+  assert.equal(JSON.parse(query('--type', 'performance', '--profile', 'perf', '--format', 'json'))[0].confirmation, 'confirmed');
+  f.exec(`UPDATE perf_details SET state='failed' WHERE finding_id=${id} AND scan_id=${next}`);
+  assert.match(query('--scan', next, '--confirmation', 'confirmed'), /no findings match/);
+  f.exec(`UPDATE perf_details SET state='done',confirmation='rejected' WHERE finding_id=${id} AND scan_id=${next}`);
+  assert.equal(JSON.parse(query('--scan', next, '--confirmation', 'not_confirmed', '--format', 'json'))[0].confirmation, 'not_confirmed');
+  assert.equal(JSON.parse(query('--scan', old, '--format', 'json'))[0].confirmation, 'confirmed');
+});
+
+test('perf scan resumes only matching current commit/profile and preserves older open scans', (t) => {
+  const f = fixture(t); f.profile(); const first = f.start();
+  assert.equal(f.start(), first);
+  fs.appendFileSync(path.join(f.repo, 'src/b.js'), '// new caller context\n'); f.commit();
+  const second = f.start(); assert.notEqual(second, first);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', first)[0].status, 'active');
+  f.profile('perf', 'cost-centers'); const third = f.start(); assert.notEqual(third, second);
+  assert.match(f.run(['continue', '--scan', first]), /HEAD is/);
+  assert.equal(f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?', first)[0].discovery_state, 'pending');
+  assert.equal(f.run(['claim', first]).trim(), 'NONE (waiting for successful performance discovery)');
+});
+
+test('performance profile derives host settings and missing model requests existing init', (t) => {
+  const f = fixture(t); assert.equal(f.cmd(['perf', 'scan', '--prepare']).status, 2);
+  f.run(['profile', 'register', 'bugs', '--prompt', 'default', '--model', 'codex:m1', '--chunk-kb', 12, '--effort', 'low']);
+  const id = Number(f.run(['perf', 'scan', '--prepare']).match(/starting performance scan (\d+)/)[1]);
+  const spec = JSON.parse(f.sql('SELECT p.spec_json FROM scans s JOIN review_profiles p ON p.id=s.profile_id WHERE s.id=?', id)[0].spec_json);
+  assert.equal(spec.model, 'codex:m1'); assert.equal(spec.effort, 'low'); assert.equal(spec.chunkKb, 12); assert.equal(spec.performance.strategy, 'bidirectional');
+  assert.match(f.run(['profile', 'default']), /bugs/);
+});
+
+test('performance discovery gates planning, validates scope, and records complete context in claims', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start();
+  assert.equal(f.sql('SELECT COUNT(*) n FROM chunks')[0].n, 0);
+  assert.notEqual(f.cmd(['apply-plan', id], { units: [] }).status, 0);
+  const invalid = plan(); invalid.targets[0].end = 99;
+  assert.notEqual(f.cmd(['perf', 'discovery-submit', id], invalid).status, 0);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
+  f.apply(id);
+  const claim = f.run(['claim', id, '--inline', '--owner', 'owner']); assert.match(claim, /request.*cost/s); assert.match(claim, /performance.*provisional/s);
+  const chunk = Number(claim.match(/^CHUNK (\d+)/)[1]);
+  assert.notEqual(f.cmd(['submit', id, chunk, '--owner', 'wrong'], { 'src/a.js': [candidate] }).status, 0);
+  assert.notEqual(f.cmd(['submit', id, chunk, '--owner', 'owner'], { 'src/a.js': [{ ...candidate, path: 'src/b.js' }] }).status, 0);
+  assert.notEqual(f.cmd(['submit', id, chunk, '--owner', 'owner'], { 'src/a.js': [{ ...candidate, severity: 'critical' }] }).status, 0);
+  f.submit(id, chunk, [candidate], 'owner');
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'active');
+  assert.match(f.run(['perf', 'findings']), /pending.*provisional.*unknown/s);
+  assert.match(f.run(['status', '--scan', id]), /1 pending/);
+});
+
+for (const runner of RN.ORDER) test(`combined performance execution and accounting through ${runner}`, (t) => {
+  const f = fixture(t, runner); f.profile();
+  const result = f.run(['perf', 'scan', '--profile', 'perf'], null, { FAKE_REQUIRE_SOURCE_ONLY: '1' }); assert.match(result, /completed assessed results/);
+  const data = JSON.parse(f.run(['perf', 'findings', '--json']));
+  assert.equal(data.length, 1); assert.equal(data[0].confirmation, 'confirmed'); assert.equal(data[0].performance.alternatives.length, 1);
+  assert.equal(data[0].impact_description, assessment().impact_description);
+  assert.equal(data[0].recommendation.status, 'assessed');
+  assert.equal(data[0].recommendation.alternative_id, 'copy');
+  assert.equal(data[0].next_action, assessment().alternatives[0].change);
+  assert.deepEqual(data[0].performance.provisional, ['skip serialization']);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 1);
+  assert.deepEqual(f.sql('SELECT DISTINCT kind FROM agent_runs ORDER BY kind').map((x) => x.kind), ['assessment', 'discovery', 'review']);
+  assert.match(f.run(['query']), /no findings match/);
+  assert.match(f.run(['query', '--type', 'performance']), /round trip/);
+  assert.match(f.run(['query', '--scan', data[0].performance.scan_id]), /round trip/);
+  assert.match(f.run(['status', '--scan', data[0].performance.scan_id]), /all findings \(open\+confirmed\): 0/);
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--impact', 'high', '--confirmation', 'confirmed', '--benefit-evidence', 'static-work-reduction', '--max-loc', 6, '--json'])).length, 1);
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--max-loc', 1, '--json'])).length, 0);
+  assert.equal(JSON.parse(f.run(['perf', 'show', data[0].id, '--json'])).observations.length, 1);
+});
+
+test('failed discovery remains resumable; empty discovery and clean review are separate completions', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start();
+  const bad = path.join(f.dir, 'bad.json'); fs.writeFileSync(bad, '{}');
+  assert.notEqual(f.cmd(['run', id], null, { FAKE_PERF_DISCOVERY: bad }).status, 0);
+  assert.equal(f.sql('SELECT discovery_state FROM perf_scans')[0].discovery_state, 'failed');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM chunks')[0].n, 0);
+  f.run(['continue', '--scan', id]); assert.match(f.run(['run', id]), /completed assessed results/);
+  const empty = f.start('perf', ['--force']);
+  // New profile prevents cached discovery, so fake empty discovery is actually exercised.
+  f.profile('empty', 'entry-points'); const emptyId = f.start('empty');
+  assert.match(f.run(['run', emptyId], null, { FAKE_PERF_EMPTY: '1' }), /completed discovery with no candidates/);
+  f.profile('clean', 'cost-centers'); const cleanId = f.start('clean');
+  assert.match(f.run(['run', cleanId], null, { FAKE_PERF_CLEAN: '1' }), /completed review with no findings/);
+  assert.notEqual(empty, id);
+});
+
+test('rejected findings skip solutions and failed assessments preserve provisional suggestions', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start();
+  f.run(['run', id], null, { FAKE_PERF_REJECT: '1' });
+  let d = JSON.parse(f.run(['perf', 'findings', '--confirmation', 'rejected', '--json']))[0];
+  assert.equal(d.performance.alternatives.length, 0); assert.equal(d.confirmation, 'rejected');
+  const next = f.start('perf', ['--force']);
+  const bad = assessment(); bad.alternatives[0].status = 'unresolved';
+  const file = path.join(f.dir, 'assessment.json'); fs.writeFileSync(file, JSON.stringify(bad));
+  assert.notEqual(f.cmd(['run', next], null, { FAKE_PERF_ASSESSMENT: file }).status, 0);
+  d = JSON.parse(f.run(['perf', 'findings', '--scan', next, '--json']))[0];
+  assert.equal(d.performance.state, 'failed'); assert.equal(d.confirmation, 'pending'); assert.equal(d.performance.assessment, null);
+  assert.match(d.next_action, /provisional/);
+  assert.match(f.run(['status', '--scan', next]), /assessment failure/);
+  f.run(['continue', '--scan', next]); f.run(['run', next]);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', next)[0].status, 'done');
+});
+
+test('discovery shares only compatible snapshots; review reuse requires full profile and call context', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.run(['run', id]);
+  const reused = f.start(); assert.equal(f.sql('SELECT reused_from FROM perf_scans WHERE scan_id=?', reused)[0].reused_from, id);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='unchanged'", reused)[0].n, 1);
+  f.run(['run', reused]);
+  f.profile('compatible', 'bidirectional', ['--model', 'codex:other']);
+  const differentModel = f.start('compatible'); assert.equal(f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?', differentModel)[0].discovery_state, 'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='pending'", differentModel)[0].n, 1);
+  f.profile('different', 'entry-points'); const differentStrategy = f.start('different');
+  assert.equal(f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?', differentStrategy)[0].discovery_state, 'pending');
+  f.profile('scoped', 'bidirectional', ['--only', 'src/a.js']); const scoped = f.start('scoped');
+  assert.equal(f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?', scoped)[0].discovery_state, 'pending');
+  fs.appendFileSync(path.join(f.repo, 'src/b.js'), '// changed caller\n'); f.commit(); const changed = f.start();
+  assert.equal(f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?', changed)[0].discovery_state, 'pending');
+  assert.notEqual(f.cmd(['start', '--profile', 'perf', '--new', '--incremental-from', 'any-profile']).status, 0);
+});
+
+test('performance repeat preserves plan, chunks and context; changed commits require fresh discovery', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.run(['run', id]);
+  const replay = Number(f.run(['repeat', id]).match(/^scan (\d+)/m)[1]);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', replay)[0].plan_json, f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json);
+  assert.equal(f.sql('SELECT context_json FROM chunks WHERE scan_id=?', replay)[0].context_json, f.sql('SELECT context_json FROM chunks WHERE scan_id=?', id)[0].context_json);
+  f.run(['run', replay]); assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n, 1);
+  fs.appendFileSync(path.join(f.repo, 'src/b.js'), '// changed\n'); const head = f.commit();
+  const output = f.run(['repeat', id, '--commit', head]);
+  const changed = Number(output.match(/^scan (\d+)/m)[1]);
+  assert.match(output, /discovery and review use the new pinned commit/);
+  assert.doesNotMatch(output, /same profile and plan/);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', changed)[0].plan_json, null);
+});
+
+test('historical assessments retain distinct observations and cannot replace newer confirmation', (t) => {
+  const f = fixture(t); f.profile(); const old = f.start(); f.apply(old); f.submit(old, f.claim(old));
+  const owner = 'old-assessor'; assert.match(f.run(['perf', 'assessment-claim', old, '--owner', owner]), /ASSESSMENT/);
+  f.run(['stop', '--scan', old]);
+  f.profile('new', 'bidirectional', ['--model', 'codex:other']);
+  const next = f.start('new', ['--force']); f.run(['run', next], null, { FAKE_PERF_REJECT: '1' });
+  const id = f.sql('SELECT id FROM findings')[0].id;
+  f.run(['perf', 'assessment-submit', old, id, '--owner', owner], assessment());
+  assert.equal(f.sql('SELECT confirmation FROM findings')[0].confirmation, 'not_confirmed');
+  const obs = JSON.parse(f.run(['perf', 'show', id, '--json'])).observations;
+  assert.deepEqual(obs.map((x) => x.confirmation), ['confirmed', 'rejected']);
+});
+
+test('bug findings cannot merge with performance findings even at the same title and location', (t) => {
+  const f = fixture(t); f.profile(); const perf = f.start(); f.run(['run', perf]);
+  f.run(['profile', 'register', 'bugs', '--prompt', 'default', '--model', 'codex:m1', '--no-plan']);
+  const bugs = Number(f.run(['start', '--profile', 'bugs', '--force']).match(/^scan (\d+)/m)[1]);
+  let claim; while ((claim = f.run(['claim', bugs, '--owner', 'bugs'])).startsWith('CHUNK')) {
+    const chunk = Number(claim.match(/^CHUNK (\d+)/)[1]); const items = JSON.parse(f.sql('SELECT items_json FROM chunks WHERE id=?', chunk)[0].items_json);
+    f.run(['submit', bugs, chunk, '--owner', 'bugs'], Object.fromEntries(items.map((it) => [it.path, it.path === 'src/a.js' ? [{ ...candidate, type: 'logic' }] : []])));
+  }
+  assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n, 2);
+  f.run(['dupes', 'cluster', '--type', 'performance,logic']); assert.equal(f.sql('SELECT COUNT(*) n FROM dupe_groups')[0].n, 0);
+  assert.match(f.run(['query']), /1 finding/);
+});
+
+test('benchmark persists one round per strategy with identical settings and incomplete reports', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'codex', '--prompt', 'default', '--model', 'codex:m1', '--chunk-kb', 8]);
+  const commit = f.git('rev-parse', 'HEAD');
+  f.run(['perf', 'benchmark', 'start', '--profile', 'codex', '--commit', commit, '--prepare']);
+  const trials = f.sql('SELECT * FROM perf_trials'); assert.equal(trials.length, 3);
+  assert.ok(trials.every((x) => x.round === 1));
+  for (const t of trials) { const s = f.sql('SELECT options_json FROM scans WHERE id=?', t.scan_id)[0]; const o = JSON.parse(s.options_json); assert.equal(o.chunkKb, 40); assert.equal(o.maxUsd, undefined); }
+  let report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json'])); assert.equal(report.complete, false); assert.equal(report.recommendation, null); assert.equal(report.next_experiment_projection.cost, null);
+  f.run(['perf', 'benchmark', 'continue', 1]);
+  report = JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])); assert.equal(report.complete, true); assert.equal(report.trials.length, 3);
+  assert.equal(report.union.confirmed_findings, 1); assert.equal(report.trials[0].coverage.findings, 1); assert.ok(report.actual_cost > 0);
+  assert.ok(report.next_experiment_projection.cost.length === 2); assert.equal(f.sql('SELECT status FROM perf_benchmarks')[0].status, 'awaiting-decision');
+  const before = report.recommendation;
+  for (const [index, trial] of trials.entries()) {
+    const a = assessment(); a.impact = index ? 'low' : 'high';
+    if (!index) a.alternatives.push(...Array.from({ length: 8 }, (_, i) => ({ ...clone(a.alternatives[0]), id: `extra-${i}` })));
+    f.exec(`UPDATE perf_details SET assessment_json='${JSON.stringify(a).replace(/'/g, "''")}' WHERE scan_id=${trial.scan_id}`);
+  }
+  report = JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json']));
+  assert.equal(report.recommendation, before); // Extra prose/alternatives and subjective impact do not buy a win.
+  assert.ok(report.strategies.every((s) => s.best_trial.assessed_findings === 1));
+  assert.ok(report.strategies.every((s) => !s.best_trial.selection_basis.includes('high=3')));
+  assert.equal(f.sql('SELECT MAX(round) n FROM perf_trials')[0].n, 1);
+  assert.notEqual(f.cmd(['perf', 'benchmark', 'continue', 1, '--round', 6]).status, 0);
+});
+
+test('discovery-only persists the plan without starting review, and normal execution reuses it', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start();
+  f.run(['run', id, '--discovery-only']);
+  assert.equal(f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?', id)[0].discovery_state, 'done');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n, 0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE scan_id=? AND state='done'", id)[0].n, 0);
+  assert.equal(f.sql('SELECT workflow_task FROM scans WHERE id=?', id)[0].workflow_task, null);
+  assert.deepEqual(f.sql('SELECT kind FROM agent_runs').map((x) => x.kind), ['discovery']);
+  f.run(['run', id]);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM perf_details WHERE state='done'")[0].n, 1);
+});
+
+test('benchmark overlaps trials within phase barriers and a shared review budget', (t) => {
+  const f = fixture(t);
+  f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  f.run(['perf', 'benchmark', 'continue', 1], null, workerBarrier(f, { discovery: 3, work: 2, 'path-audit': 3 }));
+  const calls = f.sql('SELECT scan_id,kind,started,ended FROM agent_runs').map((r) => ({ ...r, start: Date.parse(r.started), end: Date.parse(r.ended) }));
+  const discovery = calls.filter((r) => r.kind === 'discovery');
+  const audits = calls.filter((r) => r.kind === 'path-audit');
+  const work = calls.filter((r) => ['review', 'assessment'].includes(r.kind));
+  assert.equal(discovery.length, 3); assert.equal(audits.length, 3);
+  const peak = (rows) => Math.max(...rows.map((r) => rows.filter((x) => x.start <= r.start && x.end > r.start).length));
+  assert.equal(peak(discovery), 3); assert.equal(peak(audits), 3);
+  assert.ok(Math.min(...work.map((r) => r.start)) >= Math.max(...discovery.map((r) => r.end)));
+  assert.ok(Math.min(...audits.map((r) => r.start)) >= Math.max(...work.map((r) => r.end)));
+  assert.ok(work.some((r) => work.some((x) => x.scan_id !== r.scan_id && x.start < r.end && x.end > r.start)));
+  assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])).complete, true);
+});
+
+test('benchmark aggregate review and assessment never exceed the smallest configured lane limit', (t) => {
+  const f = fixture(t);
+  f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  f.exec("UPDATE scans SET options_json=json_set(options_json,'$.lanes',2)");
+  f.run(['perf', 'benchmark', 'continue', 1], null, workerBarrier(f, { discovery: 2, work: 2, 'path-audit': 2 }));
+  const calls = f.sql('SELECT scan_id,kind,started,ended FROM agent_runs').map((r) => ({ ...r, start: Date.parse(r.started), end: Date.parse(r.ended) }));
+  const peak = (rows) => Math.max(...rows.map((r) => rows.filter((x) => x.start <= r.start && x.end > r.start).length));
+  assert.equal(peak(calls), 2);
+  for (const id of new Set(calls.map((r) => r.scan_id))) assert.ok(peak(calls.filter((r) => r.scan_id === id)) <= 2);
+  assert.equal(calls.filter((r) => r.kind === 'assessment').length, 3);
+  assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])).complete, true);
+});
+
+test('nested lane budgets release capacity when parent admission fails', async () => {
+  let failed = false;
+  const acquire = P.createLaneBudget(1, async () => {
+    if (!failed) { failed = true; throw new Error('admission failed'); }
+    return () => {};
+  });
+  await assert.rejects(acquire(), /admission failed/);
+  const release = await acquire(); release(); release();
+  (await acquire())();
+});
+
+test('benchmark checks every trial owner before starting parallel discovery', (t) => {
+  const f = fixture(t);
+  f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  const id = f.sql('SELECT MAX(scan_id) id FROM perf_trials')[0].id;
+  f.exec(`UPDATE scans SET workflow_task='pid:${process.pid}' WHERE id=${id}`);
+  assert.match(f.cmd(['perf', 'benchmark', 'continue', 1]).stderr, /already has a runner/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n, 0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM perf_scans WHERE discovery_state='pending'")[0].n, 3);
+});
+
+test('Workflow performance entry uses the identical pinned executor with fake runners', async (t) => {
+  const f = fixture(t, 'claude'); f.profile(); const id = f.start();
+  const script = fs.readFileSync(path.resolve(__dirname, '../workflows/scan.js'), 'utf8').replace(/^export const meta =/, 'const meta =');
+  const context = { args: { performance: true, cli: CLI, root: f.repo, home: f.env.BUGSCAN_HOME, scanId: id }, phase: () => {}, parallel: (tasks) => Promise.all(tasks.map((task) => task())),
+    agent: async (prompt) => { assert.match(prompt, new RegExp(`run ${id}`)); f.run(['run', id]); return { scan: id, completed: true }; } };
+  const result = await new vm.Script(`(async () => {${script}\n})()`).runInNewContext(context);
+  assert.equal(result.completed, true); assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('performance assessment ownership survives stop and rejects reclaimed workers', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const finding = f.sql('SELECT id FROM findings')[0].id;
+  f.run(['perf', 'assessment-claim', id, '--owner', 'old']); f.run(['stop', '--scan', id]);
+  assert.equal(f.run(['perf', 'assessment-claim', id, '--owner', 'stopped']).trim(), 'NONE');
+  f.run(['continue', '--scan', id, '--reclaim']);
+  assert.match(f.run(['perf', 'assessment-claim', id, '--owner', 'new']), /ASSESSMENT/);
+  assert.notEqual(f.cmd(['perf', 'assessment-submit', id, finding, '--owner', 'old'], assessment()).status, 0);
+  f.run(['perf', 'assessment-submit', id, finding, '--owner', 'new'], assessment());
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('closed scans reject owned assessments without changing shared finding state', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const finding = f.sql('SELECT id FROM findings')[0].id;
+  f.run(['perf', 'assessment-claim', id, '--owner', 'external']);
+  f.run(['stop', '--scan', id, '--close']);
+  const before = f.sql('SELECT confirmation,severity FROM findings WHERE id=?', finding)[0];
+  const result = f.cmd(['perf', 'assessment-submit', id, finding, '--owner', 'external'], assessment());
+  assert.notEqual(result.status, 0); assert.match(result.stderr, /no longer accepts assessments/);
+  assert.deepEqual(f.sql('SELECT confirmation,severity FROM findings WHERE id=?', finding)[0], before);
+  assert.equal(f.sql('SELECT state FROM perf_details WHERE finding_id=?', finding)[0].state, 'confirming');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_alternatives')[0].n, 0);
+});
+
+test('performance spending limit gates discovery and assessment without losing pending work', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start();
+  f.exec(`INSERT INTO agent_runs(scan_id,kind,runner,started,ended,usd) VALUES(${id},'discovery','codex','2026-01-01','2026-01-01',1)`);
+  f.run(['limits', '--scan', id, '--max-usd', '0.5']);
+  f.run(['run', id]);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'stopped');
+  assert.equal(f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?', id)[0].discovery_state, 'pending');
+  f.run(['continue', '--scan', id, '--max-usd', '10']); f.apply(id); f.submit(id, f.claim(id));
+  f.run(['limits', '--scan', id, '--max-usd', '0.5']);
+  assert.equal(f.run(['perf', 'assessment-claim', id, '--owner', 'limited']).trim(), 'NONE');
+  assert.equal(f.sql('SELECT state FROM perf_details')[0].state, 'pending');
+  f.run(['continue', '--scan', id, '--max-usd', '10']); f.run(['run', id]);
+  assert.equal(f.sql('SELECT state FROM perf_details')[0].state, 'done');
+});
+
+test('OpenCode native reads receive a pinned source mirror even when HEAD changes', (t) => {
+  const f = fixture(t, 'opencode'); f.profile(); const id = f.start(); const commit = f.git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(f.repo, 'src/a.js'), 'changed\n'); f.commit();
+  const context = f.run(['perf', 'discovery-context', id]);
+  const mirror = context.match(/Pinned-source mirror: ([^\n]+)\. Use native/)[1];
+  assert.equal(fs.readFileSync(path.join(mirror, 'src/a.js'), 'utf8'), source);
+  assert.match(mirror, new RegExp(commit));
+  assert.equal(fs.readFileSync(path.join(f.repo, 'src/a.js'), 'utf8'), 'changed\n');
+  f.run(['run', id]); assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('performance defaults can use the configured host model before a saved init choice', (t) => {
+  const f = fixture(t); fs.mkdirSync(f.env.CODEX_HOME, { recursive: true }); fs.writeFileSync(path.join(f.env.CODEX_HOME, 'config.toml'), 'model = "host-configured"\n');
+  const id = Number(f.run(['perf', 'scan', '--prepare', '--label', 'named']).match(/starting performance scan (\d+)/)[1]);
+  const spec = JSON.parse(f.sql('SELECT p.spec_json FROM scans s JOIN review_profiles p ON p.id=s.profile_id WHERE s.id=?', id)[0].spec_json);
+  assert.equal(spec.model, 'codex:host-configured'); assert.equal(f.sql('SELECT label FROM scans WHERE id=?', id)[0].label, 'named');
+});
+
+test('mixed profile batches keep separate planners and route every Workflow scan', async (t) => {
+  const f = fixture(t, 'claude'); f.profile('first'); f.profile('second', 'cost-centers');
+  f.run(['profile', 'register', 'bug', '--prompt', 'default', '--model', 'opus', '--no-plan']);
+  const output = f.run(['start', '--profile', 'first,second,bug']);
+  const nexts = output.split('\n').filter((l) => l.startsWith('NEXT ')); assert.equal(nexts.length, 1);
+  const next = JSON.parse(nexts[0].slice(5)); assert.equal(next.follow.length, 2); assert.equal(next.performance, true);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_scans')[0].n, 2);
+  assert.ok(f.sql('SELECT plan_json FROM scans').every((s) => s.plan_json === null));
+});
+
+test('inconclusive benchmark evidence never starts another round automatically', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
+  f.exec("UPDATE perf_trials SET path_audit_json=NULL WHERE strategy='entry-points'");
+  let report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json'])); assert.equal(report.complete, false); assert.equal(report.recommendation, null); assert.ok(report.actual_cost > 0);
+  assert.notEqual(f.cmd(['perf', 'benchmark', 'continue', '--round', 2]).status, 0);
+  f.run(['perf', 'benchmark', 'continue']);
+  assert.equal(f.sql('SELECT MAX(round) n FROM perf_trials')[0].n, 1);
+  f.run(['perf', 'benchmark', 'continue', '--round', 2, '--prepare']);
+  report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json'])); assert.equal(report.complete, false); assert.equal(report.trials.length, 6);
+});
+
+test('ordinary any-profile reuse and planner reuse exclude performance scans', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.run(['run', id]);
+  f.run(['profile', 'register', 'bugs', '--prompt', 'default', '--model', 'codex:m1']);
+  const bugs = Number(f.run(['start', '--profile', 'bugs', '--incremental-from', 'any-profile']).match(/^scan (\d+)/m)[1]);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', bugs)[0].plan_json, null);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='unchanged'", bugs)[0].n, 0);
+  const claim = f.run(['claim', bugs, '--owner', 'bug']); const chunk = Number(claim.match(/^CHUNK (\d+)/)[1]);
+  const items = JSON.parse(f.sql('SELECT items_json FROM chunks WHERE id=?', chunk)[0].items_json);
+  const bad = Object.fromEntries(items.map((x) => [x.path, [{ ...candidate, type: undefined, category: 'performance' }]]));
+  assert.notEqual(f.cmd(['submit', bugs, chunk, '--owner', 'bug'], bad).status, 0);
+});
+
+test('scan removal cleans performance state and retains benchmark trials for reports', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  f.run(['stop', '--scan', id]); f.run(['scans', 'rm', id]);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n, 0);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_alternatives')[0].n, 0);
+  f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  const trial = f.sql('SELECT scan_id FROM perf_trials')[0].scan_id;
+  f.run(['stop', '--scan', trial]);
+  const rejected = f.cmd(['scans', 'rm', trial]); assert.notEqual(rejected.status, 0); assert.match(rejected.stderr, /retain it/);
+});
+
+test('unresolved dispatch cannot become validated benchmark coverage', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  const unresolved = plan(); unresolved.paths[0].edges.push({ from: 'cost', to: null, kind: 'unresolved', reason: 'generic callback', evidence: { path: 'src/a.js', line: 2, quote: 'JSON.parse' } });
+  const file = path.join(f.dir, 'unresolved.json'); fs.writeFileSync(file, JSON.stringify(unresolved));
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')], null, { FAKE_PERF_DISCOVERY: file });
+  const report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.equal(report.complete, true); assert.equal(report.recommendation, null); assert.equal(report.union.paths, 0);
+  assert.ok(report.trials.every((t) => t.path_completeness.unresolved === 1));
+});
+
+test('ordinary model benchmark publication excludes static performance scans', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.run(['run', id]);
+  const config = path.join(f.dir, 'export.json'), dest = path.join(f.dir, 'site.json');
+  fs.writeFileSync(config, JSON.stringify({ minScanKb: 0.001, stores: { store: { repo: 'fixture' } }, effortStudies: [{ store: 'store', scans: [id] }] }));
+  const result = spawnSync(process.execPath, [path.resolve(__dirname, '../bin/site-export.js'), '--home', f.dir, '--config', config, '--out', dest], { cwd: f.repo, env: f.env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(dest, 'utf8')).repos.length, 0);
+});
+
+test('concurrent perf scan selection creates only one matching open scan', async (t) => {
+  const f = fixture(t); f.profile();
+  const children = [];
+  const launch = async () => {
+    const child = spawn(process.execPath, [CLI, 'perf', 'scan', '--profile', 'perf', '--prepare'], { cwd: f.repo, env: f.env });
+    children.push(child);
+    let out = '', err = ''; child.stdout.on('data', (b) => { out += b; }); child.stderr.on('data', (b) => { err += b; });
+    const [code] = await once(child, 'close', { signal: AbortSignal.timeout(10000) });
+    assert.equal(code, 0, err);
+    return Number(out.match(/(?:starting|resuming) performance scan (\d+)/)[1]);
+  };
+  try {
+    const ids = await Promise.all([launch(), launch()]); assert.equal(ids[0], ids[1]); assert.equal(f.sql('SELECT COUNT(*) n FROM scans')[0].n, 1);
+  } finally {
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
+});
+
+test('review and independent assessment share one total concurrency budget', (t) => {
+  const f = fixture(t); f.profile();
+  for (const file of ['src/a.js', 'src/b.js']) fs.writeFileSync(path.join(f.repo, file), source + '//' + 'padding'.repeat(7000) + '\n');
+  f.commit();
+  const discovery = plan();
+  discovery.targets.push(...clone(discovery.targets).map((x) => ({ ...x, id: x.id + '2', path: 'src/b.js' })));
+  const second = clone(discovery.paths[0]); second.id += '2'; second.nodes = second.nodes.map((x) => x + '2'); second.edges.forEach((e) => { e.from += '2'; e.to += '2'; e.evidence.path = 'src/b.js'; }); discovery.paths.push(second);
+  const file = path.join(f.dir, 'discovery.json'); fs.writeFileSync(file, JSON.stringify(discovery));
+  f.run(['perf', 'scan', '--profile', 'perf', '--concurrency', 2], null, { FAKE_PERF_DISCOVERY: file, FAKE_SLEEP_MS: '100' });
+  const runs = f.sql("SELECT started,ended FROM agent_runs WHERE kind IN ('review','assessment')");
+  const events = runs.flatMap((r) => [[Date.parse(r.started), 1], [Date.parse(r.ended), -1]]).sort((a,b) => a[0]-b[0] || a[1]-b[1]);
+  let active = 0, max = 0; for (const [,delta] of events) { active += delta; max = Math.max(max, active); }
+  assert.ok(max <= 2); assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 2);
+});
+
+test('repeating a reused review retains its donor candidate and provisional context', (t) => {
+  const f = fixture(t); f.profile(); const first = f.start(); f.run(['run', first]);
+  const reused = f.start(); f.run(['run', reused]);
+  const before = f.sql('SELECT candidate_json,provisional_json FROM perf_details WHERE scan_id=?', reused)[0];
+  assert.deepEqual(JSON.parse(before.provisional_json), ['skip serialization']);
+  const repeat = Number(f.run(['repeat', reused]).match(/^scan (\d+)/m)[1]);
+  assert.deepEqual(f.sql('SELECT candidate_json,provisional_json FROM perf_details WHERE scan_id=?', repeat)[0], before);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', repeat)[0].status, 'active');
+  f.run(['run', repeat]); assert.equal(f.sql('SELECT status FROM scans WHERE id=?', repeat)[0].status, 'done');
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--scan', repeat, '--json'])).length, 1);
+});
+
+test('replacement discovery cannot discard an already inherited review context', (t) => {
+  const f = fixture(t); f.profile(); const first = f.start(); f.run(['run', first]);
+  const reused = f.start();
+  assert.equal(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'", reused)[0].state, 'unchanged');
+  const before = f.sql('SELECT plan_json FROM scans WHERE id=?', reused)[0].plan_json;
+  const observations = f.sql('SELECT * FROM seen WHERE scan_id=?', reused);
+  const details = f.sql('SELECT * FROM perf_details WHERE scan_id=?', reused);
+  assert.equal(observations.length, 1); assert.equal(details.length, 1);
+  const changed = plan(); changed.reason = 'A distinct discovery context';
+  for (const replacement of [{ targets: [], paths: [], reason: 'none' }, changed]) {
+    const result = f.cmd(['perf', 'discovery-submit', reused], replacement);
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /including reused reviews/);
+    assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', reused)[0].plan_json, before);
+    assert.deepEqual(f.sql('SELECT * FROM seen WHERE scan_id=?', reused), observations);
+    assert.deepEqual(f.sql('SELECT * FROM perf_details WHERE scan_id=?', reused), details);
+  }
+  f.run(['run', reused]);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', reused)[0].status, 'done');
+});
+
+for (const sameCategory of [false, true]) test(`candidate payloads follow assigned finding IDs after historical reuse (${sameCategory ? 'same' : 'different'} categories)`, (t) => {
+  const f = fixture(t); f.profile();
+  const first = f.start(); f.apply(first);
+  f.submit(first, f.claim(first), [{ ...candidate, category: 'owning-copy', title: 'Prior request preparation' }]);
+  f.run(['run', first]);
+  const historical = f.sql('SELECT finding_id FROM perf_details WHERE scan_id=?', first)[0].finding_id;
+
+  const id = f.start('perf', ['--force']); f.apply(id);
+  const reports = [
+    { ...candidate, category: 'owning-copy', title: 'Repeated request preparation', detail: 'Copy payload.', provisional: ['Transfer ownership.'] },
+    { ...candidate, category: sameCategory ? 'owning-copy' : 'unused-preparation', title: 'Repeated request preparation', detail: 'Prepare before guard.', provisional: ['Check the guard first.'] },
+  ];
+  f.submit(id, f.claim(id), reports);
+  const rows = f.sql('SELECT finding_id,candidate_json,provisional_json FROM perf_details WHERE scan_id=? ORDER BY finding_id', id);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].finding_id, historical);
+  for (let i = 0; i < rows.length; i++) {
+    assert.equal(JSON.parse(rows[i].candidate_json).detail, reports[i].detail);
+    assert.equal(JSON.parse(rows[i].candidate_json).category, reports[i].category);
+    assert.deepEqual(JSON.parse(rows[i].provisional_json), reports[i].provisional);
+    const prompt = f.run(['perf', 'assessment-claim', id, '--owner', `assessor-${i}`]);
+    assert.match(prompt, new RegExp(`^ASSESSMENT ${rows[i].finding_id}\\n`));
+    assert.ok(prompt.includes(reports[i].detail));
+    assert.ok(prompt.includes(reports[i].provisional[0]));
+    f.run(['perf', 'assessment-submit', id, rows[i].finding_id, '--owner', `assessor-${i}`], assessment());
+  }
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('reports sharing one assigned identity retain its first submitted assessment payload', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id);
+  const reports = [
+    { ...candidate, detail: 'First source observation.', provisional: ['First suggestion.'] },
+    { ...candidate, detail: 'Later source observation.', provisional: ['Later suggestion.'] },
+  ];
+  f.submit(id, f.claim(id), reports);
+  const rows = f.sql('SELECT candidate_json,provisional_json FROM perf_details WHERE scan_id=?', id);
+  assert.equal(rows.length, 1);
+  assert.equal(JSON.parse(rows[0].candidate_json).detail, reports[0].detail);
+  assert.deepEqual(JSON.parse(rows[0].provisional_json), reports[0].provisional);
+});
+
+test('discovery repairs invalid schema with a bounded, separately accounted correction', (t) => {
+  const f = fixture(t); f.profile();
+  const id = f.start(); f.run(['run', id], null, { FAKE_PERF_BAD_ONCE: path.join(f.dir, 'bad-once') });
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery-fix'")[0].n, 1);
+  const artifact = path.join(f.env.BUGSCAN_HOME, 'scans', String(id), 'performance-discovery-reply.json');
+  assert.equal(fs.statSync(artifact).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(fs.readFileSync(artifact, 'utf8')).text.length > 0, true);
+});
+
+test('source-supported static reductions can remain unquantified without a fabricated benefit per LOC', () => {
+  for (const [before, after] of [[null, null], ['N allocations', 'one allocation']]) {
+    const a = assessment(); Object.assign(a.alternatives[0].benefit, { before, after });
+    P.validateAssessment(a, read);
+    assert.equal(a.alternatives[0].benefit.quantified, false);
+    assert.equal(a.alternatives[0].benefit_per_loc, undefined);
+  }
+  const measured = assessment(); Object.assign(measured.alternatives[0].benefit, { evidence: 'measured', before: 'N allocations', after: 'one allocation' });
+  assert.throws(() => P.validateAssessment(measured, read));
+  const mixed = assessment(); Object.assign(mixed.alternatives[0].benefit, { before: 3, after: null });
+  assert.throws(() => P.validateAssessment(mixed, read));
+});
+
+test('assessment recovery receives validator error and preserves raw replies privately', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  f.exec("UPDATE perf_details SET state='failed',error='evidence quote does not match src/a.js:2'");
+  f.run(['continue', '--scan', id]);
+  const prompt = f.run(['perf', 'assessment-claim', id, '--owner', 'recover']);
+  assert.match(prompt, /Previous attempt failed validation: evidence quote does not match/);
+  f.run(['continue', '--scan', id, '--reclaim']); f.run(['run', id]);
+  const artifacts = path.join(f.env.BUGSCAN_HOME, 'scans', String(id), 'assessments');
+  const files = fs.readdirSync(artifacts); assert.equal(files.length, 1);
+  assert.equal(fs.statSync(path.join(artifacts, files[0])).mode & 0o777, 0o600);
+});
+
+test('assessment parsing encodes literal controls without changing verdicts, evidence or structure', () => {
+  const a = assessment(); a.rationale = 'Quotes " and escaped backslashes \\ remain literal';
+  Object.assign(a.evidence[0], { line: 1, end_line: 2, quote: source.trimEnd() });
+  const raw = JSON.stringify(a).replaceAll('\\n', '\n');
+  assert.throws(() => JSON.parse(raw));
+  for (const reply of [raw, `Narrative with "quotes"\n\`\`\`json\n${raw}\n\`\`\``]) {
+    const parsed = P.extractAssessment(reply, RN.extractJson);
+    assert.match(parsed.format_normalization, /literal control/);
+    delete parsed.format_normalization; assert.deepEqual(parsed, a);
+    P.validateAssessment(parsed, read);
+  }
+  assert.deepEqual(P.extractAssessment(JSON.stringify(a), RN.extractJson), a);
+  assert.throws(() => P.validateAssessment(P.extractAssessment(raw.slice(0, -1), RN.extractJson), read));
+  const unsupported = raw.replace('items.map(cost)', 'invented work');
+  assert.throws(() => P.validateAssessment(P.extractAssessment(unsupported, RN.extractJson), read), /quote does not match/);
+});
+
+for (const saved of [false, true]) test(`literal-newline assessment ${saved ? 'recovery reuses the independent saved reply' : 'succeeds in its original independent run'}`, (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const a = assessment(); Object.assign(a.evidence[0], { line: 1, end_line: 2, quote: source.trimEnd() });
+  const raw = JSON.stringify(a).replaceAll('\\n', '\n');
+  const dir = path.join(f.env.BUGSCAN_HOME, 'scans', String(id), 'assessments');
+  if (saved) {
+    const detail = f.sql('SELECT finding_id FROM perf_details WHERE scan_id=?', id)[0];
+    const key = f.sql('SELECT context_key FROM perf_scans WHERE scan_id=?', id)[0].context_key;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${detail.finding_id}-saved.json`), JSON.stringify({ context_key: key, text: raw }), { mode: 0o600 });
+    f.exec("UPDATE perf_details SET state='failed',error='confirmation must be confirmed|rejected'");
+  }
+  const replyFile = path.join(f.dir, 'reply.json'); fs.writeFileSync(replyFile, raw);
+  f.run(['run', id], undefined, { FAKE_PERF_ASSESSMENT: replyFile });
+  const detail = f.sql('SELECT state,confirmation,assessment_json FROM perf_details WHERE scan_id=?', id)[0];
+  assert.equal(detail.state, 'done'); assert.equal(detail.confirmation, 'confirmed');
+  assert.match(JSON.parse(detail.assessment_json).format_normalization, /literal control/);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='assessment'", id)[0].n, saved ? 0 : 1);
+  const files = fs.readdirSync(dir); assert.equal(files.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, files[0]), 'utf8')).text, raw);
+});
+
+test('five explicit improvement cycles retain frozen strategy revisions and execution settings', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1', '--effort', 'low']);
+  const commit = f.git('rev-parse', 'HEAD');
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', commit]);
+  const original = f.sql('SELECT p.spec_json FROM perf_trials t JOIN scans s ON s.id=t.scan_id JOIN review_profiles p ON p.id=s.profile_id WHERE t.round=1');
+  for (let round = 2; round <= 5; round++) {
+    const revision = { version: round, rationale: `Observed gaps from round ${round - 1}`, strategies: Object.fromEntries(P.STRATEGIES.map((s) => [s, `Cycle ${round} procedure for ${s}`])) };
+    const file = path.join(f.dir, `revision-${round}.json`); fs.writeFileSync(file, JSON.stringify(revision));
+    f.run(['perf', 'benchmark', 'continue', 1, '--round', round, '--revision-file', file]);
+    const report = JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])); assert.equal(report.complete, true);
+    for (const trial of report.trials.filter((x) => x.round === round)) {
+      assert.equal(trial.execution.model, 'codex:m1'); assert.equal(trial.execution.effort, 'low'); assert.equal(trial.execution.chunk_kb, 40);
+      assert.equal(trial.strategy_snapshot.version, round); assert.match(trial.strategy_snapshot.instructions, new RegExp(`Cycle ${round}`));
+      assert.equal(trial.revision.rationale, revision.rationale);
+    }
+  }
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_trials')[0].n, 15);
+  assert.deepEqual(f.sql('SELECT p.spec_json FROM perf_trials t JOIN scans s ON s.id=t.scan_id JOIN review_profiles p ON p.id=s.profile_id WHERE t.round=1'), original);
+  assert.notEqual(f.cmd(['perf', 'benchmark', 'continue', 1, '--round', 6]).status, 0);
+});
+
+test('old four-round trial stores upgrade without losing their retained rows', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  const original = f.sql('SELECT benchmark_id,strategy,round,scan_id,path_audit_json FROM perf_trials');
+  f.exec(`ALTER TABLE perf_trials RENAME TO perf_trials_new;
+    CREATE TABLE perf_trials (benchmark_id INTEGER NOT NULL,strategy TEXT NOT NULL,round INTEGER NOT NULL CHECK(round BETWEEN 1 AND 4),scan_id INTEGER NOT NULL,path_audit_json TEXT,PRIMARY KEY(benchmark_id,strategy,round));
+    INSERT INTO perf_trials SELECT benchmark_id,strategy,round,scan_id,path_audit_json FROM perf_trials_new;
+    DROP TABLE perf_trials_new;`);
+  f.run(['perf', 'benchmark', 'report', 1, '--json']);
+  assert.deepEqual(f.sql('SELECT benchmark_id,strategy,round,scan_id,path_audit_json FROM perf_trials'), original);
+  assert.deepEqual(f.sql('SELECT * FROM perf_trials_v1_backup'), original);
+});
+
+test('assessment source offsets can correct unique literal quotes without changing their text', () => {
+  const a = assessment(); a.evidence[0].line = 1;
+  assert.throws(() => P.validateAssessment(a, read));
+  P.locateAssessmentEvidence(a, read); P.validateAssessment(a, read);
+  assert.equal(a.evidence[0].submitted_line, 1); assert.equal(a.evidence[0].line, 2);
+  const duplicate = assessment(); duplicate.evidence[0].line = 3;
+  P.locateAssessmentEvidence(duplicate, () => [source.trimEnd().split('\n')[1], source.trimEnd().split('\n')[1]]);
+  assert.equal(duplicate.evidence[0].line, 3);
+  const invented = assessment(); invented.evidence[0].quote = 'invented source';
+  P.locateAssessmentEvidence(invented, read); assert.throws(() => P.validateAssessment(invented, read));
+});
+
+test('validated core functions retain coverage when an audited side branch remains unresolved', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  const discovery = plan(); discovery.paths[0].edges.push({ from: 'entry', to: null, kind: 'unresolved', reason: 'callback receiver unknown', evidence: { path: 'src/a.js', line: 1, quote: 'items.map(cost)' } });
+  const dfile = path.join(f.dir, 'discovery.json'); fs.writeFileSync(dfile, JSON.stringify(discovery));
+  const audit = { paths: [{ id: 'request', status: 'unresolved', reason: 'core call proven, side branch unknown', root_validated: true,
+    edges: [{ index: 0, status: 'validated', reason: 'map references cost' }, { index: 1, status: 'unresolved', reason: 'unknown receiver' }] }] };
+  const afile = path.join(f.dir, 'audit.json'); fs.writeFileSync(afile, JSON.stringify(audit));
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')], null, { FAKE_PERF_DISCOVERY: dfile, FAKE_PERF_AUDIT: afile });
+  const report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.equal(report.complete, true); assert.equal(report.union.functions, 2); assert.equal(report.union.paths, 0);
+  assert.ok(report.trials.every((t) => t.path_completeness.unresolved === 1 && t.coverage.functions === 1));
+  assert.equal(report.overlap.length, 3); assert.ok(report.overlap.every((o) => o.functions.length === 2));
+  assert.ok(report.strategies.every((s) => s.best_trial.round === 1)); assert.equal(report.recommendation, null);
+});
+
+test('best strategy revisions can be transferred to a distinct target benchmark', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  const file = path.join(f.dir, 'best.json');
+  const revision = { version: 5, versions: { 'entry-points': 3, 'cost-centers': 4, bidirectional: 2 }, rationale: 'Transfer each strategy best trial without target-specific findings',
+    strategies: Object.fromEntries(P.STRATEGIES.map((s) => [s, `Best ${s} procedure`])) };
+  fs.writeFileSync(file, JSON.stringify(revision));
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--revision-file', file, '--prepare']);
+  const report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  for (const t of report.trials) {
+    assert.equal(t.strategy_snapshot.version, revision.versions[t.strategy]); assert.match(t.strategy_snapshot.instructions, /Best/);
+    assert.equal(t.strategy_snapshot.instructions.split('\n== REVISED DISCOVERY PROCEDURE ==\n').length, 2);
+    assert.equal(t.strategy_snapshot.instructions.endsWith(revision.strategies[t.strategy]), true);
+  }
+});
+
+test('benchmark validated union honors reviewed duplicate identities without losing observations', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
+  const original = f.sql('SELECT id FROM findings')[0].id;
+  f.exec(`INSERT INTO findings(fingerprint,first_scan,last_scan,commit_sha,path,line,severity,category,title,created,updated,type)
+    SELECT fingerprint||'-duplicate',first_scan,last_scan,commit_sha,path,line,severity,category,'Different wording for same bottleneck',created,updated,type FROM findings WHERE id=${original};`);
+  const duplicate = f.sql('SELECT MAX(id) id FROM findings')[0].id;
+  const trial = f.sql("SELECT scan_id FROM perf_trials WHERE strategy='cost-centers'")[0].scan_id;
+  f.exec(`UPDATE seen SET finding_id=${duplicate} WHERE finding_id=${original} AND scan_id=${trial};
+    UPDATE perf_details SET finding_id=${duplicate} WHERE finding_id=${original} AND scan_id=${trial};
+    UPDATE perf_alternatives SET finding_id=${duplicate} WHERE finding_id=${original} AND scan_id=${trial};`);
+  assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', '--json'])).union.confirmed_findings, 2);
+  f.run(['dupes', 'merge', original, duplicate]);
+  const report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.equal(report.union.confirmed_findings, 1);
+  assert.ok(report.overlap.every((x) => x.findings.length === 1));
+  assert.equal(report.trials.find((x) => x.scan === trial).finding_identities[0].finding_id, duplicate);
+});
+
+test('explicit reaudits retain previous replies and do not rerun discovery or assessment', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
+  const before = f.sql("SELECT kind,COUNT(*) n FROM agent_runs WHERE kind!='path-audit' GROUP BY kind");
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_audit_history')[0].n, 3);
+  f.run(['perf', 'benchmark', 'continue', 1, '--reaudit']);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_audit_history')[0].n, 6);
+  assert.deepEqual(f.sql("SELECT kind,COUNT(*) n FROM agent_runs WHERE kind!='path-audit' GROUP BY kind"), before);
+});
+
+test('failed requested reaudits invalidate prior completion while preserving history', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
+  const original = f.sql('SELECT * FROM perf_audit_history');
+  const invalid = path.join(f.dir, 'invalid-audit.json'); fs.writeFileSync(invalid, JSON.stringify({ paths: [] }));
+  for (const env of [{ FAKE_PERF_AUDIT: invalid }, { FAKE_FAIL: 'audit runner unavailable' }]) {
+    f.run(['perf', 'benchmark', 'continue', 1, '--reaudit'], null, env);
+    const report = JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json']));
+    assert.equal(report.complete, false); assert.equal(report.recommendation, null);
+    assert.ok(report.trials.every((trial) => trial.path_audit === null));
+    assert.ok(report.strategies.every((strategy) => strategy.best_trial === null));
+    assert.equal(f.sql('SELECT status FROM perf_benchmarks')[0].status, 'incomplete');
+    assert.deepEqual(f.sql('SELECT * FROM perf_audit_history WHERE id<=3'), original);
+    f.run(['perf', 'benchmark', 'continue', 1]);
+    assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])).complete, true);
+  }
+});
+
+test('a live benchmark audit keeps recorded cost incomplete after scan workers finish', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
+  assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', '--json'])).actual_cost_complete, true);
+  f.exec(`INSERT INTO config(key,value) VALUES('perf_benchmark_runner:1','pid:${process.pid}') ON CONFLICT(key) DO UPDATE SET value=excluded.value;`);
+  const report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.equal(report.complete, true); assert.equal(report.actual_cost_complete, false);
+  assert.equal(report.next_experiment_projection.cost, null);
+});
+
+test('pending trial audits do not report baseline coverage as lost', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
+  f.run(['perf', 'benchmark', 'continue', 1, '--round', 2, '--prepare']);
+  const pending = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.equal(pending.complete, false);
+  assert.ok(pending.trials.filter((x) => x.round === 2).every((x) => x.change_from_previous_cycle === null));
+  f.run(['perf', 'benchmark', 'continue', 1]);
+  const complete = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.ok(complete.trials.filter((x) => x.round === 2).every((x) => x.change_from_previous_cycle.validated_functions_lost.length === 0));
+});
+
+test('qualified label variations do not inflate source-function or path coverage', (t) => {
+  const f = fixture(t); f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  for (const trial of f.sql('SELECT strategy,scan_id FROM perf_trials')) {
+    const discovery = plan();
+    if (trial.strategy === 'entry-points') discovery.targets[1].function = '<module::Cost as Callable>::cost';
+    f.apply(trial.scan_id, discovery);
+  }
+  f.run(['perf', 'benchmark', 'continue', 1]);
+  const report = JSON.parse(f.run(['perf', 'benchmark', 'report', '--json']));
+  assert.equal(report.union.functions, 2); assert.equal(report.union.paths, 1);
+  assert.ok(report.trials.every((x) => x.coverage.functions === 1 && x.coverage.paths === 1));
+  assert.ok(report.overlap.every((x) => x.functions.length === 2 && x.paths.length === 1));
+  assert.match(f.sql("SELECT plan_json FROM scans WHERE id=(SELECT scan_id FROM perf_trials WHERE strategy='entry-points')")[0].plan_json, /Callable/);
+});
+
+test('ensemble union preserves exclusive regions, provenance, overlapping paths and unresolved edges', () => {
+  const first = plan(), second = plan();
+  first.targets[0].selected = false;
+  second.targets[0].function = 'qualified::request';
+  second.paths[0].edges.push({ from: 'cost', to: null, kind: 'unresolved', reason: 'external callback', evidence: { path: 'src/a.js', line: 2, quote: 'JSON.parse' } });
+  const merged = P.mergeDiscoveries([{ strategy: 'entry-points', plan: first }, { strategy: 'cost-centers', plan: second },
+    { strategy: 'bidirectional', plan: { targets: [], paths: [], reason: 'No additional targets' } }]);
+  P.validateDiscovery(merged, read, new Set(['src/a.js']));
+  assert.equal(merged.targets.length, 2); assert.equal(merged.targets[0].selected, true);
+  assert.equal(merged.targets[0].origins[1].function, 'qualified::request');
+  assert.equal(merged.paths.length, 2); assert.equal(merged.paths[1].edges.at(-1).to, null);
+  assert.deepEqual(P.snapshot('ensemble').components, P.STRATEGIES.map((s) => P.snapshot(s)));
+  assert.throws(() => P.mergeDiscoveries([{ strategy: 'x', plan: first }, { strategy: 'x', plan: second }]));
+  assert.throws(() => P.mergeCandidates([{ 'src/other.js': [] }], ['src/a.js']));
+});
+
+test('ensemble archive replay retains every ScyllaDB discovery and all 95 observed finding families', () => {
+  const { gunzipSync } = require('node:zlib');
+  const archive = JSON.parse(gunzipSync(fs.readFileSync(path.resolve(__dirname, '../experiments/performance/scylladb-holdout.json.gz'))));
+  const parts = archive.evidence.map((e) => ({ strategy: archive.report.trials.find((t) => t.scan === e.scan).strategy, plan: e.discovery }));
+  const merged = P.mergeDiscoveries(parts);
+  const region = (t) => JSON.stringify([t.path, t.start, t.end]);
+  const expected = new Set(parts.flatMap((p) => p.plan.targets.filter((t) => t.selected !== false).map(region)));
+  assert.deepEqual(new Set(merged.targets.filter((t) => t.selected !== false).map(region)), expected);
+  assert.equal(merged.paths.length, parts.reduce((n, p) => n + p.plan.paths.length, 0));
+  const keys = [...new Set(archive.evidence.flatMap((e) => e.findings.map((f) => f.path)))];
+  const replies = archive.evidence.map((e) => Object.fromEntries(keys.map((k) => [k,
+    e.findings.filter((f) => f.path === k).map((f) => ({ ...f.candidate, replay_finding_id: f.finding_id }))])));
+  const combined = Object.values(P.mergeCandidates(replies, keys)).flat();
+  const groups = require('../experiments/performance/scylladb-identities.json').groups;
+  const canonical = (id) => groups.find((g) => g.findings.includes(id))?.findings[0] ?? id;
+  assert.deepEqual(new Set(combined.map((f) => canonical(f.replay_finding_id))), new Set(archive.report.trials.flatMap((t) => t.confirmed.map(canonical))));
+  assert.equal(new Set(combined.map((f) => canonical(f.replay_finding_id))).size, 95);
+  assert.equal(new Set(archive.report.trials.flatMap((t) => t.confirmed)).size, 95);
+});
+
+function ensembleFixture(f) {
+  f.profile('ensemble', 'ensemble');
+  const file = path.join(f.dir, 'components.json');
+  const titles = ['Repeated payload encoding', 'Redundant index traversal', 'Unnecessary retained buffer'];
+  const data = Object.fromEntries(P.STRATEGIES.map((strategy, i) => [strategy, { plan: plan(),
+    reply: { 'src/a.js': [{ ...candidate, title: titles[i], category: `distinct-${i}` }] } }]));
+  fs.writeFileSync(file, JSON.stringify(data));
+  return { data, file, env: { FAKE_PERF_COMPONENTS: file, FAKE_REQUIRE_SOURCE_ONLY: '1' }, save: () => fs.writeFileSync(file, JSON.stringify(data)) };
+}
+
+test('coverage requires every owned region, every frozen check, and literal evidence within the region', () => {
+  const protocol=P.snapshot('ensemble').review, units=P.coverageUnits([{path:'src/a.js'}],read,1);
+  assert.deepEqual(units.map((u) => [u.start,u.end]),[[1,1],[2,2]]);
+  const valid={findings:{'src/a.js':[]},coverage:units.map((u) => ({id:u.id,checked:[...protocol.checks],note:'Inspected source work and guards',
+    evidence:{path:u.path,line:u.start,quote:read(u.path)[u.start-1]}}))};
+  assert.deepEqual(P.validateCoverage(clone(valid),units,protocol.checks,read,['src/a.js']),{'src/a.js':[]});
+  for (const mutate of [
+    (r) => r.coverage.pop(),
+    (r) => {r.coverage[1].id='w1';},
+    (r) => {r.coverage[0].checked.pop();},
+    (r) => {r.coverage[0].note='';},
+    (r) => {r.coverage[0].evidence.path='src/b.js';},
+    (r) => {r.coverage[0].evidence.quote='invented source';},
+    (r) => {r.coverage[1].evidence=clone(r.coverage[0].evidence);},
+    (r) => {r.findings['src/unowned.js']=[];},
+  ]) {const invalid=clone(valid);mutate(invalid);assert.throws(() => P.validateCoverage(invalid,units,protocol.checks,read,['src/a.js']));}
+  const misplaced=clone(valid);misplaced.coverage[0].evidence.line=99;
+  P.validateCoverage(misplaced,units,protocol.checks,read,['src/a.js']);
+  assert.equal(misplaced.coverage[0].evidence.line,1);assert.equal(misplaced.coverage[0].evidence.submitted_line,99);
+  assert.throws(() => P.coverageUnits([{path:'src/a.js',slice:0}],read,240));
+  assert.throws(() => P.coverageUnits([{path:'src/a.js'}],read,0));
+  assert.deepEqual(P.coverageUnits([{path:'blank'}],() => ['','',''],1),[]);
+});
+
+test('coverage pass can find a candidate absent from all discovery perspectives', (t) => {
+  const f=fixture(t),x=ensembleFixture(f),prompts=path.join(f.dir,'prompts.jsonl');
+  for (const s of P.STRATEGIES) x.data[s].reply={'src/a.js':[]};
+  x.data.coverage={reply:{'src/a.js':[{...candidate,title:'Secondary cost found by coverage',category:'coverage'}]}};x.save();
+  const id=f.start('ensemble');f.run(['run',id],null,{...x.env,FAKE_PERF_PROMPTS:prompts});
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?',id)[0].status,'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n,4);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n,1);
+  const coveragePrompt=fs.readFileSync(prompts,'utf8').trim().split('\n').map(JSON.parse).find(p=>p.includes('== PERFORMANCE COVERAGE REVIEW =='));
+  assert(coveragePrompt.includes('Frozen check names:'));assert(!coveragePrompt.includes('Secondary cost found by coverage'));
+});
+
+test('incomplete coverage blocks submission and resumes only its missing review with attempts preserved', (t) => {
+  const f=fixture(t),x=ensembleFixture(f),id=f.start('ensemble');x.data.coverage={omit:true};x.save();
+  f.cmd(['run',id],null,x.env);
+  assert.notEqual(f.sql('SELECT status FROM scans WHERE id=?',id)[0].status,'done');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n,0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n,5);
+  const base=path.join(f.env.BUGSCAN_HOME,'scans',String(id),'ensemble-reviews'),dir=path.join(base,fs.readdirSync(base)[0]);
+  const rejected=fs.readdirSync(path.join(dir,'attempts')).map(n=>JSON.parse(fs.readFileSync(path.join(dir,'attempts',n)))).filter(r=>r.validation_error);
+  assert.equal(rejected.length,2);assert.match(rejected[0].validation_error,/every source region/);
+  delete x.data.coverage.omit;x.save();f.run(['continue','--scan',id]);f.run(['run',id],null,x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?',id)[0].status,'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n,6);
+  const saved=JSON.parse(fs.readFileSync(path.join(dir,'coverage.json')));
+  assert.equal(saved.coverage_units.length,1);assert.equal(saved.validated_coverage.length,1);
+  assert.equal(fs.readdirSync(path.join(dir,'attempts')).length,6);
+});
+
+test('direct clean ensemble submissions require validated coverage before updating files', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  f.run(['run', id, '--discovery-only'], null, x.env);
+  const chunk = f.claim(id, 'external');
+  for (const args of [[], ['--file', 'src/a.js']]) {
+    const result = f.cmd(['submit', id, chunk, '--owner', 'external', ...args], args.length ? [] : { 'src/a.js': [] });
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /validated ensemble coverage required/);
+    assert.notEqual(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'", id)[0].state, 'reviewed');
+    assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details WHERE scan_id=?', id)[0].n, 0);
+    assert.notEqual(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  }
+  f.run(['release', id, '--owner', 'external']); f.run(['run', id], null, x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('coverage spans complete owned files beyond discovery regions', (t) => {
+  const f=fixture(t),x=ensembleFixture(f),text=source+Array.from({length:260},(_,i)=>`// context ${i}`).join('\n')+'\n';
+  fs.writeFileSync(path.join(f.repo,'src/a.js'),text);f.commit();const id=f.start('ensemble');f.run(['run',id],null,x.env);
+  const base=path.join(f.env.BUGSCAN_HOME,'scans',String(id),'ensemble-reviews'),dir=path.join(base,fs.readdirSync(base)[0]);
+  const saved=JSON.parse(fs.readFileSync(path.join(dir,'coverage.json')));
+  assert.deepEqual(saved.coverage_units.map(u=>[u.start,u.end]),[[1,240],[241,262]]);
+  assert.equal(saved.validated_coverage.length,2);
+});
+
+test('stored ensemble v1 profiles retain three passes and exact repeat context', (t) => {
+  const {gunzipSync}=require('node:zlib'),archive=JSON.parse(gunzipSync(fs.readFileSync(path.resolve(__dirname,'../experiments/performance/scylladb-ensemble.json.gz'))));
+  const f=fixture(t),x=ensembleFixture(f),d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  try {d.prepare("UPDATE review_profiles SET spec_json=?,hash=? WHERE name='ensemble'").run(JSON.stringify(archive.profile),archive.summary.profile_hash);}finally{d.close();}
+  const id=f.start('ensemble@1');f.run(['run',id],null,x.env);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='review'",id)[0].n,3);
+  f.profile('ensemble','ensemble');assert.equal(JSON.parse(f.sql("SELECT spec_json FROM review_profiles WHERE name='ensemble' AND version=2")[0].spec_json).performance.version,2);
+  const repeat=Number(f.run(['repeat',id]).match(/^scan (\d+)/m)[1]);
+  const spec=JSON.parse(f.sql('SELECT p.spec_json FROM scans s JOIN review_profiles p ON p.id=s.profile_id WHERE s.id=?',repeat)[0].spec_json);
+  assert.deepEqual(spec,archive.profile);assert.equal(spec.performance.review,undefined);
+});
+
+test('ensemble independently reviews three perspectives plus coverage, then assesses each union candidate once', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  f.run(['run', id], null, x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 3);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, 4);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 3);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n, 3);
+  const stored = JSON.parse(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json);
+  assert.equal(stored.targets.length, 2); assert.equal(stored.paths.length, 3);
+});
+
+test('ensemble failed discovery blocks review and resumes only missing components', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  x.data['cost-centers'].error = 'discovery unavailable'; x.save();
+  assert.notEqual(f.cmd(['run', id], null, x.env).status, 0);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, 0);
+  delete x.data['cost-centers'].error; x.save(); f.run(['continue', '--scan', id]); f.run(['run', id], null, x.env);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 4);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('ensemble keeps successful independent review replies across continuation and repacking', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  x.data['cost-centers'].review_error = 'review unavailable'; x.save();
+  f.cmd(['run', id], null, x.env);
+  assert.notEqual(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n, 0);
+  const before = f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review' AND ok=1")[0].n;
+  assert.equal(before, 3);
+  f.run(['continue', '--scan', id]);
+  const chunk = f.claim(id, 'external');
+  const submitted = f.cmd(['submit', id, chunk, '--owner', 'external'], { 'src/a.js': [] });
+  assert.notEqual(submitted.status, 0); assert.match(submitted.stderr, /validated ensemble cost-centers required/);
+  assert.notEqual(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details WHERE scan_id=?', id)[0].n, 0);
+  f.run(['release', id, '--owner', 'external']);
+  delete x.data['cost-centers'].review_error; x.save(); f.run(['continue', '--scan', id]); f.run(['run', id], null, x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review' AND ok=1")[0].n, before + 1);
+});
+
+test('ensemble candidate validation retries only the malformed independent review', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  x.data['cost-centers'].reply['src/a.js'][0].line = 99; x.save();
+  f.cmd(['run', id], null, x.env);
+  assert.notEqual(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  const base = path.join(f.env.BUGSCAN_HOME, 'scans', String(id), 'ensemble-reviews');
+  const dir = path.join(base, fs.readdirSync(base)[0]);
+  const preserved = ['entry-points', 'bidirectional', 'coverage'].map((strategy) => [strategy, fs.readFileSync(path.join(dir, `${strategy}.json`), 'utf8')]);
+  assert.equal(fs.existsSync(path.join(dir, 'cost-centers.json')), false);
+  const before = f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n;
+  x.data['cost-centers'].reply['src/a.js'][0].line = 2; x.save();
+  f.run(['continue', '--scan', id]); f.run(['run', id], null, x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, before + 1);
+  for (const [strategy, text] of preserved) assert.equal(fs.readFileSync(path.join(dir, `${strategy}.json`), 'utf8'), text);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details WHERE scan_id=?', id)[0].n, 3);
+});
+
+test('external ensemble submission cannot discard a saved candidate union', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  f.run(['run', id], null, x.env);
+  // Re-open the completed ownership chunk to model interruption after all replies were persisted.
+  f.exec(`UPDATE scans SET status='stopped' WHERE id=${id};
+    DELETE FROM perf_details WHERE scan_id=${id}; DELETE FROM perf_alternatives WHERE scan_id=${id};
+    UPDATE files SET state='pending',slices_done='[]' WHERE scan_id=${id} AND path='src/a.js';
+    UPDATE chunks SET state='pending',owner=NULL WHERE scan_id=${id};`);
+  f.run(['continue', '--scan', id]); const chunk = f.claim(id, 'external');
+  for (const findings of [[], x.data['entry-points'].reply['src/a.js']]) {
+    const result = f.cmd(['submit', id, chunk, '--owner', 'external'], { 'src/a.js': findings });
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /preserve every saved independent candidate/);
+    assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details WHERE scan_id=?', id)[0].n, 0);
+  }
+  const union = P.mergeCandidates(P.STRATEGIES.map((s) => x.data[s].reply), ['src/a.js']);
+  f.run(['submit', id, chunk, '--owner', 'external'], union);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details WHERE scan_id=?', id)[0].n, 3);
+});
+
+test('ensemble queued discovery honors spending admission and the run concurrency override', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble', ['--max-usd', '0.01']);
+  assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=?', id)[0].options_json).lanes || 10, 10);
+  f.cmd(['run', id, '--concurrency', '1'], null, { ...x.env, FAKE_SLEEP_MS: '50' });
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, 0);
+});
+
+test('ensemble common candidates receive one independent combined assessment', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  for (const strategy of P.STRATEGIES) x.data[strategy].reply = x.data['entry-points'].reply;
+  x.save(); f.run(['run', id], null, x.env);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, 4);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 1);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n, 1);
+});
+
+test('ensemble rejects unowned component output without silently completing review', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  x.data['cost-centers'].reply['src/b.js'] = []; x.save();
+  f.cmd(['run', id], null, x.env);
+  assert.notEqual(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n, 0);
+  delete x.data['cost-centers'].reply['src/b.js']; x.save(); f.run(['continue', '--scan', id]); f.run(['run', id], null, x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('ensemble independent calls share the configured review and assessment concurrency budget', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble', ['--concurrency', '1']);
+  f.run(['run', id, '--concurrency', '2'], null, { ...x.env, ...workerBarrier(f, { discovery: 2, work: 2 }) });
+  const calls = f.sql('SELECT kind,started,ended FROM agent_runs');
+  const points = calls.flatMap((r) => [[Date.parse(r.started), 1], [Date.parse(r.ended), -1]])
+    .sort((a,b) => a[0] - b[0] || a[1] - b[1]);
+  let active = 0, peak = 0;
+  for (const [,n] of points) { active += n; peak = Math.max(peak, active); }
+  assert.ok(peak <= 2); assert.equal(peak, 2);
+  const discovery = calls.filter((r) => r.kind === 'discovery');
+  assert.equal(Math.max(...discovery.map((r) => discovery.filter((x) => x.started <= r.started && x.ended > r.started).length)), 2);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+
+test('ensemble rejects partial or pruned externally submitted discovery', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  assert.notEqual(f.cmd(['perf', 'discovery-submit', id], plan()).status, 0);
+  const merged = P.mergeDiscoveries(P.STRATEGIES.map((strategy) => ({ strategy, plan: x.data[strategy].plan })));
+  const pruned = clone(merged); pruned.targets[0].selected = false;
+  assert.notEqual(f.cmd(['perf', 'discovery-submit', id], pruned).status, 0);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
+  f.apply(id, merged); assert.match(f.run(['perf', 'paths', '--scan', id]), /discovery_source/);
+});
+
+test('ensemble reuses compatible component discoveries without reusing their review results', (t) => {
+  const f = fixture(t), sources = [];
+  for (const strategy of P.STRATEGIES) {
+    f.profile(strategy, strategy); const id = f.start(strategy); f.run(['run', id]); sources.push(id);
+  }
+  const x = ensembleFixture(f), id = f.start('ensemble'); f.run(['run', id], null, x.env);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='discovery'", id)[0].n, 0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='review'", id)[0].n, 4);
+  const p = JSON.parse(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json);
+  assert.deepEqual(p.components.map((c) => c.reused_from.scan), sources);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('ensemble stop prevents queued component workers from starting', async (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble', ['--concurrency', '1']);
+  const gate = path.join(f.dir, 'discovery-gate');
+  const child = spawn(process.execPath, [CLI, 'run', String(id)], { cwd: f.repo, env: { ...f.env, ...x.env, FAKE_WORKER_GATE: gate }, stdio: 'ignore', detached: true });
+  const done = once(child, 'exit', { signal: AbortSignal.timeout(10000) });
+  done.catch(() => {}); // Observation may fail before the bounded exit promise is awaited.
+  try {
+    await waitFor(() => fs.existsSync(`${gate}.started`), 'discovery worker did not start');
+    assert.equal(fs.readFileSync(`${gate}.started`, 'utf8').trim().split('\n').length, 1);
+    f.run(['stop', '--scan', id]);
+    fs.writeFileSync(`${gate}.release`, '');
+    await done;
+    assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 1);
+    assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
+    assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'stopped');
+  } finally {
+    fs.writeFileSync(`${gate}.release`, '');
+    if (child.exitCode === null && child.signalCode === null) {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; }
+    }
+  }
+});
+
+test('LOC sorting orders multiple assessed recommendations in both directions', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id);
+  f.submit(id, f.claim(id), [candidate, { ...candidate, category: 'allocation', title: 'Repeated allocation per item' }]);
+  const ids = [];
+  for (const max of [6, 3]) {
+    const finding = Number(f.run(['perf', 'assessment-claim', id, '--owner', 'sort']).match(/ASSESSMENT (\d+)/)[1]);
+    const a = assessment(); a.alternatives[0].loc = { min: 2, max };
+    f.run(['perf', 'assessment-submit', id, finding, '--owner', 'sort'], a); ids.push(finding);
+  }
+  for (const [sort, expected] of [['loc', [...ids].reverse()], ['loc:asc', [...ids].reverse()], ['loc:desc', ids]]) {
+    assert.deepEqual(JSON.parse(f.run(['perf', 'findings', '--sort', sort, '--json'])).map((x) => x.id), expected);
+  }
+});
+
+test('detached perf scan executes its reserved scan through assessment', async (t) => {
+  const f = fixture(t); f.profile();
+  const output = f.run(['perf', 'scan', '--profile', 'perf', '--detach']);
+  const id = Number(output.match(/starting performance scan (\d+)/)[1]);
+  assert.match(output, /RUNNING scan/);
+  try {
+    await waitFor(() => f.sql('SELECT status FROM scans WHERE id=?', id)[0].status === 'done', 'detached scan did not complete');
+    assert.equal(f.sql("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND state='done'", id)[0].n, 1);
+    assert.deepEqual(f.sql('SELECT kind FROM agent_runs WHERE scan_id=? ORDER BY id', id).map((x) => x.kind), ['discovery', 'review', 'assessment']);
+  } finally {
+    if (f.sql('SELECT status FROM scans WHERE id=?', id)[0].status !== 'done') f.run(['stop', '--scan', id, '--now']);
+  }
+});
+
+test('assessment queues skip prior observations and only fill missing records', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const d = new DatabaseSync(path.join(f.env.BUGSCAN_HOME, 'codescan.db'));
+  try {
+    d.exec(`CREATE TABLE queue_attempts (finding_id INTEGER);
+      CREATE TRIGGER count_queue_attempts BEFORE INSERT ON perf_details BEGIN INSERT INTO queue_attempts VALUES(NEW.finding_id); END;`);
+    const api = P.create({ db: () => d, now: () => new Date().toISOString() });
+    api.enqueue({ id }, new Map());
+    api.enqueue({ id });
+    assert.equal(d.prepare('SELECT COUNT(*) n FROM queue_attempts').get().n, 0);
+    const finding = d.prepare('SELECT finding_id FROM perf_details WHERE scan_id=?').get(id).finding_id;
+    d.prepare('DELETE FROM perf_details WHERE scan_id=?').run(id);
+    api.enqueue({ id }, new Map([[finding, candidate]]));
+    assert.equal(d.prepare('SELECT COUNT(*) n FROM queue_attempts').get().n, 1);
+    assert.equal(JSON.parse(d.prepare('SELECT candidate_json FROM perf_details WHERE scan_id=?').get(id).candidate_json).title, candidate.title);
+    api.enqueue({ id }, new Map([[finding, candidate]]));
+    assert.equal(d.prepare('SELECT COUNT(*) n FROM queue_attempts').get().n, 1);
+  } finally { d.close(); }
+});
+
+test('assessment source trees are reused per pinned commit and refreshed for a new commit', async (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id);
+  f.submit(id, f.claim(id), [candidate, { ...candidate, category: 'allocation', title: 'Repeated allocation per item' }]);
+  const d = new DatabaseSync(path.join(f.env.BUGSCAN_HOME, 'codescan.db'));
+  let trees = 0;
+  const api = P.create({ db: () => d, now: () => new Date().toISOString(), tx: (fn) => fn(d),
+    getScan: (scan) => d.prepare('SELECT * FROM scans WHERE id=?').get(scan),
+    scanSpec: (scan) => JSON.parse(d.prepare('SELECT spec_json FROM review_profiles WHERE id=?').get(scan.profile_id).spec_json),
+    setScanStatus: (scan, status) => d.prepare('UPDATE scans SET status=? WHERE id=?').run(status, scan),
+    readInput: () => JSON.stringify(assessment()), catBlob: (sha) => f.git('cat-file', 'blob', sha),
+    lsTree: (sha) => {
+      trees++;
+      return f.git('ls-tree', '-r', sha).split('\n').map((line) => { const [, object, name] = line.match(/^\d+ blob ([a-f0-9]+)\t(.+)$/); return { path: name, sha: object }; });
+    },
+  });
+  try {
+    for (let i = 0; i < 2; i++) {
+      const finding = f.run(['perf', 'assessment-claim', id, '--owner', 'source']).match(/ASSESSMENT (\d+)/)[1];
+      await api.command({ pos: ['assessment-submit', id, finding], f: { owner: 'source' } });
+    }
+    assert.equal(trees, 1);
+    fs.writeFileSync(path.join(f.repo, 'src/b.js'), 'function changed() { return 2; }\n'); f.commit();
+    const next = f.start(); f.apply(next); f.submit(next, f.claim(next));
+    const finding = f.run(['perf', 'assessment-claim', next, '--owner', 'source']).match(/ASSESSMENT (\d+)/)[1];
+    await api.command({ pos: ['assessment-submit', next, finding], f: { owner: 'source' } });
+    assert.equal(trees, 2);
+  } finally { d.close(); }
+});
+
+test('reused observations belong to the recipient profile when names share a spec', (t) => {
+  const f = fixture(t); f.profile('donor'); const donor = f.start('donor'); f.run(['run', donor]);
+  f.profile('recipient'); const id = f.start('recipient');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='unchanged'", id)[0].n, 1);
+  const profile = f.sql('SELECT profile_id FROM scans WHERE id=?', id)[0].profile_id;
+  assert.equal(f.sql('SELECT profile_id FROM seen WHERE scan_id=?', id)[0].profile_id, profile);
+  f.run(['run', id]);
+  const rows = JSON.parse(f.run(['perf', 'findings', '--profile', 'recipient', '--json']));
+  assert.equal(rows.length, 1); assert.equal(rows[0].performance.scan_id, id);
+});
+
+test('assessment revalidation preserves CRLF quotes and native EOF bounds', (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.repo, 'src/a.js'), source.replaceAll('\n', '\r\n')); f.commit();
+  f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const finding = f.run(['perf', 'assessment-claim', id, '--owner', 'crlf']).match(/ASSESSMENT (\d+)/)[1];
+  const reply = assessment(); reply.evidence = [{ path: 'src/a.js', line: 1, end_line: 2, quote: source.replaceAll('\n', '\r\n').replace(/\n$/, '') }];
+  f.run(['perf', 'assessment-submit', id, finding, '--owner', 'crlf'], reply);
+  const destination = path.join(f.dir, 'validation.json');
+  const validate = () => spawnSync(process.execPath, [path.resolve(__dirname, '../experiments/performance/validate-assessments.js'), f.env.BUGSCAN_HOME, String(id), f.repo, destination], { env: f.env, encoding: 'utf8' });
+  const result = validate(); assert.equal(result.status, 0, result.stdout || result.stderr);
+  reply.evidence[0].quote += '\n';
+  assert.throws(() => P.validateAssessment(reply, () => source.replaceAll('\n', '\r\n').replace(/\n$/, '').split('\n'), 2));
+  f.exec(`UPDATE perf_details SET assessment_json='${JSON.stringify(reply).replace(/'/g, "''")}' WHERE scan_id=${id}`);
+  assert.notEqual(validate().status, 0);
+});
+
+test('token inventory separates unreported usage from reported zero totals', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start();
+  f.exec(`INSERT INTO agent_runs(scan_id,kind,runner,started,input_tokens,cache_read,cache_write,output_tokens)
+    VALUES(${id},'assessment','codex','2026-01-01',NULL,NULL,NULL,NULL),
+    (${id},'assessment','codex','2026-01-01',0,0,0,0),
+    (${id},'assessment','codex','2026-01-01',0,NULL,NULL,NULL),
+    (${id},'assessment','codex','2026-01-01',NULL,8,NULL,NULL)`);
+  const ids = f.sql('SELECT id FROM agent_runs ORDER BY id').map((x) => x.id);
+  const destination = path.join(f.dir, 'tokens.json');
+  const result = spawnSync(process.execPath, [path.resolve(__dirname, '../experiments/performance/token-consumption.js'), f.env.BUGSCAN_HOME, String(id), destination], { env: f.env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(fs.readFileSync(destination));
+  assert.equal(report.totals.calls_without_token_usage, 1);
+  assert.deepEqual(report.totals.calls_with_zero_reported_tokens, [ids[1], ids[2]]);
+  assert.equal(report.totals.total_reported_tokens, 8);
+});
+
+test('empty assessment lanes avoid scan-plan reads, budget work and write reservations', async (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id);
+  const d = new DatabaseSync(path.join(f.env.BUGSCAN_HOME, 'codescan.db'));
+  let fullReads = 0, transactions = 0, budgetChecks = 0;
+  const scan = d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+  const api = P.create({ db: () => d, now: () => new Date().toISOString(),
+    tx: (fn) => { transactions++; return fn(d); },
+    getScan: (ref) => { fullReads++; return d.prepare('SELECT * FROM scans WHERE id=?').get(ref); },
+    stopping: () => false, runnerTask: () => 'idle', log: () => {},
+    limitReason: () => { budgetChecks++; return null; },
+  });
+  try {
+    await api.execute(scan, {}, 10, async () => {
+      fullReads = 0;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    assert.equal(fullReads, 0); assert.equal(transactions, 0); assert.equal(budgetChecks, 0);
+  } finally { d.close(); }
+});

@@ -1,0 +1,70 @@
+{
+  "verified_at": "2026-12-03T16:46:36.176020+00:00",
+  "production_commit": "011770a3bf8ad029e46e75b031fc6b950f5de1ae",
+  "command": "npm test",
+  "result": "pass",
+  "cli_e2e": "ALL PASS",
+  "runners_e2e": "ALL PASS",
+  "regression_tests": 134,
+  "node_tests": 83,
+  "performance_cases": 56,
+  "test_log_sha256": "1767c296b7bae67062b93392ebde1487e289776eb1c098d24ecb45d8e59063d4",
+  "packaged_strategy_resource": true,
+  "target_status": {
+    "rust": {
+      "porcelain": "",
+      "matches_initial_empty_status": true
+    },
+    "scylladb": {
+      "porcelain": "",
+      "matches_initial_empty_status": true
+    }
+  },
+  "holdout_profile_equality": [
+    {
+      "rust_scan": 12,
+      "holdout_scan": 1,
+      "strategy": "entry-points",
+      "exact_full_spec_equal": true,
+      "spec_sha256": "7058b21493908c2befdc784f0b525172c52fae67474814a8e9ccc4590a000765"
+    },
+    {
+      "rust_scan": 16,
+      "holdout_scan": 2,
+      "strategy": "cost-centers",
+      "exact_full_spec_equal": true,
+      "spec_sha256": "2fdfa82bd38d1b547cb78279a2111914860af6125da071430550fa68226d663a"
+    },
+    {
+      "rust_scan": 14,
+      "holdout_scan": 3,
+      "strategy": "bidirectional",
+      "exact_full_spec_equal": true,
+      "spec_sha256": "ce40088d3a53f0d241cc7b05620b1858a62bcd125dfa30282de24c11447e12f9"
+    }
+  ],
+  "holdout_complete": true,
+  "holdout_usage_complete": true,
+  "holdout_candidate_observations": 117,
+  "holdout_agent_calls": 186,
+  "holdout_pending_assessments": 0,
+  "holdout_audits": 3,
+  "evidence_sha256": {
+    "rust-cycle-5.json.gz": "c3a264e50aaff2b96409ec7d8f8035a9a415b732387fd0b6154c7d570b1672db",
+    "scylladb-holdout.json.gz": "86807317efd3ec322990b25921dc24981fd43cd0e2fc995a76639f8bcfcb8d3e",
+    "best-rust-procedures.json": "c261d8462d3b9f35a35fde1ba59f8ebe2c1473d88fbb52ee7182d1576643b710"
+  },
+  "diff_check": "pass",
+  "artifact_checks": "JSON, gzip round-trip, report identity, 117 done observations, 186 intervals, three completed trials/audits, complete costs, local Markdown links",
+  "publication": {
+    "url": "https://github.com/dk-code-factory/bug-scan/pull/42",
+    "evidence_commit": "3d8da77ee5f76cf41ba11f409b74126e2b8b24f0",
+    "local_remote_pr_head_equal": true,
+    "state": "open",
+    "draft": false,
+    "merged": false,
+    "final_results_body_verified": true,
+    "verified_at": "2026-12-03T16:48:57.630485+00:00",
+    "handoff_check": "Repeat head equality after publishing this verification note."
+  }
+}

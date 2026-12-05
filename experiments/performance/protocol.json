@@ -1,0 +1,139 @@
+{
+  "objective": "Improve all three static performance-discovery procedures, retest for up to five cycles, then compare strongest per-strategy revisions on scylladb/scylladb",
+  "strategies": [
+    "entry-points",
+    "cost-centers",
+    "bidirectional"
+  ],
+  "rust_commit": "edcbab6d4835cdbf35822cf360a93d009d8798c8",
+  "holdout_repository": "https://github.com/scylladb/scylladb",
+  "holdout_commit": "30e234b09ee5ab6e4a2779680ae1ec81bc856cc8",
+  "execution": {
+    "model": "codex:gpt-6.1-sol",
+    "effort": "existing profile default; same host configuration for all variants",
+    "runner_arguments": [],
+    "chunk_kb": 40,
+    "spending_cap": null,
+    "review": "all selected production files, whole-file ownership, no review reuse between trials",
+    "assessment": "independent combined confirmation and alternatives assessment for every candidate",
+    "profiling": "none; static evidence and existing source artifacts only",
+    "target_modifications": "none",
+    "scheduling": {
+      "reason": "Cycle-three discovery alone spent 31+24 sequential minutes before entry-point discovery. Overlap independent single-agent phases without changing prompts, models, review/assessment lane limits or validation.",
+      "comparability": "Scheduling and cache warmth affect runtime/cost. Active trial time is summed per trial and is not elapsed wall time when phases overlap.",
+      "cycles_1_to_2": "Sequential strategies with per-trial discovery, review/assessment, and audit.",
+      "cycle_3_transition": "Main strategy trials remained sequential. After the runtime review, a single assessment recovery overlapped the final trial tail; the two pending path audits then ran concurrently within the existing lane budget.",
+      "cycles_4_and_5": "At most three independent discoveries concurrently, then sequential review/assessment pools, then at most three independent path audits concurrently. Phase width cannot exceed the smallest configured trial lane budget.",
+      "holdout": "At most three discoveries concurrently; all trials share one aggregate review/assessment agent budget equal to the smallest configured trial lane limit, while each retains its own limit. All review/assessment calls settle before at most three concurrent path audits. Model, prompt snapshots, chunks, claims and validation are unchanged.",
+      "holdout_reason": "Sequential pools left nine of ten lanes idle on a final assessment while another trial was queued. A tested aggregate admission budget lets independent trials use idle capacity without increasing total concurrency. This scheduling difference limits direct runtime comparisons across repositories.",
+      "cycle_5_recovery": "After every main review pool settled, one rejected-source-quote entry assessment was independently retried while the two already-complete strategy path audits ran. At most three model calls overlapped within the existing ten-lane limit. A final continuation audits the recovered entry trial."
+    },
+    "observed_host_default": {
+      "model": "gpt-6.1-sol",
+      "model_reasoning_effort": "high",
+      "config_mtime": "2026-12-01T22:19:26.574348+00:00",
+      "basis": "Profile effort remains null, so the native Codex CLI inherits its unchanged host default. No runner or model setting changed between variants.",
+      "checked_on": "2026-12-03"
+    }
+  },
+  "cycles": {
+    "maximum": 5,
+    "initial_cycle": "baseline plus runtime/schema recovery, retaining all failure costs",
+    "next_cycle_admission": "review preceding completed reports; record observed failure/coverage gaps and separate revised procedure for every strategy",
+    "allowed_improvements": [
+      "operation-family coverage",
+      "cost-family/subsystem coverage",
+      "dispatch resolution",
+      "caller/async path precision",
+      "pruning unsupported hotness hypotheses",
+      "source-evidence precision"
+    ],
+    "forbidden_shortcuts": [
+      "seed known finding locations into discovery",
+      "claim absolute recall",
+      "invent numerical speedups",
+      "skip costly selected targets",
+      "accept unvalidated findings as confirmed"
+    ],
+    "early_stop": "completed cycles show no new high/medium confirmed bottlenecks and no material coverage/path/alternative-quality improvement for all strategies; otherwise use remaining cycles",
+    "testing_strategy_review": "Cycle-three gains and losses are substantial despite net improvement. Cycle four tests component breadth, concrete implementation coverage and bounded causal expansion. After reviewing cycle four, reserve the fifth and final cycle for a fresh unchanged repeat of the strongest single procedure per strategy, unless cycle-four evidence identifies a specific higher-value method correction. This distinguishes stochastic turnover and best-of-trials selection from prompt improvement before frozen holdout transfer.",
+    "final_cycle_decision": {
+      "after_cycle": 4,
+      "entry-points": "Version5 adds generic concrete-configuration/guard feasibility propagation to strongest version4 after one independently audited infeasible path edge. This invokes the predeclared specific-method-correction exception to the planned unchanged repeat.",
+      "cost-centers": "Unchanged fresh repeat of strongest version3; exact prior instructions preserved.",
+      "bidirectional": "Unchanged fresh repeat of strongest version4; exact prior instructions preserved.",
+      "limits": "Final Rust cycle, no sixth round. Entry has no unchanged repeatability estimate; two repeats are descriptive single replications, not statistical confidence intervals. Select best single procedure after final review and freeze before ScyllaDB."
+    }
+  },
+  "evaluation": {
+    "quality_first": [
+      "confirmed potential-impact-weighted bottlenecks (high=3, medium=2, low=1)",
+      "confirmed bottleneck count",
+      "false positives",
+      "validated reachable function coverage",
+      "assessed alternatives and unresolved correctness questions"
+    ],
+    "cost_tiebreaker": "recorded actual agent usage, including invalid replies and recoveries; cost last",
+    "coverage": "validated union of discoveries and confirmed bottlenecks across all completed trials; no absolute recall claim",
+    "paths": "independent edge/root audit; unresolved side branches stay unresolved while supported core remains countable",
+    "benefits": "confirmation, alternative status, evidence kind and numerical magnitude stay distinct; no benefit/LOC for symbolic or unknown magnitude",
+    "timing": "union of agent execution intervals per trial; keep elapsed wall intervals separately",
+    "winner_transfer": "select best completed single revision per strategy, freeze procedures before holdout discovery; same Codex settings and 40KB chunks on ScyllaDB"
+  },
+  "deliverables": [
+    "per-cycle comparison and revision rationale",
+    "best revision for each strategy",
+    "Rust results with actual cost/duration and coverage limits",
+    "ScyllaDB comparison at pinned holdout commit",
+    "PR implementation and regression verification"
+  ],
+  "holdout_admission": {
+    "benchmark": 1,
+    "started_at": "2026-12-03T11:47:37.081Z",
+    "commit": "30e234b09ee5ab6e4a2779680ae1ec81bc856cc8",
+    "freeze_commit": "40a0411",
+    "recipe": "best-rust-procedures.json",
+    "source_trials": {
+      "entry-points": 12,
+      "cost-centers": 16,
+      "bidirectional": 14
+    },
+    "versions": {
+      "entry-points": 4,
+      "cost-centers": 3,
+      "bidirectional": 4
+    },
+    "verified": "Complete performance snapshot equality (including assessment prompt) and runner/model/effort/arguments/scope/40KB chunk equality against each selected source trial. Effective per-scan and aggregate lane limit10. Target clean at start.",
+    "limits": "Single frozen holdout round; no tuning on target results. Entry best-finding-yield revision retains an audited infeasible conditional edge; its region was excluded from validated coverage. Fifth entry guard revision had fewer findings and did not replace it."
+  },
+  "holdout_result": {
+    "complete": true,
+    "usage_complete": true,
+    "cost_usd": 52.3857492,
+    "summed_active_trial_seconds": 15742.955,
+    "global_active_seconds": 7143.860999822617,
+    "elapsed_seconds": 17741.763000011444,
+    "inactive_seconds": 10597.902000188828,
+    "observed_union": {
+      "functions": 112,
+      "paths": 23,
+      "confirmed_findings": 95
+    },
+    "native_recommendation": null,
+    "interpretation": "Entry points leads Rust yield; cost centers has a narrow ScyllaDB yield lead. No universal superiority established. Unresolved/unsupported paths keep native recommendation inconclusive.",
+    "recovery": "One cost-center discovery correction; bidirectional assessment58 resumed independently after citing an untracked Seastar header. All failed calls charged. No new round or holdout tuning.",
+    "evidence": "scylladb-holdout.json.gz",
+    "next_repeat_reference": {
+      "cost": [
+        39.2893119,
+        78.5786238
+      ],
+      "duration_seconds": [
+        11807.21625,
+        23614.4325
+      ],
+      "basis": "observed cost/duration per completed round, 0.75\u20131.5\u00d7 workload allowance; not a guarantee"
+    },
+    "additional_execution_scheduled": false
+  }
+}

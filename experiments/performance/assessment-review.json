@@ -1,0 +1,568 @@
+{
+  "basis": "Manual comparison of saved independent combined assessments; no target changes or runtime validation",
+  "rust_baseline": [
+    {
+      "finding_ids": [
+        110,
+        113,
+        123
+      ],
+      "observation": "All three variants confirm framing before writer admission. Entry-point and bidirectional assessments prefer a broad admission-first change; the cost-center assessment marks it unresolved and prefers a narrower path.",
+      "source_supported_constraint": "Reordering encoding and channel reservation changes serialization-error precedence relative to channel closure and timeout. The broad-change assessments describe this as an explicit behavior change, but no acceptance decision is established by source.",
+      "interpretation": "Confirmation is credible; the broad recommendation remains conditional on accepting changed error ordering. Do not treat an assessed status as proof of a behavior-preserving fix. The cost-center assessment is more conservative on this question."
+    },
+    {
+      "finding_ids": [
+        99
+      ],
+      "observation": "Entry-point assessment requests a controlled occupancy experiment; cost-center prefers an ordered free-block summary; bidirectional prefers a last-successful-block hint. All retain authoritative bitmap claims and fallback scanning.",
+      "interpretation": "The tradeoffs include release-side atomic traffic, shared hint contention and retained slot storage. Source confirms redundant prefix scans but cannot establish the fastest design. The measurement-first answer provides a concrete way to settle that choice."
+    },
+    {
+      "finding_ids": [
+        102,
+        104,
+        109
+      ],
+      "observation": "Assessments retain unresolved questions for codec destination APIs, speculative-policy staleness and compatibility-cache invalidation instead of turning all confirmed bottlenecks into final fixes.",
+      "interpretation": "This separation is useful. Existing source can support avoidable work without resolving dependency API contracts, acceptable freshness or deployment compatibility."
+    },
+    {
+      "finding_ids": [
+        101,
+        112,
+        117,
+        120
+      ],
+      "observation": "The row-boundary findings concern length parsing, not duplicated payload decoding or copying. Proposed caches add storage and ownership costs; fused parsing must preserve partial-consumption and error semantics.",
+      "interpretation": "Static operation counts alone cannot select the fastest alternative. A representative row-width and decoder-cost measurement remains necessary before implementation."
+    }
+  ],
+  "rust_cycle_two_bidirectional": [
+    {
+      "finding_ids": [
+        130,
+        131
+      ],
+      "observation": "Fallback group materialization and latency-aware exhaustion are separate bottlenecks. Finding 130 scopes its collection savings to non-exhausting latency configurations. Finding 131 explicitly excludes upstream replica collection/shuffling from its savings and keeps changed predicate-evaluation timing unresolved.",
+      "interpretation": "These estimates must not be added together without matching workloads. The combined assessments identified their interaction rather than counting the same upstream work twice."
+    },
+    {
+      "finding_ids": [
+        132
+      ],
+      "observation": "The assessor rejected unconditional batch-frame reuse as a settled alternative because custom serializers have no explicit determinism guarantee. It retained that alternative as unresolved, preferring explicit opt-in and also assessing equality-checked compression memoization.",
+      "interpretation": "Source confirmation stays conditional on the workload; suppressed serializer calls require an explicit contract. This is evidence of useful correctness analysis, not a runtime-validated implementation."
+    }
+  ],
+  "testing_limits": [
+    "One stochastic execution per revision cannot separate prompt improvement from run-to-run model variation.",
+    "Independent workers use the same configured model and can share interpretation errors. The validated union is the experiment's source-accepted set, not independent human or runtime ground truth.",
+    "The best single revision is reported separately from the union of all trials; cumulative discoveries are not a deployable single-run strategy.",
+    "Alternative counts are descriptive and do not establish correctness or benefit quality.",
+    "Path granularity differs: fully validated means the recorded edges from the declared root, not every possible end-to-end product route. Callback roots and unresolved upstream dispatch need explicit interpretation; path counts alone cannot rank discovery quality.",
+    "Cycle one includes validator/schema recovery costs. Later-cycle cost improvements may reflect pipeline repair as well as better discovery.",
+    "Review/assessment pools execute in a fixed strategy order; from cycle four, discoveries and audits overlap. Cache warmth is not controlled. Usage retains cache tokens; cost differences cannot be attributed solely to discovery procedure.",
+    "The frozen ScyllaDB transfer is a holdout check; results on two repositories do not establish general superiority.",
+    "Selecting the strongest single trial after tuning creates selection optimism. The frozen ScyllaDB transfer checks portability but remains one stochastic holdout trial per strategy, not an estimate of repeat-run reliability.",
+    "Bidirectional inventories are two explicit passes within one discovery worker, not context-isolated agents. Emitted inventories and ordering are process self-reports; source/range and independent path audits validate evidence, not cognitive independence. Cost-first ordering tests an anchoring hypothesis, not proof that anchoring is eliminated."
+  ],
+  "rust_cycle_two_entry_points": [
+    {
+      "finding_ids": [
+        122
+      ],
+      "observation": "The recovered assessment retains exact pinned documentation evidence. It distinguishes map cardinality from marker count when names repeat, preserves marker-order serialization and deterministic extra-key errors, and limits cached validation to metadata/counts held by one immutable owner. A local scan-only alternative remains assessed but may add quadratic comparisons.",
+      "interpretation": "The source-quote failure was an evidence-format failure, not a rejected bottleneck. The fresh run is charged, and no runtime speedup follows from eliminating a temporary set."
+    },
+    {
+      "finding_ids": [
+        163
+      ],
+      "observation": "For first-row batch staging without token routing, unconditional bypass remains unresolved because serializers may be stateful and retries currently reuse staged bytes. The preferred alternative is an explicit option preserving current behavior by default.",
+      "interpretation": "This is a conditional recommendation with an API/behavior choice, not proof that deleting the cache is safe."
+    },
+    {
+      "finding_ids": [
+        127,
+        164
+      ],
+      "observation": "Independent variants confirm the same repeated rack-gap traversal but propose different output-equivalent batching algorithms. Counts are reconciled as one bottleneck; both algorithmic alternatives and workload bounds remain visible.",
+      "interpretation": "Symbolic quadratic-to-linear work bounds are not numerical wall-clock speedups and do not receive a benefit-per-LOC ratio."
+    },
+    {
+      "finding_ids": [
+        149,
+        150,
+        151,
+        157
+      ],
+      "observation": "Pinned-source spot checks support separate tablet copy-on-write, overlap tail-shift and unchanged-table maintenance scopes. with_connections is synchronous and returns independent values. Its assessment leaves numeric benefit unknown because scoped-guard fallback and concurrent publication can still incur reference-count work.",
+      "interpretation": "No claim of zero atomics or elimination of all tablet copying. Persistent structures and fast guards have their own workload-dependent overhead; static source findings do not establish the winning runtime design."
+    }
+  ],
+  "cycle_two_impact_sensitivity": {
+    "disagreeing_identities": [
+      100,
+      108,
+      122
+    ],
+    "observed_levels": [
+      "low",
+      "medium"
+    ],
+    "method": "Enumerate all eight common-label assignments, applying one label consistently to each identity across strategies rather than varying shared identities independently.",
+    "result": "Cost centers retains the highest revision-two score in all eight assignments, but leads entry points by only one or two points.",
+    "limit": "Observed-label sensitivity only; no runtime validation of potential impact."
+  },
+  "rust_cycle_two_cost_centers": [
+    {
+      "finding_ids": [
+        141
+      ],
+      "observation": "The assessor prefers batching EWMA lock acquisitions while preserving interval drains and floating-point update order. Constant-time bulk decay remains unresolved because concurrent marks and numerical equivalence need a contract. Pinned maybe_tick_meters confirms repeated per-interval work after elapsed periods.",
+      "interpretation": "The preferred alternative reduces lock acquisition work but does not claim to remove the linear interval loop. The more attractive asymptotic alternative is not presented as settled."
+    },
+    {
+      "finding_ids": [
+        143
+      ],
+      "observation": "The preferred terminal-error optimization requires nonempty complete known-node coverage and all initial results to be syntax errors. Broader Invalid/Unauthorized and related error classes remain unresolved because connection context and propagation can differ.",
+      "interpretation": "Source confirmation applies to the narrow repeated deterministic failure workload. Classifying one failed shard or a broad error category as globally terminal would overstate correctness."
+    }
+  ],
+  "rust_cycle_three_bidirectional_checkpoint": [
+    {
+      "finding_ids": [
+        167
+      ],
+      "observation": "Pinned route update code reports every Some(route), including changes confined to backups. The pool notification branch resets backoff and unschedules the old retry. Assessment limits excess attempts to failing/underfilled pools and notes coalescing. Preferred comparison uses final sticky state after the complete host batch.",
+      "interpretation": "Compare after mutations, preserve backup storage and sticky promotion, and do not claim every route update triggers a new connection."
+    },
+    {
+      "finding_ids": [
+        169
+      ],
+      "observation": "Pinned local histogram helpers show mean/count traversal repeated by stddev after snapshot statistics are already computed. The assessment scopes its savings to enabled application snapshot sampling, with medium impact requiring frequent sampling or many sessions.",
+      "interpretation": "This is not per-query work or a measured query-latency improvement."
+    },
+    {
+      "finding_ids": [
+        171,
+        172
+      ],
+      "observation": "The relay assessments distinguish conditional sub-MSS Nagle/delayed-ACK stalls from owned-split allocation paid once per accepted connection. Nagle magnitude is unknown; owned-split impact is low, and a copy_bidirectional alternative retains unresolved behavior questions.",
+      "interpretation": "Do not infer all-traffic latency savings or per-buffer allocation reductions from these findings."
+    }
+  ],
+  "rust_cycle_three_cost_centers": [
+    {
+      "finding_ids": [
+        176,
+        178
+      ],
+      "observation": "Batch recovery and ordinary unprepared-query retries confirm repeated preparation/encoding work, while questions about custom serializer calls, bind-metadata freshness, keyspace switching, coordinator IDs and speculative retention remain unresolved. Batch has an assessed body-equality compression alternative but still requests measurement; query retries have no settled alternative.",
+      "interpretation": "Confirmed work is not a recommendation to cache unconditionally. Measurement-first results remain legitimate assessed outcomes."
+    },
+    {
+      "finding_ids": [
+        180
+      ],
+      "observation": "The assessor retains historical per-UUID statistics, preferring dirty-set/ordered-min tracking over deletion without authoritative shared-policy membership. Membership deletion remains unresolved.",
+      "interpretation": "Dirty-set synchronization adds foreground callback work. Reduced periodic scanning does not establish net CPU improvement; measure both hot-request overhead and high-churn background savings before implementation."
+    },
+    {
+      "finding_ids": [
+        149,
+        175
+      ],
+      "observation": "Identical unresolved tablet feedback repeats resolution and publication against unchanged immutable known_nodes; actual changed feedback has a separate structural-copy cost.",
+      "interpretation": "Treat the triggers separately and avoid summing their overlapping copy savings."
+    }
+  ],
+  "rust_cycle_three_entry_points": [
+    {
+      "finding_ids": [
+        183
+      ],
+      "observation": "Collection serialization uses the shared row buffer and has amortized-linear growth. The preferred fixed-width capacity hint remains advisory, uses checked best-effort reservation and preserves serializer calls and errors. Nullable/empty/custom values can overallocate.",
+      "interpretation": "Benefit assumes large successful native collections, not a general guarantee. Compare against null-heavy memory costs; do not conflate growth events with per-element allocations."
+    },
+    {
+      "finding_ids": [
+        185
+      ],
+      "observation": "Sparse pair updates become independent host/connection filters and can fetch a full rectangle. Exact filtering remains unresolved because it would also stop surfacing malformed surplus-row errors. A streaming alternative is assessed; the next action remains measurement.",
+      "interpretation": "Source supports row amplification under sparse multi-ID batches. It does not settle changing query/error semantics or prove lower latency."
+    },
+    {
+      "finding_ids": [
+        186
+      ],
+      "observation": "Preferred reuse of the lifetime count removes three pending increments but requires serialized tick batches and gives the three EWMAs a common event boundary. The assessment explicitly records schedule-dependent boundary changes and slow-path blocking.",
+      "interpretation": "The source work reduction is concrete. Runtime evaluation must include high-rate recording and idle catch-up bursts, not only atomics removed."
+    },
+    {
+      "finding_ids": [
+        188
+      ],
+      "observation": "Legacy metadata pages repeat small column specifications. Both alternatives retain unresolved descriptor-invariance questions across supported versions and connection lifetimes; no alternative is preferred. The proposed experiment includes mixed-version transitions and an extension-enabled control.",
+      "interpretation": "Low potential impact and measurement-first. Do not enable metadata omission on the basis of confirmation alone."
+    }
+  ],
+  "cycle_three_impact_sensitivity": {
+    "basis": "All confirmed observations through cycle three, canonical identities from the final cycle-three report. Shared identities receive a common impact label across strategies; enumerate only the low/medium labels actually observed, not arbitrary independent per-trial changes.",
+    "varying_identities": [
+      100,
+      108,
+      170,
+      130,
+      137,
+      169
+    ],
+    "consistent_assignments": 64,
+    "result": "Cost centers leads every assignment: 2\u20134 points ahead of bidirectional and 3\u20136 ahead of entry points. Bidirectional leads entry points by 1\u20132. This supports the observed ranking under label variation but does not validate runtime impact, discovery repeatability or unobserved false positives."
+  },
+  "rust_cycle_four_bidirectional_checkpoint": {
+    "finding_189": "Same bottleneck as 136. The whole-helper shared future is unresolved because late joiners inherit the earlier timeout/fallback progress. Preferred raw-primary-flight sharing retains independent caller deadlines and fallback handling; cancellation/generation cleanup and per-caller random selection remain constraints. N-to-1 resolver calls do not establish DNS packets or latency savings.",
+    "finding_190": "New per-page type-check reuse, distinct from per-row boundary scanning. Preferred comparison keeps both metadata owners alive and latches invalidation across empty pages, pending polls and parsing failures; cached validation is RowT-specific. The alternative assumes custom type_check follows schema-validation semantics and has no invocation-count-dependent behavior. Benefits require many pages with identical cached metadata and nontrivial type checks.",
+    "finding_191": "Idle updater scans are kept distinct from historical UUID accumulation. Source tick computes minimum from stored values/counts; time-based retry-period eligibility is tested separately in fast_enough, so elapsed time alone does not require a minimum rescan. Dirty-flag alternatives add foreground atomic contention and help report-free intervals; continuous traffic may retain every scan and add overhead. No net runtime gain is measured.",
+    "finding_192": "Duplicate of 128. Preferred original-wire-body envelopes preserve eager decompression, public frame layouts/equality, logical body lengths, feedback and callback semantics. Any transform invalidates reuse, including identity callbacks. This avoids one compression call only for unchanged forwarding and adds retained compressed payloads to potentially unbounded queues; exact allocation/runtime benefits remain unknown.",
+    "finding_194": "New auxiliary NLB connection-churn retention, not a measured RSS leak. The preferred accept/completion select guards an empty JoinSet against busy looping, consumes join errors without stopping acceptance, and preserves abort-and-await-before-shutdown ordering. Handlers do not acquire the task-set mutex, so holding it across select has no handler dependency. A timer reaper also handles idle periods, with latency/wakeup tradeoffs. Neither alternative removes per-connection task allocation or guarantees a fixed backlog/RSS bound.",
+    "scope_interpretation": "Proxy, NLB and CCM findings concern their own auxiliary/harness workloads. Equal whole-repository profile scope makes them eligible, but they must not be presented as ordinary database-query latency findings. Final comparison should retain a primary driver/protocol versus auxiliary scope breakdown alongside the predeclared whole-repository scores.",
+    "format_recovery_169": "The independent reply is substantively complete, but one evidence string contains an unescaped literal newline. A deterministic parser now only encodes literal control characters in complete JSON strings; the saved raw text, verdict and quote values remain unchanged. Existing unique-literal location normalization extends the matching evidence range by its final blank line. Offline full source/assessment validation passed; native run 14 then recovered the same assessment in under a second, leaving exactly 34 assessment calls and 34 completed candidates. No partial, truncated, unsupported or semantically edited reply is accepted.",
+    "finding_193": "New foreground cache-key mismatch, distinct from background replica-precomputation costs 126/127/182. Configured RF=3, two nodes in one rack and no RF=2 cache entry makes the clamped lookup miss the existing RF=3 ring. Preferred 1\u20136 production LOC keeps clamped weighting/index arithmetic but looks up requested RF, preserving full-node first-occurrence ordering. One owned replica-vector construction becomes zero for that affected selection; deduplication/traversal also disappear on a hit. This counts vector constructions, not allocator calls or wall-clock speedup. A direct-iterator alternative avoids vector collection on misses but retains the cache mismatch."
+  },
+  "discovery_context_size_review": {
+    "basis": "UTF-8 compact JSON of targets/paths selected by the existing reviewContext rule for each selected file; complete overlapping paths retained. Excludes surrounding prompt text and native source reads. Counts all context nodes, not just selected starting points.",
+    "trials": [
+      {
+        "scan": 9,
+        "strategy": "entry-points",
+        "cycle": 3,
+        "selected_files": 36,
+        "total_nodes": 200,
+        "edges_including_overlap": 318,
+        "file_context_median_bytes": 27250.0,
+        "file_context_max_bytes": 86742
+      },
+      {
+        "scan": 10,
+        "strategy": "cost-centers",
+        "cycle": 3,
+        "selected_files": 22,
+        "total_nodes": 122,
+        "edges_including_overlap": 204,
+        "file_context_median_bytes": 7199.5,
+        "file_context_max_bytes": 28492
+      },
+      {
+        "scan": 11,
+        "strategy": "bidirectional",
+        "cycle": 3,
+        "selected_files": 31,
+        "total_nodes": 167,
+        "edges_including_overlap": 256,
+        "file_context_median_bytes": 18381,
+        "file_context_max_bytes": 77732
+      },
+      {
+        "scan": 12,
+        "strategy": "entry-points",
+        "cycle": 4,
+        "selected_files": 33,
+        "total_nodes": 152,
+        "edges_including_overlap": 275,
+        "file_context_median_bytes": 11557,
+        "file_context_max_bytes": 59845
+      },
+      {
+        "scan": 13,
+        "strategy": "cost-centers",
+        "cycle": 4,
+        "selected_files": 24,
+        "total_nodes": 100,
+        "edges_including_overlap": 157,
+        "file_context_median_bytes": 6432.5,
+        "file_context_max_bytes": 38956
+      },
+      {
+        "scan": 14,
+        "strategy": "bidirectional",
+        "cycle": 4,
+        "selected_files": 26,
+        "total_nodes": 138,
+        "edges_including_overlap": 208,
+        "file_context_median_bytes": 10632.0,
+        "file_context_max_bytes": 42484
+      }
+    ],
+    "interpretation": "Revision four reduces total nodes/edges and median per-file context for all three variants, but the largest cost-center context grows. Whole-file review remains 75 chunks total across the three strategies (entry 30, cost 22, bidirectional 23 versus 29/20/26 previously). No causal runtime or quality improvement is inferred until complete assessment and audits."
+  },
+  "dependency_contract_checks": {
+    "finding_194": {
+      "repository_requirement": "Pinned scylla-proxy/Cargo.toml:24 requires tokio 1.40 (compatible 1.x range, no resolved version assumed here).",
+      "primary_sources": [
+        "https://docs.rs/tokio/1.40.0/tokio/task/struct.JoinSet.html#method.join_next",
+        "https://docs.rs/tokio/1.40.0/src/tokio/task/join_set.rs.html",
+        "https://docs.rs/tokio/1.54.1/tokio/task/struct.JoinSet.html#method.join_next"
+      ],
+      "interpretation": "Tokio documents cancellation-safe join_next and removal on successful joining; source stores JoinHandles and removes ready entries when joined. This supports retention/cancellation reasoning at the dependency requirement floor and current documentation, not an allocation-byte or RSS measurement. Target workloads were not executed."
+    },
+    "214": {
+      "source": "https://docs.rs/tokio/1.40.0/tokio/io/struct.BufReader.html",
+      "implementation": "https://github.com/tokio-rs/tokio/blob/tokio-1.40.0/tokio/src/io/util/buf_reader.rs#L101",
+      "verified": "Docs support buffering repeated small socket reads and warn that dropping/recreating a reader can lose read-ahead. Source poll_fill_buf123-137 publishes the bytes from one ready inner poll_read without a read_exact-to-capacity loop; large reads can bypass its buffer. This supports persistent ownership and no wait-to-fill constraints, not the modeled read count or a runtime speedup.",
+      "version_limit": "Pinned proxy requires Tokio1.40 semver;1.40.0 contract checked, not claimed as an installed/locked version. No target compilation/workload."
+    }
+  },
+  "rust_cycle_four_cost_centers_checkpoint": {
+    "finding_195": "Confirmed source-port retry repetition, but ClientRoutesSessionBuilder disables advanced shard awareness by default, narrowing the triggering configuration. Both alternatives remain unresolved and preferred=null: hoisting one SocketAddr changes per-port address/family selection and custom-translator dynamics; retaining the address list preserves random selection but changes explicit per-attempt DNS freshness even without route changes. Retry error kinds are not proof of a local bind failure stage. Requests measurement of collision frequency, resolution cost and route/DNS/translator contracts. This is an example where confirmation correctly yields no assessed recommendation.",
+    "finding_196": "New low-impact CCM administrative/harness pipe-drain case: reusable String or byte storage removes avoidable owned-line churn, but no exact allocation count is assumed. Assessment preserves LF versus CRLF handling, standalone CR, empty/final unterminated lines, silent UTF-8/read errors, delimiter-free stderr accumulation and concurrent drains. read_line cancellation differs from next_line, but parent join retains pending reads and parent cancellation drops the full drain; no resumption after cancellation is required by this function. This is not normal driver query work."
+  },
+  "rust_cycle_four_entry_points_checkpoint": {
+    "finding_197": "New partially filled/PerHost-underfilled pool fallback Vec. Preferred snapshot-local nonempty shard indices preserve uniform shard selection (not connection-count weighting), target preference, warning and immutable snapshot membership. Publication adds O(S) bucket inspection and O(K) storage; many requests must share snapshots to justify the moved work. Two-pass allocation-free selection retains O(S) request scanning and may read more buckets than early successful random fallback. Neither establishes net runtime gain.",
+    "finding_198": "New proxy burst-setup serialization, own auxiliary workload. Preferred bounded FuturesOrdered overlaps backend waits but commits workers in acceptance order, keeps source-port reservation and IDs ordered, bounds completed-but-uncommitted results, preserves earliest-error/termination handling, and retains one-time shard initialization. Speculative backend arrival/handshake timing changes explicitly remain. U+N*L to U+ceil(N/K)*L is a symbolic equal-latency/capacity model, not measured or numeric benefit/LOC. Immediate completion-order activation remains unresolved shared-rule/error ordering.",
+    "finding_199": "New low-impact rack filter ordering: exact location rejection before read-only eligibility avoids wrong-rack latency locks. Same nodes/order/RNG for fixed observations; skipped trace events and concurrent timing differences are acknowledged. Disconnected nodes may incur an added rack comparison, traversal remains. Not a general query-throughput claim.",
+    "finding_200": "Duplicate 141. Closed-form decay still unresolved: concurrent mark interval assignment and float rounding/subnormal behavior need an agreed contract. Preferred fixed-order lock batching reduces 3N mutex acquisitions to 3 while preserving every swap/arithmetic/atomic publication; it remains O(N) and longer guard lifetimes may block another catch-up caller.",
+    "finding_201": "Subset of 196. Reusable String storage is assessed, while byte draining when debug is disabled remains unresolved: invalid UTF-8 currently stops the drain and dynamic filtering can become enabled. Do not promote the broader logging-disabled shortcut as safe merely because line churn is source-confirmed.",
+    "recovery_153": "Initial reply had an inexact prepared.rs:158 documentation quote and remained provisional. Native fresh run 12 admitted only after all review/assessment workers had ended; it overlaps two independent path audits within the existing runner limit. Fresh worker received the validator error and independently rechecked source; confirmation completed with corrected literal evidence. No quote text was edited. The resulting finding remains low-impact once-per-stream work, not once per page.",
+    "unsupported_discovery_edge": {
+      "path": "background_pool",
+      "edge": 14,
+      "finding": "Pool configuration disables reporting while control-connection configuration separately enables it. Syntactic presence in a shared helper does not establish feasibility under this root.",
+      "source_checks": [
+        "scylla/src/client/session.rs:1478-1481",
+        "scylla/src/cluster/metadata/cc_establisher.rs:129-133",
+        "scylla/src/network/connection.rs:2115-2116"
+      ],
+      "disposition": "Retain unsupported audit and exclude reporter region from validated coverage. Fifth-cycle entry procedure adds generic configuration/guard propagation, with no source locations in discovery. Cost and bidirectional repeat unchanged."
+    }
+  },
+  "rust_cycle_five_discovery_checkpoint": {
+    "entry_points": "Version5 discovery first pass completes in 14.2 minutes, 63 selected functions/97 context nodes/16 paths. Plan propagates role-specific pool/control reporter settings and disables history/metrics/speculation for the concrete metadata pager. This is procedure self-report until independent audit; unexpanded families remain explicit.",
+    "bidirectional": "Unchanged version4 repeat completes first pass in 26.0 minutes, 43 selected functions/127 total nodes/19 paths versus prior 67/138/20. Its gap notes incorrectly describe latency-awareness implementation as outside the eligible selection list. The source is in the same production default.rs file; the file is excluded only as performance:not selected in this plan. Prior trial selected its production updater. Preserve this as a discovery omission/misclassification, not a corpus scope change or cheapness claim. No prior finding locations were fed back into live discovery. Whole-file review of selected files may still recover unselected functions; report starting-point coverage separately from reviewer exploration.",
+    "cost_centers": "Unchanged version3 repeat first-pass discovery takes 30.1 minutes, 40 selected functions/145 total nodes/28 paths, versus prior version3 46/122/21 in 24.4 minutes. It explicitly inspects the production latency-awareness module after an earlier test module in the same file. Depth, overlap and concrete-family selection vary despite identical frozen instructions; no prompt-effect or quality conclusion is made before complete findings and path audits."
+  },
+  "rust_cycle_five_bidirectional_checkpoint": {
+    "finding_202": "New coordinator-history retention: run compression preserves one yielded entry per successful consumed page, order/multiplicity, absent coordinators and empty-page timing. Equality must include Arc node identity, exact address and optional shard, not host ID alone. Checked overflow starts another run. Same-target stability supports N->R records plus counters but is conditional; alternating targets can use more storage, iteration still yields N, and producer clones remain. No allocator-byte or throughput estimate is claimed.",
+    "duplicate_reconciliation": {
+      "204": [
+        133,
+        154
+      ],
+      "205": [
+        137
+      ],
+      "203": [
+        175
+      ],
+      "206": [
+        105
+      ]
+    },
+    "206": {
+      "observation": "Confirmed low: prepared execution and automatic paging eagerly look up tablet versions and sample a hint that non-V2 selected connections discard. The prepared token remains needed for routing; no claim to eliminate prepared key hashing. Distinct unprepared per-attempt finding161. Same bottleneck as baseline105, reconciled after source/path matching; not a novel discovery.",
+      "alternative_constraints": "Preferred capability gating with request-local thread-safe lazy memoization must never cache a non-V2 placeholder. Preserve original snapshot and one sampled byte across V2 retries, speculation and automatic pages; later V2 attempt must initialize after earlier non-V2 attempts. Existing final connection framing gate remains authoritative.",
+      "benefit_limits": "One hint-only lookup/sample per execution or whole automatic pager becomes zero only when every selected connection lacks V2. Added capability/cache checks remain; no latency, throughput or measured allocator claim."
+    },
+    "unchanged_repeat": {
+      "scans": [
+        14,
+        17
+      ],
+      "snapshot_exact_match": true,
+      "confirmed": [
+        33,
+        32
+      ],
+      "impact_scores": [
+        63,
+        59
+      ],
+      "common": 21,
+      "gained": [
+        107,
+        127,
+        132,
+        160,
+        161,
+        166,
+        175,
+        178,
+        185,
+        202,
+        206
+      ],
+      "lost": [
+        115,
+        126,
+        136,
+        143,
+        150,
+        151,
+        153,
+        156,
+        169,
+        190,
+        191,
+        193
+      ],
+      "finding_set_jaccard": 0.4772727272727273,
+      "limits": "Assessment-complete finding comparison; scan17 path audit pending. This pair varies both fresh discovery and fresh review/assessment under the same procedure and execution settings; cannot attribute turnover solely to discovery. One descriptive replication provides no confidence interval or runtime ground truth. Best-of-trials selection remains optimistic."
+    }
+  },
+  "final_identity_audit": {
+    "156_197": "Same pinned source line, recurrence and alternatives. Merge as one bottleneck; correct cumulative cycle-four union78 to77 and new identities9 to8. Historical archive reports retain their then-current identity snapshot; final archive reconciles all cycles. Separate-trial confirmed counts and quality ordering unchanged.",
+    "105_206": "Same prepared/pager hint generation at execution.rs77-84; duplicate despite different probe/hint wording.",
+    "method": "Compare new findings against all prior source locations and assessment rationales, not keyword-only title matching."
+  },
+  "rust_cycle_five_cost_centers_checkpoint": {
+    "207": {
+      "confirmation": "low, source-supported localized partial-to-full merge traversal under mutex; conditional on pending partial schema at full publication",
+      "constraints": "Reverse traversal replaces only existing full-map Err entries from older Present(Ok) entries. Never insert missing names, overwrite newer success, or use older Absent/Err. Preserve warnings, Arc sharing, responses and status hints. Warning order was already unspecified.",
+      "benefit_limits": "N versus P entry checks with changed hash lookup mix; HashMap bucket scanning and unchanged destruction excluded. No wall-clock saving claim; smaller-map alternative retains equivalent predicates."
+    },
+    "208": {
+      "confirmation": "low, version-specific immutable tablet-schema type checking on every V1/V2 payload before worker dedupe",
+      "constraints": "Separate thread-safe lazy caches tied to exact schema/Rust decoding type. Cache and clone failures preserving TypeCheckError propagation, avoid static initialization cycles, retain per-payload decoding and all token/shard/replica checks.",
+      "benefit_limits": "N recursive type checks per version become1; small schemas and payload-dependent frequency make localized impact. No measured speedup. Distinct pager190 validation against changing/cached result metadata.",
+      "source_check": "Pinned tablets.rs257-280 validates before each deserialize; DeserializeValue decoding still performs per-payload structural/semantic checks. TypeCheckError is Arc<dyn Error + Send + Sync> in scylla-cql-core/src/deserialize/mod.rs35, supporting thread-safe cached failure cloning without changing error identity/contents."
+    },
+    "210": {
+      "confirmation": "Confirmed low: periodic maintenance recounts retained old orphans under the cancellation/completion tracker mutex. Healthy connections have none; strict >1024 cutoff closes unhealthy connections, bounding persistent-count scenarios.",
+      "preferred_constraints": "Newest-key shortcut must preserve exact exclusive tuple (cutoff,i16::MAX), including ties and maximum stream ID, return exact error-reporting count, and retain existing lock/order. Only all-old sets qualify; mixed-age sets use old range count.",
+      "alternative_constraints": "Maintained aging counter is assessed but larger: fixed-age API, monotonic cutoffs, pending/aged invariant, late-response decrement and remove-before-ID-reuse required.",
+      "benefit_limits": "Eliminates repeated range entries in stated workloads; mutex, tree navigation, classification/newly aging work remain. No wall-clock benefit or unbounded normal-request impact claim."
+    },
+    "unchanged_repeat": {
+      "scans": [
+        10,
+        16
+      ],
+      "snapshot_exact_match": true,
+      "confirmed": [
+        34,
+        36
+      ],
+      "impact_scores": [
+        62,
+        63
+      ],
+      "common": 23,
+      "gained": [
+        112,
+        113,
+        114,
+        127,
+        160,
+        185,
+        186,
+        191,
+        194,
+        196,
+        207,
+        208,
+        210
+      ],
+      "lost": [
+        126,
+        128,
+        132,
+        134,
+        151,
+        170,
+        174,
+        178,
+        180,
+        181,
+        182
+      ],
+      "finding_set_jaccard": 0.48936170212765956,
+      "limits": "Assessments complete, scan16 path audit pending. Same instructions and execution settings; both discovery and review/assessment are freshly sampled. One descriptive replication, no confidence interval or runtime ground truth."
+    }
+  },
+  "rust_cycle_five_entry_points_checkpoint": {
+    "211": "Source-confirmed medium, duplicate198: bounded FuturesOrdered preparation and supervised ordered JoinSet alternatives overlap independent backend waits while preserving accept numbering, source-port binding/reservation, worker/error order, and shutdown. No connection/probe count reduction or steady-state throughput measurement.",
+    "153_failure": "Initial inexact prepared.rs158 documentation quote was rejected and remained provisional. After main review/assessment ended, normal run15 continuation retried only153 in one fresh independent combined assessment with validator feedback. Source-valid recovery confirmed low: second partition-key extraction is once per multi-page query/continuation setup, not per page/retry. All prior calls remain charged; no manual quote/verdict substitution.",
+    "212": {
+      "observation": "Medium conditional history-size/snapshot-frequency finding; attempt/fiber maps use insert/get_mut/remove, while event traversal controls vector order. Keep request BTreeMap because into_values exposes request-ID order.",
+      "benefit_limits": "Modeled expected hash-index work replaces ordered-tree maintenance; hashing/random-state/capacity overhead may regress tiny histories and loses logarithmic worst-case guarantee. No measured speedup or numeric benefit-per-LOC. Distinct177 owned-payload cloning."
+    },
+    "213": {
+      "observation": "Duplicate128192, source-confirmed medium recompression. Preferred raw-wire envelope keeps eager validation and decompression, invalidates for every processor, preserves codec/metadata compatibility, header lengths, public decoded frame/feedback APIs and original observed wire_body_len.",
+      "benefit_limits": "One compression removed, not decompression. Retains extra compressed bytes through unbounded queues/delays; no net-memory or runtime benefit established. Lazy decoding alternative remains unresolved because it can bypass malformed-compressed-frame rejection."
+    },
+    "214": {
+      "observation": "Medium workload-dependent unbuffered TCP read pattern in both frame-receiver loops; persistent BufReader preferred, introduced only after shard discovery/handoff and owned for entire worker lifetime.",
+      "correctness": "Preserve frame order, raw-byte buffering, per-frame validation/compression state/wire lengths, shutdown and cancellation. Recreating per frame would lose read-ahead. No wait for buffer fill.",
+      "benefit_limits": "2K to1 successful underlying reads is a conditional burst model, not syscall measurement or guarantee: short reads/fragmentation/sparse or large traffic alter it. Adds two directional buffers and copying of small bodies. DuplexStream does not have TCP syscall cost. Custom BytesMut decoder is unresolved due retention/limits/large-frame policy."
+    }
+  },
+  "final_best_trial_impact_sensitivity": {
+    "scans": {
+      "entry-points": 12,
+      "cost-centers": 16,
+      "bidirectional": 14
+    },
+    "basis": "For each canonical identity use one consistent impact label across strategies. Allow every source-confirmed impact rating observed in any of five Rust cycles; shared contributions cancel. Pairwise bounds exhaust all independent assignments without a probabilistic interpretation.",
+    "variable_identities": {
+      "100": [
+        1,
+        2
+      ],
+      "108": [
+        1,
+        2
+      ],
+      "170": [
+        1,
+        2
+      ],
+      "126": [
+        1,
+        2
+      ],
+      "130": [
+        1,
+        2
+      ],
+      "137": [
+        1,
+        2
+      ],
+      "169": [
+        1,
+        2
+      ],
+      "191": [
+        1,
+        2
+      ]
+    },
+    "pairwise_score_difference_bounds": [
+      {
+        "a": "entry-points",
+        "b": "cost-centers",
+        "a_minus_b_min": 13,
+        "a_minus_b_max": 18,
+        "shared": 25
+      },
+      {
+        "a": "entry-points",
+        "b": "bidirectional",
+        "a_minus_b_min": 15,
+        "a_minus_b_max": 17,
+        "shared": 28
+      },
+      {
+        "a": "cost-centers",
+        "b": "bidirectional",
+        "a_minus_b_min": -1,
+        "a_minus_b_max": 2,
+        "shared": 20
+      }
+    ],
+    "limits": "Sensitivity of this proxy score only; ratings are same-model judgments, not runtime ground truth or confidence intervals."
+  }
+}

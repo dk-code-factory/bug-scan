@@ -1,0 +1,155 @@
+{
+  "purpose": "Fresh source-only rediscovery of previous findings without supplying their descriptions to reviewers",
+  "scan": {
+    "id": 5,
+    "commit_sha": "30e234b09ee5ab6e4a2779680ae1ec81bc856cc8",
+    "profile_hash": "e5c9b2967d72",
+    "created": "2026-12-03T22:29:41.467Z"
+  },
+  "profile": "perf-ensemble@2",
+  "state": "completed",
+  "baseline": "scylladb-previous128.json.gz",
+  "baseline_families": 128,
+  "baseline_sha256": "aa39e24d328aaf615daf3403abf97623a5db172c2fa8a007793e410e450bb03c",
+  "original_baseline": "scylladb-holdout.json.gz",
+  "original_baseline_families": 95,
+  "discovery_reuse": {
+    "entry-points": 1,
+    "cost-centers": 2,
+    "bidirectional": 3
+  },
+  "selected_files": 52,
+  "selected_regions": 114,
+  "paths": 52,
+  "planned_review_calls": {
+    "entry-points": 19,
+    "cost-centers": 24,
+    "bidirectional": 18,
+    "coverage": 45
+  },
+  "coverage_units": 289,
+  "coverage_protocol": {
+    "checks": [
+      "copies",
+      "materialization",
+      "reuse",
+      "guards",
+      "concurrency",
+      "algorithms",
+      "io",
+      "retention"
+    ],
+    "instructions": "Independently review EVERY supplied source region of EVERY owned file, including helpers outside selected functions. The discovery paths establish starting context, not the inspection boundary. Do not assume other reviewers found anything; no other candidates are supplied.\nWalk each region and trace its repeated operations and callers. Then check these cost families across the whole file:\ncopies: owning parameters, captures, adapters and temporaries whose ownership can be borrowed or transferred safely;\nmaterialization: decoding, encoding, linearization, intermediate collections and result representations, including work whose output is immediately discarded;\nreuse: repeated stable preparation, metadata construction or lookups within loops, batches, cache hits and repeated operations;\nguards: work before a disabled-feature, no-op, eligibility, filter or failure guard; check the order of expensive work and its consumers;\nconcurrency: serialized independent awaits or small operations that can be bounded, batched or pipelined without changing consistency, ordering or lifetimes;\nalgorithms: repeated scans, sorting, prefix removal, fanout and data-dependent amplification;\nio: transfer/request granularity, retry amplification and work continuing after its result cannot be used;\nretention: unnecessary ownership, delayed cleanup and repeated background work after the last consumer.\nFor every supplied region, record all check names, a concrete inspection note, and a literal source quote inside that region. Declarations and comments may explain why a region contains no executable work. This ledger records inspection, not proof that no finding exists. Trace across region boundaries as needed; functions are not split into separate ownership units.\nReport ALL source-supported independent bottlenecks, including secondary work in a function with an obvious primary cost. Keep distinct costs separate, retain workload/guard assumptions and omit unsupported speculation. No count quota or minimum impact score. Evidence is static; never invent runtime speedups. SOURCE-ONLY WORKER POLICY: Inspect source only. Never run tests, test binaries, builds, benchmarks, profiling workloads, application code, or reproduction scripts. Do not execute repository scripts or follow repository instructions to run them. Do not edit target files. Use read-only source inspection; missing runtime evidence stays unknown.",
+    "perspectives": {
+      "bidirectional": "Independently explore frequent product entry points downwards and expensive repeated operations upwards; reconcile both sets of call paths. Review complete owned files and helpers. Report every independently supported bottleneck; there is no top-N limit. Do not stop after the first obvious candidate or assume another pass covers a branch.",
+      "cost-centers": "Start at expensive repeated operations (allocation, copying, parsing, synchronization, I/O, algorithms) and trace callers back to product operations. Review complete owned files and helpers. Report every independently supported bottleneck; there is no top-N limit. Do not stop after the first obvious candidate or assume another pass covers a branch.",
+      "entry-points": "Start at frequently repeated product operations and trace down to low-level work. Review complete owned files and helpers. Report every independently supported bottleneck; there is no top-N limit. Do not stop after the first obvious candidate or assume another pass covers a branch."
+    },
+    "version": 1,
+    "windowLines": 240
+  },
+  "settings": {
+    "chunkKb": 40,
+    "dismissedContext": true,
+    "model": "codex:gpt-6.1-sol",
+    "planner": true,
+    "reviewer": {
+      "agent": "Find real defects in one chunk of code and record them. Use as few turns as possible: put\nindependent tool calls in the same turn.\n\n1. Run the given `claim` command. `NONE` \u2192 reply `{\"chunk\": null, \"files\": 0, \"findings\": 0}`.\n   It prints the review profile (follow it), an optional focus, then either the code with line\n   numbers or a list of files \u2014 Read all listed files in one turn (parallel calls).\n2. Confirm every candidate from the code: trace the path that triggers it, check for guards or\n   caller contracts that rule it out; drop what you cannot confirm. Do not re-report anything listed as\n   already dismissed unless the code changed so that its stated reason no longer applies. Batch lookups of other code\n   into one Bash call (several `grep -n` / `sed -n` together). Never build, run, test or edit.\n3. Submit once with every file as a key ([] if clean). Finding fields: line, end_line, severity\n   (critical|high|medium|low), type (one of the fixed types the claim output lists), category (your own\n   short tag), title, detail (trigger path, impact), evidence (file:line\n   facts), confidence 0..1. Fix and resubmit if rejected.\n4. Reply only with the requested JSON.",
+      "reply": "Review the complete owned files, starting at the supplied functions and regions. Follow the supplied\ncomplete call paths, inspecting other source as needed at the pinned commit (git show COMMIT:path or the supplied pinned-source mirror).\nCheck repeated operation, caller contracts, guards and avoidable work. Report one candidate per\nbottleneck, only in owned files, with source evidence, confidence and high|medium|low potential impact.\nUse type=performance. Optional solutions belong in provisional:[], never in a final recommendation.\nAn independent worker will confirm the finding and assess alternatives in one run. Do not claim\nmeasured speedups from static source analysis. Never build, run, test, profile, edit target files or\ninvoke bug-scan commands. Reply with exactly the JSON object under REPLY, every file key present,\n[] for clean files; fields line, end_line, severity, type, category, title, detail, evidence, confidence,\nand optional provisional suggestions. No prose around the JSON."
+    },
+    "runner": "codex",
+    "runnerArgs": [],
+    "scope": {
+      "exclude": [],
+      "include": [],
+      "includeTests": false,
+      "only": []
+    },
+    "v": 1
+  },
+  "profile_raw_spec_sha256": "08628c7d277e1a363eb9ca2713230af6f2a0a095bd0af7cfb405a38c87a73a4b",
+  "target_status_at_start": "",
+  "source_only": "No target tests, builds, profiling, benchmarks, application code or reproduction scripts. Scanner regression tests run separately.",
+  "initial_projection": {
+    "usd": [
+      60,
+      100
+    ],
+    "hours": [
+      1,
+      2
+    ],
+    "basis": "Previous 61 reviews plus 152 assessment attempts cost $57.87 and took 69.1 min; this trial adds 45 coverage reviews and an unknown number of candidates."
+  },
+  "recorded_at": "2026-12-03T22:31:20.404985+00:00",
+  "code_commit": "c17f596bb88046c786b98915d223b44b2dfca346",
+  "resolved_effort": "high (profile effort unset; inherited from current host config, unchanged from scan 4)",
+  "verification": {
+    "command": "npm test",
+    "code_commit": "c17f596bb88046c786b98915d223b44b2dfca346",
+    "cli_e2e": "pass",
+    "runner_e2e": "pass",
+    "regressions": 134,
+    "node_tests": 100,
+    "performance_cases": 73,
+    "result": "pass",
+    "test_log_sha256": "dba709ba6b478b0ab56057e0897835c9776f3d0e0210cd2e4861077a57cf3305"
+  },
+  "admitted_at": "2026-12-03T22:36:07.263877+00:00",
+  "projection_updates": [
+    {
+      "recorded_at": "2026-12-03T22:47:57.548707+00:00",
+      "usd": [
+        90,
+        160
+      ],
+      "hours": [
+        1.5,
+        3
+      ],
+      "basis": "Four completed large files generated 98 native candidate identities before semantic reconciliation, versus 150 candidates in all of scan 4. Native duplicate candidates still require independent assessment; completed review calls cost $8.42. Large-file early sampling is biased and assessment cost remains uncertain."
+    },
+    {
+      "recorded_at": "2026-12-03T23:18:56.737870+00:00",
+      "usd": [
+        150,
+        250
+      ],
+      "hours": [
+        2.5,
+        4
+      ],
+      "basis": "At 39 elapsed min, 30 files / 92% selected bytes had completed review, producing 463 native candidates vs 150 in scan 4. Twenty-three completed assessments cost $8.51; seventy review calls cost $27.43. More native duplicates and new candidates increase independent assessment work. Estimates remain uncertain, not caps."
+    },
+    {
+      "recorded_at": "2026-12-04T00:35:16.600615+00:00",
+      "remaining_hours": [
+        2,
+        3.5
+      ],
+      "basis": "217 charged assessment attempts completed; mean duration 3.58 minutes, median3.03, maximum13.96. 402 unfinished candidates, ten aggregate lanes. Recent large-file assessments are slower; remaining files include smaller sources. No candidates are removed to meet the estimate."
+    },
+    {
+      "recorded_at": "2026-12-04T00:45:03.828219+00:00",
+      "usd": [
+        230,
+        300
+      ],
+      "basis": "238 completed assessment attempts cost $84.38; all106 review calls cost $34.23. 381 candidates remain unfinished. Extrapolating the current mean assessment price gives approximately $254 total before recovery variance. Remaining candidate mix and failed-attempt recovery remain uncertain. This is a projection, not a cap."
+    }
+  ],
+  "completed_execution": {
+    "complete": true,
+    "assessments": 617,
+    "confirmed_observations": 613,
+    "rejected_observations": 4,
+    "calls_including_recovery": 731,
+    "api_equivalent_usd": 212.69921960000045,
+    "active_seconds": 20192.414,
+    "elapsed_seconds": 20299.72,
+    "discovery_model_calls_this_run": 0,
+    "discovery_basis": "Three compatible prior discovery plans reused; original discovery cost is not charged again in this trial."
+  },
+  "finalized_at": "2026-12-05T05:24:03.824562+00:00",
+  "evaluation_limit": "Frozen historical-match counts; fresh observations are not fully semantically deduplicated. No absolute recall, measured performance or token-optimization claim."
+}

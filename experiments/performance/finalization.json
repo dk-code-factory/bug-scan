@@ -1,0 +1,59 @@
+{
+  "state": "functionality_finalized",
+  "recorded_at": "2026-12-05T05:28:57.938648+00:00",
+  "tested_production_commit": "3207ee27e08aade833a2a7da6d0ba081fc719211",
+  "production_files": {
+    "bin/bug-scan.js": "84393fada078ad604db435a7355c038944f7ef7f722b58cd9656de272ea43332",
+    "bin/lib/performance.js": "79c2e80975b510d7841083a79e6f54044266dd87da1052219fbf0fcdaedc4870",
+    "bin/lib/performance-strategies.json": "14bc2e7045a1e0cef7a8bdde82e08c6656e8b6dbe682cbeadbd7e0dc86510a38",
+    "bin/lib/runners.js": "434279921edee4e15babc9a6682b47041483601de419d14d445cfffaaac35f9b"
+  },
+  "validation": {
+    "command": "npm test",
+    "exit_code": 0,
+    "cli_e2e": "passed",
+    "runners_e2e": "passed",
+    "regression_tests": 136,
+    "node_tests": 103,
+    "test_log_sha256": "a5bac9b097087dfbb6989a7f54610dfb1e90359ce6abe85a634ba6c33360beb7",
+    "package_dry_run": "passed",
+    "package_file_count": 51,
+    "assessment_schema_and_pinned_source_revalidation": {
+      "assessments": 617,
+      "errors": 0,
+      "pending": 0
+    },
+    "archive_export": "617 findings,731 usage intervals,120/128 historical matches; no final semantic new-bottleneck count",
+    "git_diff_check": "passed"
+  },
+  "target_checkouts_clean": {
+    "/home/dmitry.kropachev/scylla-rust-driver": true,
+    "/home/dmitry.kropachev/.cache/bug-scan/performance-experiment/checkouts/scylladb": true
+  },
+  "model_experiments_scheduled": false,
+  "token_research": {
+    "state": "closed_no_optimization_admitted",
+    "known_fixed_rate_worker_usd": 201.7360848,
+    "coordinator_and_unknown_provider_usage_excluded": true,
+    "production_optimization_committed": false
+  },
+  "limits": [
+    "Eight historical families are not freshly rediscovered; all128 remain retained.",
+    "Fresh observations are not fully semantically deduplicated; native identities are not a final distinct-bottleneck count.",
+    "Source confirmation and assessed alternatives are not measured speedups or implemented/runtime-tested target fixes.",
+    "Baseline source-only prompt audit does not independently prove every tool command; full baseline tool transcripts were not captured."
+  ],
+  "artifacts": {
+    "coverage.md": "eccd958c1301dc0597e896347574b9faef576fa63c654a3beb7e7c7cf8fed256",
+    "coverage-trial.json": "ab3b0cc3a8780d2b0b88aacb4f7a08a368b2dbee926893ed2ac255e3e0f579c4",
+    "coverage-identities.json": "59268f55c58d11370bfc9ffe303c75793cc2efbaeeb5294c9b034c04f523a101",
+    "coverage-assessment-review.json": "74e0553b2c303b73e837f383c6fbe7432b933898125a10efa3f951b5328fecfc",
+    "coverage-miss-review.json": "c44ee037be020fb3761607f17950b82c820a165537d92d822556a678c2ca4555",
+    "coverage-provenance-mapping.json": "1311be74042942552dbd1b62244fc47342dda6fa56148e5696852466d07bf092",
+    "coverage-verification.json": "27a66d6a702a6ee44b4b021757d440a21863d6954924229fbcf358374a721337",
+    "scylladb-coverage.json.gz": "9bf72985f88d4caa3187dcb9113fe9087ec9d7d6cb8f99a493ae85d7317503f5",
+    "token-results.md": "5b9b5027a9cc0e725397ab26205eadd8b2dd9769d1e1168cbccaf55c29b721f6",
+    "validate-assessments.js": "2839e4f08e175b2e999f0f85d484f3306eef04a5fa0b9bbaeb420a5382b3b2e1",
+    "token-consumption.js": "51b49a4c0187d6eb77f13288def530d8a6e773e8e399238b2971a50c804254df"
+  }
+}

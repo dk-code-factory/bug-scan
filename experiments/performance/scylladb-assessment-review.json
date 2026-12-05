@@ -1,0 +1,126 @@
+{
+  "basis": "Manual review of independent assessments and selected pinned-source constraints; no target changes, optimization patches, builds or profiling workloads.",
+  "cases": [
+    {
+      "findings": [
+        19
+      ],
+      "observation": "Cost-center and bidirectional both find ordinary PutItem attributes serialized twice. Pinned executor.cc:3853-3858 uses first result only for size accounting; moving it into the cell removes the second call. High potential impact has a normal write-path basis; no runtime speedup claimed."
+    },
+    {
+      "findings": [
+        10,
+        12
+      ],
+      "observation": "TTL deep-copy impact varies high/medium, numeric conversion medium/low. These labels are static workload judgments. Ranking needs consistent shared-identity labels; no independent runtime impact calibration exists."
+    },
+    {
+      "findings": [
+        27,
+        28,
+        88
+      ],
+      "observation": "LDAP membership and inherited-permission reuse raise revocation visibility and concurrent invalidation questions. Combined assessment keeps all relevant alternatives unresolved and recommends concrete measurement/design validation. Confirmed repeated work is not proof of an authorized freshness change."
+    },
+    {
+      "findings": [
+        93,
+        99
+      ],
+      "observation": "Entry prefers standard permutation comparison; cost-centers prefers hash-frequency comparison. Both preserve duplicate multiplicity, URI invalidation and genuine endpoint changes. Entry retains comparator questions for its sorting alternative. Independent external contract check supports native address hashing, but answer-size distribution is still needed to choose permutation versus hashing."
+    },
+    {
+      "findings": [
+        58
+      ],
+      "observation": "First assessment cited an untracked Seastar submodule path and failed validation. Normal benchmark continuation ran one fresh combined assessment, retaining the failed call cost. Recovered reply cites tracked call/type evidence and declares its dependency assumption. Manual inspection of the exact gitlink revision confirms perfect-forwarded value construction: lvalue optional copies, std::move transfers the result. No target submodule initialization or execution occurred."
+    },
+    {
+      "findings": [
+        87
+      ],
+      "observation": "Repeated cipher key installation is visible, but provider-level key-schedule recomputation and safe context reset remain unverified. Both alternatives stay unresolved. Count source-supported redundant initialization requests, not a measured encryption speedup."
+    },
+    {
+      "findings": [
+        96
+      ],
+      "observation": "Cost-center discovery chooses the wrong result visitor overload on ListExports. The independent assessment notices enabled clustering keys and cites the actual three-argument overload. The bottleneck remains supported through the corrected path; original discovery edge stays unsupported and is excluded from coverage."
+    },
+    {
+      "findings": [
+        54,
+        64
+      ],
+      "observation": "Independent assessments narrow candidate exaggerations: COUNT retains empty objects rather than full output items; GCS finalization second PUT is empty only for aligned tails. Count confirmed narrower costs, preserve original candidate wording and corrections."
+    },
+    {
+      "findings": [
+        40
+      ],
+      "observation": "Parser threshold compares buffer count with a byte threshold. Assessment concerns preemption and reactor occupancy, not fewer parser instructions or a measured speedup. Keep this latency/fairness scope separate from throughput claims."
+    },
+    {
+      "findings": [
+        21
+      ],
+      "observation": "Shared identity spans distinct PutItem and UpdateItem forwarding sites. Their validation order and transportability questions differ; do not transfer a preferred PutItem alternative to UpdateItem. Family-level overlap sensitivity recorded separately."
+    },
+    {
+      "findings": [
+        47,
+        55,
+        65
+      ],
+      "observation": "Ownership is central: compaction snapshots retain input handles; generator conversion can retain original pages; encrypted lookahead must retain untouched ciphertext. Assessed alternatives record these lifetimes. Static copy reductions alone cannot prove lower peak memory or faster execution."
+    }
+  ],
+  "external_contract_checks": [
+    {
+      "url": "https://github.com/scylladb/seastar/blob/b3a0325ac2c85a07dabde0211e6c035c2bef8265/include/seastar/core/future.hh",
+      "gitlink": "b3a0325ac2c85a07dabde0211e6c035c2bef8265",
+      "lines": [
+        319,
+        330,
+        695,
+        703,
+        1497,
+        1503,
+        2199,
+        2214
+      ],
+      "sha256": "4a93f60912911daa94f56a640f7f59841aabd3a13d5baaee793e5949007e7f59",
+      "conclusion": "Ready-future constructors forward argument category into stored value construction; lvalue bytes_opt requires copying."
+    },
+    {
+      "url": "https://github.com/scylladb/seastar/blob/b3a0325ac2c85a07dabde0211e6c035c2bef8265/include/seastar/core/sstring.hh",
+      "gitlink": "b3a0325ac2c85a07dabde0211e6c035c2bef8265",
+      "lines": [
+        127,
+        140
+      ],
+      "sha256": "f5db9cc2e58fca4ba1e466b10d7340d9715db4d207d5617aeeb980b57f543648",
+      "conclusion": "Owning basic_sstring copy allocates/copies external data; move transfers storage."
+    },
+    {
+      "url": "https://github.com/scylladb/seastar/blob/b3a0325ac2c85a07dabde0211e6c035c2bef8265/include/seastar/net/inet_address.hh",
+      "gitlink": "b3a0325ac2c85a07dabde0211e6c035c2bef8265",
+      "lines": [
+        133
+      ],
+      "sha256": "5ed3271f60a5737b018b79277064b37f58f7a793d52696fa87e6ea3eb1abab62",
+      "conclusion": "Native inet_address hash specialization is declared."
+    },
+    {
+      "url": "https://github.com/scylladb/seastar/blob/b3a0325ac2c85a07dabde0211e6c035c2bef8265/src/net/inet_address.cc",
+      "gitlink": "b3a0325ac2c85a07dabde0211e6c035c2bef8265",
+      "lines": [
+        133,
+        379,
+        390
+      ],
+      "sha256": "9e80f4b297e412df43b8db1ee0199ee0b434b4113bda9d9aed4ce9b3172b8e55",
+      "conclusion": "Native address hash and equality use consistent address-family and byte identity. Preserve existing equality semantics, including its omission of IPv6 scope."
+    }
+  ]
+}

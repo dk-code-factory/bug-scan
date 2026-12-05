@@ -1,0 +1,1129 @@
+{
+  "commit": "30e234b09ee5ab6e4a2779680ae1ec81bc856cc8",
+  "state": "frozen_partial_source_reconciliation",
+  "purpose": "Post-assessment source reconciliation only; never supplied to workers. Preserve the frozen 128-family partition.",
+  "groups": [
+    {
+      "findings": [
+        52,
+        187
+      ],
+      "source": "alternator/executor_read.cc:487",
+      "reason": "Both independently confirmed reports identify owning attrs-map deserialization before projection/filter membership, including copied discarded blobs. Same intermediate ownership and same Query/Scan path.",
+      "applied_at": "2026-12-04T00:06:26.113891+00:00"
+    },
+    {
+      "findings": [
+        54,
+        100,
+        189
+      ],
+      "source": "alternator/executor_read.cc:529-560",
+      "reason": "Both independently confirm COUNT retaining an empty output item per matching row, then using vector size and discarding the collection. Preserve prior family members and per-observation alternatives.",
+      "applied_at": "2026-12-04T00:06:26.157996+00:00"
+    },
+    {
+      "findings": [
+        56,
+        192
+      ],
+      "source": "alternator/executor_read.cc:2414-2426",
+      "reason": "Both independently confirm non-base SearchVectors returning and decoding index attributes unused by explicit projection. Key-only promotion and post-filter dependencies remain in each assessed scope.",
+      "applied_at": "2026-12-04T00:06:26.197006+00:00"
+    },
+    {
+      "findings": [
+        184,
+        193
+      ],
+      "source": "alternator/executor_read.cc:2462",
+      "reason": "Same key-only-filter fallback family. One assessment focuses reads avoidable for key-rejected neighbors; the other also covers avoidable full-item decoding. Preserve missing-row/existence questions and each observation-specific alternative; no broad shortcut is inferred from confirmation.",
+      "applied_at": "2026-12-04T00:06:26.246908+00:00"
+    },
+    {
+      "findings": [
+        53,
+        188
+      ],
+      "source": "alternator/executor_read.cc:491",
+      "reason": "Both source-confirmed observations identify decoding output-only attributes before row-filter rejection. Filter dependencies, underlying map unpacking and storage reads remain outside the proposed saving.",
+      "applied_at": "2026-12-04T00:11:05.282649+00:00"
+    },
+    {
+      "findings": [
+        186,
+        199
+      ],
+      "source": "alternator/executor_read.cc:2895",
+      "reason": "Both source-confirmed observations identify identical schema-only wildcard selection preparation per distinct BatchGet partition. They propose per-table-request reuse while preserving slice ownership and item accounting.",
+      "applied_at": "2026-12-04T00:11:05.334408+00:00"
+    },
+    {
+      "findings": [
+        55,
+        183,
+        190
+      ],
+      "source": "alternator/executor_read.cc:692",
+      "reason": "Both fresh assessments confirm Query/Scan owning CQL rows before immediate JSON visitation. Preserve original family55 and all API-specific observations. BatchGet extension does not establish GetItem-family75 coverage or measured peak-memory savings.",
+      "applied_at": "2026-12-04T00:14:18.455061+00:00"
+    },
+    {
+      "findings": [
+        57,
+        197
+      ],
+      "source": "alternator/executor_read.cc:2610",
+      "reason": "Both independently confirm one awaited LOCAL_QUORUM read per ANN neighbor on the base-table fallback. Independent inputs allow bounded overlap while output order and key-only exclusions remain constraints.",
+      "applied_at": "2026-12-04T00:14:18.493275+00:00"
+    },
+    {
+      "findings": [
+        185,
+        198
+      ],
+      "source": "alternator/executor_read.cc:2635",
+      "reason": "Both independently confirm decoding the vector only to remove it on base-read/unrestricted-output paths without a filter consumer. Preserve exact BaseRead/ProjectionType conditions and do not merge index-only projection family56.",
+      "applied_at": "2026-12-04T00:14:18.532126+00:00"
+    },
+    {
+      "findings": [
+        23,
+        207
+      ],
+      "source": "sstables/sstables.cc:3905",
+      "reason": "Both confirm allocation/copy assembly even when data_read can transfer a single owning fragment. Preserve compressed-read alignment/fragmentation conditions and do not infer any transport-frame benefit.",
+      "applied_at": "2026-12-04T00:17:10.667980+00:00"
+    },
+    {
+      "findings": [
+        118,
+        201
+      ],
+      "source": "sstables/sstables.cc:2698-2704",
+      "reason": "Both fresh assessments confirm first uncached Scylla.db parsing followed by an unused full checksum reread when no expected digest exists. The supplied foreground random-read path is explicitly excluded.",
+      "applied_at": "2026-12-04T00:17:10.706401+00:00"
+    },
+    {
+      "findings": [
+        202,
+        209
+      ],
+      "source": "sstables/sstables.cc:4149-4151",
+      "reason": "Both confirm tablet snapshot read_checksum(file) parses the complete CRC component before preferring an existing live cached table. Same overload and overlap-hit condition; ordinary checksum consumption is separate.",
+      "applied_at": "2026-12-04T00:17:10.748405+00:00"
+    },
+    {
+      "findings": [
+        20,
+        102,
+        224
+      ],
+      "source": "alternator/executor.cc:3708",
+      "reason": "Source-confirmed by-value index-key map copy on every attribute validation. All reports identify the same read-only helper and retained lvalue callers. Preserve Put/Update/BatchPut scopes and metadata lifetime constraints.",
+      "applied_at": "2026-12-04T00:25:46.365654+00:00"
+    },
+    {
+      "findings": [
+        21,
+        103,
+        226
+      ],
+      "source": "alternator/executor.cc:4346,5662",
+      "reason": "Extend the frozen conservative LWT-bounce family: validated/prepared write work is repeated after forwarding only request JSON. PutItem and UpdateItem retain their own alternatives, validation order, schema/lifetime constraints and routing assumptions. Group membership does not transfer a preferred fix across APIs.",
+      "applied_at": "2026-12-04T00:35:55.628480+00:00"
+    },
+    {
+      "findings": [
+        19,
+        218
+      ],
+      "source": "alternator/executor.cc:3853-3858",
+      "reason": "Independently confirmed duplicate schemaless-attribute serialization in the same PutItem/BatchPut builder. Both identify identical unchanged input serialized once for size and again for stored cells; preserve each assessed alternative.",
+      "applied_at": "2026-12-04T00:42:00.978873+00:00"
+    },
+    {
+      "findings": [
+        22,
+        220,
+        228
+      ],
+      "source": "alternator/executor.cc:4151-4158",
+      "reason": "All confirm complete previous-item JSON materialization whose only consumer retains serialized-byte accounting in optional BatchWrite read-before-write mode. Preserve disabled-by-default workload scope and malformed-data/error compatibility constraints.",
+      "applied_at": "2026-12-04T00:42:01.034395+00:00"
+    },
+    {
+      "findings": [
+        104,
+        232
+      ],
+      "source": "alternator/executor.cc:4774-4778",
+      "reason": "Both confirm repeated identical table-resource preparation and authorization traversal per BatchWrite item. Permission-result reuse remains separate from resource reuse; retain per-item authorization and reporting constraints.",
+      "applied_at": "2026-12-04T00:42:01.083291+00:00"
+    },
+    {
+      "findings": [
+        211,
+        235
+      ],
+      "source": "alternator/executor.cc:553-569",
+      "reason": "Same overlapping DescribeTable cache-miss cluster estimation fanout. Sharing in-flight work is the avoidable operation, with expiry, table identity and shutdown constraints retained.",
+      "applied_at": "2026-12-04T00:42:01.128221+00:00"
+    },
+    {
+      "findings": [
+        212,
+        222,
+        236
+      ],
+      "source": "alternator/executor.cc:717-721,835-836",
+      "reason": "Same DescribeTable serial independent per-index status lookup family. Broader observations also cover vector-index waits; preserve shared-deadline handling and API-specific bounded concurrency constraints.",
+      "applied_at": "2026-12-04T00:42:01.180062+00:00"
+    },
+    {
+      "findings": [
+        213,
+        219,
+        225
+      ],
+      "source": "alternator/executor.cc:3682-3686",
+      "reason": "Same per-operation rebuild of schema-derived write-validation maps and vector metadata parsing. Distinct from map-by-value validation family20 and shard-bounce family21. Preserve schema/view identity and operation lifetime constraints.",
+      "applied_at": "2026-12-04T00:42:01.232377+00:00"
+    },
+    {
+      "findings": [
+        215,
+        230
+      ],
+      "source": "alternator/executor.cc:5260-5266",
+      "reason": "Same repeated named JSON lookups for sibling nested UpdateItem actions, including second deletion lookup. Linear lookup complexity remains an external RapidJSON assumption; preserve each narrow fast-path/fallback alternative.",
+      "applied_at": "2026-12-04T00:42:01.280070+00:00"
+    },
+    {
+      "findings": [
+        216,
+        221,
+        231
+      ],
+      "source": "alternator/executor.cc:5353-5373",
+      "reason": "Same return-only full attribute deep copy before UPDATED_NEW/UPDATED_OLD hierarchy pruning. Distinct from original-preserving update copy and write serialization; preserve array-index semantics and retry invariants.",
+      "applied_at": "2026-12-04T00:42:01.340985+00:00"
+    },
+    {
+      "findings": [
+        217,
+        223,
+        240
+      ],
+      "source": "alternator/executor.cc:5700-5724",
+      "reason": "Same ListTables per-page complete lightweight-handle catalog materialization and continuation prefix search. Retain lazy eligibility evaluation, stable catalog assumptions and iterator lifetime constraints; no copied schemas or runtime speedup inferred.",
+      "applied_at": "2026-12-04T00:42:01.388482+00:00"
+    },
+    {
+      "findings": [
+        242,
+        253
+      ],
+      "source": "service/storage_proxy.cc:4602-4608",
+      "reason": "Both source-confirm the same atomic-batch context rebuilding cluster rack maps and host-ID sets despite cached grouping. Preserve multi-mutation CQL trigger and explicitly exclude supplied hint replay.",
+      "applied_at": "2026-12-04T00:44:10.116819+00:00"
+    },
+    {
+      "findings": [
+        38,
+        255
+      ],
+      "source": "service/storage_proxy.cc:4793-4795",
+      "reason": "Both confirm topology-fallback hint replay unfreezes matching-schema frozen payload and immediately freezes again in hint_mutation construction. Preserve retry/backlog scope; distinct from rejected non-frozen migration candidate249.",
+      "applied_at": "2026-12-04T00:44:10.157966+00:00"
+    },
+    {
+      "findings": [
+        244,
+        256
+      ],
+      "source": "service/storage_proxy.cc:5606-5665",
+      "reason": "Both confirm per-partition reply sorting and host-order sorting during digest-mismatch read reconciliation. Retain small replica-vector/low-impact scope and token-computation constraints. Supplied hint write path is explicitly excluded.",
+      "applied_at": "2026-12-04T00:44:10.200866+00:00"
+    },
+    {
+      "findings": [
+        245,
+        258
+      ],
+      "source": "service/storage_proxy.cc:5672-5725",
+      "reason": "Both confirm owning directional deltas built only for emptiness before logstor whole-partition repair. Preserve logstor/digest-mismatch conditions, coverage guards and single-row layout; no per-hint trigger or measured savings inferred.",
+      "applied_at": "2026-12-04T00:44:10.254564+00:00"
+    },
+    {
+      "findings": [
+        117,
+        265,
+        273
+      ],
+      "source": "compaction/compaction_manager.cc:2046-2068",
+      "reason": "Fresh265 and273 independently recover frozen prior family117: initial nonempty offstrategy candidate capture is used only for emptiness/storage before another capture for strategy input. Preserve asynchronous free-space query and potentially changed membership; do not infer identical snapshots across awaits.",
+      "applied_at": "2026-12-04T00:48:22.687930+00:00"
+    },
+    {
+      "findings": [
+        47,
+        268
+      ],
+      "source": "compaction/compaction_manager.cc:1844-1927",
+      "reason": "Same original-input owning-handle snapshot retained across engine/history despite incremental release. Preserve distinction between unlinked filenames and still-open underlying files, other owners and workload-dependent space timing.",
+      "applied_at": "2026-12-04T00:48:22.738218+00:00"
+    },
+    {
+      "findings": [
+        264,
+        269
+      ],
+      "source": "compaction/compaction_manager.cc:483-486; compaction/compaction.cc:1508-1512",
+      "reason": "Both independently confirm unused external GC index in existing-data-only major compaction. This fresh family remains distinct from historical GC-disabled pending-replica family48, which has not been freshly reported.",
+      "applied_at": "2026-12-04T00:48:22.780573+00:00"
+    },
+    {
+      "findings": [
+        243,
+        247
+      ],
+      "source": "service/storage_proxy.cc:2778-2788",
+      "reason": "Both independently confirm owning copies of generated CDC mutations while materializing the lvalue filtered augmentation output. Broader243 also identifies the preceding initializer-list base-mutation copy. Preserve both source sites and per-observation alternatives within this CDC-learning handoff family; no alternative approval transfers between observations.",
+      "applied_at": "2026-12-04T00:49:46.035777+00:00"
+    },
+    {
+      "findings": [
+        116,
+        271
+      ],
+      "source": "compaction/compaction_manager.cc:2255-2261; replica/table.cc:3514-3522",
+      "reason": "Both independently confirm repeated complete main-set view materialization for one-file automatic-scrub selection. Preserve fresh correction that validated original objects are replaced and traversal order may change; full view construction, not unqualified repeated-prefix claims, supplies the stronger source basis.",
+      "applied_at": "2026-12-04T00:50:27.540833+00:00"
+    },
+    {
+      "findings": [
+        49,
+        274
+      ],
+      "source": "compaction/compaction_manager.cc:422-431",
+      "reason": "Same per-replacement output-membership construction and old-input traversal when cleanup state is absent. Preserve vnode-only/lazy cleanup state and localized bookkeeping scope; no runtime allocation or latency estimate inferred.",
+      "applied_at": "2026-12-04T00:50:27.580624+00:00"
+    },
+    {
+      "findings": [
+        278,
+        280
+      ],
+      "source": "utils/s3/client.cc:328-334; utils/aws_sigv4.cc:28-33",
+      "reason": "Both independently confirm four repeated SigV4 signing-key derivation HMACs for unchanged secret/date/region/service. Preserve separate request-specific signing, credential rotation/date boundaries and per-authorization scope; ordinary retries reuse the signature and per-chunk amplification is excluded.",
+      "applied_at": "2026-12-04T00:52:47.616848+00:00"
+    },
+    {
+      "findings": [
+        107,
+        283
+      ],
+      "source": "utils/s3/client.cc:2371-2398",
+      "reason": "Both source-confirm swallowed terminal multipart part failure followed by admission/upload of remaining file parts until final ETag validation. Preserve failure timing, awaiting-admission versus already-in-flight work and existing retry policy.",
+      "applied_at": "2026-12-04T00:58:14.279548+00:00"
+    },
+    {
+      "findings": [
+        8,
+        17,
+        114,
+        133,
+        294
+      ],
+      "source": "transport/server.cc:1814-1817; cql3/query_processor.cc:777-797",
+      "reason": "Same unused remote PREPARE response metadata family across transport and processor. Fresh294 retains cache-hit allocations and metadata-pointer/vector scope; no deep column-schema copies or per-EXECUTE hotness inferred. Preserve forwarded recovery scope and cache publication constraints.",
+      "applied_at": "2026-12-04T00:58:14.325550+00:00"
+    },
+    {
+      "findings": [
+        288,
+        296
+      ],
+      "source": "transport/server.cc:1814-1827",
+      "reason": "Both independently confirm local PREPARE begins after the remote completion barrier despite independent inputs. Distinct from discarded remote metadata family8; preserve error order, snapshot lifetimes, shared cache semantics and scheduling-dependent latency benefit.",
+      "applied_at": "2026-12-04T00:58:14.380026+00:00"
+    },
+    {
+      "findings": [
+        18,
+        290,
+        297
+      ],
+      "source": "transport/server.cc:2065-2070,2139-2141,2215-2218",
+      "reason": "All independently confirm reserved BATCH audit-reference capacity with uninitialized auditing and absent member pointers. Preserve per-invocation rather than per-statement allocation, bounce repetition, cached member-pointer eligibility and pinned table-audit default.",
+      "applied_at": "2026-12-04T01:05:45.937674+00:00"
+    },
+    {
+      "findings": [
+        112,
+        115,
+        291,
+        300
+      ],
+      "source": "transport/server.cc:2770-2774,2829-2836",
+      "reason": "Same owning custom-payload value parameter copied before synchronous response-buffer serialization. Preserve conditional tablet-routing callers and unknown allocation counts where external Seastar implementation is unavailable.",
+      "applied_at": "2026-12-04T01:05:45.978479+00:00"
+    },
+    {
+      "findings": [
+        286,
+        293
+      ],
+      "source": "transport/server.cc:1741-1774,2093-2097; transport/request.hh:183-192",
+      "reason": "Overlapping query-text ownership chain: both confirm temporary query ownership copied into raw_cql_statement; broader293 additionally establishes managed_bytes-to-chunked_string implicit-view copy. Retain every site and per-observation counts/alternatives, including BATCH tracing lifetime and inline-storage limits. Do not sum or transfer different copy-count estimates.",
+      "applied_at": "2026-12-04T01:05:46.019516+00:00"
+    },
+    {
+      "findings": [
+        42,
+        305
+      ],
+      "source": "compaction/compaction.cc:262-280",
+      "reason": "Same owning extended-statistics unordered_map copy per eligible SSTable purge lookup. Preserve two current-writer entries, per-partition/tombstone-kind caching and workload-dependent medium impact; no arbitrary large-map or measured-runtime claim.",
+      "applied_at": "2026-12-04T01:05:46.061861+00:00"
+    },
+    {
+      "findings": [
+        36,
+        323
+      ],
+      "source": "cdc/log.cc:1201-1203,1300-1310",
+      "reason": "Same atomic-cell payload ownership before state/delta consumer guards. Preserve full-delta double-copy versus keys-only unused-copy scopes, empty-type guard, feature settings and inline-storage limits.",
+      "applied_at": "2026-12-04T01:14:00.618745+00:00"
+    },
+    {
+      "findings": [
+        43,
+        315
+      ],
+      "source": "compaction/compaction.cc:2443-2488",
+      "reason": "Same GC-population copy/sort/overlap preparation before establishing any fully expired input candidates. Preserve storage-group/view scope, input eligibility, and frequency-gated TWCS extension; no entire-table population assumption.",
+      "applied_at": "2026-12-04T01:14:00.665880+00:00"
+    },
+    {
+      "findings": [
+        302,
+        309
+      ],
+      "source": "compaction/compaction.cc:747-773,1254-1256,1312-1314",
+      "reason": "Both confirm remaining-input maximum timestamp reduction repeated at writer rotation without required membership change. Preserve incremental input-removal invalidation and regular/GC-writer scopes; not the GC overlap sweep family304.",
+      "applied_at": "2026-12-04T01:14:00.708194+00:00"
+    },
+    {
+      "findings": [
+        303,
+        312
+      ],
+      "source": "compaction/compaction.cc:936-954,777,821-823",
+      "reason": "Same per-input droppable-tombstone estimation with no enabled GC-writer consumer. Preserve fully-expired input exclusions, repair-history work and job-setup scope; distinct from unrelated GC-index snapshots.",
+      "applied_at": "2026-12-04T01:14:00.758764+00:00"
+    },
+    {
+      "findings": [
+        304,
+        314
+      ],
+      "source": "compaction/compaction.cc:1397-1445",
+      "reason": "Same unchanged GC-overlap sweep at incremental output rotation with no exhausted input. Preserve sealed token bounds, membership changes only inside exhaustion branch and existing overlap short circuit; workload-dependent savings.",
+      "applied_at": "2026-12-04T01:14:00.807420+00:00"
+    },
+    {
+      "findings": [
+        110,
+        287
+      ],
+      "source": "transport/server.cc:1855-1858,1874-1875,1917-1918",
+      "reason": "Same prepared EXECUTE paging-plan mismatch reparsing/preparation on every continuation. Preserve pinned scanned plan, stable preparation dependencies, schema/permission invalidation and workload-dependent frequency.",
+      "applied_at": "2026-12-04T01:23:58.087351+00:00"
+    },
+    {
+      "findings": [
+        35,
+        320
+      ],
+      "source": "cdc/log.cc:987-994,1464-1476,1892-1894",
+      "reason": "Same copied optional managed_bytes returned by state lookup before synchronous CDC image or collection merging. Preserve state-entry lifetime and mutation invalidation; distinct from initial live-cell materialization family36.",
+      "applied_at": "2026-12-04T01:23:58.149579+00:00"
+    },
+    {
+      "findings": [
+        34,
+        131,
+        330
+      ],
+      "source": "cdc/log.cc:2033-2043,2079-2085,2113-2120",
+      "reason": "Same full-schema probing despite sparse CDC image projection. Preserve changed-columns/no-postimage/no-row-deletion eligibility, static-column scan once per result set and regular-column scan per returned row.",
+      "applied_at": "2026-12-04T01:23:58.195953+00:00"
+    },
+    {
+      "findings": [
+        316,
+        321
+      ],
+      "source": "cdc/log.cc:1010-1023",
+      "reason": "Same intermediate owning set keys and temporary view collection before synchronous CDC image serialization. Preserve source result-set lifetime, non-frozen collection scope and 15-byte inline storage condition.",
+      "applied_at": "2026-12-04T01:23:58.235836+00:00"
+    },
+    {
+      "findings": [
+        318,
+        326
+      ],
+      "source": "cdc/log.cc:1623-1634",
+      "reason": "Both independent assessments confirm retained range tombstones each scanning all retained image-state rows. Preserve R as retained state, T after mutation merging, state-update feature guards and final-timestamp preimage-only exclusion. Identical stored payloads are a separately recorded queue-mapping limitation; independent results and raw reports remain retained.",
+      "applied_at": "2026-12-04T01:23:58.285260+00:00"
+    },
+    {
+      "findings": [
+        319,
+        327
+      ],
+      "source": "cdc/log.cc:1302-1310,1566-1576,1774-1800",
+      "reason": "Same Alternator unchanged-update CDC delta/image construction followed by ignore-set removal. Preserve required reads/state maintenance/comparisons outside benefit scope and exact image/feature settings.",
+      "applied_at": "2026-12-04T01:23:58.326040+00:00"
+    },
+    {
+      "findings": [
+        14,
+        123,
+        335,
+        343
+      ],
+      "source": "gms/gossiper.cc:1251-1252,1273-1274,1282-1283,1493-1495,1512",
+      "reason": "Same recurring outgoing-SYN ownership-copy family. Independent assessments confirm two disposable-owner handoff copies per live/seed recipient; broader fresh observations also cover initial digest construction and unreachable handoff. Preserve one capture copy per live/seed destination, batch fanout ceil(live peers/10), gate/RPC ownership and digest-generation/wire work outside savings. These observations do not establish the separate priority-sorting family.",
+      "applied_at": "2026-12-04T01:40:34.717824+00:00"
+    },
+    {
+      "findings": [
+        15,
+        122,
+        341
+      ],
+      "source": "gms/gossiper.cc:149-178,275-282,1998-2048",
+      "reason": "Same SYN priority preparation before complete synchronous ACK examination. Independent assessments confirm avoidable priority-only endpoint scans, version work, difference storage, sort and reconstruction. Preserve first-digest-per-IP substitution and original duplicate multiplicity; unconditional do_sort removal remains unresolved. Keep required downstream endpoint lookup work separate from priority-only work and retain each alternative-specific constraint.",
+      "applied_at": "2026-12-04T01:40:34.759592+00:00"
+    },
+    {
+      "findings": [
+        120,
+        337,
+        345
+      ],
+      "source": "gms/gossiper.cc:390-395,1628-1629,1649-1655,1991-1996",
+      "reason": "Same outgoing ACK/ACK2 endpoint-delta copy from newly owned local optional into response map. Preserve the required canonical-state-to-delta copy, generation/version filtering, first-entry-wins insertion and asynchronous response ownership. Benefit scales with selected application payload; heartbeat-only maps are small.",
+      "applied_at": "2026-12-04T01:44:45.055457+00:00"
+    },
+    {
+      "findings": [
+        331,
+        346
+      ],
+      "source": "gms/gossiper.cc:633-662",
+      "reason": "Same full existing endpoint-state clone before generation/version eligibility during queued ACK/ACK2 application. Preserve per-endpoint lock and retained owning snapshot, no suspension between read and copy, private mutable merge, common same-generation liveness tail and generation/publication/failure behavior. Queued-state coalescing does not eliminate later redundant arrivals.",
+      "applied_at": "2026-12-04T01:44:45.100080+00:00"
+    },
+    {
+      "findings": [
+        333,
+        339,
+        351
+      ],
+      "source": "gms/gossiper.cc:574-585,1293-1297,1500-1512",
+      "reason": "Same conditional unreachable-peer selection container materialization/copy family. Preserve probability based on total unreachable/live counts before filtering, exact left_nodes exclusion, empty handling, uniformity over unique eligible peers and synchronous selection before asynchronous send. Alternatives differ between move-only, direct vector, reservoir and two-pass rank selection. Keep their random-draw/caching constraints and avoid claiming all choose identical preferred fixes.",
+      "applied_at": "2026-12-04T01:44:45.153305+00:00"
+    },
+    {
+      "findings": [
+        119,
+        338,
+        349
+      ],
+      "source": "gms/gossiper.cc:1647-1655;utils/chunked_string.cc:13-17",
+      "reason": "Same eager owning linearize argument evaluated for every selected newer application value before disabled trace logging. Preserve conditional CACHE_HITRATES publication, heartbeat-only exclusion and required outgoing-state copies/serialization. Guard only diagnostic evaluation; no measured runtime benefit.",
+      "applied_at": "2026-12-04T01:48:37.707841+00:00"
+    },
+    {
+      "findings": [
+        124,
+        347
+      ],
+      "source": "gms/gossiper.cc:634,646-652,1449-1453,1875-1877,1936-1940",
+      "reason": "Same accepted heartbeat-only endpoint update deep-copying unchanged application payload locally and onto other shards. Preserve immutable published snapshots, shard-local sharing only, exact application-payload revision matching with full-copy fallback, two-phase publication/failure behavior and notification/liveness ordering. Distinct from pre-eligibility discarded clone family331.",
+      "applied_at": "2026-12-04T01:48:37.757517+00:00"
+    },
+    {
+      "findings": [
+        332,
+        340,
+        354
+      ],
+      "source": "gms/gossiper.cc:2452-2472;service/storage_service.cc:7159-7166",
+      "reason": "Same join/recovery liveness poll awaiting one all-shard reduction per eligible node. Preserve every node/shard check, requested order/duplicates, missing state, refreshed membership and previously live-node rechecks, bounded callback work, timeout/sleep/abort and value-owned cross-shard inputs. Supplied recurring-gossip paths do not establish steady-state invocation; batching changes sampling time without an atomic-snapshot guarantee.",
+      "applied_at": "2026-12-04T01:48:37.806670+00:00"
+    },
+    {
+      "findings": [
+        336,
+        348
+      ],
+      "source": "gms/gossiper.cc:1883-1884,1940-1944,1963-1968;service/storage_service.cc:1924-1936;db/system_keyspace.cc:1995-2010",
+      "reason": "Same empty application-change notification after accepted heartbeat-only replication. Independent subscriber audit supports suppressing empty dispatch after required replication while retaining nonempty notifications, version-only application changes, failure handling and caller mark_alive. Avoided storage_service peers-cache refresh remains conditional on topology membership and expiration; this is not a claim to remove required heartbeat state publication.",
+      "applied_at": "2026-12-04T01:48:37.857317+00:00"
+    },
+    {
+      "findings": [
+        46,
+        362
+      ],
+      "source": "db/virtual_tables.cc:249-257,284-290;db/virtual_table.cc:21-28",
+      "reason": "Same system.custom_indexes option-map construction and serialization for every returned node using an unchanged per-index descriptor. Preserve empty options omission, skip preparation when node list empty, exact frozen-map encoding, fresh per-row timestamps and owning atomic-cell payloads. A const reference passed into existing by-value set_cell would still clone; each assessment explicitly avoids that. Runtime exposure remains unknown.",
+      "applied_at": "2026-12-04T01:51:42.628957+00:00"
+    },
+    {
+      "findings": [
+        357,
+        372
+      ],
+      "source": "db/virtual_tables.cc:834-855;db/virtual_table.cc:125-148",
+      "reason": "Same system.config selective-read producer serializing every shard-owned option before downstream partition filtering. Preserve decorated-key membership and token-boundary semantics, shard ownership, selected-entry sorting, all selected value snapshots before the first await and downstream slicing. Supplied custom_indexes discovery paths do not establish this separate reader path. Local administrative exposure and wall-clock savings remain unknown; low impact.",
+      "applied_at": "2026-12-04T02:03:18.157174+00:00"
+    },
+    {
+      "findings": [
+        126,
+        370
+      ],
+      "source": "db/virtual_tables.cc:447-455;replica/database.cc:3540-3560;replica/table.cc:4915-4922,4964-4967",
+      "reason": "Same system.snapshots node-wide traversal before keyspace/shard/range eligibility. Preserve filesystem-discovered keyspace names including retained snapshot-only directories, all configured data directories, accepted-path errors/accounting/order and default unfiltered behavior for other callers. Predicate must remain alive through awaited collection and must not retain a borrowed range reference across suspension. Reader count/frequency are unmeasured; custom_indexes paths do not establish snapshots exposure.",
+      "applied_at": "2026-12-04T02:08:23.458729+00:00"
+    },
+    {
+      "findings": [
+        127,
+        375
+      ],
+      "source": "db/virtual_tables.cc:974-985,1012-1015;transport/server.cc:3096-3099,1250-1255;alternator/server.cc:1281-1286",
+      "reason": "Same system.clients source snapshots materialized on every producer shard before result address ownership/range filtering. Retain all connection-owning shards, CQL and Alternator entries, gentle iteration, foreign_ptr cleanup and original result ordering. Alternatives differ: producer-local ownership predicate versus conservative keyed-singular-address filtering. Do not confuse producer connection shard with result partition owner; preserve value-owned cross-shard filters and IPv4/IPv6 equivalence constraints.",
+      "applied_at": "2026-12-04T02:08:23.504712+00:00"
+    },
+    {
+      "findings": [
+        358,
+        377
+      ],
+      "source": "db/virtual_tables.cc:1118-1143,1152,1201-1206;db/virtual_table.cc:150-154",
+      "reason": "Same system.raft_state foreign result-partition configuration retrieval/materialization before base ownership filtering. Preserve registry placement shard independently of result owner, existing range access/abandonment behavior, token/member/CURRENT-PREVIOUS order, disappearing group handling and downstream base filtering. This does not establish a custom_indexes bottleneck.",
+      "applied_at": "2026-12-04T02:08:23.560449+00:00"
+    },
+    {
+      "findings": [
+        128,
+        379
+      ],
+      "source": "db/virtual_tables.cc:1454-1459,1471-1478;db/virtual_table.cc:59-63;mutation/mutation.cc:38-42",
+      "reason": "Both independently confirm the completed tablet_sizes mutation copied into a by-value sink after awaited row population and then discarded. Preserve final-use ownership transfer, no callback/reference use after the await, synchronous sink application/accounting and failure behavior. Observation379 additionally covers a load_per_node handoff; tablet confirmation rests on its explicit tablet evidence, not that separate operation.",
+      "applied_at": "2026-12-04T02:08:23.616531+00:00"
+    },
+    {
+      "findings": [
+        355,
+        361
+      ],
+      "source": "db/virtual_tables.cc:93-101,134;locator/token_metadata.cc:427-436",
+      "reason": "Same system.cluster_status per-endpoint get_tokens(hostid).size() rescanning normal token map and sorting copied vectors for counts. Preserve normal-token-only membership, zero for missing gossip hosts, size_t counts/existing int32 conversion and allendpoint row population. Aggregate locally only after ownership await and before any yield; supplied custom_indexes paths are a separate producer.",
+      "applied_at": "2026-12-04T02:14:45.899693+00:00"
+    },
+    {
+      "findings": [
+        359,
+        382
+      ],
+      "source": "db/virtual_tables.cc:1797-1873;db/virtual_table.cc:135-148",
+      "reason": "Same system.large_* resident-metadata record collection, key formatting and sorting before downstream clustering filtering or small page consumption. Preserve snapshot lifetimes, all-shard and legacy synthetic records, effective row_ranges, ordering and deduplication. Preferred scopes differ:359 uses equality-prefix pruning;382 additionally limits forward single-partition reads and explicitly preserves local page-size behavior. Keep that distinction rather than treating confirmation as identical solution assessment. No full SSTable data-I/O reduction is established.",
+      "applied_at": "2026-12-04T02:14:45.938665+00:00"
+    },
+    {
+      "findings": [
+        1,
+        135,
+        389
+      ],
+      "source": "alternator/server.cc:318-329,412-434,451-452",
+      "reason": "Same SigV4 signed-header normalization eagerly copying values without consecutive ASCII spaces and discarding those copies. Preserve exact ASCII-space semantics, header/request lifetimes across key-cache await, normalized-value backing storage, missing headers and authentication bypasses. No broad whitespace normalization or general request-copy savings.",
+      "applied_at": "2026-12-04T02:22:20.534009+00:00"
+    },
+    {
+      "findings": [
+        385,
+        387,
+        390
+      ],
+      "source": "alternator/server.cc:245-273;locator/topology.hh:299-303",
+      "reason": "Same GET /localnodes complete datacenter host-id set copy before synchronous read-only filtering. Preserve unknown-DC empty success, default DC/rack filters, liveness/RPC addressing and metadata lifetime; borrowing is limited to non-suspending traversal. Unordered response ordering has no stable guarantee. Supplied POST API paths do not trigger this GET handler.",
+      "applied_at": "2026-12-04T02:22:20.574808+00:00"
+    },
+    {
+      "findings": [
+        40,
+        134,
+        386,
+        388
+      ],
+      "source": "alternator/server.cc:1236-1242;alternator/server.hh:88;utils/rjson.hh:235",
+      "reason": "Same byte-threshold compared with chunk count, causing large accepted POST JSON bodies to parse without yielding. Preserve byte-based boundary, decompressed input, overflow-safe counting, input lifetime and existing parser ownership/error/shutdown semantics. Assessments386/388 retain scheduling/queue questions and recommend measurement;134 selects a byte-counter change. Confirmation does not reconcile those alternative-assessment differences or establish reduced total parsing CPU or measured latency.",
+      "applied_at": "2026-12-04T02:22:20.618010+00:00"
+    },
+    {
+      "findings": [
+        317,
+        325
+      ],
+      "source": "cdc/log.cc:1437-1474,945-981",
+      "reason": "Same collection-change typed views serialized and reparsed during synchronous CDC image-state merge. Observation317 covers deleted-key roundtrip;325 also covers added-value framing. Preserve live borrowed views only within collection_column, schema ordering, added-over-previous precedence, deletions after union, UDT presence/null semantics, previous-state parsing and final owned image bytes, delta-output eligibility, TTL/timestamp splits and Alternator detection. Broader scope does not remove required full-delta output.",
+      "applied_at": "2026-12-04T02:22:20.659409+00:00"
+    },
+    {
+      "findings": [
+        267,
+        272
+      ],
+      "source": "compaction/compaction_manager.cc:3331-3340,2490,2503;compaction/compaction.cc:2421-2424,1508-1512",
+      "reason": "Same replacement-notification owning-handle queue retained by automatic validate-mode scrub without entering its ordinary queue-drain path. Preserve per-SSTable reset/destruction bounds, outgoing notifications to other executors, activation ordering and ordinary GC consumers. Alternative scopes differ:267 disables automatic scrub modes that lack a GC snapshot;272 conservatively recomputes acceptance per validate/abort job and excludes standalone validation. Retain each mode-specific assumption.",
+      "applied_at": "2026-12-04T02:22:20.705493+00:00"
+    },
+    {
+      "findings": [
+        45,
+        364
+      ],
+      "source": "db/virtual_tables.cc:277-289;vector_search/vector_store_client.cc:585-590;db/virtual_table.cc:59-66",
+      "reason": "Same per-index all-node completion barrier serializing independent system.custom_indexes status requests. Preserve bounded batches, draining all started work on failure/expiry, shared absolute deadline/abort source, status fallback behavior, serial ordered sink mutation and memory accounting. Earlier sampling can change observed status values without introducing an atomic snapshot; request count and total CPU need not decrease.",
+      "applied_at": "2026-12-04T02:22:20.746808+00:00"
+    },
+    {
+      "findings": [
+        10,
+        137,
+        141,
+        424
+      ],
+      "source": "alternator/ttl.cc:600-605,620-621,633-637,703-710;cql3/result_set.cc:187-189",
+      "reason": "Same owning rs->rows() page copy before TTL inspection, independent of whether rows expire. Preserve coroutine-owned result_set and const consumption through awaited deletions, row order and pager/retry/deletion behavior. Some alternatives also borrow metadata names; that extension does not merge attrs-map materialization or numeric decoding families.",
+      "applied_at": "2026-12-04T03:12:29.150611+00:00"
+    },
+    {
+      "findings": [
+        11,
+        138,
+        142,
+        426
+      ],
+      "source": "alternator/ttl.cc:633-655;types/types.cc:1266-1274,2539-2547,2572-2574",
+      "reason": "Same complete owning attrs-map deserialization to find one TTL member. Preserve exact utf8/bytes fast-path eligibility and fallback for other maps/typed columns, first-match semantics, complete checked framing traversal including entries after a match, byte comparison without stronger Unicode/trailing validation, owner lifetime and decoding before awaits. Distinct from page copying, storage overfetch and selected numeric JSON reconstruction.",
+      "applied_at": "2026-12-04T03:12:29.194756+00:00"
+    },
+    {
+      "findings": [
+        12,
+        139,
+        143,
+        427
+      ],
+      "source": "alternator/ttl.cc:249-251,650-655;alternator/serialization.cc:238-248,512-524",
+      "reason": "Same map-member expiration value reconstructed through JSON before numeric eligibility/validation. Retain alternative-specific fast-path ranges (bounded scale-zero integer subsets versus type-tag helper) and exact fallback/error/precision/expiration-boundary behavior. Typed TTL columns, map materialization, reads and deletion work remain separate; no measured latency or general decoder bypass is established.",
+      "applied_at": "2026-12-04T03:12:29.237089+00:00"
+    },
+    {
+      "findings": [
+        416,
+        421,
+        429
+      ],
+      "source": "alternator/ttl.cc:846-853,873,900-906;locator/abstract_replication_strategy.cc:293-304,364-368",
+      "reason": "Same repeated equivalent vnode ownership planning for tables sharing an unchanged replication map and host. Preserve complete strategy/options/ring-version/host cache key, detached immutable vectors without retaining ERM/token metadata, fresh per-table sharder/random iterator state and live gossip checks. Primary and secondary construction stay lazy at their original stages, cache bytes bounded with uncached fallback, and pass-scoped cleanup yields as needed. Actual runtime share is unknown and default scan period is one day.",
+      "applied_at": "2026-12-04T03:12:29.291830+00:00"
+    },
+    {
+      "findings": [
+        29,
+        413,
+        419,
+        428
+      ],
+      "source": "alternator/ttl.cc:303-315,563-564,591,633,693-704,906-913;alternator/ttl.hh:60-61",
+      "reason": "Same per-expired-row singleton LOCAL_QUORUM deletion awaited before the next row in a retained page. Preserve independent alternatives and differing assessment outcomes:29 scopes two-call waves to unclustered schemas;419/428 require bounded partition-aware waves and full draining;413 retains unresolved failure-prefix acceptance and capacity questions and recommends measurement. No consensus correctness verdict, semaphore contention, measured throughput or optimal cap is inferred by merging the bottleneck identity. Keep CDC options, per-item timestamps/timeouts, same-partition ordering, row/schema/query-state/tablet-guard lifetimes, fixed parallelism, admission limits, shutdown and failure draining explicit. Mutation batching remains unresolved.",
+      "applied_at": "2026-12-04T03:25:13.277144+00:00"
+    },
+    {
+      "findings": [
+        6,
+        432,
+        435
+      ],
+      "source": "vector_search/vector_store_client.cc:245-255,331,640;alternator/executor_read.cc:2480-2482",
+      "reason": "Same deep copy of requested non-null ANN projection values from a disposable parsed response DOM into result maps. Preserve upfront shape/key/score validation, null handling, duplicate-name insertion semantics, owned result lifetimes and empty-return-columns bypass. The component/completed-key copies are separate costs. Scalar values need not allocate and no runtime saving is measured.",
+      "applied_at": "2026-12-04T03:29:57.043765+00:00"
+    },
+    {
+      "findings": [
+        39,
+        433,
+        437
+      ],
+      "source": "vector_search/vector_store_client.cc:579-581,729-772;db/virtual_tables.cc:284-285",
+      "reason": "Same per-index collect_nodes URI/client nested matching and output-vector dedup scans. Preserve ordered first role/client selection, distinct resolved and unresolved identity keys, retained client ownership and no-preemption while reading live vectors.433 retains an unresolved cross-index snapshot alternative requiring topology freshness/generation decisions; merging identity does not assess that proposal or eliminate its questions.",
+      "applied_at": "2026-12-04T03:29:57.097950+00:00"
+    },
+    {
+      "findings": [
+        431,
+        434
+      ],
+      "source": "vector_search/vector_store_client.cc:139,155,313-331;dht/i_partitioner.hh:37-50",
+      "reason": "Same broad decoder report includes completed partition/clustering key copies and earlier component copies. Both prefer the source-verified completed-key transfer while leaving the component-transfer extension unresolved because exact Seastar ownership semantics were unavailable.430 is a narrower overlapping component-only report, kept separately rather than treating partial scope overlap as exact identity; no additional independent completed-key cost is inferred.",
+      "applied_at": "2026-12-04T03:29:57.138461+00:00"
+    },
+    {
+      "findings": [
+        445,
+        456
+      ],
+      "source": "tasks/task_manager.cc:793-801;api/task_manager.cc:118-120;service/task_manager_module.cc:248-289",
+      "reason": "Same filtered task listing materializes all virtual tablet statistics before keyspace/table filtering. Preserve structured/pure filter lifetime through async calls, default provider fallback, final filtering, task aggregation and empty-filter behavior. This is filtered-list traversal, distinct from recursive status polling and child lookup. No listing frequency or runtime speedup is established.",
+      "applied_at": "2026-12-04T03:29:57.189223+00:00"
+    },
+    {
+      "findings": [
+        446,
+        450,
+        451
+      ],
+      "source": "tasks/task_manager.cc:61-68,235-247;tasks/task_manager.hh:153-160",
+      "reason": "Same owned essentials copied into finished-child storage under the parent write lock. Eligibility excludes parentless regular compaction roots. Preserve child lock/erase ordering and summary lifetime. The upstream lambda capture is const despite std::move;446/450 identify that extra copy and450 leaves mutable-submit extension unresolved for missing pinned Seastar source, while451 treats a broader extension assessed. Keep those independent statuses and do not infer consensus on the caller change.",
+      "applied_at": "2026-12-04T03:29:57.228578+00:00"
+    },
+    {
+      "findings": [
+        25,
+        91,
+        452
+      ],
+      "source": "tasks/task_manager.cc:71-82,136-138,447-455;tasks/task_handler.cc:89,132-160;api/task_manager.cc:196-197",
+      "reason": "Same recursive status collection repeats live descendant progress at successive aggregating ancestors, including discarded root lookup work. Preserve custom progress callbacks, completion/folding caches and bounded hierarchy exposure. Snapshot/recomposition alternatives retain unresolved sampling, folding-race and override questions. Narrow removal of discarded lookup progress remains a separate assessed alternative within this finding, not proof of general memoization correctness.",
+      "applied_at": "2026-12-04T03:29:57.273328+00:00"
+    },
+    {
+      "findings": [
+        26,
+        453
+      ],
+      "source": "tasks/task_manager.cc:61-85,136-138,237-239,447-456",
+      "reason": "Same repeated finished-child snapshot progress reduction on status requests for running generic parents. Keep live-descendant aggregation distinct. Floating-point regrouping remains unresolved; exact ordered replay/cache alternatives preserve callback, progress-unit, folding and lock rules.453 retains no preferred recommendation and requests measurement even though its second alternative is assessed; preserve that result rather than adopting26 recommendation automatically.",
+      "applied_at": "2026-12-04T03:29:57.314967+00:00"
+    },
+    {
+      "findings": [
+        147,
+        448,
+        454
+      ],
+      "source": "tasks/task_manager.cc:235-247,259-271,426,852,973-974;tasks/task_manager.hh:542-545",
+      "reason": "Same eligible child completion broadcasts parent lookup across all shards despite known creation-time owner shard. Preserve optional owner metadata with global fallback, parent identity validation and foreign pointer lifetime across summary collection; parentless roots bypass it.147 leaves reordered summary/direct-fold variant unresolved,448/454 prefer retained-metadata lookup. Identity merging does not resolve the reordering question.",
+      "applied_at": "2026-12-04T03:29:57.355459+00:00"
+    },
+    {
+      "findings": [
+        70,
+        455
+      ],
+      "source": "tasks/task_manager.cc:601-626;tasks/task_manager.hh:348-352;compaction/compaction_manager.cc:396-417,748,1968",
+      "reason": "Same five lvalue optional<string>.value_or copies in consuming task_builder::build. Occurs once per admitted task construction, not per compaction loop or status poll. Preserve optional defaults, consumed-builder semantics, constructor argument ownership, action/callback flow and parent metadata. String length determines allocation benefit; no measured effect.",
+      "applied_at": "2026-12-04T03:29:57.398260+00:00"
+    },
+    {
+      "findings": [
+        146,
+        148,
+        149,
+        447,
+        449,
+        457
+      ],
+      "source": "tasks/task_manager.cc:157-175,645-648,942-950,1025-1035,1044-1046",
+      "reason": "Extend the inherited frozen family146/148/149, whose partition already groups parent-ID registry scans for cancellation and virtual child queries. Preserve BOTH independently confirmed triggering scopes:447 matches first-abort recursion including leaves;449/457 match status child RPCs. Cancellation requires safe registration/lifetime/gate behavior and447 leaves direct-child traversal unresolved; child-query indexing preserves TTL-retained registry visibility. Matching a child-query observation alone does not establish cancellation rediscovery. No assumption that their alternatives or workload frequencies are identical.",
+      "applied_at": "2026-12-04T03:31:17.623779+00:00"
+    },
+    {
+      "findings": [
+        72,
+        466,
+        473
+      ],
+      "source": "db/hints/internal/hint_sender.cc:512-535,565-599,764-765,780-782;db/commitlog/commitlog.cc:3650-3654,3757-3759,3962-3964,3972-3985",
+      "reason": "Same successful per-record callback after non-draining replay has stopped sending, causing unused suffix consumption/checksumming before retaining segment and resume position. Preserve draining/canceled-draining behavior, close all launched sends, failure flags and earliest-unsent replay position; a permanently down endpoint is blocked by outer admission. Source-confirmed recovery of72; read-ahead means traversed bytes do not equal physical I/O savings.",
+      "applied_at": "2026-12-04T03:31:17.676862+00:00"
+    },
+    {
+      "findings": [
+        73,
+        471
+      ],
+      "source": "db/hints/internal/hint_sender.cc:304-323,124-173",
+      "reason": "Same schema-mismatched hint partition conversion/refreezing before expiration discard. Keep entry decoding, schema/mapping cache preparation and logging before early expiry as required; expiry derives from current schema and segment time, with existing post-conversion check retained. Not every discarded hint requires conversion, and no runtime benefit is measured.",
+      "applied_at": "2026-12-04T03:31:17.739903+00:00"
+    },
+    {
+      "findings": [
+        467,
+        468
+      ],
+      "source": "db/hints/internal/hint_sender.cc:71-85,235-259,535,780-786;db/hints/internal/hint_endpoint_manager.cc:323-329;db/commitlog/commitlog.cc:2804-2806,2865-2871",
+      "reason": "Same failed periodic flush leaves _next_flush_tp in the past and produces zero-delay worker retries. Narrow first choice retries one second after failure completion;468 also assesses full-period pre-attempt deadline and467 assesses a distinct retry deadline. Keep different retry responsiveness, exceptional shutdown persistence, send retry interactions and excluded fatal errors explicit; no observed production spin frequency is claimed.",
+      "applied_at": "2026-12-04T03:31:17.799773+00:00"
+    },
+    {
+      "findings": [
+        464,
+        465
+      ],
+      "source": "message/advanced_rpc_compressor.cc:559-572,688-701",
+      "reason": "Same receive-reader constructor rebuilds already owned fragment vector in small_vector metadata, including extra allocations/growth above four entries. Preserve single/vector ownership, reader index/remaining/empty fragments and full lifetime across decoding. This is descriptor work, not payload copying;464 additionally discusses read_buf extraction, but that extension does not demonstrate separate historical31 extraction-metadata recovery. Keep extraction scope and unresolved historical observation separate.",
+      "applied_at": "2026-12-04T03:31:17.857752+00:00"
+    },
+    {
+      "findings": [
+        50,
+        159,
+        527
+      ],
+      "source": "alternator/serialization.cc:165-188,225-229",
+      "reason": "Same native scalar serialization stages owned payload through bytes_ostream and then final bytes, with a further complete copy if the stream must linearize. Distinguish S borrowed source from B decoded-owned source, preserve exact tag/validation/error behavior and non-scalar fallbacks. Common first alternatives use direct final tagged allocation for S/B; generic fragment copying only removes linearization and retains preceding scalar staging. No wall-clock or exact external concatenation allocation claim.",
+      "applied_at": "2026-12-04T03:42:18.034290+00:00"
+    },
+    {
+      "findings": [
+        79,
+        162,
+        525,
+        530
+      ],
+      "source": "alternator/serialization.cc:270-280;utils/rjson.hh allocation wrappers",
+      "reason": "Same known-length FLOAT32VECTOR JSON append without reservation on selected native vector decoding. Keep division/size/overflow checks and fallback behavior.162 bounds eager contiguous reservation to128KiB and leaves general reservation unresolved under allocation guidance;525/530 assess representability-checked but less bounded reservation. Preserve this disagreement and do not infer that newer source-confirmed reports establish safety of every reservation size. Growth relocation frequency and latency remain unknown.",
+      "applied_at": "2026-12-04T03:42:18.078579+00:00"
+    },
+    {
+      "findings": [
+        80,
+        520,
+        524,
+        529
+      ],
+      "source": "alternator/serialization.cc:250-253,256-268;types/types.cc boolean conversion",
+      "reason": "Same top-level native BOOL generic formatting/parsing round trip; nested fallback-JSON booleans are outside scope. Preserve empty and malformed payload behavior, existing type identity and error semantics. Alternatives range from exact one-byte fast path with existing fallback to deserialize-based construction with empty-string handling. Static removed work does not establish latency or fixed allocation counts.",
+      "applied_at": "2026-12-04T03:42:18.127890+00:00"
+    },
+    {
+      "findings": [
+        158,
+        160,
+        161,
+        532,
+        533
+      ],
+      "source": "alternator/serialization.cc:583-636",
+      "reason": "Same inherited family of owning temporary membership indexes across set_sum and set_diff.532 confirms ADD scope and533 DELETE scope; preserve both rather than inferring one from the other. Pointer-index alternatives must retain original lifetime, comparator equivalence, first representatives, output order, duplicate handling and exception behavior.532 leaves sorted membership unresolved for accepted malformed/mixed members; older broad sorted-index assessment is not automatically consensus. Survivor node extraction removes DELETE output copies only, not owning-index construction.",
+      "applied_at": "2026-12-04T03:42:18.174863+00:00"
+    },
+    {
+      "findings": [
+        517,
+        521,
+        526,
+        534
+      ],
+      "source": "alternator/serialization.cc:643-655;alternator/expressions.cc list_append operand evaluation",
+      "reason": "Same list_append extra deep copy after operands are independently evaluated into disposable owning values. Preserve wrapper validation/null result, input error ordering, output ownership and distinct two-owner versus first-owner-only alternatives. Keep the borrowing helper for legacy AttributeUpdates, whose inputs cannot be consumed. Capacity reservation535 is a separate cost. Raw payload ambiguity521/526 now maps to the same independently confirmed identity; per-run provenance remains separately retained.",
+      "applied_at": "2026-12-04T03:42:18.227295+00:00"
+    },
+    {
+      "findings": [
+        518,
+        522
+      ],
+      "source": "alternator/serialization.cc:199-201;utils/rjson.cc print writer",
+      "reason": "Same fallback document/set JSON writer output copied through std::string and bytes before tagged return. Preserve guarded RapidJSON writer behavior and exact wire bytes. Buffered final prefix-plus-JSON allocation is assessed; a custom direct sink retains unresolved pinned dependency APIs, growth, logical length and cleanup questions. Missing Seastar source prevents exact concatenation allocation claims; no removal of necessary serialization is asserted.",
+      "applied_at": "2026-12-04T03:42:18.271887+00:00"
+    },
+    {
+      "findings": [
+        519,
+        523
+      ],
+      "source": "alternator/serialization.cc:246-248,400-401;utils/base64.cc:32-34;utils/rjson.hh:243-246;utils/rjson.cc:422-423",
+      "reason": "Same native B/column Base64 temporary subsequently copied into owning JSON string. Preserve exact encoding, embedded NUL/length, allocator/terminator/short-string and owning result semantics. Both direct-to-JSON alternatives remain unresolved for missing supported dependency ownership API. Reusable scratch reduces repeated temporary allocation only and retains the payload copy;519 selects caller-owned scratch,523 recommends measurement despite assessing bounded thread-local scratch. Keep scopes and choices distinct.",
+      "applied_at": "2026-12-04T03:42:18.312572+00:00"
+    },
+    {
+      "findings": [
+        28,
+        458
+      ],
+      "source": "auth/service.cc:214-223;auth/cache.cc:135-139;auth/ldap_role_manager.cc:260-265,365-372;auth/default_authorizer.cc:65-76;cql3/query_processor.cc:1092-1094",
+      "reason": "Same LDAP refresh rereads inherited-role/resource direct grants across cached requester/resource aggregates. Prepared-query caching does not cache results. Both retain no preferred alternative and unresolved permission-mutation generation, publication, concurrency and batch-failure questions. Identity merging cannot promote proposed result caching or weaken permission visibility.",
+      "applied_at": "2026-12-04T03:54:45.435075+00:00"
+    },
+    {
+      "findings": [
+        150,
+        459
+      ],
+      "source": "auth/service.cc:392-403;auth/service.cc describe_roles password inclusion",
+      "reason": "Same DESCRIBE SCHEMA WITH INTERNALS without AND PASSWORDS still performs per-role password-hash reads that output discards. Preserve authenticator eligibility, role permissions, formatting and with-password behavior. This is schema export rather than periodic LDAP refresh; frequency and latency remain unknown.",
+      "applied_at": "2026-12-04T03:54:45.479231+00:00"
+    },
+    {
+      "findings": [
+        151,
+        463
+      ],
+      "source": "auth/service.cc:733-744;auth/default_authorizer.cc list_all",
+      "reason": "Same role-filtered permission listing performs unrestricted query/decoding before filtering. Keep authorization and role closure, backend fallback and resource semantics.463 leaves scoped-read alternative unresolved for concurrent role/grant visibility, unrelated corrupt-row failures and error precedence;151 broader preferred proposal is not consensus proof. Retain463 assessed late-filtering alternative and measurement recommendation.",
+      "applied_at": "2026-12-04T03:54:45.525423+00:00"
+    },
+    {
+      "findings": [
+        2,
+        153,
+        442
+      ],
+      "source": "replica/memtable.cc:215-227",
+      "reason": "Same frozen-write partition-key materialization before hit lookup under standard allocator. Preserve borrowed key lifetime, token comparator, memtable allocator on misses and exception safety. Owned mutation/virtual-table apply and logstor paths bypass this helper; no universal per-write allocation or measured latency claim.",
+      "applied_at": "2026-12-04T03:54:45.570712+00:00"
+    },
+    {
+      "findings": [
+        440,
+        444
+      ],
+      "source": "replica/memtable.cc:476-492,665-676",
+      "reason": "Same compound snapshot-reader wrapper cost on resident range scanning and ordinary flush: per-partition heap storage plus intermediate buffered fragment movement. Both distinguish source-verified in-place reader storage from unresolved direct emission/retry/accounting changes. Keep single-partition bypass, schema upgrade, early close, snapshot lifetimes and flush credits explicit. This overlaps the separate historical154 buffering family; do not count the compound report as disjoint from that narrower cost.",
+      "applied_at": "2026-12-04T03:54:45.621815+00:00"
+    },
+    {
+      "findings": [
+        474,
+        479
+      ],
+      "source": "compaction/incremental_compaction_strategy.cc:337-355",
+      "reason": "Same stale-run eligibility still computes irrelevant maximum fragment timestamp after age/unchecked guards. Preserve nonstale timestamp check and tombstone-ratio traversal. Early rejection remains unresolved where it could suppress later malformed-statistics errors; local metadata traversal reduction is not measured compaction speedup.",
+      "applied_at": "2026-12-04T03:54:45.676295+00:00"
+    },
+    {
+      "findings": [
+        475,
+        481
+      ],
+      "source": "compaction/incremental_compaction_strategy.cc:528-541,566-580",
+      "reason": "Same sstables_to_runs freezes newly owned run trees through const lvalue copies then destroys originals. Preserve shared SSTable contents, overlap fallback singletons, map-key versus run ownership and moved-from teardown. Actual callers are reshape/cleanup; regular ICS selection obtains existing run handles and does not establish helper hotness.",
+      "applied_at": "2026-12-04T03:54:45.717840+00:00"
+    },
+    {
+      "findings": [
+        61,
+        155,
+        476
+      ],
+      "source": "compaction/incremental_compaction_strategy.cc:213-226",
+      "reason": "Extend inherited frozen family61/155 of repeated run-size computation during bucket construction.476 specifically confirms first-run fragment scans for every size-compatible insertion attempt, including later drift rejection, while holding selection lock. Preserve broader61 independent source scope rather than inferring it solely from476. Reuse must preserve bucket boundaries, integer averages and selection order. SAG ranking is a separate family.",
+      "applied_at": "2026-12-04T03:54:45.770424+00:00"
+    },
+    {
+      "findings": [
+        156,
+        480
+      ],
+      "source": "compaction/incremental_compaction_strategy.cc:437-460",
+      "reason": "Same guarded SAG fallback recomputes bucket averages, ranks with partial_sort and rescans totals despite earlier size ordering. Preserve same-tier/ongoing/GC guards, computed-average ties, unsigned wrap behavior and selected order. Direct indexing remains unresolved; exact ranking with cached source values is assessed, and480 adds a separately scoped guarded alternative. Identity does not prove general sorted-index replacement.",
+      "applied_at": "2026-12-04T03:54:45.816786+00:00"
+    },
+    {
+      "findings": [
+        157,
+        482
+      ],
+      "source": "compaction/incremental_compaction_strategy.cc:562-584",
+      "reason": "Same reshape count constructs/frees complete runs and can repeat construction for bucketing. Relaxed mode does not use count; strict sorting can alter grouping before fallback. Preserve strict whole-input guard and post-sort overlap/run grouping. Reuse across the sort remains unresolved; regular compaction path does not establish reshape frequency.",
+      "applied_at": "2026-12-04T03:54:45.857111+00:00"
+    },
+    {
+      "findings": [
+        484,
+        486
+      ],
+      "source": "message/dict_trainer.cc:53-69;message/dict_trainer.hh page_sampler",
+      "reason": "Same selected sample bytes copied into staging then completed page copied into reservoir insertion or replacement. Preserve selected/skipped decisions, slot identity, equal-buffer-size exchange, sampling lifetime and reservoir randomness. Insertion and replacement are mutually exclusive; training defaults disabled, so this is low potential impact rather than every-RPC default copying.",
+      "applied_at": "2026-12-04T03:54:45.903390+00:00"
+    },
+    {
+      "findings": [
+        485,
+        487
+      ],
+      "source": "message/dict_trainer.cc:150-156;message/dict_trainer.hh emit callback",
+      "reason": "Same trained dictionary lvalue passed to by-value publication callback before local owner expires. Preserve asynchronous publication ownership, retry lifetime and callback error semantics. This is periodic background publication with disabled default and at least hour-long default sampling when enabled, not one copy per RPC; no measured runtime claim.",
+      "applied_at": "2026-12-04T03:54:45.955693+00:00"
+    },
+    {
+      "findings": [
+        85,
+        607,
+        610
+      ],
+      "source": "locator/load_sketch.hh:131-135,163-173,240-242;locator/tablet_types.hh:63;utils/small_vector.hh:196-199",
+      "reason": "Same get_replicas_for_tablet_load owning return copied once per tablet before host/DC filtering, including migration-next replicas. Preserve retained metadata owner, non-suspending immutable callback, selected current/next collection and downstream load calculations. Copies with more than three entries allocate; small sets still copy elements. Independent alternatives borrow by const reference, inline the binding, or return a span. No measured planner speedup or assumed topology frequency.",
+      "applied_at": "2026-12-04T03:58:21.138401+00:00"
+    }
+  ],
+  "superseded_groups": [
+    {
+      "findings": [
+        55,
+        183
+      ],
+      "source": "alternator/executor_read.cc:675-692,557-558; cql3/selection/selection.hh:351; cql3/selection/selection.cc:687",
+      "reason": "Independently confirmed observations identify owning CQL result-set materialization before immediate Query/Scan JSON visitation. Both attribute payload copying and row storage are the same intermediate representation. The fresh observation also discusses BatchGetItem; caller-specific alternatives remain attached to each observation."
+    },
+    {
+      "findings": [
+        146,
+        148,
+        149,
+        449,
+        457
+      ],
+      "source": "tasks/task_manager.cc:645-648,942-950,1025-1035,1044-1046;service/task_manager_module.cc:353,367",
+      "reason": "Same virtual-task child RPC scans every receiving shard registry and filters unrelated parent IDs on each status poll. Preserve module node selection, registered/TTL-retained task visibility, registration/unregistration consistency, owner lifetime and per-shard result behavior. Child-ID index and invalidated cache alternatives remain per-observation; no change to cross-node RPC count or measured latency is implied.",
+      "applied_at": "2026-12-04T03:29:57.447609+00:00"
+    }
+  ],
+  "kept_separate": [
+    {
+      "findings": [
+        48,
+        264,
+        269
+      ],
+      "source": "compaction/compaction_manager.cc:485; compaction/compaction.cc:766-768,1508-1512",
+      "reason": "Historical48 requires GC-disabled pending replicas. Fresh264 and provisional269 concern the distinct existing-data-only major-compaction scope guard. Sharing snapshot construction is insufficient to establish the historical triggering condition. Do not count264/269 as recovered48 without a separately source-confirmed GC-disabled observation."
+    }
+  ],
+  "original_state": "in_progress",
+  "finalized_at": "2026-12-05T05:24:03.824562+00:00",
+  "finalization_note": "Retained evaluator evidence. Execution is complete; this ledger is a bounded review, not an exhaustive semantic reconciliation. See coverage.md for the frozen result and limits."
+}

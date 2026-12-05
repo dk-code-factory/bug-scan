@@ -1,0 +1,357 @@
+{
+  "commit": "30e234b09ee5ab6e4a2779680ae1ec81bc856cc8",
+  "purpose": "Post-assessment source reconciliation only; never supplied to workers",
+  "groups": [
+    {
+      "findings": [
+        54,
+        100
+      ],
+      "source": "alternator/executor_read.cc:525-532,560-576",
+      "reason": "Both report Select=COUNT appending and retaining one empty JSON object per matching Scan/Query row only to take the collection size, then discard it. Different caller/end-row lines describe one bottleneck."
+    },
+    {
+      "findings": [
+        20,
+        102
+      ],
+      "source": "alternator/executor.cc:3707-3712",
+      "reason": "Both independently confirmed reports identify the read-only index validator accepting key_attributes by value, copying the complete key map for each schemaless attribute. Same call and avoidable work; API scope differences stay in the original assessments."
+    },
+    {
+      "findings": [
+        16,
+        109,
+        111,
+        113
+      ],
+      "source": "transport/server.cc:1132-1137; transport/request.hh:339-358",
+      "reason": "Both describe the discarded custom-payload map before CQL opcode dispatch. Owning entry copies and map construction are one bottleneck; alternative discard-reader validation choices remain in each assessment."
+    },
+    {
+      "findings": [
+        21,
+        103
+      ],
+      "source": "alternator/executor.cc:4346-4348,5662-5664",
+      "reason": "Preserve the baseline conservative family21 identity for repeated operation preparation on an LWT shard bounce. Fresh21 focuses UpdateItem;103 focuses PutItem and recognizes sibling APIs. API-specific validation order, transportability and preferred alternatives remain separate observations, as already documented for baseline21; family matching does not establish identical API coverage."
+    },
+    {
+      "findings": [
+        8,
+        17,
+        114,
+        133
+      ],
+      "source": "transport/server.cc:1814-1817; cql3/query_processor.cc:795-796",
+      "reason": "Extend baseline caller/callee PREPARE group: all confirmed reports describe allocating/copying remote PREPARED metadata that the invoking shard discards, including cache hits. Separate reporting locations do not constitute different bottlenecks."
+    },
+    {
+      "findings": [
+        112,
+        115
+      ],
+      "source": "transport/server.cc:2829-2834",
+      "reason": "Both confirmed reports identify write_string_bytes_map passing a const payload value into write_bytes(bytes) by value before synchronous response serialization. Same conditional tablet-routing response cost; request payload decoding family16 is distinct."
+    },
+    {
+      "findings": [
+        14,
+        123
+      ],
+      "source": "gms/gossiper.cc:1493-1495,574,1273-1274",
+      "reason": "Both independently confirmed assessments describe the same two by-value SYN forwarding copies after each peer closure captures the message. Different reported wrapper/call locations and broader/narrower move alternatives do not create a second bottleneck."
+    },
+    {
+      "findings": [
+        13,
+        121
+      ],
+      "source": "gms/gossiper.cc:1594-1616",
+      "reason": "Both confirm per-digest IP resolution scanning the complete endpoint-state map. The same SYN sort/examination call chain and reverse-lookup helper are identified; ordered/hash temporary-index alternatives differ but the bottleneck is shared."
+    },
+    {
+      "findings": [
+        44,
+        125,
+        176
+      ],
+      "source": "db/virtual_tables.cc:198-210,270-290; db/virtual_table.cc:59-66",
+      "reason": "Both confirm custom-index status requests and mutation construction before applying requested keyspace/index restrictions.125 narrows the savings to unrelated keyspaces; baseline44 also covers index-prefix filtering. Keep this request-generation cost distinct from baseline95 generic late mutation-storage filtering. 176 has the same primary unrelated-index request/population scope, with a narrower storage-only alternative; do not credit a second rediscovered baseline family for that secondary alternative."
+    },
+    {
+      "findings": [
+        37,
+        130
+      ],
+      "source": "cdc/log.cc:1367-1465",
+      "reason": "Same collection additions/deleted-key serialization before checking delta and state consumers; keys-only/no-state writes discard these serialized payloads. Additional eligible stream mode examples do not make a new bottleneck."
+    },
+    {
+      "findings": [
+        34,
+        131
+      ],
+      "source": "cdc/log.cc:2113-2120",
+      "reason": "Same full regular-schema scan and unsuccessful name lookups for every row of a selectively fetched CDC preimage. Static-column once-per-result work remains a separate scope in the assessment."
+    },
+    {
+      "findings": [
+        7,
+        132
+      ],
+      "source": "cql3/query_processor.cc:776-778,803-817",
+      "reason": "Same temporary keyspace+query concatenation solely for PREPARE identity hashing before cache lookup, including cache hits."
+    },
+    {
+      "findings": [
+        10,
+        137,
+        141
+      ],
+      "source": "alternator/ttl.cc:600-620; cql3/result_set.cc:187-189",
+      "reason": "Same owning row-container copy of every TTL result page before expiration checks, including non-expiring pages. Managed-byte allocation caveats remain intact."
+    },
+    {
+      "findings": [
+        15,
+        122
+      ],
+      "source": "gms/gossiper.cc:147-178,242",
+      "reason": "Same SYN-priority preparation whose ordering is not consumed by the inspected unbudgeted ACK path. Both assessments retain duplicate-input and mixed-version constraints; cached preparation and blanket removal remain distinct alternatives."
+    },
+    {
+      "findings": [
+        40,
+        134
+      ],
+      "source": "alternator/server.cc:1236-1243",
+      "reason": "Same buffer-count versus byte-count parser threshold, causing large request bodies to take non-yielding parsing. Benefit concerns reactor latency/fairness, not elimination of parse CPU."
+    },
+    {
+      "findings": [
+        1,
+        135
+      ],
+      "source": "alternator/server.cc:412-433",
+      "reason": "Same normalized-header temporary string assembled and discarded when no consecutive spaces occur during signature verification."
+    },
+    {
+      "findings": [
+        9,
+        136,
+        140
+      ],
+      "source": "alternator/ttl.cc:551-554,634-638",
+      "reason": "Same wildcard TTL result projection fetching/serializing/materializing unrelated regular columns when only keys and configured expiration value are consumed."
+    },
+    {
+      "findings": [
+        11,
+        138,
+        142
+      ],
+      "source": "alternator/ttl.cc:638-655",
+      "reason": "Same eager owning attrs-map deserialization before searching for the one TTL attribute. Distinct from wildcard storage projection, page copying and numeric conversion."
+    },
+    {
+      "findings": [
+        12,
+        139,
+        143
+      ],
+      "source": "alternator/ttl.cc:650-655",
+      "reason": "Same numeric attrs-map TTL decimal-to-JSON-to-decimal round trip, including unexpired values. Typed-column bypass and guarded numeric-format compatibility remain in the assessments."
+    },
+    {
+      "findings": [
+        4,
+        144
+      ],
+      "source": "vector_search/vector_store_client.cc:700-708",
+      "reason": "Same owning serialized request-body copy at pool dispatch. Primary fallback/configuration-lifetime constraints are retained; per-node attempt copying in family76 is distinct."
+    },
+    {
+      "findings": [
+        5,
+        145
+      ],
+      "source": "vector_search/vector_store_client.cc:112-130",
+      "reason": "Same repeated invariant key-column name/type/bounds resolution within the result-row loop used by ANN/BM25/LIKE decoding. Hoisting resolution is one localized bottleneck, with validation order constraints retained."
+    },
+    {
+      "findings": [
+        146,
+        148,
+        149
+      ],
+      "source": "tasks/task_manager.cc:163-175,942-950,1025-1035",
+      "reason": "Conservative parent-to-child lookup family: cancellation and virtual-task status both scan the same full per-shard task registry by parent_id because no parent index exists.146/148 describe identical cancellation propagation;149 is a separate activation of the same indexing omission. A shared registration/removal-maintained parent index is preferred in both assessments. Operation-specific metrics and call paths remain separate."
+    },
+    {
+      "findings": [
+        30,
+        152
+      ],
+      "source": "message/advanced_rpc_compressor.cc:683-702",
+      "reason": "Same nonempty RAW-segment generic decompression copies, including a second clone for partial final output chunks. Config/default and codec eligibility caveats remain; legacy RAW family32 is separate."
+    },
+    {
+      "findings": [
+        2,
+        153
+      ],
+      "source": "replica/memtable.cc:221-225",
+      "reason": "Same unconditional temporary owning partition-key construction before frozen-write memtable lookup, including existing partitions. Ordinary virtual-table mutation writes bypass this specific copy."
+    },
+    {
+      "findings": [
+        61,
+        155
+      ],
+      "source": "compaction/incremental_compaction_strategy.cc:183-238",
+      "reason": "Baseline61 explicitly includes recomputing the current first-bucket run size at line221 despite cached sorted_runs lengths.155 focuses that identical repeated fragment fold; recent-write classification remains within the broader baseline observation."
+    },
+    {
+      "findings": [
+        50,
+        159
+      ],
+      "source": "alternator/serialization.cc:225-229; bytes_ostream.hh:268-272,309-321",
+      "reason": "Both include redundant linearization then owning-byte copy for fragmented attribute serialization.159 supplies the UpdateItem activation; baseline50 also has scalar staging and PutItem/BatchWriteItem callers. The same existing linearized(bo) alternative applies."
+    },
+    {
+      "findings": [
+        79,
+        162
+      ],
+      "source": "alternator/serialization.cc:270-281",
+      "reason": "Same FLOAT32VECTOR JSON array growth without reserving the already-known component count. Capacity overflow, small-vector and relocation caveats remain in each assessment."
+    },
+    {
+      "findings": [
+        68,
+        164
+      ],
+      "source": "db/batchlog_manager.cc:404-428",
+      "reason": "Same canonical payload ownership before freshness/filter eligibility is known. Fresh replay entries discard or retain buffers without using payload ownership; shared short-circuiting limits repeated exposure."
+    },
+    {
+      "findings": [
+        64,
+        167
+      ],
+      "source": "sstables/object_storage_client.cc:384",
+      "reason": "Same explicit GCS flush before close/final-size publication. Both assessments narrow the extra PUT to eligible buffered tails; empty or sub-256KiB tails and already-drained full ranges do not gain a request reduction."
+    },
+    {
+      "findings": [
+        76,
+        169
+      ],
+      "source": "vector_search/clients.cc:73-94; vector_search/client.cc:169-175",
+      "reason": "Baseline76 explicitly includes copies before known-unavailable endpoint rejection.169 focuses that identical unavailable-node case; healthy-attempt copies remain part of the broader baseline report."
+    },
+    {
+      "findings": [
+        78,
+        170,
+        172
+      ],
+      "source": "vector_search/clients.cc:119-131",
+      "reason": "Same full pool retirement/reconstruction for partial real DNS endpoint changes, including unchanged endpoints. Signal-driven refresh and TLS/configuration/lifetime constraints remain; order-only change family93 is separate."
+    },
+    {
+      "findings": [
+        93,
+        99,
+        173
+      ],
+      "source": "vector_search/dns.cc:125-127; vector_search/clients.cc:119-131",
+      "reason": "Extend original order-permutation family: identical endpoint multisets in a different resolver order trigger publication and replacement. Preserve multiplicity, URI invalidation and genuine endpoint changes; successful refresh is not periodic polling."
+    },
+    {
+      "findings": [
+        158,
+        160,
+        161
+      ],
+      "source": "alternator/serialization.cc:592-646",
+      "reason": "Same owning copies of existing set members into temporary lookup trees in set_sum/set_diff, in addition to required output copies. Borrowed input lifetimes and set equivalence constraints remain in each assessment."
+    },
+    {
+      "findings": [
+        77,
+        171
+      ],
+      "source": "vector_search/clients.cc:98-101",
+      "reason": "Same per-request owning endpoint-vector snapshot before choosing one client. Snapshot lifetime across await remains necessary; copying every handle is the avoidable part."
+    },
+    {
+      "findings": [
+        67,
+        174
+      ],
+      "source": "transport/request.hh:179-192; utils/chunked_string.hh:38-58,101-103",
+      "reason": "Same managed_bytes-to-chunked_string conversion through a non-owning view despite std::move, copying the entire textual query a second time. QUERY/PREPARE/textual-BATCH callers are retained."
+    },
+    {
+      "findings": [
+        89,
+        175
+      ],
+      "source": "db/rate_limiter.cc:168-188",
+      "reason": "Same history aging loop continuing saturating arithmetic and history reads after op_count reaches zero. Timer and operation paths share entry_refresh; occupancy accounting remains outside replay."
+    },
+    {
+      "findings": [
+        86,
+        181
+      ],
+      "source": "cql3/functions/user_function.cc:65-70",
+      "reason": "Same temporary owning Wasm argument copies before ABI conversion, including an extra linearization for fragmented inputs. Guest-result conversion166 and result-future copying58 are separate stages."
+    },
+    {
+      "findings": [
+        101,
+        105
+      ],
+      "source": "alternator/executor.cc:5291-5303",
+      "reason": "Both confirmed assessments identify repeated ordered erases during sorted UpdateItem list removals. The independently corrected105 evidence supports the same overlapping-suffix movement already confirmed by101."
+    }
+  ],
+  "kept_distinct": [
+    {
+      "findings": [
+        3,
+        106
+      ],
+      "reason": "Backup files between 5 and 50 MiB take one unnecessary multipart lifecycle; live streamed SSTable components below 5 MiB take temporary-object upload/copy/delete staging. Different activated paths and guarded fixes."
+    },
+    {
+      "findings": [
+        95,
+        177
+      ],
+      "reason": "Same population sink, different avoidable work: baseline95 stores requested-range-excluded custom-index mutations;177 stores foreign-shard cluster-status mutations. Neither preferred predicate alone eliminates the other cost. Do not claim baseline95 rediscovered solely from177; savings overlap for mutations failing both predicates."
+    },
+    {
+      "findings": [
+        58,
+        86,
+        166
+      ],
+      "reason": "Guest result deserialize/reserialize, Wasm input adaptation and final result-future copying are independent boundaries. Removing one does not automatically remove the others; benefit scopes must not be added without workload/ownership analysis."
+    }
+  ],
+  "identity_limits": [
+    {
+      "findings": [
+        146,
+        148,
+        149
+      ],
+      "reason": "Counting cancellation propagation and virtual-task status as separate operation bottlenecks adds one to fresh/new family totals. The conservative family count groups their shared missing parent index; it does not imply equal frequency or additive performance benefits."
+    }
+  ]
+}
