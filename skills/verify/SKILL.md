@@ -18,6 +18,11 @@ If a bug-scan failure points to a defect in the plugin's infrastructure, read
 supervising agent. This path permits inspecting bug-scan's own code and minimal diagnostics; keep
 scanned source, findings, and worker transcripts out of the report and preserve worker permissions.
 
+Performance findings use the source-only branch of `verify-prompt`: never run target tests, builds,
+profiling, applications or reproductions, and never modify target files. Source confirmation does
+not validate a fix proposal or measure runtime benefit. Use `perf show <id>` to retain its separate
+assessment/proposal context; a verification on a new commit does not update old scan assessments.
+
 For each finding id the user gives (one agent per finding, never batched into one agent):
 
 1. `$CS show <id>`. If it is already `false_positive`/`wontfix` or already has an issue link, say so and skip

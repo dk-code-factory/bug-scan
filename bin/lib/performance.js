@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const BUILTIN_STRATEGIES = require('./performance-strategies.json').strategies;
+const VIEW = require('./performance-findings');
 
 // Performance state is additive. Shared scans, claims, observations and triage remain owned by
 // bug-scan.js; this module owns discovery and the independent finding/alternative assessment.
@@ -76,6 +77,38 @@ function snapshot(strategy = 'bidirectional') {
     instructions: 'Run every frozen component independently. Preserve the union of targets and complete paths without consensus pruning. Independently review each relevant perspective; combine candidates before independent assessment. A failed component blocks completion. Never claim exhaustive repository recall.',
     review: ensembleReview(), assessment: ASSESSMENT };
   return JSON.parse(JSON.stringify(BUILTIN_STRATEGIES[strategy]));
+}
+// Discovery procedures remain the evaluated snapshots. New assessment contracts change the full
+// profile hash, without invalidating compatible discovery or rewriting existing profiles/repeats.
+const ASSESSMENT_V2 = `Independently assess ONE performance candidate at the pinned commit and supplied call paths.
+First confirm the triggering operation, repeated work and avoidable cost from source evidence.
+Reject unsupported findings immediately, without developing solutions. For confirmed findings, write
+impact_description: a concise explanation of WHEN the bottleneck occurs, WHICH work is avoidable,
+and HOW its cost grows or affects the operation. State workload/guard assumptions and uncertainty.
+Describe the problem independently of solutions. Never invent frequencies, measurements or speedups.
+Then emit ASSESSING_ALTERNATIVES and assess viable fix proposals in this SAME independent run.
+Keep correctness constraints, questions, tradeoffs, assumptions, confidence, production LOC and benefit
+evidence separately for EACH alternative. LOC counts production lines added + changed + removed,
+excluding tests. Choose an assessed alternative with no unresolved correctness questions and explain
+why; otherwise recommend a concrete measurement or source investigation that resolves the uncertainty.
+Confirmation means source support, not a tested fix. Assessed proposals are not runtime-tested.
+Benefit evidence is static-work-reduction, modeled, measured or unknown. Unknown numerical benefits
+stay null. Static work counts do not establish wall-clock speedup. Measured evidence requires an
+existing artifact in the pinned tree, cited like source evidence; never execute workloads.
+${SOURCE_ONLY}
+Reply with JSON:
+{"confirmation":"confirmed|rejected","rationale":"source-supported reason","evidence":[{"path":"src/file.rs","line":1,"end_line":1,"quote":"literal source"}],
+ "impact":"high|medium|low","impact_description":"triggering scenario, avoidable work, scaling/consequence and uncertainty",
+ "preferred":null,"selection_rationale":"why this alternative is preferred","measurement":"concrete measurement or source investigation, or null",
+ "alternatives":[{"id":"a1","change":"proposed change","status":"assessed|unresolved","correctness":["constraints"],"questions":[],"tradeoffs":["tradeoffs"],"assumptions":["conditions"],"confidence":0.7,"loc":{"min":2,"max":10},
+ "benefit":{"evidence":"unknown","metric":"allocations","unit":"allocations/request","scope":"one request","workload":"conditions","before":null,"after":null,"support":"source facts or existing artifact","artifact":null}}]}
+Impact is a compatibility label: high = substantial avoidable work on a normal frequent path;
+medium = substantial conditional savings; low = localized savings. Never use critical.
+Rejected findings must have alternatives:[] and preferred:null; omit impact_description rather than
+asserting unsupported impact. Provisional suggestions are not assessed recommendations.
+Do not generate a separate next_action: the preferred proposal or measurement defines the action.`;
+function profileSnapshot(strategy) {
+  return { ...snapshot(strategy), assessmentVersion: 2, assessment: ASSESSMENT_V2 };
 }
 function mergeDiscoveries(parts) {
   if (!Array.isArray(parts) || !parts.length) throw new Error('ensemble requires component discoveries');
@@ -274,9 +307,10 @@ function validateDiscovery(plan, read, eligible) {
   return plan;
 }
 
-function validateAssessment(a, read) {
+function validateAssessment(a, read, version = 1) {
   if (!a || !['confirmed', 'rejected'].includes(a.confirmation)) throw new Error('confirmation must be confirmed|rejected');
-  requireText(a.rationale, 'assessment rationale'); requireText(a.next_action, 'next action');
+  requireText(a.rationale, 'assessment rationale');
+  if (version < 2) requireText(a.next_action, 'next action');
   if (!Array.isArray(a.evidence) || !a.evidence.length) throw new Error('assessment needs source evidence');
   a.evidence.forEach((e) => sourceEvidence(e, read));
   if (!Array.isArray(a.alternatives)) throw new Error('alternatives must be an array');
@@ -285,6 +319,7 @@ function validateAssessment(a, read) {
     return a;
   }
   if (!['high', 'medium', 'low'].includes(a.impact)) throw new Error('impact must be high|medium|low');
+  if (version >= 2 || a.impact_description !== undefined) requireText(a.impact_description, 'impact description');
   const ids = new Set();
   for (const alt of a.alternatives) {
     requireText(alt.id, 'alternative id'); requireText(alt.change, 'proposed change');
@@ -535,7 +570,7 @@ Preferred alternative needs selection_rationale and no unresolved correctness qu
 ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndependently recheck this candidate and all alternatives; correct the indicated evidence/schema. This is a fresh combined assessment, not approval of the previous attempt.` : ''}`;
   }
   function submitAssessment(scan, id, owner, a) {
-    validateAssessment(a, readAt(scan));
+    validateAssessment(a, readAt(scan), scanSpec(scan).performance.assessmentVersion);
     tx((d) => {
       const r = d.prepare('SELECT * FROM perf_details WHERE scan_id=? AND finding_id=?').get(scan.id, id);
       if (!r || !['confirming', 'alternatives'].includes(r.state) || r.owner !== owner) throw new Error('assessment is no longer owned by this worker');
@@ -562,7 +597,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
             const previous = JSON.parse(fs.readFileSync(file, 'utf8'));
             if (previous.context_key !== contextKey(scan)) continue;
             const a = locateAssessmentEvidence(extractAssessment(previous.text, RN.extractJson), readAt(scan));
-            validateAssessment(a, readAt(scan));
+            validateAssessment(a, readAt(scan), scanSpec(scan).performance.assessmentVersion);
             recovered = a;
           } catch (e) { /* invalid saved result: obtain a fresh independent combined assessment */ }
           if (recovered) {
@@ -760,9 +795,12 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const r = scanId ? db().prepare('SELECT * FROM perf_details WHERE finding_id=? AND scan_id=?').get(id, scanId)
       : db().prepare('SELECT * FROM perf_details WHERE finding_id=? ORDER BY scan_id DESC LIMIT 1').get(id);
     if (!r) return null;
-    return { ...r, provisional: JSON.parse(r.provisional_json || '[]'), assessment: r.assessment_json ? JSON.parse(r.assessment_json) : null,
+    const assessment = r.assessment_json ? JSON.parse(r.assessment_json) : null;
+    // The original reply remains an audit record; proposals have one public home in alternatives.
+    if (assessment) delete assessment.alternatives;
+    return { ...r, commit_sha: getScan(r.scan_id).commit_sha, provisional: JSON.parse(r.provisional_json || '[]'), assessment,
       alternatives: db().prepare('SELECT payload_json FROM perf_alternatives WHERE finding_id=? AND scan_id=? ORDER BY ordinal').all(id, r.scan_id).map((x) => JSON.parse(x.payload_json)),
-      provisional_json: undefined, assessment_json: undefined };
+      provisional_json: undefined, candidate_json: undefined, assessment_json: undefined };
   }
   function summary(scan) {
     const s = state(scan.id);
@@ -785,29 +823,64 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       'remaining time/cost: unknown (no calibrated performance workload basis)', ...(s.error ? [`discovery error: ${s.error}`] : [])];
   }
   function findings(a) {
-    for (const [key, values] of [['impact', ['high','medium','low']], ['confirmation', ['pending','confirmed','rejected','all']], ['benefit-evidence', ['static-work-reduction','modeled','measured','unknown']]]) {
+    for (const [key, values] of [['impact', ['high','medium','low']], ['confirmation', ['pending','confirmed','rejected','all']], ['benefit-evidence', ['static-work-reduction','modeled','measured','unknown']], ['recommendation', ['assessed','investigate','pending','rejected']]]) {
       if (a.f[key] && h.listFlag(a.f[key]).some((x) => !values.includes(x))) throw new Error(`invalid ${key}: ${a.f[key]}`);
     }
     for (const key of ['min-loc','max-loc']) if (a.f[key] !== undefined && (!Number.isInteger(Number(a.f[key])) || Number(a.f[key]) < 0)) throw new Error(`${key} must be a nonnegative integer`);
-    const rows = h.loadFindings({ ...a.f, type: 'performance', confirmation: undefined });
-    const scanIds = a.f.scan ? h.listFlag(a.f.scan).map((ref) => h.scanByRef(ref).id) : null;
+    if (a.f['min-loc'] !== undefined && a.f['max-loc'] !== undefined && Number(a.f['min-loc']) > Number(a.f['max-loc'])) throw new Error('min-loc cannot exceed max-loc');
+    const format = a.f.json ? 'json' : a.f.format || 'table';
+    if (!['table','md','json','csv'].includes(format)) throw new Error('format must be table|md|json|csv');
+    const locSort = /^loc(?::(?:asc|desc))?$/.test(a.f.sort || '');
+    const latest = a.f.latest && !a.f.scan ? db().prepare("SELECT MAX(s.id) id FROM scans s JOIN perf_scans p ON p.scan_id=s.id WHERE s.kind='scan' AND s.status!='deleted'").get().id : null;
+    const scanRefs = a.f.scan || (latest ? String(latest) : undefined);
+    const rows = a.f.latest && !a.f.scan && !latest ? [] : h.loadFindings({ ...a.f, scan: scanRefs,
+      latest: undefined, stale: undefined, 'no-stale': undefined, type: 'performance', confirmation: undefined, text: undefined,
+      sort: locSort ? 'id' : a.f.sort || 'id' });
+    const scanIds = scanRefs ? h.listFlag(scanRefs).map((ref) => h.scanByRef(ref).id) : null;
+    const profileIds = a.f.profile ? h.listFlag(a.f.profile).flatMap((ref) => !/[@#]/.test(ref) && db().prepare('SELECT 1 FROM review_profiles WHERE name=?').get(ref)
+      ? db().prepare('SELECT id FROM review_profiles WHERE name=?').all(ref).map((x) => x.id) : [h.getProfile(ref).id]) : null;
+    let currentBlobs = null;
+    try { currentBlobs = new Map(h.lsTree('HEAD').map((x) => [x.path,x.sha])); } catch { /* HEAD unavailable: source freshness stays unknown. */ }
     let data = rows.map((r) => {
-      const observationScan = scanIds ? db().prepare(`SELECT MAX(scan_id) id FROM perf_details WHERE finding_id=? AND scan_id IN (${scanIds.map(() => '?')})`).get(r.id, ...scanIds).id : null;
-      const p = details(r.id, observationScan);
-      const o = p && db().prepare('SELECT severity,title,line,end_line FROM seen WHERE finding_id=? AND scan_id=?').get(r.id, p.scan_id);
-      const alt = p?.alternatives.find((x) => x.id === p.assessment?.preferred);
-      return { ...r, ...o, performance: p, impact: p?.assessment?.impact || o?.severity || r.severity,
-        confirmation: p?.confirmation || 'pending', next_action: p?.assessment?.next_action || 'await independent assessment (suggestions provisional)',
-        benefit: alt?.benefit || { evidence: 'unknown' }, estimated_loc: alt?.loc || null };
-    });
+      const observationScan = db().prepare(`SELECT MAX(d.scan_id) id FROM perf_details d JOIN seen x ON x.scan_id=d.scan_id AND x.finding_id=d.finding_id WHERE d.finding_id=?
+        ${scanIds ? `AND d.scan_id IN (${scanIds.map(() => '?')})` : ''}
+        ${profileIds ? `AND x.profile_id IN (${profileIds.map(() => '?')})` : ''}`).get(r.id, ...(scanIds || []), ...(profileIds || [])).id;
+      return observationScan ? findingView(r, details(r.id, observationScan), currentBlobs) : null;
+    }).filter(Boolean);
     const includes = (filter, value) => !filter || h.listFlag(filter).includes('all') || h.listFlag(filter).includes(value);
     data = data.filter((r) => includes(a.f.impact, r.impact) && includes(a.f.confirmation, r.confirmation) && includes(a.f['benefit-evidence'], r.benefit.evidence)
-      && (a.f['max-loc'] === undefined || r.estimated_loc && r.estimated_loc.max <= Number(a.f['max-loc']))
+      && includes(a.f.recommendation, r.recommendation.status)
+      && (!a.f.stale || r.stale === 1) && (!a.f['no-stale'] || r.stale === 0)
+      && (!a.f.text || [r.title,r.detail,r.evidence,r.impact_description,r.performance?.assessment?.rationale,
+        ...(r.performance?.assessment?.evidence.map((x) => `${x.path} ${x.quote}`) || []),
+        ...(r.performance?.alternatives.map((x) => x.change) || [])].some((x) => String(x || '').toLowerCase().includes(String(a.f.text).toLowerCase()))));
+    const unknownLoc = data.filter((r) => !r.estimated_loc).length;
+    data = data.filter((r) => (a.f['max-loc'] === undefined || r.estimated_loc && r.estimated_loc.max <= Number(a.f['max-loc']))
       && (a.f['min-loc'] === undefined || r.estimated_loc && r.estimated_loc.min >= Number(a.f['min-loc'])));
+    if (locSort) data.sort((x,z) => !x.estimated_loc ? !z.estimated_loc ? x.id-z.id : 1 : !z.estimated_loc ? -1
+      : (x.estimated_loc.max-z.estimated_loc.max) * (a.f.sort.endsWith(':desc') ? -1 : 1) || x.id-z.id);
+    const matched = data.length;
     if (a.f.limit) data = data.slice(0, Number(a.f.limit));
-    if (a.f.json || a.f.format === 'json') { out(JSON.stringify(data, null, 2)); return; }
-    if (!data.length) { out('no performance findings match'); return; }
-    h.emit(data.map((r) => `#${r.id}\t${r.title}\timpact ${r.impact}\t${r.confirmation}\t${r.next_action}\tbenefit ${r.benefit.evidence}${r.benefit.before != null ? ` ${r.benefit.before} → ${r.benefit.after} ${r.benefit.unit} (${r.benefit.scope}; ${r.benefit.workload})` : ' unknown'}\tLOC ${r.estimated_loc ? `${r.estimated_loc.min}–${r.estimated_loc.max}` : 'unknown'}`).join('\n'), a.f, data.length);
+    if (format === 'table' && !a.f.out) {
+      out(`${matched} performance finding(s) match${data.length !== matched ? `; showing ${data.length}` : ''}${unknownLoc && (a.f['max-loc'] !== undefined || a.f['min-loc'] !== undefined) ? `; ${unknownLoc} excluded because recommended-proposal LOC is unknown` : ''}`);
+      if (!data.length) { out('no performance findings match'); return; }
+    }
+    h.emit(VIEW.list(data, format), a.f, data.length, format === 'table' ? undefined : 1e9);
+  }
+  function findingView(r, p, currentBlobs = null) {
+    const o = p && db().prepare('SELECT severity,title,line,end_line,category,confidence FROM seen WHERE finding_id=? AND scan_id=?').get(r.id, p.scan_id);
+    const recommendation = VIEW.recommendation(p);
+    const alt = p?.alternatives.find((x) => x.id === recommendation.alternative_id);
+    const blob = p && db().prepare('SELECT blob_sha FROM files WHERE scan_id=? AND path=?').get(p.scan_id, r.path)?.blob_sha;
+    const saved = p && db().prepare('SELECT candidate_json FROM perf_details WHERE scan_id=? AND finding_id=?').get(p.scan_id, r.id)?.candidate_json;
+    const candidate = saved ? JSON.parse(saved) : null;
+    return { ...r, ...o, performance: p, scan_id: p?.scan_id ?? null, commit_sha: p?.commit_sha ?? r.commit_sha,
+      detail: candidate?.detail ?? r.detail, evidence: candidate?.evidence ?? r.evidence,
+      stale: currentBlobs && blob ? Number(currentBlobs.get(r.path) !== blob) : null,
+      impact: p?.assessment?.impact || o?.severity || r.severity,
+      impact_description: p?.confirmation === 'confirmed' ? p.assessment?.impact_description || null : null,
+      confirmation: p?.confirmation || 'pending', recommendation, next_action: recommendation.action,
+      benefit: alt?.benefit || { evidence: 'unknown' }, estimated_loc: alt?.loc || null };
   }
   function show(a) {
     const id = Number(a.pos[0]);
@@ -815,14 +888,17 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     if (!finding) throw new Error(`no performance finding ${id}`);
     const observations = db().prepare('SELECT scan_id FROM perf_details WHERE finding_id=? ORDER BY scan_id').all(id)
       .filter((r) => !a.f.scan || r.scan_id === h.scanByRef(a.f.scan).id).map((r) => details(id, r.scan_id));
-    if (a.f.json) { out(JSON.stringify({ finding, observations }, null, 2)); return; }
-    h.cmdShow(a);
+    if (a.f.scan && !observations.length) throw new Error('finding has no observation in the selected scan');
+    const format = a.f.json || a.f.format === 'json' ? 'json' : 'table';
+    if (format === 'json') { h.emit(JSON.stringify({ finding, observations }, null, 2), a.f, observations.length, 1e9); return; }
+    const lines = [`#${finding.id} ${finding.title}`, `Triage: ${finding.triage}`];
+    if (finding.note) lines.push(`Note: ${finding.note}`);
+    for (const f of db().prepare('SELECT kind,tracker,key,url FROM filings WHERE finding_id=?').all(id)) lines.push(`${f.kind}: ${f.tracker}:${f.key} ${f.url || ''}`);
+    const latest = db().prepare('SELECT MAX(scan_id) id FROM perf_details WHERE finding_id=?').get(id).id;
     for (const p of observations) {
-      out(`\nPerformance assessment, scan ${p.scan_id}: ${p.state}; confirmation ${p.confirmation}`);
-      if (p.assessment) out(JSON.stringify(p.assessment, null, 2));
-      if (p.error) out(`Assessment failure: ${p.error}`);
-      if (p.provisional.length) out(`Provisional suggestions (not assessed recommendations): ${JSON.stringify(p.provisional)}`);
+      lines.push(`\n${VIEW.observation(findingView(finding, p), p.scan_id === latest ? 'Latest recorded assessment' : 'Historical assessment')}`);
     }
+    h.emit(lines.join('\n'), a.f, observations.length, 1e9);
   }
   function paths(a) {
     if (!a.f.scan) throw new Error('perf paths requires --scan <id>');
@@ -850,7 +926,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       spec = h.specFromFlags({ prompt: 'performance', model: choice.model ? 'default' : model }).spec;
     }
     spec.prompt = h.builtinPrompt('performance');
-    spec.performance = snapshot();
+    spec.performance = profileSnapshot();
     spec.planner = true;
     spec.reviewer = { agent: h.pluginText('agents/reviewer.md'), reply: h.pluginText('prompts/performance-reviewer.md') };
     return h.registerSpec(`performance-${spec.runner}`, spec, { promptSource: 'performance', note: 'host performance default' }).p;
@@ -1003,7 +1079,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     db().prepare("UPDATE perf_benchmarks SET status='active' WHERE id=?").run(b.id);
     for (const strategy of STRATEGIES) {
       const spec = { ...settings.spec, prompt: h.builtinPrompt('performance'), planner: true, chunkKb: 40,
-        performance: revision ? baselineSnapshot(strategy) : snapshot(strategy), reviewer: { agent: h.pluginText('agents/reviewer.md'), reply: h.pluginText('prompts/performance-reviewer.md') } };
+        performance: revision ? { ...baselineSnapshot(strategy), assessmentVersion: 2, assessment: ASSESSMENT_V2 } : profileSnapshot(strategy), reviewer: { agent: h.pluginText('agents/reviewer.md'), reply: h.pluginText('prompts/performance-reviewer.md') } };
       if (revision) {
         spec.performance.version = revision.versions?.[strategy] || revision.version;
         spec.performance.instructions += `\n== REVISED DISCOVERY PROCEDURE ==\n${revision.strategies[strategy]}`;
@@ -1105,12 +1181,12 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       }
       if (activeStart != null) activeMs += activeEnd - activeStart;
       const assessments = results.map((r) => r.assessment_json ? JSON.parse(r.assessment_json) : null);
-      const impactByIdentity = new Map();
+      const assessedFindings = new Set();
       results.forEach((r, i) => {
         const a = assessments[i];
         if (a?.confirmation === 'confirmed') {
-          const id = canonical(r.finding_id), score = { high: 3, medium: 2, low: 1 }[a.impact] || 0;
-          impactByIdentity.set(id, Math.max(impactByIdentity.get(id) || 0, score));
+          const preferred = a.alternatives.find((x) => x.id === a.preferred && x.status === 'assessed' && !x.questions.length);
+          if (preferred) assessedFindings.add(canonical(r.finding_id));
         }
       });
       return { strategy: t.strategy, strategy_snapshot: scanSpec(scan).performance, revision: t.revision_json ? JSON.parse(t.revision_json) : null,
@@ -1119,7 +1195,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         functions: [...functions], paths: [...paths], confirmed: [...confirmed], candidates: results.length,
         finding_identities: results.map((r) => ({ finding_id: r.finding_id, identity: canonical(r.finding_id), confirmation: r.confirmation })),
         false_positives: results.filter((r) => r.confirmation === 'rejected').length, pending_assessments: results.filter((r) => r.state !== 'done').length,
-        confirmed_impact_score: [...impactByIdentity.values()].reduce((n, score) => n + score, 0),
+        assessed_findings: assessedFindings.size,
         path_audit: audit, path_completeness: audit ? { validated: validated.size, unresolved: audit.paths.filter((p) => p.status === 'unresolved').length, unsupported: audit.paths.filter((p) => p.status === 'unsupported').length, total: plan.paths.length } : null,
         alternative_quality: { assessed: assessments.reduce((n, a) => n + (a?.alternatives.filter((x) => x.status === 'assessed').length || 0), 0),
           unresolved: assessments.reduce((n, a) => n + (a?.alternatives.filter((x) => x.status === 'unresolved').length || 0), 0),
@@ -1141,26 +1217,27 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       t.change_from_previous_cycle = comparable ? {
         confirmed_gained: t.confirmed.filter((id) => !previous.confirmed.includes(id)),
         confirmed_lost: previous.confirmed.filter((id) => !t.confirmed.includes(id)),
-        impact_score_delta: t.confirmed_impact_score - previous.confirmed_impact_score,
+        assessed_findings_delta: t.assessed_findings - previous.assessed_findings,
         validated_functions_gained: t.functions.filter((id) => !previous.functions.includes(id)),
         validated_functions_lost: previous.functions.filter((id) => !t.functions.includes(id)),
         false_positive_delta: t.false_positives - previous.false_positives,
         cost_delta: t.cost == null || previous.cost == null ? null : t.cost - previous.cost,
       } : null;
     }
-    // Quality takes priority. Cost only breaks otherwise identical quality scores. Single-round
+    // Source-confirmed identity coverage and usable assessments take priority. Arbitrary impact
+    // weights and the number of generated alternatives are not quality measurements. Single-round
     // evidence with unresolved paths, empty union or tied quality remains explicitly inconclusive.
     const strategyResults = STRATEGIES.map((strategy) => {
       const samples = data.filter((t) => t.strategy === strategy);
       const completeSamples = samples.filter((t) => t.status === 'done' && t.path_audit && !t.pending_assessments);
-      const best = [...completeSamples].sort((a,z) => z.confirmed_impact_score - a.confirmed_impact_score || z.confirmed.length - a.confirmed.length
-        || a.false_positives - z.false_positives || z.functions.length - a.functions.length
-        || z.alternative_quality.assessed - a.alternative_quality.assessed || (a.cost ?? Infinity) - (z.cost ?? Infinity))[0];
+      const best = [...completeSamples].sort((a,z) => z.confirmed.length - a.confirmed.length
+        || a.false_positives - z.false_positives || z.assessed_findings - a.assessed_findings
+        || (a.cost != null && z.cost != null ? a.cost-z.cost : 0))[0];
       return { strategy, rounds: samples.length,
         best_trial: best ? { scan: best.scan, round: best.round, strategy_version: best.strategy_snapshot.version,
-          confirmed: best.confirmed.length, confirmed_impact_score: best.confirmed_impact_score, false_positives: best.false_positives,
+          confirmed: best.confirmed.length, assessed_findings: best.assessed_findings, false_positives: best.false_positives,
           validated_functions: best.functions.length, assessed_alternatives: best.alternative_quality.assessed, path_completeness: best.path_completeness, cost: best.cost, duration_seconds: best.duration_seconds,
-          selection_basis: 'confirmed impact (high=3, medium=2, low=1), confirmed count, false positives, validated function coverage, assessed alternatives; cost last' } : null,
+          selection_basis: 'source-confirmed identities in the validated union, false positives, findings with an assessed recommended proposal; known cost breaks quality ties. Impact labels and alternative counts do not rank strategies.' } : null,
         confirmed: [...new Set(samples.flatMap((t) => t.confirmed))],
         functions: [...new Set(samples.flatMap((t) => t.functions))],
         paths: [...new Set(samples.flatMap((t) => t.paths))],
@@ -1169,10 +1246,10 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         cost: samples.every((t) => t.cost != null) ? samples.reduce((n, t) => n + t.cost, 0) : null,
       };
     });
-    const bestOrder = (x, z) => (z?.confirmed_impact_score ?? -1) - (x?.confirmed_impact_score ?? -1)
-      || (z?.confirmed ?? -1) - (x?.confirmed ?? -1) || (x?.false_positives ?? Infinity) - (z?.false_positives ?? Infinity)
-      || (z?.validated_functions ?? -1) - (x?.validated_functions ?? -1) || (z?.assessed_alternatives ?? -1) - (x?.assessed_alternatives ?? -1)
-      || (x?.cost ?? Infinity) - (z?.cost ?? Infinity);
+    const bestOrder = (x, z) => (z?.confirmed ?? -1) - (x?.confirmed ?? -1)
+      || (x?.false_positives ?? Infinity) - (z?.false_positives ?? Infinity)
+      || (z?.assessed_findings ?? -1) - (x?.assessed_findings ?? -1)
+      || (x?.cost != null && z?.cost != null ? x.cost-z.cost : 0);
     const ranked = [...strategyResults].sort((a, z) => bestOrder(a.best_trial, z.best_trial));
     const top = ranked[0], next = ranked[1];
     const distinguishable = top?.best_trial && next?.best_trial && bestOrder(top.best_trial, next.best_trial) !== 0;
@@ -1219,4 +1296,4 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     details, summary, findings, show, paths, command, reviewChunk, invalidateReviews };
 }
 
-module.exports = { STRATEGIES, SCAN_STRATEGIES, SOURCE_ONLY, mergeDiscoveries, mergeCandidates, coverageUnits, validateCoverage, RUST_COMMIT, snapshot, isPerformance, createLaneBudget, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };
+module.exports = { STRATEGIES, SCAN_STRATEGIES, SOURCE_ONLY, mergeDiscoveries, mergeCandidates, coverageUnits, validateCoverage, RUST_COMMIT, snapshot, profileSnapshot, isPerformance, createLaneBudget, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };

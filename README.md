@@ -311,7 +311,8 @@ bug-scan perf scan                         # discovery → review → independen
 bug-scan perf scan --detach                # same work in the background
 bug-scan status --scan 12
 bug-scan perf findings
-bug-scan perf findings --impact high --confirmation confirmed --benefit-evidence static-work-reduction --max-loc 30
+bug-scan perf findings --confirmation confirmed --recommendation assessed --max-loc 30 --sort loc
+bug-scan perf findings --text 'large batches' --format json --out perf-findings.json
 bug-scan perf show 42                      # all alternatives and historical assessments
 bug-scan perf paths --scan 12              # persisted functions, regions and source-backed edges
 ```
@@ -403,14 +404,48 @@ without unresolved correctness questions and have a selection rationale; otherwi
 recommends a concrete measurement. Benefit per LOC is computed only within a quantified alternative's
 matching units, scope and workload, and is not a comparison across different metrics.
 
+Each finding describes when the bottleneck occurs, what work is avoidable, and how its cost grows
+or affects that operation. Workload assumptions and unknown runtime impact are explicit. The list
+shows this description, file/line, scan/commit, source-confirmation status, and the recommended
+proposal with its production LOC range, or a concrete investigation needed before recommending a
+proposal. `perf show` displays source evidence and every alternative separately, including correctness
+constraints, open questions, assumptions, tradeoffs and benefit evidence. Source-confirmed findings
+may still need investigation; assessed proposals have not been runtime-tested.
+
+Findings, locations, triage and scan history share the ordinary database. Performance assessments
+and fix alternatives use separate tables keyed by finding and scan. A recommendation references an
+assessed alternative; its action and LOC are derived from that proposal rather than maintained as
+independent summaries. Historical assessments retain their original instructions and results. New
+profiles freeze assessment contract v2 without changing the evaluated discovery procedures. Old
+assessments without an impact description show it as unavailable. A pending latest observation
+never inherits an older confirmation or recommendation.
+
+For bulk selection, ask the findings skill, for example: "Pull confirmed performance findings
+affecting large batches with recommended changes under 30 production LOC, and address them."
+It filters the full matching set, reads scenario descriptions, and hands the selected finding and
+proposal IDs to the requested investigation or implementation work. `--text` searches finding text,
+impact descriptions, assessment reasoning and proposed changes. `--recommendation` accepts
+`assessed`, `investigate`, `pending`, or `rejected`; it describes the available next action, separately
+from triage. `--max-loc` bounds the recommended proposal's upper estimate; `--min-loc` bounds its
+lower estimate. LOC counts production lines added, changed and removed, excluding tests; it is not
+a complete effort estimate. Findings without a recommended-proposal estimate fail LOC filters, and
+the interactive output reports their count. `--sort loc` orders by the upper estimate, unknown last.
+If selecting any alternative instead of the recommendation, inspect the alternatives explicitly and
+retain the selected proposal ID. The list defaults to ID order; it does not rank incomparable benefits.
+JSON, Markdown and CSV exports support `--out` for complete batch handoff.
+
 Potential impact maps to the shared severity field: **high** means substantial avoidable work on a
 normal frequent path, **medium** means substantial workload/scale-dependent savings, and **low** means
 limited/local savings. Performance does not produce critical severity. Confidence stays separate.
 Shared finding identities and triage apply, while performance details/alternatives are stored per
 finding and scan. Performance cannot automatically merge with correctness findings. Ordinary `query`
 and default global bug totals exclude performance; `--type performance` or an explicit performance
-`--scan` exposes them. Use `perf findings` for bottleneck-first output and assessment-aware filters
-(`--impact`, `--confirmation`, `--benefit-evidence`, `--min-loc`, `--max-loc`, plus shared filters).
+`--scan` exposes them. High/medium/low and benefit-evidence filters remain advanced compatibility
+controls; the scenario description explains relevance. `--primary-only` uses existing duplicate
+groups and does not establish that ungrouped findings are distinct. `--latest` selects the latest
+performance scan; `--scan` and `--profile` scope the displayed assessment as well as membership.
+Performance verification also
+uses source inspection only; the ordinary bug reproduction instructions do not apply.
 Raw assessment replies are retained privately; resumed independent assessments receive validator
 errors so a bad quote or schema cannot repeatedly consume work without feedback.
 

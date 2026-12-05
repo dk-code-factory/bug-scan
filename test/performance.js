@@ -40,6 +40,8 @@ test('old explicit profiles and their repeats retain baseline snapshots after bu
     spec.version = 1; spec.instructions = spec.instructions.split('\n== REVISED DISCOVERY PROCEDURE ==\n')[0];
   }
   fs.writeFileSync(path.join(oldRoot, 'bin/lib/performance-strategies.json'), JSON.stringify(previous));
+  const oldCli = path.join(oldRoot, 'bin/bug-scan.js');
+  fs.writeFileSync(oldCli, fs.readFileSync(oldCli, 'utf8').replace('PERF.profileSnapshot(f.strategy)', 'PERF.snapshot(f.strategy)'));
   const registered = RN.spawnSyncIn(process.execPath, [path.join(oldRoot, 'bin/bug-scan.js'), 'profile', 'register', 'perf', '--prompt', 'performance', '--model', 'codex:m1', '--chunk-kb', '40'],
     { cwd: f.repo, env: f.env, input: '', encoding: 'utf8' });
   assert.equal(registered.status, 0, registered.stderr);
@@ -47,7 +49,7 @@ test('old explicit profiles and their repeats retain baseline snapshots after bu
   const frozen = f.sql('SELECT spec_json FROM review_profiles WHERE name=\'perf\' AND version=1')[0].spec_json;
   assert.equal(JSON.parse(frozen).performance.version, 1);
   f.profile('perf'); const next = f.start('perf@2'); assert.notEqual(old, next);
-  assert.deepEqual(JSON.parse(f.sql('SELECT spec_json FROM review_profiles WHERE name=\'perf\' AND version=2')[0].spec_json).performance, P.snapshot());
+  assert.deepEqual(JSON.parse(f.sql('SELECT spec_json FROM review_profiles WHERE name=\'perf\' AND version=2')[0].spec_json).performance, P.profileSnapshot());
   f.run(['run', old]);
   const repeat = Number(f.run(['repeat', old]).match(/^scan (\d+)/m)[1]);
   assert.equal(f.sql('SELECT p.spec_json FROM scans s JOIN review_profiles p ON p.id=s.profile_id WHERE s.id=?', repeat)[0].spec_json, frozen);
@@ -117,6 +119,109 @@ test('assessment keeps confirmation, solution status and benefit evidence distin
   const measure = assessment(); Object.assign(measure, { alternatives: [], preferred: null, measurement: 'Measure serializer CPU per request across representative payloads' }); P.validateAssessment(measure, read);
 });
 
+test('new assessment contracts require scenario descriptions and preserve evaluated discovery', () => {
+  for (const strategy of P.SCAN_STRATEGIES) {
+    const { assessment, assessmentVersion, ...discovery } = P.profileSnapshot(strategy);
+    const { assessment: previous, ...evaluated } = P.snapshot(strategy);
+    assert.deepEqual(discovery, evaluated);
+    assert.equal(assessmentVersion, 2); assert.notEqual(assessment, previous);
+  }
+  const a = assessment(); delete a.next_action;
+  P.validateAssessment(a, read, 2);
+  for (const description of [undefined, '', '  ', 123]) {
+    const bad = { ...a, impact_description: description };
+    assert.throws(() => P.validateAssessment(bad, read, 2), /impact description/);
+  }
+  const legacy = assessment(); delete legacy.impact_description;
+  P.validateAssessment(legacy, read); // Historical frozen contracts are still valid.
+  const rejected = { ...a, confirmation: 'rejected', alternatives: [], preferred: null };
+  delete rejected.impact_description; P.validateAssessment(rejected, read, 2);
+});
+
+test('performance bulk selection searches scenarios, binds LOC to assessed proposals and exports complete results', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.apply(scan);
+  f.submit(scan, f.claim(scan), [candidate, { ...candidate, category: 'allocation', title: 'Transient representation creates redundant allocation' }]);
+  const owner = 'assessor';
+  const first = Number(f.run(['perf', 'assessment-claim', scan, '--owner', owner]).match(/ASSESSMENT (\d+)/)[1]);
+  const a = assessment(); delete a.next_action;
+  a.impact_description = 'Large batches\n\twith wide payloads repeat unnecessary serialization; runtime impact unmeasured.';
+  f.run(['perf', 'assessment-submit', scan, first, '--owner', owner], a);
+  const second = Number(f.run(['perf', 'assessment-claim', scan, '--owner', owner]).match(/ASSESSMENT (\d+)/)[1]);
+  const investigate = { ...assessment(), preferred: null, alternatives: [], measurement: 'Inspect ownership across callers before choosing a copy strategy' };
+  f.run(['perf', 'assessment-submit', scan, second, '--owner', owner], investigate);
+  const selected = JSON.parse(f.run(['perf', 'findings', '--text', 'wide payloads', '--recommendation', 'assessed', '--max-loc', 6, '--json']));
+  assert.deepEqual(selected.map((x) => x.id), [first]);
+  assert.equal(selected[0].scan_id, scan); assert.equal(selected[0].commit_sha, f.git('rev-parse', 'HEAD'));
+  assert.equal(selected[0].path, 'src/a.js'); assert.equal(selected[0].line, 2);
+  assert.equal(selected[0].recommendation.alternative_id, 'copy');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_alternatives WHERE finding_id=? AND scan_id=?', first, scan)[0].n, 1);
+  const text = f.run(['perf', 'findings', '--max-loc', 6]);
+  assert.match(text, /1 excluded because recommended-proposal LOC is unknown/);
+  assert.match(text, /Large batches with wide payloads/); assert.doesNotMatch(text, /impact high|static-work-reduction|Evaluate ownership/);
+  assert.match(text, /src\/a.js:2/);
+  const unresolved = JSON.parse(f.run(['perf', 'findings', '--recommendation', 'investigate', '--json']));
+  assert.deepEqual(unresolved.map((x) => x.id), [second]); assert.equal(unresolved[0].estimated_loc, null);
+  assert.equal(unresolved[0].recommendation.action, investigate.measurement);
+  assert.deepEqual(JSON.parse(f.run(['perf', 'findings', '--sort', 'loc', '--json'])).map((x) => x.id), [first, second]);
+  assert.equal(selected[0].performance.assessment.alternatives, undefined); // Proposals have one public home.
+  assert.equal(selected[0].performance.provisional_json, undefined);
+  assert.notEqual(f.cmd(['perf', 'findings', '--min-loc', 7, '--max-loc', 6]).status, 0);
+  assert.notEqual(f.cmd(['perf', 'findings', '--recommendation', 'ready']).status, 0);
+  for (const format of ['json', 'md', 'csv']) {
+    const file = path.join(f.dir, `findings.${format}`);
+    f.run(['perf', 'findings', '--format', format, '--out', file]);
+    const exported = fs.readFileSync(file, 'utf8');
+    assert.match(exported, /Transient representation/);
+    if (format === 'json') assert.equal(JSON.parse(exported).length, 2);
+    if (format === 'csv') { assert.match(exported, /^id,title,path,line/); assert.match(exported, /impact_description,recommendation_status,proposal_id/); }
+    if (format === 'md') { assert.match(exported, /^### #/); assert.match(exported, /Correctness constraints: preserve isolation/); }
+  }
+  const empty = path.join(f.dir, 'empty.json');
+  f.run(['perf', 'findings', '--text', 'absent', '--json', '--out', empty]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(empty, 'utf8')), []);
+  const detail = f.run(['perf', 'show', first]);
+  assert.match(detail, /Latest recorded assessment: scan/); assert.match(detail, /Proposal copy \(recommended\)/);
+  assert.match(detail, /Correctness constraints: preserve isolation/); assert.match(detail, /Supported estimate: 2 → 0 passes\/item/);
+  assert.doesNotMatch(detail, /"confirmation"|skip serialization/);
+  const verify = f.run(['verify-prompt', first, '--repo', 'owner/repo', '--base', f.git('rev-parse', 'HEAD'), '--worktree', f.repo]);
+  assert.match(verify, /SOURCE-ONLY WORKER POLICY/);
+  assert.doesNotMatch(verify, /You may add a temporary test|Build\/test only|write a minimal test/);
+  const validation = path.join(f.dir, 'validation.json');
+  const checked = spawnSync(process.execPath, [path.resolve(__dirname, '../experiments/performance/validate-assessments.js'), f.env.BUGSCAN_HOME, String(scan), f.repo, validation], { env: f.env, encoding: 'utf8' });
+  assert.equal(checked.status, 0, checked.stderr || checked.stdout);
+  assert.equal(JSON.parse(fs.readFileSync(validation, 'utf8')).validation_ok, true);
+});
+
+test('legacy performance descriptions remain unavailable and latest pending assessments do not inherit old recommendations', (t) => {
+  const f = fixture(t); f.profile(); const old = f.start(); f.run(['run', old]);
+  const id = f.sql('SELECT id FROM findings')[0].id;
+  const legacy = assessment(); delete legacy.impact_description;
+  f.exec(`UPDATE perf_details SET assessment_json='${JSON.stringify(legacy).replace(/'/g, "''")}' WHERE scan_id=${old}`);
+  assert.match(f.run(['perf', 'show', id]), /Impact description unavailable/);
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--json']))[0].impact_description, null);
+  f.profile('next', 'entry-points'); const next = f.start('next'); f.apply(next);
+  f.submit(next, f.claim(next), [{ ...candidate, detail: 'next-scan-only detail' }]);
+  const latest = JSON.parse(f.run(['perf', 'findings', '--json']))[0];
+  assert.equal(latest.scan_id, next); assert.equal(latest.confirmation, 'pending');
+  assert.equal(latest.detail, 'next-scan-only detail');
+  assert.equal(latest.recommendation.status, 'pending'); assert.equal(latest.estimated_loc, null);
+  const detail = f.run(['perf', 'show', id]);
+  assert.match(detail, new RegExp(`Historical assessment: scan ${old}`));
+  assert.match(detail, new RegExp(`Latest recorded assessment: scan ${next}`));
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--scan', old, '--json']))[0].recommendation.status, 'assessed');
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--profile', 'perf', '--json']))[0].scan_id, old);
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--profile', 'perf', '--json']))[0].detail, candidate.detail);
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--profile', 'next', '--json']))[0].scan_id, next);
+  f.run(['profile', 'register', 'bugs', '--prompt', 'default', '--model', 'codex:m1', '--no-plan']);
+  const bugScan = Number(f.run(['start', '--profile', 'bugs', '--force']).match(/^scan (\d+)/m)[1]);
+  assert.ok(bugScan > next);
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--latest', '--json']))[0].scan_id, next);
+  fs.appendFileSync(path.join(f.repo, 'src/a.js'), '// changed\n'); f.commit();
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--scan', old, '--stale', '--json']))[0].stale, 1);
+  assert.deepEqual(JSON.parse(f.run(['perf', 'findings', '--scan', old, '--no-stale', '--json'])), []);
+  assert.notEqual(f.cmd(['perf', 'show', id, '--scan', 999]).status, 0);
+});
+
 test('perf scan resumes only matching current commit/profile and preserves older open scans', (t) => {
   const f = fixture(t); f.profile(); const first = f.start();
   assert.equal(f.start(), first);
@@ -162,6 +267,10 @@ for (const runner of RN.ORDER) test(`combined performance execution and accounti
   const result = f.run(['perf', 'scan', '--profile', 'perf'], null, { FAKE_REQUIRE_SOURCE_ONLY: '1' }); assert.match(result, /completed assessed results/);
   const data = JSON.parse(f.run(['perf', 'findings', '--json']));
   assert.equal(data.length, 1); assert.equal(data[0].confirmation, 'confirmed'); assert.equal(data[0].performance.alternatives.length, 1);
+  assert.equal(data[0].impact_description, assessment().impact_description);
+  assert.equal(data[0].recommendation.status, 'assessed');
+  assert.equal(data[0].recommendation.alternative_id, 'copy');
+  assert.equal(data[0].next_action, assessment().alternatives[0].change);
   assert.deepEqual(data[0].performance.provisional, ['skip serialization']);
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 1);
   assert.deepEqual(f.sql('SELECT DISTINCT kind FROM agent_runs ORDER BY kind').map((x) => x.kind), ['assessment', 'discovery', 'review']);
@@ -273,6 +382,16 @@ test('benchmark persists one round per strategy with identical settings and inco
   report = JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])); assert.equal(report.complete, true); assert.equal(report.trials.length, 3);
   assert.equal(report.union.confirmed_findings, 1); assert.equal(report.trials[0].coverage.findings, 1); assert.ok(report.actual_cost > 0);
   assert.ok(report.next_experiment_projection.cost.length === 2); assert.equal(f.sql('SELECT status FROM perf_benchmarks')[0].status, 'awaiting-decision');
+  const before = report.recommendation;
+  for (const [index, trial] of trials.entries()) {
+    const a = assessment(); a.impact = index ? 'low' : 'high';
+    if (!index) a.alternatives.push(...Array.from({ length: 8 }, (_, i) => ({ ...clone(a.alternatives[0]), id: `extra-${i}` })));
+    f.exec(`UPDATE perf_details SET assessment_json='${JSON.stringify(a).replace(/'/g, "''")}' WHERE scan_id=${trial.scan_id}`);
+  }
+  report = JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json']));
+  assert.equal(report.recommendation, before); // Extra prose/alternatives and subjective impact do not buy a win.
+  assert.ok(report.strategies.every((s) => s.best_trial.assessed_findings === 1));
+  assert.ok(report.strategies.every((s) => !s.best_trial.selection_basis.includes('high=3')));
   assert.equal(f.sql('SELECT MAX(round) n FROM perf_trials')[0].n, 1);
   assert.notEqual(f.cmd(['perf', 'benchmark', 'continue', 1, '--round', 6]).status, 0);
 });

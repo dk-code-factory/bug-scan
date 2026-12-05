@@ -15,6 +15,7 @@ module.exports = (prompt) => {
   };
   const assessment = {
     confirmation: 'confirmed', rationale: 'Serialization round trip for each item', impact: 'high',
+    impact_description: 'For batch requests, every plain-value item is serialized and parsed. Avoidable work grows with batch size and payload size; runtime impact is unmeasured.',
     evidence: [{ path: 'src/a.js', line: 2, quote: 'JSON.parse(JSON.stringify(value))' }],
     next_action: 'Evaluate ownership-preserving copy on representative requests', preferred: 'copy', selection_rationale: 'removes serialization work', measurement: null,
     alternatives: [{ id: 'copy', change: 'copy values without serialization', status: 'assessed', correctness: ['preserve isolation and nested values'],

@@ -13,11 +13,13 @@ if (!destination || !/^\d+$/.test(scanRef || '')) {
 }
 const scanId = Number(scanRef);
 const db = new DatabaseSync(path.join(store, 'codescan.db'), { readOnly: true });
-let scan, rows, pending;
+let scan, rows, pending, assessmentVersion;
 try {
   db.exec('BEGIN');
   scan = db.prepare('SELECT commit_sha,status,workflow_task FROM scans WHERE id=?').get(scanId);
   if (!scan) throw new Error('scan not found');
+  const profile = db.prepare('SELECT p.spec_json FROM review_profiles p JOIN scans s ON s.profile_id=p.id WHERE s.id=?').get(scanId);
+  assessmentVersion = profile ? JSON.parse(profile.spec_json).performance?.assessmentVersion : undefined;
   rows = db.prepare(`SELECT finding_id,confirmation,assessment_json FROM perf_details
     WHERE scan_id=? AND state='done' ORDER BY finding_id`).all(scanId);
   pending = db.prepare("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND state!='done'").get(scanId).n;
@@ -48,7 +50,7 @@ for (const row of rows) {
   let assessment;
   try {
     assessment = JSON.parse(row.assessment_json);
-    validateAssessment(assessment, read);
+    validateAssessment(assessment, read, assessmentVersion);
     if (assessment.confirmation !== row.confirmation) throw new Error('stored confirmation differs from assessment');
   } catch (error) {
     result.validation_errors.push({ finding: row.finding_id, error: error.message });
