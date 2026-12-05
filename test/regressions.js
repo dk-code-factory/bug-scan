@@ -108,13 +108,14 @@ test('immediately stopped Workflow planners release followers without losing the
   assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=2')[0].options_json).planAdopted, 'none');
 });
 
-test('Workflow heuristic fallback settles the leader before follower lanes launch (scan 25)', async () => {
+test('Workflow heuristic fallback stores planning before follower lanes launch (scan 25)', async () => {
   let settled = false, followerReviewed = false, leadCalls = 0, followerCalls = 0;
   const r = await workflow('scan', { cli: CLI, root: ROOT, scanId: 1, plan: true, workers: 1, lanes: 1,
     follow: [{ scanId: 2, workers: 1, lanes: 1 }] }, async (prompt, opts) => {
     if (opts.label === 'planner') return null;
+    if (opts.label === 'planner fallback') { assert.match(prompt, /apply-plan 1 --fallback/); settled = true; return { settled: true }; }
     if (prompt.includes('claim --inline 1 ')) {
-      await new Promise((resolve) => setTimeout(resolve, 20)); settled = true;
+      await new Promise((resolve) => setTimeout(resolve, 20));
       return { chunk: ++leadCalls === 1 ? 1 : null, files: 1, findings: 0 };
     }
     assert.ok(settled, 'follower cannot interpret an unsettled NONE as completed'); followerReviewed = true;
@@ -123,16 +124,69 @@ test('Workflow heuristic fallback settles the leader before follower lanes launc
   assert.ok(followerReviewed); assert.equal(r.chunks_reviewed, 2);
 });
 
-test('Workflow fallback shares its reviewer cap with followers after the first leader result (scan 25)', { timeout: 1000 }, async () => {
+test('Workflow fallback shares its reviewer cap with followers (scan 25)', { timeout: 1000 }, async () => {
   let leader = 0, follower = 0;
   const r = await workflow('scan', { cli: CLI, root: ROOT, scanId: 1, plan: true, workers: 900, lanes: 1,
     follow: [{ scanId: 2, workers: 1, lanes: 1 }] }, async (prompt, opts) => {
     if (opts.label === 'planner') return null;
+    if (opts.label === 'planner fallback') return { settled: true };
     if (prompt.includes('claim --inline 1 ')) return { chunk: ++leader, files: 1, findings: 0 };
     return { chunk: ++follower === 1 ? 1001 : null, files: 1, findings: 0 };
   });
   assert.ok(follower >= 1, 'the leader must not exhaust the cap before followers start');
   assert.ok(r.chunks_reviewed > 1);
+});
+
+test('Workflow fallback lets followers run when the first leader claim hits its budget (scan 25)', { timeout: 10000 }, async (t) => {
+  const f = fixture(t);
+  for (const name of ['a', 'b']) f.run(['profile', 'register', name, '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8']);
+  f.run(['start', '--profile', 'a,b', '--max-usd', 1]); f.run(['set-run', 1, 'workflow-budget']);
+  const d = f.db(); d.prepare("INSERT INTO agent_runs(scan_id,kind,runner,started,ok,usd) VALUES(1,'plan','claude',?,1,2)").run(new Date().toISOString()); d.close();
+  const result = await workflow('scan', { cli: CLI, root: f.repo, home: f.store, scanId: 1, plan: true, workers: 1, lanes: 1,
+    follow: [{ scanId: 2, workers: 1, lanes: 1 }] }, async (prompt, opts) => {
+    if (opts.label === 'planner') return null;
+    if (opts.label === 'planner fallback') { f.run(['apply-plan', 1, '--fallback']); return { settled: true }; }
+    const scan = Number(prompt.match(/claim --inline (\d+)/)[1]), owner = prompt.match(/--owner (\S+)/)[1];
+    const claimed = f.run(['claim', scan, '--owner', owner]);
+    if (claimed.startsWith('NONE')) return { chunk: null, files: 0, findings: 0 };
+    const chunk = Number(claimed.match(/^CHUNK (\d+)/)[1]); f.run(['submit', scan, chunk, '--owner', owner, '--file', 'src/a.js'], []);
+    return { chunk, files: 1, findings: 0 };
+  });
+  assert.equal(result.chunks_reviewed, 1);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=1')[0].status, 'stopped');
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=2')[0].status, 'done');
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=1')[0].plan_json, '{}');
+});
+
+test('fallback planning preserves existing plans and owned work (scan 25)', (t) => {
+  for (const planned of [false, true]) {
+    const f = fixture(t); f.profile(); const scan = f.start();
+    if (planned) f.run(['apply-plan', scan], { units: [{ name: 'saved-unit', globs: ['src/'] }] });
+    f.run(['claim', scan, '--owner', 'healthy']);
+    const before = f.sql('SELECT plan_json FROM scans WHERE id=?', scan)[0].plan_json;
+    f.run(['apply-plan', scan, '--fallback']);
+    assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', scan)[0].plan_json, before);
+    assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE scan_id=? AND state='claimed' AND owner='healthy'", scan)[0].n, 1);
+  }
+});
+
+test('a failed fallback settlement leaves Workflow review pending (scan 25)', async () => {
+  let calls = 0;
+  const result = await workflow('scan', { cli: CLI, root: ROOT, scanId: 1, plan: true, workers: 1 }, async (_, opts) => {
+    calls++; assert.ok(['planner', 'planner fallback'].includes(opts.label)); return null;
+  });
+  assert.equal(calls, 2); assert.equal(result.failed_agents, 1); assert.equal(result.chunks_reviewed, 0);
+});
+
+test('CLI failed-planner fallback persists before a spending-limited claim (scan 25)', (t) => {
+  const f = fixture(t);
+  t.after(installRunner(f, 'claude', `if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
+    console.log(JSON.stringify({result:'not a plan',total_cost_usd:2,usage:{input_tokens:0,output_tokens:0}}));`));
+  for (const name of ['a', 'b']) f.run(['profile', 'register', name, '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8']);
+  f.run(['start', '--profile', 'a,b', '--max-usd', 5]); f.run(['run', 1]);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=1')[0].plan_json, '{}');
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=1')[0].status, 'stopped');
+  assert.match(f.run(['claim', 2, '--owner', 'follower']), /^CHUNK/);
 });
 
 test('last triage submission finalizes the run without an extra empty claim (scan 25)', (t) => {

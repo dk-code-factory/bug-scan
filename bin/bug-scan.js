@@ -268,7 +268,7 @@ function pathMatcher(spec) {
 
 // ------------------------------------------------------------------ arg parse
 
-const BOOL_FLAGS = new Set(['reclaim', 'close', 'no-dismissed', 'all-versions', 'retired', 'include-tests', 'force', 'no-plan', 'replan', 'now', 'all',
+const BOOL_FLAGS = new Set(['fallback', 'reclaim', 'close', 'no-dismissed', 'all-versions', 'retired', 'include-tests', 'force', 'no-plan', 'replan', 'now', 'all',
   'latest', 'stale', 'no-stale', 'reported', 'unreported', 'primary-only', 'new',
   'ambiguous', 'dry-run', 'json', 'help', 'include-reported', 'include-stale', 'gone', 'include-gone', 'reset-scope', 'inline', 'rules', 'recheck',
   'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'full', 'uninstall', 'user', 'project', 'matrix', 'allow-unsearched', 'no-preflight']);
@@ -1743,7 +1743,7 @@ class PlanError extends Error {}
 
 function cmdApplyPlan(a) {
   const scan = a.pos[0] ? getScan(a.pos[0]) : scanArg(a.f);
-  const src = a.f.file ? fs.readFileSync(a.f.file, 'utf8') : fs.readFileSync(0, 'utf8');
+  const src = a.f.fallback ? '{}' : a.f.file ? fs.readFileSync(a.f.file, 'utf8') : fs.readFileSync(0, 'utf8');
   let plan;
   try { plan = JSON.parse(src); } catch (e) { die(`plan is not valid JSON: ${e.message}`); }
   for (const k of ['include', 'exclude', 'units', 'groups']) {
@@ -1752,18 +1752,23 @@ function cmdApplyPlan(a) {
   let res;
   try {
     res = tx(() => {
-      const r = applyPlan(scan, plan);
+      const current = getScan(scan.id);
+      if (a.f.fallback && (current.plan_json || db().prepare("SELECT 1 FROM chunks WHERE scan_id=? AND state IN ('claimed','done') LIMIT 1").get(scan.id))) return null;
+      if (a.f.fallback && !['active', 'stopped'].includes(current.status)) throw new PlanError(`scan ${scan.id} is ${current.status}`);
+      const r = applyPlan(current, plan);
       const pk = pack(getScan(scan.id));
       if (!pk.chunks && !pk.keptClaims) setScanStatus(scan.id, 'done');
-      else if (scan.status === 'done') setScanStatus(scan.id, 'active');
+      else if (current.status === 'done') setScanStatus(scan.id, 'active');
       return { ...r, ...pk };
     });
   } catch (e) {
     if (e instanceof PlanError) die(e.message);
     throw e;
   }
-  out(`plan applied: +${res.added} included, -${res.removed} excluded, ${(plan.units || []).length} units`);
-  out(`chunks=${res.chunks} files=${res.files} bytes=${kb(res.bytes)}`);
+  if (res) {
+    out(`plan applied: +${res.added} included, -${res.removed} excluded, ${(plan.units || []).length} units`);
+    out(`chunks=${res.chunks} files=${res.files} bytes=${kb(res.bytes)}`);
+  } else out('planning already settled; existing plan and work preserved');
   // scans started in the same batch wait for this plan
   if (scan.kind === 'scan') adoptFollowers(scan.id);
 }
@@ -5818,7 +5823,11 @@ async function cmdRun(a, acquire = null) {
       process.exitCode = 1;
       return;
     }
-    if (!plan) log('no plan; reviewing with the heuristic chunking');
+    if (!plan) {
+      const fallback = self(['apply-plan', String(scan.id), '--fallback']);
+      if (!fallback.ok) { log(`cannot settle heuristic planning: ${fallback.err}`); process.exitCode = 1; return; }
+      log('no plan; reviewing with the heuristic chunking');
+    }
     scan = getScan(scan.id);
   }
   const workers = pendingChunks(scan.id);
@@ -6147,7 +6156,7 @@ runner:    run [scan] [--concurrency N] [--detach]     (runner, model and CLI ar
            runners  (installed agent CLIs, detected host, what a new scan would use) | run-prompt <file> [--runner r] [--model m] [--effort e] [--full]
            auto-triage run [run] | calibrate run [id] | init run [id]   (same flags; agents are headless CLI processes)
 install:   install [--user|--project|--dir d] [--uninstall]   (render skills into ~/.agents/skills for non-Claude hosts)
-planner:   plan-context <scan> | apply-plan <scan> --file plan.json
+planner:   plan-context <scan> | apply-plan <scan> --file plan.json | apply-plan <scan> --fallback
 workers:   claim <scan> [--owner token] | release <scan> --owner token | submit <scan> <chunk> --file <path> [--slice k] < findings.json
 limits:    start/restart/continue/limits [--max-usd N] [--max-5h-pct P]; start/restart/continue [--concurrency 1-32, default 10; Workflow caps at 16]  | statusline [-- <wrapped status line cmd>]
 progress:  status [--scan s|--all] | files [--scan s] [--state s] [--path p] [--out f]
