@@ -928,6 +928,7 @@ function inventory(scan, opts, profileHash) {
   const codePaths = verdicts.filter((x) => x.v.code).map((x) => x.t.path);
   const ling = linguistFlags(scan.commit_sha, codePaths);
   const reviewedFile = reviewedLookup(opts, profileHash);
+  const performance = isPerf(scan);
   const ins = db().prepare(`INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,unit,state,reason,reuse_scan_id)
     VALUES(?,?,?,?,?,?,?,?,?,?)`);
   const stats = { code: 0, codeBytes: 0, unchanged: 0, excluded: {}, unknownExt: {} };
@@ -946,7 +947,7 @@ function inventory(scan, opts, profileHash) {
     let reuseScan = null;
     if (verdict.code) {
       const force = opts.force || (forced && forced(t.path));
-      const prior = force || isPerf(scan) ? null : reviewedFile(t.path);
+      const prior = force || performance ? null : reviewedFile(t.path);
       state = prior?.blob_sha === t.sha ? 'unchanged' : 'pending';
       if (state === 'unchanged') reuseScan = prior.scan_id;
     }
@@ -2015,7 +2016,7 @@ function cmdSubmit(a) {
   }
   const performance = isPerf(scan);
   if (performance && perf.state(scanId)?.discovery_state !== 'done') die('successful discovery required before performance review');
-  if (performance) perf.validateSubmission(scan, chunkId);
+  if (performance) perf.validateSubmission(scan, chunkId, file, arr);
   const performanceBlob = performance ? d.prepare('SELECT blob_sha FROM files WHERE scan_id=? AND path=?').get(scanId, file)?.blob_sha : null;
   const performanceLines = performanceBlob ? catBlob(performanceBlob).replace(/\n$/, '').split('\n').length : 0;
   const errs = [];

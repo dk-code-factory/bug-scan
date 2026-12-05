@@ -580,6 +580,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
   function submitAssessment(scan, id, owner, a, read = readAt(scan)) {
     validateAssessment(a, read, scanSpec(scan).performance.assessmentVersion);
     tx((d) => {
+      if (!['active', 'stopped', 'done'].includes(getScan(scan.id).status)) throw new Error(`scan ${scan.id} no longer accepts assessments`);
       const r = d.prepare('SELECT * FROM perf_details WHERE scan_id=? AND finding_id=?').get(scan.id, id);
       if (!r || !['confirming', 'alternatives'].includes(r.state) || r.owner !== owner) throw new Error('assessment is no longer owned by this worker');
       d.prepare("UPDATE perf_details SET state='done',confirmation=?,assessment_json=?,error=NULL,owner=NULL,updated=? WHERE scan_id=? AND finding_id=?")
@@ -714,12 +715,28 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     return specHash({ profile: scan.profile_hash, discovery: state(scan.id).plan_hash,
       items: chunk.items_json, context: chunk.context_json, strategy });
   }
-  function validateSubmission(scan, chunkId) {
+  function validateReviewCandidates(scan, reply, keys, read = readAt(scan)) {
+    const findings = mergeCandidates([reply], keys);
+    for (const file of keys) for (const finding of findings[file]) {
+      const end = finding?.end_line ?? finding?.endLine;
+      const count = read(file).length;
+      let candidatePath = String(finding?.path || file).replace(/^\.\//, '');
+      const prefix = `${h.repoRoot()}/`;
+      if (candidatePath.startsWith(prefix)) candidatePath = candidatePath.slice(prefix.length);
+      if (!finding || typeof finding !== 'object' || Array.isArray(finding)
+        || finding.type !== 'performance' || !['high','medium','low'].includes(String(finding.severity).toLowerCase())
+        || !finding.title || candidatePath !== file || !Number.isInteger(finding.line) || finding.line < 1 || finding.line > count
+        || end != null && (!Number.isInteger(end) || end < finding.line || end > count)) throw new Error(`invalid performance finding in ensemble review for ${file}`);
+    }
+    return findings;
+  }
+  function validateSubmission(scan, chunkId, file, submitted) {
     const performance = scanSpec(scan).performance;
-    if (performance.strategy !== 'ensemble' || performance.version < 2 && !performance.review) return;
+    if (performance.strategy !== 'ensemble') return;
     const chunk = db().prepare('SELECT items_json,context_json FROM chunks WHERE scan_id=? AND id=?').get(scan.id, chunkId);
     const items = JSON.parse(chunk.items_json);
     const passes = reviewPasses(scan, items, reviewContext(scan, items));
+    const replies = [];
     // Check coverage first to retain the actionable diagnostic for a fresh manual claim.
     for (const pass of [...passes].sort((a, b) => Number(!!b.units) - Number(!!a.units))) {
       const file = path.join(reviewArtifact(scan, chunkId), `${pass.strategy}.json`);
@@ -727,8 +744,13 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (saved.key !== reviewKey(scan, chunk, pass.strategy)) throw new Error(`ensemble ${pass.strategy} does not match the current review context`);
       const reply = RN.extractJson(saved.text), keys = items.map((it) => it.path);
-      if (pass.units) validateCoverage(reply, pass.units, pass.checks, pass.read, keys);
-      else mergeCandidates([reply], keys);
+      const findings = pass.units ? validateCoverage(reply, pass.units, pass.checks, pass.read, keys) : reply;
+      replies.push(validateReviewCandidates(scan, findings, keys, pass.read));
+    }
+    if (file && submitted) {
+      const required = mergeCandidates(replies, items.map((it) => it.path))[file];
+      const identities = new Set(submitted.map(specHash));
+      if (required.some((finding) => !identities.has(specHash(finding)))) throw new Error('ensemble submission must preserve every saved independent candidate');
     }
   }
   async function reviewChunk(scan, chunkId, ctx, prompt, keys) {
@@ -741,10 +763,10 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       const file = path.join(directory, `${pass.strategy}.json`), key = reviewKey(scan, chunk, pass.strategy);
       const parse = (text) => {
         const reply=RN.extractJson(text);
-        if (!pass.units) return mergeCandidates([reply],keys);
+        if (!pass.units) return validateReviewCandidates(scan, reply, keys);
         const findings=validateCoverage(reply,pass.units,pass.checks,pass.read,keys);
         pass.coverage=reply.coverage;
-        return findings;
+        return validateReviewCandidates(scan, findings, keys, pass.read);
       };
       if (fs.existsSync(file)) {
         try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); if (saved.key === key) return parse(saved.text); } catch (e) { /* fresh independent review */ }
@@ -777,7 +799,18 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
   function invalidateReviews(scan, chunkId) {
     if (scanSpec(scan).performance.strategy !== 'ensemble') return;
     const dir=reviewArtifact(scan,chunkId);
-    if (fs.existsSync(dir)) for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) fs.rmSync(path.join(dir,file),{force:true});
+    const chunk = db().prepare('SELECT items_json,context_json FROM chunks WHERE scan_id=? AND id=?').get(scan.id, chunkId);
+    const items = JSON.parse(chunk.items_json), keys = items.map((it) => it.path);
+    for (const pass of reviewPasses(scan, items, reviewContext(scan, items))) {
+      const file = path.join(dir, `${pass.strategy}.json`);
+      if (!fs.existsSync(file)) continue;
+      try {
+        const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (saved.key !== reviewKey(scan, chunk, pass.strategy)) throw new Error('stale review');
+        const reply = RN.extractJson(saved.text);
+        validateReviewCandidates(scan, pass.units ? validateCoverage(reply, pass.units, pass.checks, pass.read, keys) : reply, keys, pass.read);
+      } catch (e) { fs.rmSync(file, { force: true }); }
+    }
   }
   async function execute(scan, ctx, lanes, review) {
     // Discovery, review and assessment all obey this invocation's lane override.

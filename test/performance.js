@@ -81,7 +81,7 @@ function fixture(t, runner = 'codex') {
   const commit = () => { git('add', '.'); git('commit', '-qm', 'fixture'); return git('rev-parse', 'HEAD'); }; commit();
   const cmd = (args, input, extra = {}) => RN.spawnSyncIn(process.execPath, [CLI, ...args.map(String)], { cwd: repo, env: { ...env, ...extra }, input: input == null ? '' : JSON.stringify(input), encoding: 'utf8', maxBuffer: 8 << 20 });
   const run = (args, input, extra) => { const r = cmd(args, input, extra); assert.equal(r.status, 0, r.stderr || r.stdout); return r.stdout; };
-  const sql = (q, ...args) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { return d.prepare(q).all(...args); } finally { d.close(); } };
+  const sql = (q, ...args) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { d.exec('PRAGMA busy_timeout=5000'); return d.prepare(q).all(...args); } finally { d.close(); } };
   const exec = (q) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { d.exec(q); } finally { d.close(); } };
   const profile = (name = 'perf', strategy = 'bidirectional', extra = []) => run(['profile', 'register', name, '--prompt', 'performance', '--model', runner === 'claude' ? 'opus' : `${runner}:m1`, '--chunk-kb', '40', '--strategy', strategy, ...extra]);
   const start = (name = 'perf', extra = []) => Number(run(['perf', 'scan', '--profile', name, '--prepare', ...extra]).match(/(?:starting|resuming) performance scan (\d+)/)[1]);
@@ -495,6 +495,19 @@ test('performance assessment ownership survives stop and rejects reclaimed worke
   assert.notEqual(f.cmd(['perf', 'assessment-submit', id, finding, '--owner', 'old'], assessment()).status, 0);
   f.run(['perf', 'assessment-submit', id, finding, '--owner', 'new'], assessment());
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
+test('closed scans reject owned assessments without changing shared finding state', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const finding = f.sql('SELECT id FROM findings')[0].id;
+  f.run(['perf', 'assessment-claim', id, '--owner', 'external']);
+  f.run(['stop', '--scan', id, '--close']);
+  const before = f.sql('SELECT confirmation,severity FROM findings WHERE id=?', finding)[0];
+  const result = f.cmd(['perf', 'assessment-submit', id, finding, '--owner', 'external'], assessment());
+  assert.notEqual(result.status, 0); assert.match(result.stderr, /no longer accepts assessments/);
+  assert.deepEqual(f.sql('SELECT confirmation,severity FROM findings WHERE id=?', finding)[0], before);
+  assert.equal(f.sql('SELECT state FROM perf_details WHERE finding_id=?', finding)[0].state, 'confirming');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_alternatives')[0].n, 0);
 });
 
 test('performance spending limit gates discovery and assessment without losing pending work', (t) => {
@@ -1114,6 +1127,43 @@ test('ensemble keeps successful independent review replies across continuation a
   delete x.data['cost-centers'].review_error; x.save(); f.run(['continue', '--scan', id]); f.run(['run', id], null, x.env);
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review' AND ok=1")[0].n, before + 1);
+});
+
+test('ensemble candidate validation retries only the malformed independent review', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  x.data['cost-centers'].reply['src/a.js'][0].line = 99; x.save();
+  f.cmd(['run', id], null, x.env);
+  assert.notEqual(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  const base = path.join(f.env.BUGSCAN_HOME, 'scans', String(id), 'ensemble-reviews');
+  const dir = path.join(base, fs.readdirSync(base)[0]);
+  const preserved = ['entry-points', 'bidirectional', 'coverage'].map((strategy) => [strategy, fs.readFileSync(path.join(dir, `${strategy}.json`), 'utf8')]);
+  assert.equal(fs.existsSync(path.join(dir, 'cost-centers.json')), false);
+  const before = f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n;
+  x.data['cost-centers'].reply['src/a.js'][0].line = 2; x.save();
+  f.run(['continue', '--scan', id]); f.run(['run', id], null, x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, before + 1);
+  for (const [strategy, text] of preserved) assert.equal(fs.readFileSync(path.join(dir, `${strategy}.json`), 'utf8'), text);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details WHERE scan_id=?', id)[0].n, 3);
+});
+
+test('external ensemble submission cannot discard a saved candidate union', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
+  f.run(['run', id], null, x.env);
+  // Re-open the completed ownership chunk to model interruption after all replies were persisted.
+  f.exec(`UPDATE scans SET status='stopped' WHERE id=${id};
+    DELETE FROM perf_details WHERE scan_id=${id}; DELETE FROM perf_alternatives WHERE scan_id=${id};
+    UPDATE files SET state='pending',slices_done='[]' WHERE scan_id=${id} AND path='src/a.js';
+    UPDATE chunks SET state='pending',owner=NULL WHERE scan_id=${id};`);
+  f.run(['continue', '--scan', id]); const chunk = f.claim(id, 'external');
+  for (const findings of [[], x.data['entry-points'].reply['src/a.js']]) {
+    const result = f.cmd(['submit', id, chunk, '--owner', 'external'], { 'src/a.js': findings });
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /preserve every saved independent candidate/);
+    assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details WHERE scan_id=?', id)[0].n, 0);
+  }
+  const union = P.mergeCandidates(P.STRATEGIES.map((s) => x.data[s].reply), ['src/a.js']);
+  f.run(['submit', id, chunk, '--owner', 'external'], union);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details WHERE scan_id=?', id)[0].n, 3);
 });
 
 test('ensemble queued discovery honors spending admission and the run concurrency override', (t) => {
