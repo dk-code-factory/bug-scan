@@ -312,7 +312,13 @@ function validateAssessment(a, read, version = 1) {
   requireText(a.rationale, 'assessment rationale');
   if (version < 2) requireText(a.next_action, 'next action');
   if (!Array.isArray(a.evidence) || !a.evidence.length) throw new Error('assessment needs source evidence');
-  a.evidence.forEach((e) => sourceEvidence(e, read));
+  const evidence = [...a.evidence, ...(Array.isArray(a.alternatives)
+    ? a.alternatives.filter((alt) => alt?.benefit?.evidence === 'measured').map((alt) => alt.benefit.artifact) : [])];
+  const errors = [];
+  for (const item of evidence) {
+    try { sourceEvidence(item, read); } catch (e) { errors.push(e.message); }
+  }
+  if (errors.length) throw new Error([...new Set(errors)].join('\n'));
   if (!Array.isArray(a.alternatives)) throw new Error('alternatives must be an array');
   if (a.confirmation === 'rejected') {
     if (a.alternatives.length || a.preferred != null) throw new Error('rejected findings must skip solution analysis');
@@ -343,7 +349,6 @@ function validateAssessment(a, read, version = 1) {
         throw new Error('benefit estimates must be paired nonnegative numbers; static/modelled symbolic estimates must be paired strings; unquantified static reduction uses null/null');
       }
     }
-    if (b.evidence === 'measured') sourceEvidence(b.artifact, read);
     // Only divide a single alternative's reduction in identical units/scope/workload. Never rank
     // incomparable metrics or turn static operations into a runtime speedup.
     delete alt.benefit_per_loc;
@@ -567,6 +572,8 @@ function create(h) {
     return `PERFORMANCE ASSESSMENT\nPinned commit: ${scan.commit_sha}\nRepository: ${h.repoRoot()}\nCandidate: ${detail.candidate_json || JSON.stringify(finding)}\nProvisional suggestions (unassessed): ${detail.provisional_json}\n${reviewContext(scan, [{ path: finding.path }])}\n${scanSpec(scan).performance.assessment}
 == VALIDATOR CONTRACT ==
 Evidence quotes must be literal substrings of the pinned source within line..end_line (inclusive).
+Prefer a minimal sufficient evidence set of short single-line literal snippets. Recheck every
+reported evidence error; do not recreate approximate quotations or copy line-number prefixes.
 For multi-line quotes set end_line, preserve whitespace, and omit line-number prefixes. Read with
 git show COMMIT:path | nl -ba to check line numbers; do not cite current HEAD or guess offsets.
 Unknown benefit: evidence=unknown, before=null, after=null. Supported static reduction with unknown
@@ -634,15 +641,16 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           assessment = locateAssessmentEvidence(extractAssessment(r.text, RN.extractJson), read);
           validateAssessment(assessment, read, scanSpec(scan).performance.assessmentVersion);
         } catch (e) {
+          const feedback = [...new Set([detail.error, e.message].filter(Boolean).flatMap((message) => message.split('\n')))].join('\n');
           const retry = !attempt && !h.stopping() && tx((d) => {
             if (getScan(scan.id).status !== 'active') return false;
             const why = h.limitReason(getScan(scan.id));
             if (why) { setScanStatus(scan.id, 'stopped'); h.cfgSet(`stop_reason:${scan.id}`, why); return false; }
             return d.prepare("UPDATE perf_details SET state='confirming',error=?,updated=? WHERE scan_id=? AND finding_id=? AND owner=? AND state IN ('confirming','alternatives')")
-              .run(e.message, now(), scan.id, detail.finding_id, owner).changes > 0;
+              .run(feedback, now(), scan.id, detail.finding_id, owner).changes > 0;
           });
-          if (!retry) throw e;
-          detail = { ...detail, error: e.message };
+          if (!retry) throw new Error(feedback);
+          detail = { ...detail, error: feedback };
           h.log(`assessment #${detail.finding_id}: validation failed; retrying once with feedback: ${e.message}`);
           continue;
         }

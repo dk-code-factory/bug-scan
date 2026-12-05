@@ -812,7 +812,9 @@ test('assessment recovery receives validator error and preserves raw replies pri
 
 for (const corrected of [true, false]) test(`assessment validation correction is bounded and ${corrected ? 'completes without continuation' : 'keeps unsupported results pending'}`, (t) => {
   const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  if (!corrected) f.exec("UPDATE perf_details SET error='earlier schema error'");
   const bad = assessment(); bad.evidence[0].quote = 'invented source';
+  bad.evidence.push({ path: 'src/a.js', line: 1, quote: 'another invented quote' });
   const invalid = path.join(f.dir, 'invalid.json'), valid = path.join(f.dir, 'valid.json'), prompts = path.join(f.dir, 'prompts.jsonl');
   fs.writeFileSync(invalid, JSON.stringify(bad)); fs.writeFileSync(valid, JSON.stringify(assessment()));
   const r = f.cmd(['run', id], null, { FAKE_PERF_ASSESSMENT: invalid, ...(corrected ? { FAKE_PERF_ASSESSMENT_CORRECTED: valid } : {}), FAKE_PERF_PROMPTS: prompts, FAKE_REQUIRE_SOURCE_ONLY: '1' });
@@ -820,8 +822,13 @@ for (const corrected of [true, false]) test(`assessment validation correction is
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 2);
   const attempts = fs.readFileSync(prompts, 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(attempts.length, 2);
-  assert.doesNotMatch(attempts[0], /Previous attempt failed validation:/);
-  assert.match(attempts[1], /Previous attempt failed validation: evidence quote does not match/);
+  if (corrected) assert.doesNotMatch(attempts[0], /Previous attempt failed validation:/);
+  else {
+    assert.match(attempts[0], /Previous attempt failed validation: earlier schema error/);
+    assert.match(attempts[1], /Previous attempt failed validation: earlier schema error/);
+  }
+  assert.match(attempts[1], /evidence quote does not match src\/a.js:2/);
+  assert.match(attempts[1], /evidence quote does not match src\/a.js:1/);
   assert.match(attempts[1], /Independently recheck this candidate and all alternatives/);
   const detail = f.sql('SELECT state,confirmation,assessment_json FROM perf_details')[0];
   assert.equal(detail.state, corrected ? 'done' : 'failed');
@@ -835,6 +842,12 @@ for (const corrected of [true, false]) test(`assessment validation correction is
   for (const file of files) assert.equal(fs.statSync(path.join(dir, file)).mode & 0o777, 0o600);
   assert.deepEqual(files.map((file) => JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')).text).sort(),
     [JSON.stringify(bad), JSON.stringify(corrected ? assessment() : bad)].sort());
+});
+
+test('assessment feedback reports invalid finding and measurement evidence together', () => {
+  const a = assessment(); a.evidence[0].quote = 'invented finding evidence';
+  Object.assign(a.alternatives[0].benefit, { evidence: 'measured', artifact: { path: 'src/a.js', line: 1, quote: 'invented measurement' } });
+  assert.throws(() => P.validateAssessment(a, read), (e) => /quote does not match src\/a.js:2/.test(e.message) && /quote does not match src\/a.js:1/.test(e.message));
 });
 
 test('assessment runner failures do not launch a validation correction', (t) => {
