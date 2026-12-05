@@ -810,6 +810,68 @@ test('assessment recovery receives validator error and preserves raw replies pri
   assert.equal(fs.statSync(path.join(artifacts, files[0])).mode & 0o777, 0o600);
 });
 
+for (const corrected of [true, false]) test(`assessment validation correction is bounded and ${corrected ? 'completes without continuation' : 'keeps unsupported results pending'}`, (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const bad = assessment(); bad.evidence[0].quote = 'invented source';
+  const invalid = path.join(f.dir, 'invalid.json'), valid = path.join(f.dir, 'valid.json'), prompts = path.join(f.dir, 'prompts.jsonl');
+  fs.writeFileSync(invalid, JSON.stringify(bad)); fs.writeFileSync(valid, JSON.stringify(assessment()));
+  const r = f.cmd(['run', id], null, { FAKE_PERF_ASSESSMENT: invalid, ...(corrected ? { FAKE_PERF_ASSESSMENT_CORRECTED: valid } : {}), FAKE_PERF_PROMPTS: prompts, FAKE_REQUIRE_SOURCE_ONLY: '1' });
+  assert.equal(r.status, corrected ? 0 : 1, r.stderr || r.stdout);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 2);
+  const attempts = fs.readFileSync(prompts, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(attempts.length, 2);
+  assert.doesNotMatch(attempts[0], /Previous attempt failed validation:/);
+  assert.match(attempts[1], /Previous attempt failed validation: evidence quote does not match/);
+  assert.match(attempts[1], /Independently recheck this candidate and all alternatives/);
+  const detail = f.sql('SELECT state,confirmation,assessment_json FROM perf_details')[0];
+  assert.equal(detail.state, corrected ? 'done' : 'failed');
+  assert.equal(detail.confirmation, corrected ? 'confirmed' : 'pending');
+  if (!corrected) {
+    assert.equal(detail.assessment_json, null);
+    assert.equal(f.sql('SELECT COUNT(*) n FROM perf_alternatives')[0].n, 0);
+  }
+  const dir = path.join(f.env.BUGSCAN_HOME, 'scans', String(id), 'assessments'), files = fs.readdirSync(dir);
+  assert.equal(files.length, 2);
+  for (const file of files) assert.equal(fs.statSync(path.join(dir, file)).mode & 0o777, 0o600);
+  assert.deepEqual(files.map((file) => JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')).text).sort(),
+    [JSON.stringify(bad), JSON.stringify(corrected ? assessment() : bad)].sort());
+});
+
+test('assessment runner failures do not launch a validation correction', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  assert.notEqual(f.cmd(['run', id], null, { FAKE_FAIL: 'authentication unavailable' }).status, 0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 1);
+  assert.equal(f.sql('SELECT state FROM perf_details')[0].state, 'failed');
+});
+
+test('assessment validation corrections obey spending admission', (t) => {
+  const f = fixture(t, 'claude'); f.profile(); const id = f.start('perf', ['--max-usd', '0.01']); f.apply(id); f.submit(id, f.claim(id));
+  const bad = assessment(); bad.evidence[0].quote = 'invented source';
+  const file = path.join(f.dir, 'invalid.json'); fs.writeFileSync(file, JSON.stringify(bad));
+  f.cmd(['run', id], null, { FAKE_PERF_ASSESSMENT: file });
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 1);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'stopped');
+  assert.equal(f.sql('SELECT assessment_json FROM perf_details')[0].assessment_json, null);
+});
+
+test('stopping an assessment prevents its validation correction from launching', async (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const bad = assessment(); bad.evidence[0].quote = 'invented source';
+  const file = path.join(f.dir, 'invalid.json'), prompts = path.join(f.dir, 'prompts.jsonl'); fs.writeFileSync(file, JSON.stringify(bad));
+  const child = spawn(process.execPath, [CLI, 'run', String(id)], { cwd: f.repo, env: { ...f.env, FAKE_PERF_ASSESSMENT: file, FAKE_PERF_PROMPTS: prompts, FAKE_SLEEP_MS: '500' }, stdio: 'ignore' });
+  const done = once(child, 'close', { signal: AbortSignal.timeout(10000) });
+  try {
+    await waitFor(() => fs.existsSync(prompts), 'assessment must start before stop');
+    f.run(['stop', '--scan', id]);
+    await done;
+    assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 1);
+    assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'stopped');
+    assert.equal(f.sql('SELECT assessment_json FROM perf_details')[0].assessment_json, null);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
+});
+
 test('assessment parsing encodes literal controls without changing verdicts, evidence or structure', () => {
   const a = assessment(); a.rationale = 'Quotes " and escaped backslashes \\ remain literal';
   Object.assign(a.evidence[0], { line: 1, end_line: 2, quote: source.trimEnd() });

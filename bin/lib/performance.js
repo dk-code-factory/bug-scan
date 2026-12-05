@@ -617,18 +617,38 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           }
         }
       }
-      // A single independent run performs confirmation and solution assessment. No separate verifier,
-      // no JSON-repair agent that could accidentally convert a provisional suggestion into a result.
-      const r = await agentCall({ ctx: { ...ctx, scanId: scan.id, onOutput: (text) => {
-        if (text.includes('ASSESSING_ALTERNATIVES')) db().prepare("UPDATE perf_details SET state='alternatives' WHERE scan_id=? AND finding_id=? AND owner=? AND state='confirming'").run(scan.id, detail.finding_id, owner);
-      } }, prompt: assessmentPrompt(scan, detail), kind: 'assessment', unit: detail.finding_id });
-      if (!r.ok) throw new Error(r.error || 'assessment runner failed');
-      const artifact = path.join(h.stateDir(), 'scans', String(scan.id), 'assessments', `${detail.finding_id}-${specHash(owner)}.json`);
-      fs.mkdirSync(path.dirname(artifact), { recursive: true });
-      const temporary = `${artifact}.${process.pid}.tmp`;
-      fs.writeFileSync(temporary, JSON.stringify({ context_key: contextKey(scan), finding: detail.finding_id, text: r.text, saved: now() }), { mode: 0o600 });
-      fs.renameSync(temporary, artifact);
-      submitAssessment(scan, detail.finding_id, owner, locateAssessmentEvidence(extractAssessment(r.text, RN.extractJson), read), read);
+      // Each attempt independently confirms the finding and assesses solutions. One bounded fresh
+      // attempt can correct a rejected reply; never use a JSON-only repair agent or relax validation.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const r = await agentCall({ ctx: { ...ctx, scanId: scan.id, onOutput: (text) => {
+          if (text.includes('ASSESSING_ALTERNATIVES')) db().prepare("UPDATE perf_details SET state='alternatives' WHERE scan_id=? AND finding_id=? AND owner=? AND state='confirming'").run(scan.id, detail.finding_id, owner);
+        } }, prompt: assessmentPrompt(scan, detail), kind: 'assessment', unit: detail.finding_id });
+        if (!r.ok) throw new Error(r.error || 'assessment runner failed');
+        const artifact = path.join(artifacts, `${detail.finding_id}-${specHash(owner)}${attempt ? '-correction' : ''}.json`);
+        fs.mkdirSync(artifacts, { recursive: true });
+        const temporary = `${artifact}.${process.pid}.tmp`;
+        fs.writeFileSync(temporary, JSON.stringify({ context_key: contextKey(scan), finding: detail.finding_id, text: r.text, saved: now() }), { mode: 0o600 });
+        fs.renameSync(temporary, artifact);
+        let assessment;
+        try {
+          assessment = locateAssessmentEvidence(extractAssessment(r.text, RN.extractJson), read);
+          validateAssessment(assessment, read, scanSpec(scan).performance.assessmentVersion);
+        } catch (e) {
+          const retry = !attempt && !h.stopping() && tx((d) => {
+            if (getScan(scan.id).status !== 'active') return false;
+            const why = h.limitReason(getScan(scan.id));
+            if (why) { setScanStatus(scan.id, 'stopped'); h.cfgSet(`stop_reason:${scan.id}`, why); return false; }
+            return d.prepare("UPDATE perf_details SET state='confirming',error=?,updated=? WHERE scan_id=? AND finding_id=? AND owner=? AND state IN ('confirming','alternatives')")
+              .run(e.message, now(), scan.id, detail.finding_id, owner).changes > 0;
+          });
+          if (!retry) throw e;
+          detail = { ...detail, error: e.message };
+          h.log(`assessment #${detail.finding_id}: validation failed; retrying once with feedback: ${e.message}`);
+          continue;
+        }
+        submitAssessment(scan, detail.finding_id, owner, assessment, read);
+        return;
+      }
     } catch (e) {
       db().prepare("UPDATE perf_details SET state='failed',error=?,owner=NULL,updated=? WHERE scan_id=? AND finding_id=? AND owner=?")
         .run(e.message, now(), scan.id, detail.finding_id, owner);
