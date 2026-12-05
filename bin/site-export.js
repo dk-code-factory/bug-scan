@@ -140,12 +140,15 @@ function exportStore(key, home) {
   }
   const cwd = paths[0];
   db = new DatabaseSync(st.db, { readOnly: true });
-  for (const r of q(db, 'SELECT scan_id, SUM(usd) u FROM agent_runs GROUP BY scan_id')) usd.set(r.scan_id, r.u || 0);
+  for (const r of q(db, 'SELECT scan_id, SUM(usd) u, COUNT(*) n, COUNT(usd) priced FROM agent_runs GROUP BY scan_id')) {
+    usd.set(r.scan_id, r.priced === r.n ? r.u : null);
+  }
   for (const r of q(db, 'SELECT scan_key, SUM(usd) u FROM spend_files2 GROUP BY scan_key')) {
     const parts = (r.scan_key || '').split('|');
     if (parts.length === 3 && /^\d+$/.test(parts[2])) {
       const id = Number(parts[2]);
-      usd.set(id, (usd.get(id) || 0) + (r.u || 0));
+      const previous = usd.get(id);
+      usd.set(id, previous === null || r.u === null ? null : (previous ?? 0) + r.u);
     }
   }
   const specOf = (s) => {

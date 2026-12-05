@@ -21,28 +21,38 @@ test('final unfenced JSON takes precedence over earlier fenced examples (scan 25
   }
 });
 
-for (const reason of ['output-limit', 'progress-error']) test(`runner contains ${reason} failures and terminates its worker (scan 25)`, async () => {
+for (const reason of ['output-limit', 'progress-error', 'null-progress-error', 'undefined-progress-error']) test(`runner contains ${reason} failures and terminates its worker (scan 25)`, { timeout: 1000 }, async () => {
   const { EventEmitter } = require('node:events');
   const module = { exports: {} }, signals = [], timers = [];
   const child = Object.assign(new EventEmitter(), { pid: process.pid, exitCode: null, signalCode: null,
     stdout: new EventEmitter(), stderr: new EventEmitter() });
+  let pipesClosed = 0;
+  child.stdout.destroy = child.stderr.destroy = () => { pipesClosed++; };
   vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
-    module, Buffer, setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {},
+    module, Buffer, setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {},
     require: (name) => name === 'child_process' ? { spawn: () => child,
       spawnSync: () => ({ status: 0, stdout: `${child.pid} 1 ${child.pid} fixture` }) }
       : name === './identity' ? require('../bin/lib/identity') : require(name),
     process: { platform: 'linux', env: { BUGSCAN_OPENCODE_BIN: process.execPath }, once() {}, kill: (pid, sig) => signals.push([pid, sig]) },
   });
-  let callbacks = 0;
+  let callbacks = 0, settled = false;
   const result = module.exports.runAgent({ runner: 'opencode', cwd: ROOT, prompt: 'fixture', maxOutputBytes: 8,
-    onOutput: () => { callbacks++; if (reason === 'progress-error') throw new Error('write failed'); } });
+    onOutput: () => {
+      callbacks++;
+      if (reason === 'null-progress-error') throw null;
+      if (reason === 'undefined-progress-error') throw undefined;
+      if (reason === 'progress-error') throw new Error('write failed');
+    } }).then((r) => { settled = true; return r; });
   child.stdout.emit('data', Buffer.from('12345678'));
   child.stdout.emit('data', Buffer.from('overflow'));
   child.stdout.emit('data', Buffer.alloc(64));
-  child.emit('close', 0);
+  // The worker ignores SIGTERM and keeps its output pipes open.
+  await Promise.resolve(); assert.equal(settled, false);
+  const escalation = timers.find((timer) => timer.ms === 10000); assert.ok(escalation); escalation.fn();
   const reply = await result;
-  assert.equal(reply.ok, false); assert.match(reply.error, reason === 'output-limit' ? /output limit/ : /progress callback failed: write failed/);
+  assert.equal(reply.ok, false); assert.match(reply.error, reason === 'output-limit' ? /output limit/ : /progress callback failed:/);
   assert.equal(callbacks, 1); assert.ok(signals.some(([, sig]) => sig === 'SIGTERM'));
+  assert.ok(signals.some(([, sig]) => sig === 'SIGKILL')); assert.equal(pipesClosed, 2);
 });
 
 for (const flag of ['medium', 'big-kb', 'small-kb', 'sizes']) test(`init rejects nonfinite ${flag} before scheduling work (scan 25)`, (t) => {
@@ -102,6 +112,18 @@ test('Workflow heuristic fallback settles the leader before follower lanes launc
   assert.ok(followerReviewed); assert.equal(r.chunks_reviewed, 2);
 });
 
+test('Workflow fallback shares its reviewer cap with followers after the first leader result (scan 25)', { timeout: 1000 }, async () => {
+  let leader = 0, follower = 0;
+  const r = await workflow('scan', { cli: CLI, root: ROOT, scanId: 1, plan: true, workers: 900, lanes: 1,
+    follow: [{ scanId: 2, workers: 1, lanes: 1 }] }, async (prompt, opts) => {
+    if (opts.label === 'planner') return null;
+    if (prompt.includes('claim --inline 1 ')) return { chunk: ++leader, files: 1, findings: 0 };
+    return { chunk: ++follower === 1 ? 1001 : null, files: 1, findings: 0 };
+  });
+  assert.ok(follower >= 1, 'the leader must not exhaust the cap before followers start');
+  assert.ok(r.chunks_reviewed > 1);
+});
+
 test('last triage submission finalizes the run without an extra empty claim (scan 25)', (t) => {
   const f = fixture(t); f.profile(); f.drain(f.start(), [bug]);
   f.run(['auto-triage', 'start', '--runner', 'codex']); f.run(['auto-triage', 'claim', 1, '--owner', 'worker']);
@@ -126,13 +148,23 @@ test('late worker cleanup preserves a replacement owner (scan 25)', (t) => {
 
 test('concurrent profile registration allocates unique versions atomically (scan 25)', { timeout: 10000 }, async (t) => {
   const f = fixture(t); f.profile();
-  const preload = path.join(f.dir, 'delay-version.cjs');
-  fs.writeFileSync(preload, `const {DatabaseSync}=require('node:sqlite');const original=DatabaseSync.prototype.prepare;
+  const preload = path.join(f.dir, 'synchronize-version.cjs'), ready = path.join(f.dir, 'first-ready'), competing = path.join(f.dir, 'second-attempt'), release = path.join(f.dir, 'release-first');
+  fs.writeFileSync(preload, `const {DatabaseSync}=require('node:sqlite'),fs=require('node:fs');const original=DatabaseSync.prototype.prepare,exec=DatabaseSync.prototype.exec;
+    const first=process.env.PROFILE_ALLOCATION_ROLE==='first';
+    DatabaseSync.prototype.exec=function(sql){if(!first&&sql==='BEGIN IMMEDIATE'&&fs.existsSync(${JSON.stringify(ready)}))fs.writeFileSync(${JSON.stringify(competing)},'transaction attempted');return exec.call(this,sql)};
     DatabaseSync.prototype.prepare=function(sql){const st=original.call(this,sql);if(sql.startsWith('SELECT MAX(version)')){
-      const get=st.get.bind(st);st.get=(...args)=>{const r=get(...args);Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,150);return r}}return st};`);
+      const get=st.get.bind(st);st.get=(...args)=>{const r=get(...args);fs.writeFileSync(first?${JSON.stringify(ready)}:${JSON.stringify(competing)},'allocation read');
+        const end=Date.now()+5000;while(!fs.existsSync(${JSON.stringify(release)})){if(Date.now()>end)throw Error('allocation barrier timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)}return r}}return st};`);
   f.env.NODE_OPTIONS = `--require=${preload}`;
-  const runs = ['opus', 'sonnet'].map((model) => asyncCommand(f, ['profile', 'register', 'parallel', '--prompt', 'default', '--model', model, '--chunk-kb', '8', '--no-plan']));
+  const runs = [];
   t.after(() => { for (const r of runs) r.child.kill('SIGKILL'); });
+  const waitForFile = async (file) => { const end = Date.now() + 5000; while (!fs.existsSync(file)) { assert.ok(Date.now() < end, 'allocation barrier was not reached'); await new Promise((resolve) => setTimeout(resolve, 10)); } };
+  f.env.PROFILE_ALLOCATION_ROLE = 'first';
+  runs.push(asyncCommand(f, ['profile', 'register', 'parallel', '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8', '--no-plan']));
+  await waitForFile(ready);
+  f.env.PROFILE_ALLOCATION_ROLE = 'second';
+  runs.push(asyncCommand(f, ['profile', 'register', 'parallel', '--prompt', 'default', '--model', 'sonnet', '--chunk-kb', '8', '--no-plan']));
+  await waitForFile(competing); fs.writeFileSync(release, 'go');
   const results = await Promise.all(runs.map((r) => r.done));
   for (const result of results) assert.equal(result.code, 0, result.err);
   assert.deepEqual(f.sql("SELECT version FROM review_profiles WHERE name='parallel' ORDER BY version").map((r) => r.version), [1, 2]);
@@ -167,6 +199,20 @@ test('JSON-escaped Workflow paths retain spend attribution and cached costs (sca
   assert.match(f.run(['claim', scan]), /^NONE \(spend/);
 });
 
+test('a Workflow head ending in an incomplete JSON escape still attributes spending (scan 25)', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start('p', ['--max-usd', '1']);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  const command = `Run: BUGSCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${scan}\n`;
+  const prefixBytes = Buffer.byteLength(JSON.stringify({ type: 'user', message: { content: command } }).slice(0, -3));
+  const content = command + 'x'.repeat(19999 - prefixBytes) + '\n' + 'x'.repeat(21000);
+  const transcript = [ { type: 'user', message: { content } },
+    { type: 'assistant', message: { id: 'cost', model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } } ].map(JSON.stringify).join('\n') + '\n';
+  assert.equal(Buffer.from(transcript)[19999], 92);
+  fs.writeFileSync(path.join(dir, 'agent-review.jsonl'), transcript);
+  for (let i = 0; i < 2; i++) assert.match(f.run(['limits', '--scan', scan]), /spend: \$1\.20/);
+  assert.match(f.run(['claim', scan]), /^NONE \(spend/);
+});
+
 test('empty scan enumeration stays JSON for benchmark-only store exports (scan 25)', (t) => {
   const f = fixture(t); f.run(['init', 'start', '--models', 'opus', '--efforts', 'low']);
   assert.deepEqual(JSON.parse(f.run(['scans', '--json'])), []);
@@ -192,6 +238,13 @@ test('below-threshold effort studies retain effort and complete prices (scan 25)
   fs.writeFileSync(config, JSON.stringify({ minScanKb: 100, stores: { [path.basename(f.store)]: { noPrice: [ids[1]] } }, effortStudies: [{ store: path.basename(f.store), scans: ids, combos: [ids] }] }));
   result = exportData(); assert.equal(result.status, 0, result.stderr);
   study = JSON.parse(fs.readFileSync(out)).repos[0].efforts[0]; assert.equal(study.combos[0].usd, null);
+  fs.writeFileSync(config, JSON.stringify({ minScanKb: 100, effortStudies: [{ store: path.basename(f.store), scans: ids, combos: [ids] }] }));
+  f.exec(`UPDATE agent_runs SET usd=NULL WHERE scan_id=${ids[1]}`);
+  result = exportData(); assert.equal(result.status, 0, result.stderr);
+  study = JSON.parse(fs.readFileSync(out)).repos[0].efforts[0]; assert.equal(study.rows[1].usd, null); assert.equal(study.combos[0].usd, null);
+  const mixed = f.db(); mixed.prepare("INSERT INTO agent_runs(scan_id,kind,runner,started,ok,usd) VALUES(?,'review','claude',?,1,3)").run(ids[1], new Date().toISOString()); mixed.close();
+  result = exportData(); assert.equal(result.status, 0, result.stderr);
+  study = JSON.parse(fs.readFileSync(out)).repos[0].efforts[0]; assert.equal(study.rows[1].usd, null); assert.equal(study.combos[0].usd, null);
 });
 
 test('Codex missing terminal usage remains unknown while complete zero and aggregate usage remain known', () => {

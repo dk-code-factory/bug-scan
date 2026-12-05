@@ -1320,6 +1320,7 @@ function createScan(f, opts, prof, { commit, label = null, planFrom = null, plan
 /** Whether a batch leader's planning is over (plan applied, failed, or skipped). */
 function planSettled(lead) {
   if (lead.plan_json || !['active', 'stopped'].includes(lead.status)) return true;
+  if (lead.status === 'stopped' && !lead.workflow_task) return true;
   if (JSON.parse(lead.options_json).noPlan) return true;
   if (/^pid:/.test(lead.workflow_task || '') && pidAlive(lead.workflow_task) === false) return true; // its runner exited without a plan
   return !!db().prepare("SELECT 1 FROM chunks WHERE scan_id=? AND state IN ('claimed','done') LIMIT 1").get(lead.id);
@@ -1975,7 +1976,7 @@ function cmdRelease(a) {
   const scanId = Number(a.pos[0]);
   const count = tx((d) => {
     const rows = d.prepare("SELECT id FROM chunks WHERE scan_id=? AND owner=? AND state='claimed'").all(scanId, String(a.f.owner));
-    for (const r of rows) releaseChunk(scanId, r.id, new Map());
+    for (const r of rows) releaseChunk(scanId, r.id, new Map(), String(a.f.owner));
     return rows.length;
   });
   out(`released ${count} chunk(s)`);
@@ -3309,7 +3310,7 @@ function transcriptSpendUsd(scan) {
         const head = Buffer.alloc(Math.min(size, 20000));
         fs.readSync(fd, head, 0, head.length, 0);
         // Ownership lives in JSON string values: decode escapes before shell words.
-        const strings = head.toString('utf8').match(/"(?:[^"\\]|\\.)*(?:"|$)/g) || [];
+        const strings = head.toString('utf8').match(/"(?:[^"\\]|\\.)*(?:"|\\?$)/g) || [];
         const m = strings.map((s) => {
           // The task string can extend past the bounded head read.
           for (let trim = 0; trim < 7 && trim < s.length; trim++) {

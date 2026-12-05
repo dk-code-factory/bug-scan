@@ -98,31 +98,40 @@ if (!scans.length) return { chunks_reviewed: 0, files: 0, findings: 0, failed_ag
 phase('Review')
 let started = 0
 const results = []
-// With heuristic fallback, the first leader claim settles planning. Drain its lanes
-// before launching followers so a temporary waiting-for-plan NONE cannot end them.
-const batches = planningFailed ? [scans.filter((sc) => sc.scanId === args.scanId), scans.filter((sc) => sc.scanId !== args.scanId)] : [scans]
-for (const batch of batches) await parallel(batch.flatMap((sc) => {
+// A successful leader review settles heuristic planning. Followers then share
+// the remaining worker budget while the leader continues its other chunks.
+let settleLeader
+const leaderReady = new Promise((resolve) => { settleLeader = resolve })
+if (!planningFailed || !scans.some((sc) => sc.scanId === args.scanId)) settleLeader()
+await parallel(scans.flatMap((sc) => {
   const lanes = Math.max(1, Math.min(sc.workers, sc.lanes || 10, 900))
+  let remaining = lanes
   log(`scan ${sc.scanId}: ${sc.workers} chunk(s) in ${lanes} lane(s)${sc.model ? ` on ${sc.model}` : ''}${sc.effort ? ` (effort ${sc.effort})` : ''}`)
   return Array.from({ length: lanes }, () => async () => {
-    let failures = 0
-    while (started < 900) {
-      const n = ++started
-      const owner = `scan-${sc.scanId}-${Date.now()}-${n}-${Math.random().toString(36).slice(2)}`
-      let r = null
-      try {
-        r = await run(workerPrompt(sc.scanId, owner), { label: `scan ${sc.scanId} review ${n}`, phase: 'Review', schema: WORKER_SCHEMA, agentType: args.agentType || 'bug-scan:reviewer', ...(sc.model ? { model: sc.model } : {}), ...(sc.effort ? { effort: sc.effort } : {}) })
-      } catch (e) { log(`reviewer failed: ${String(e && e.message || e)}`) }
-      results.push(r)
-      if (!r) {
-        const released = await agent(`Run exactly this command to release this failed reviewer's claim:\n  ${CLI} release ${sc.scanId} --owner ${owner}\nReturn {"released": true} after the command succeeds.`,
-          { label: `release ${sc.scanId}.${n}`, phase: 'Review', model: 'haiku', effort: 'low', schema: { type: 'object', properties: { released: { type: 'boolean' } }, required: ['released'] } })
-        if (!released || !released.released) { log('claim recovery failed; resume after stopping the failed reviewer'); break }
-        if (++failures >= 2) break
-        continue
+    if (sc.scanId !== args.scanId) await leaderReady
+    try {
+      let failures = 0
+      while (started < 900) {
+        const n = ++started
+        const owner = `scan-${sc.scanId}-${Date.now()}-${n}-${Math.random().toString(36).slice(2)}`
+        let r = null
+        try {
+          r = await run(workerPrompt(sc.scanId, owner), { label: `scan ${sc.scanId} review ${n}`, phase: 'Review', schema: WORKER_SCHEMA, agentType: args.agentType || 'bug-scan:reviewer', ...(sc.model ? { model: sc.model } : {}), ...(sc.effort ? { effort: sc.effort } : {}) })
+        } catch (e) { log(`reviewer failed: ${String(e && e.message || e)}`) }
+        results.push(r)
+        if (sc.scanId === args.scanId && r) settleLeader()
+        if (!r) {
+          const released = await agent(`Run exactly this command to release this failed reviewer's claim:\n  ${CLI} release ${sc.scanId} --owner ${owner}\nReturn {"released": true} after the command succeeds.`,
+            { label: `release ${sc.scanId}.${n}`, phase: 'Review', model: 'haiku', effort: 'low', schema: { type: 'object', properties: { released: { type: 'boolean' } }, required: ['released'] } })
+          if (!released || !released.released) { log('claim recovery failed; resume after stopping the failed reviewer'); break }
+          if (++failures >= 2) break
+          continue
+        }
+        failures = 0
+        if (r.chunk === null) break
       }
-      failures = 0
-      if (r.chunk === null) break
+    } finally {
+      if (--remaining === 0 && sc.scanId === args.scanId) settleLeader()
     }
   })
 }))

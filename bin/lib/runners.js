@@ -608,7 +608,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
       so.push(b);
       if (onOutput) {
         progressTail = (progressTail + b.toString('utf8')).slice(-4096);
-        try { onOutput(progressTail); } catch (e) { stop(`progress callback failed: ${e.message || e}`); }
+        try { onOutput(progressTail); } catch (e) { stop(`progress callback failed: ${e?.message || String(e)}`); }
       }
     });
     child.stderr.on('data', (b) => { se.push(b); if (se.length > 200) se.splice(0, se.length - 200); });
