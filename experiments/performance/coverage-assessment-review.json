@@ -1,0 +1,177 @@
+{
+  "state": "closed_partial_semantic_review",
+  "basis": "Manual review of independently produced source assessments; the scanner validates literal evidence against pinned Git blobs. No target tests, builds, profiling, optimization edits or application execution.",
+  "cases": [
+    {
+      "findings": [
+        55,
+        183
+      ],
+      "observation": "Recovered Query/Scan CQL-materialization family. Fresh assessment retains trivial-wildcard/no-static/unlimited-per-partition eligibility, materialized fallback, pager state, row-boundary yielding and request-local statistics. Borrowed-cell savings are static work reduction; retained serialized pages mean reduced peak memory is not established. BatchGetItem remains a separately scoped extension, not automatic GetItem-family75 recovery."
+    },
+    {
+      "findings": [
+        28
+      ],
+      "observation": "Recovered repeated direct-grant reads during LDAP refresh. Confirmation remains separate from alternative assessment: both alternatives retain unresolved permission-mutation/publication questions, no preferred fix is selected, and a concrete observational study is recommended. Prepared-query caching is distinguished from permission-result caching."
+    },
+    {
+      "findings": [
+        18
+      ],
+      "observation": "Recovered unused BATCH audit-vector reservation. Deferred reservation preserves member order, duplicate pointers, statement ownership and final empty-vector attachment. Numerical static claim is precisely one backing allocation request removed for a nonempty all-null-member invocation, with no latency or general BATCH allocation claim. Changed allocation-failure precedence remains an explicit tradeoff."
+    },
+    {
+      "findings": [
+        95
+      ],
+      "observation": "Recovered restricted virtual-table population. Assessment separates producer pruning (removes unrelated index status requests) from sink pruning (removes temporary memtable applications only). Both retain fixed-range/single-partition eligibility, disable pruning with partition forwarding enabled, preserve final slice/shard filtering, and retain asynchronous restriction lifetime. This broader assessment discusses the I/O component of historical44; native identities44 and95 remain distinct, so strict identity recovery does not silently gain another family."
+    },
+    {
+      "findings": [
+        118,
+        200,
+        201,
+        202,
+        203,
+        204,
+        205,
+        206,
+        209,
+        210
+      ],
+      "observation": "Metadata/opening/streaming assessments explicitly reject the supplied data_read/data_stream path as a trigger for these costs. Confirmed repetition is scoped to metadata loading, SSTable opening or tablet component streaming. Missing-digest rereads, parser-seek digest rereads, ignored live CRC-cache hits in the file overload and unnecessary streaming metadata writes remain distinct costs. No per-foreground-read exposure or measured speedup is inferred."
+    },
+    {
+      "findings": [
+        249
+      ],
+      "observation": "Rejected local mutation per-shard freezing claim: migration workload was not established for the non-frozen overload. Hint replay freezes during holder construction and remote receivers select the frozen overload. Rejected assessment has no alternatives or preferred fix; reopening requires a pinned production caller establishing the proposed trigger. Preserve this negative case in token-reduction comparisons."
+    },
+    {
+      "findings": [
+        116,
+        271
+      ],
+      "observation": "Automatic-scrub assessments qualify candidate traversal claims: successful validation replaces SSTable objects, and iteration order need not remain stable. Repeated full compaction-group view materialization supplies stronger source support than assuming unchanged processed originals. Preserve replacement-generation behavior and distinguish modeled membership/insertion work from unmeasured I/O and elapsed time."
+    },
+    {
+      "findings": [
+        284
+      ],
+      "observation": "Rejected DMA staging-copy candidate: the extra copy exists inside read_dma, but the claimed sampling caller uses dma_read_exactly and its overload dispatch depends on unavailable pinned Seastar source. The alternative dma_read_bulk transfers ownership without that copy. Preserve missing-dispatch uncertainty: no alternatives/preferred fix were developed, and next action identifies the exact dependency commit to inspect."
+    },
+    {
+      "findings": [
+        286,
+        293
+      ],
+      "observation": "Broader query-text assessment identifies an additional implicit managed_bytes_view conversion: move syntax does not select a managed_bytes-taking move constructor. It records three payload copies for externally stored text versus the narrower assessment's two-stage account. Preserve every source site and per-alternative estimate, BATCH tracing lifetime and inline-storage exceptions. Native family grouping must not sum or transfer incompatible copy-count scopes."
+    },
+    {
+      "findings": [
+        359,
+        382
+      ],
+      "observation": "Both source-confirm late clustering filtering after complete resident metadata collection/formatting/sort for large-data virtual tables. The preferred alternatives have different eligibility:382 explicitly restricts single-partition forward reads because producer emitted-row counting controls later-partition processing;359 states broader equality-prefix pruning. The source at db/virtual_tables.cc:1865-1873 makes that page-boundary interaction relevant. This is a scope/review question, not a demonstrated incorrect result or runtime-tested fix. Do not present the two recommendations as interchangeable, infer full SSTable-data I/O savings, or erase the independent alternative-specific constraints."
+    },
+    {
+      "findings": [
+        134,
+        386,
+        388
+      ],
+      "observation": "All independently confirm the chunk-count versus byte-threshold parser dispatch bug. Observation134 selects capped byte counting with the shared worker, while386/388 retain scheduling-group/queue concerns and select concrete measurement. Preserve these independent solution-assessment states; shared finding confirmation does not establish an agreed preferred fix or a runtime latency improvement."
+    },
+    {
+      "findings": [
+        29,
+        413,
+        419,
+        428
+      ],
+      "observation": "Same TTL deletion serialization, but413 retains unresolved failure-prefix/capacity questions while29/419/428 assess narrower bounded waves. Native identity merge preserves all four assessments; it does not establish a consensus preferred fix or measured throughput."
+    },
+    {
+      "findings": [
+        430,
+        431,
+        434
+      ],
+      "observation": "430 addresses component-buffer insertion copies only.431/434 additionally address completed-key copies at output construction and prefer the latter; their component-transfer extension remains unresolved for missing exact Seastar implementation. Merge431/434 only. Keep430 as narrower overlapping scope and avoid interpreting compound reports as two disjoint unique bottlenecks."
+    },
+    {
+      "findings": [
+        446,
+        450,
+        451
+      ],
+      "observation": "Pinned caller lambda lacks mutable, so apparent std::move(child) copies its const capture. All confirm insertion copy at mark_as_finished.446/450 identify upstream copy;450 leaves mutable submit extension unresolved for missing pinned dependency, while451 labels a broader change assessed. Preserve that disagreement; a same-identity merge is no semantic proof of broader alternative correctness."
+    },
+    {
+      "findings": [
+        146,
+        148,
+        149,
+        447,
+        449,
+        457
+      ],
+      "observation": "Frozen prior family already combined parent-registry scan cancellation and virtual-child lookup scopes. Extend it without changing frozen partition, while reporting both triggers separately:447 confirms recursive first-abort work;449/457 confirm status RPC work. Child-query confirmation alone cannot demonstrate cancellation recovery."
+    },
+    {
+      "findings": [
+        72,
+        466,
+        473
+      ],
+      "observation": "Previously unmatched hinted-replay tail traversal is now freshly source-confirmed by466/473. Preserve non-draining and outer-admission conditions, launched-send draining and exact resume bookkeeping. Read-ahead prevents equating avoided record traversal with physical disk bytes saved."
+    },
+    {
+      "findings": [
+        79,
+        162,
+        525,
+        530
+      ],
+      "observation": "Known-length vector growth confirmation is common.162 retains an eager allocation cap under pinned >128KB guidance and leaves unrestricted reservation unresolved;525/530 assess broader representability-only reservation. Preserve disagreement. A14th pretrial quality case now explicitly checks validation, bit conversion, resource bounds, guidance and unknown runtime benefits; all original13 prompts are unchanged."
+    },
+    {
+      "findings": [
+        158,
+        160,
+        161,
+        532,
+        533
+      ],
+      "observation": "Same frozen membership-index family includes both ADD and DELETE callers. Pointer index must preserve comparator and exception semantics.532 leaves sorted lookup unresolved for accepted mixed/malformed elements; a broad older sorted-index alternative does not resolve that question. Survivor extraction changes a different copy stage."
+    },
+    {
+      "findings": [
+        517,
+        521,
+        526,
+        534
+      ],
+      "observation": "Four source-confirmed list_append reports identify the same extra operand copy. Retain borrowing legacy ADD and each one-owner/two-owner alternative.521/526 payload ambiguity now canonicalizes to the same bottleneck; this does not retroactively correct raw variant-to-native submission assignment."
+    },
+    {
+      "findings": [
+        519,
+        523
+      ],
+      "observation": "Native binary Base64 output is copied into owning JSON. Both direct-destination proposals remain unresolved for missing supported writable owning-string API. Scratch reuse retains payload copying, so do not report it as removing the confirmed copy or as measured latency improvement."
+    },
+    {
+      "findings": [
+        58,
+        538
+      ],
+      "observation": "Native recovery rejected both Wasm ready-future copy reports for insufficient pinned dependency source. lang/wasm.cc:338 passes ret as an lvalue after recycling, but cost depends on make_ready_future/basic_sstring implementation in unpopulated Seastar gitlink b3a0325ac2c85a07dabde0211e6c035c2bef8265. No alternatives assessed. This is not proof of absence or a proven false positive. Historical58 confirmation remains archived; record the present evidentiary conflict rather than silently relabeling old records or adjusting the frozen baseline."
+    }
+  ],
+  "recorded_at": "2026-12-04T04:11:04.555781+00:00",
+  "original_state": "in_progress",
+  "finalized_at": "2026-12-05T05:24:03.824562+00:00",
+  "finalization_note": "Retained evaluator evidence. Execution is complete; this ledger is a bounded review, not an exhaustive semantic reconciliation. See coverage.md for the frozen result and limits."
+}

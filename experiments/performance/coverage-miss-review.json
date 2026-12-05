@@ -1,0 +1,63 @@
+{
+  "state": "historical_interim_review",
+  "recorded_at": "2026-12-04T01:50:18.893198+00:00",
+  "scope": "Four previously unmatched family hypotheses after all review calls completed. Assessments and semantic reconciliation remain incomplete. Historical descriptions and this evaluation are never supplied to fresh review/discovery workers. Ledger coverage is inspection evidence, not recall proof. No target execution.",
+  "cases": [
+    {
+      "prior_family": 24,
+      "hypothesis": "Large-output scratch-to-owned copy",
+      "coverage_artifact": {
+        "context": "69543bfb710c",
+        "file": "coverage.json",
+        "sha256": "3ced664c86f1d920bd783721083cb850edd656b69d2ec7157d1f8b0dd29763ad",
+        "region": "w7"
+      },
+      "inspection_note": "Reviewed response completion, reusable codec buffers, decompression, STARTUP option handling, authentication and scheduling changes. Followed reusable-buffer implementation: contiguous input bypasses linearization and small output is decoded directly. Plain frames bypass codecs; reclassification has an explicit change guard.",
+      "evaluator_observation": "Coverage note follows contiguous input and small direct-output cases; it does not document the large-output branch that copies decoded bytes from scratch into owned fragments.",
+      "general_review_lesson": "Audit every size/representation branch in called buffer helpers; direct decoding on one branch does not establish direct decoding on all branches."
+    },
+    {
+      "prior_family": 31,
+      "hypothesis": "Two fragment-metadata containers during segment extraction",
+      "coverage_artifact": {
+        "context": "70fb291dc149",
+        "file": "coverage.json",
+        "sha256": "574377bb1ac18bf2824d38956ba44c15f2c3bd40accfc6c77ce505cf5e71ff34",
+        "region": "w3"
+      },
+      "inspection_note": "Inspected segment concatenation, synchronous/asynchronous send paths, cursor reconstruction, receive-reader construction and slicing, diagnostics and receive decoding. Concatenation moves fragments; asynchronous sending yields between segments. Reader slices transfer or share payload ownership, but reconstruct fragment metadata. Traced RAW decoding to allocation/copy/clone work. Checksum traversal is conditional, sampling has its own downstream guard, and expensive diagnostic formatting occurs only on checksum failure.",
+      "evaluator_observation": "Coverage note distinguishes moved/shared payload ownership and reconstructed fragment metadata, but no candidate addresses temporary small_vector allocation followed by a separate result container.",
+      "general_review_lesson": "Account separately for payload-byte copies, handle moves and allocation of metadata containers. Moving payload ownership does not eliminate container allocation."
+    },
+    {
+      "prior_family": 48,
+      "hypothesis": "GC-disabled job prepares an unused overlap snapshot",
+      "coverage_artifact": {
+        "context": "095db436d1cf",
+        "file": "coverage.json",
+        "sha256": "c641b56a2b87cc904e854702b0ec404229840fef051eb65ee59cdf0d7fa790a3",
+        "region": "w3"
+      },
+      "inspection_note": "Inspected GC preparation, replacement closure captures, cleanup-range discovery and history entry construction. Traced compacting-only scope from major compaction into snapshot construction. Checked lock ordering and moves into history.",
+      "evaluator_observation": "Coverage note traces compacting-only major-compaction scope. That differs from the pending-replica/tombstone_gc_enabled eligibility path in the frozen prior family.",
+      "general_review_lesson": "Compare every expensive producer with each downstream eligibility guard, including flags obtained from caller-owned state; retain distinct workload scopes."
+    },
+    {
+      "prior_family": 81,
+      "hypothesis": "Stable schema mapping serialized on each logstor write",
+      "coverage_artifact": {
+        "context": "fb671063ab80",
+        "file": "coverage.json",
+        "sha256": "925b64e1a703aa53197dfba88fda6491c263d89021e60234ea206d2886736d51",
+        "region": "w1"
+      },
+      "inspection_note": "Inspected complete pinned file, lines 1-215, and traced table write dispatch, both logstor write overloads, point-read misses, and range-read decoding. Copies/materialization: inputs borrow ownership, encoded output moves, frozen partitions remain views; traced temporary row-tree allocation and old-schema cell rematerialization. Reuse: schema mapping already exists in schema, but old-schema decode reconstructs and reparses mappings per record. Guards: table identity checked before decoding; matching schema skips mapping construction; conversion filters inspected downstream. Algorithms: timestamp scans cover at most one product row under logstor's schema contract, so no unbounded row-scan finding. IO: schema mapping is part of the self-contained record format; frozen encoding copies serialized partition bytes. Concurrency: helpers are synchronous, with IO and bounded batch scheduling outside this file. Retention: local streams/views borrow inputs, output ownership moves, and temporary partition/mapping ownership ends at return. Headers, includes, comments, reader helpers, marker visitor, both timestamp functions, both encoders, and both decoder branches inspected. Source-only evidence; no runtime checks performed.",
+      "evaluator_observation": "Coverage note correctly retains the self-contained record mapping. It does not assess caching its identical encoded bytes while still writing the complete mapping into every record.",
+      "general_review_lesson": "Distinguish mandatory output bytes from repeated computation of those bytes; reuse can reduce preparation without changing self-contained record contents."
+    }
+  ],
+  "action": "Historical analysis retained unchanged below; no further experiment is scheduled.",
+  "original_state": "interim_evaluator_analysis_not_final_miss_count",
+  "finalized_at": "2026-12-05T05:24:03.824562+00:00",
+  "finalization_note": "Retained evaluator evidence. Execution is complete; this ledger is a bounded review, not an exhaustive semantic reconciliation. See coverage.md for the frozen result and limits."
+}

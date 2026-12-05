@@ -7,7 +7,7 @@
     "created": "2026-12-03T22:29:41.467Z"
   },
   "profile": "perf-ensemble@2",
-  "state": "admitted",
+  "state": "completed",
   "baseline": "scylladb-previous128.json.gz",
   "baseline_families": 128,
   "baseline_sha256": "aa39e24d328aaf615daf3403abf97623a5db172c2fa8a007793e410e450bb03c",
@@ -95,5 +95,61 @@
     "result": "pass",
     "test_log_sha256": "dba709ba6b478b0ab56057e0897835c9776f3d0e0210cd2e4861077a57cf3305"
   },
-  "admitted_at": "2026-12-03T22:36:07.263877+00:00"
+  "admitted_at": "2026-12-03T22:36:07.263877+00:00",
+  "projection_updates": [
+    {
+      "recorded_at": "2026-12-03T22:47:57.548707+00:00",
+      "usd": [
+        90,
+        160
+      ],
+      "hours": [
+        1.5,
+        3
+      ],
+      "basis": "Four completed large files generated 98 native candidate identities before semantic reconciliation, versus 150 candidates in all of scan 4. Native duplicate candidates still require independent assessment; completed review calls cost $8.42. Large-file early sampling is biased and assessment cost remains uncertain."
+    },
+    {
+      "recorded_at": "2026-12-03T23:18:56.737870+00:00",
+      "usd": [
+        150,
+        250
+      ],
+      "hours": [
+        2.5,
+        4
+      ],
+      "basis": "At 39 elapsed min, 30 files / 92% selected bytes had completed review, producing 463 native candidates vs 150 in scan 4. Twenty-three completed assessments cost $8.51; seventy review calls cost $27.43. More native duplicates and new candidates increase independent assessment work. Estimates remain uncertain, not caps."
+    },
+    {
+      "recorded_at": "2026-12-04T00:35:16.600615+00:00",
+      "remaining_hours": [
+        2,
+        3.5
+      ],
+      "basis": "217 charged assessment attempts completed; mean duration 3.58 minutes, median3.03, maximum13.96. 402 unfinished candidates, ten aggregate lanes. Recent large-file assessments are slower; remaining files include smaller sources. No candidates are removed to meet the estimate."
+    },
+    {
+      "recorded_at": "2026-12-04T00:45:03.828219+00:00",
+      "usd": [
+        230,
+        300
+      ],
+      "basis": "238 completed assessment attempts cost $84.38; all106 review calls cost $34.23. 381 candidates remain unfinished. Extrapolating the current mean assessment price gives approximately $254 total before recovery variance. Remaining candidate mix and failed-attempt recovery remain uncertain. This is a projection, not a cap."
+    }
+  ],
+  "completed_execution": {
+    "complete": true,
+    "assessments": 617,
+    "confirmed_observations": 613,
+    "rejected_observations": 4,
+    "calls_including_recovery": 731,
+    "api_equivalent_usd": 212.69921960000045,
+    "active_seconds": 20192.414,
+    "elapsed_seconds": 20299.72,
+    "discovery_model_calls_this_run": 0,
+    "discovery_basis": "Three compatible prior discovery plans reused; original discovery cost is not charged again in this trial."
+  },
+  "finalized_at": "2026-12-05T05:24:03.824562+00:00",
+  "evaluation_limit": "Frozen historical-match counts; fresh observations are not fully semantically deduplicated. No absolute recall, measured performance or token-optimization claim."
 }

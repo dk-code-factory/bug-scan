@@ -354,7 +354,10 @@ or reproduction scripts. Runtime benefit stays unknown without existing supporte
 Scanner maintainers still run the scanner's own regression suite separately. The ensemble retains
 complementary findings; it cannot promise exhaustive recall in an arbitrary repository. See the
 [ensemble experiment](experiments/performance/ensemble.md) for the 95-family ScyllaDB baseline and
-fresh-review validation status.
+[completed coverage trial](experiments/performance/coverage.md) for the latest results, cost and
+remaining omissions. That trial retained all 128 historical families and freshly matched 120;
+the other eight remain visible as historical findings. Static discovery cannot guarantee that a
+fresh run rediscovers every previous finding.
 
 The profile freezes discovery version/instructions and assessment instructions.
 New profiles use the evaluated entry-point revision 4, cost-center revision 3 and bidirectional

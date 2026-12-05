@@ -1,0 +1,65 @@
+{
+  "state": "frozen_partial_evaluator_mapping",
+  "scan": 5,
+  "basis": "Evaluator-only family correspondence for raw review reports whose native observation changed title or line. Not supplied to workers. These rules do not reconstruct which native submission created an ID. Every listed ID must resolve to one independently confirmed family before final attribution.",
+  "overrides": [
+    {
+      "strategy": "coverage",
+      "path": "compaction/compaction.cc",
+      "line": 249,
+      "title": "Disabled trace logging still searches memtables during purge checks",
+      "ids": [
+        41
+      ],
+      "reason": "Same trace argument memtable lookup at lines249-251; native observation uses a different title."
+    },
+    {
+      "strategy": "bidirectional",
+      "path": "alternator/executor.cc",
+      "line": 4776,
+      "title": "BatchWriteItem repeats identical table permission checks per item",
+      "ids": [
+        104,
+        232
+      ],
+      "reason": "Same per-builder table authorization loop. Both native observations have completed independent confirmation and belong to one family."
+    },
+    {
+      "strategy": "bidirectional",
+      "path": "vector_search/vector_store_client.cc",
+      "line": 701,
+      "title": "Pool dispatch copies the complete serialized request body",
+      "ids": [
+        4,
+        144
+      ],
+      "reason": "Same role dispatcher lvalue request-body handoff. Native4 uses line700 and native144 has a different title; both are in the frozen prior family."
+    },
+    {
+      "strategy": "bidirectional",
+      "path": "vector_search/vector_store_client.cc",
+      "line": 112,
+      "title": "Response decoding repeats key-column lookup and validation for every row",
+      "ids": [
+        5,
+        145
+      ],
+      "reason": "Same get_key_column_value lookup/type/length checks reached once per decoded row. Both native observations are in the frozen prior family."
+    },
+    {
+      "strategy": "bidirectional",
+      "path": "alternator/ttl.cc",
+      "line": 551,
+      "title": "TTL scans fetch unrelated regular columns",
+      "ids": [
+        9,
+        136,
+        140
+      ],
+      "reason": "Same wildcard regular-column read projection at551-560. Preserve row-liveness constraints and distinguish whole-column projection from attrs-map extraction. All native observations belong to one frozen prior family."
+    }
+  ],
+  "original_state": "in_progress",
+  "finalized_at": "2026-12-05T05:24:03.824562+00:00",
+  "finalization_note": "Retained evaluator evidence. Execution is complete; this ledger is a bounded review, not an exhaustive semantic reconciliation. See coverage.md for the frozen result and limits."
+}

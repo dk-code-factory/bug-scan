@@ -1,5 +1,9 @@
 # Performance discovery comparison
 
+The implementation and experiments are finalized. The [completed whole-file coverage trial](coverage.md)
+records the latest execution, historical rediscovery, costs and limits. [Token research](token-results.md)
+is closed without adopting an optimization. Final scanner checks are in [finalization.json](finalization.json).
+
 This experiment compares **entry-points**, **cost-centers**, and **bidirectional** discovery. Each
 uses a separate versioned profile. Reviewer, combined independent assessment, model, runner settings,
 40KB chunk size and pinned source commit stay the same. The experiment changes discovery procedures;
