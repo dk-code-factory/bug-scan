@@ -72,6 +72,7 @@ async function run(prompt, opts) {
 }
 
 let workers = args.workers || 0
+let planningFailed = false
 if (args.plan) {
   phase('Plan')
   const r = await run(PLAN_PROMPT, {
@@ -83,7 +84,7 @@ if (args.plan) {
     schema: { type: 'object', properties: { chunks: { type: 'integer' }, notes: { type: 'string' } }, required: ['chunks'] },
   })
   if (r && typeof r.chunks === 'number') workers = r.chunks
-  else log('planner failed; reviewing with the heuristic chunking')
+  else { planningFailed = true; log('planner failed; reviewing with the heuristic chunking') }
 }
 
 // Reviewers run in lanes rather than one queued agent per chunk: each lane keeps starting
@@ -97,7 +98,10 @@ if (!scans.length) return { chunks_reviewed: 0, files: 0, findings: 0, failed_ag
 phase('Review')
 let started = 0
 const results = []
-await parallel(scans.flatMap((sc) => {
+// With heuristic fallback, the first leader claim settles planning. Drain its lanes
+// before launching followers so a temporary waiting-for-plan NONE cannot end them.
+const batches = planningFailed ? [scans.filter((sc) => sc.scanId === args.scanId), scans.filter((sc) => sc.scanId !== args.scanId)] : [scans]
+for (const batch of batches) await parallel(batch.flatMap((sc) => {
   const lanes = Math.max(1, Math.min(sc.workers, sc.lanes || 10, 900))
   log(`scan ${sc.scanId}: ${sc.workers} chunk(s) in ${lanes} lane(s)${sc.model ? ` on ${sc.model}` : ''}${sc.effort ? ` (effort ${sc.effort})` : ''}`)
   return Array.from({ length: lanes }, () => async () => {

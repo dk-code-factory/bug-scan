@@ -285,7 +285,11 @@ function exportStore(key, home) {
     const settledSeverity = new Map(q(db, `SELECT id,severity FROM findings
       WHERE triage IN ('confirmed','fixed','wontfix') OR confirmation='confirmed'`).map((r) => [r.id, r.severity]));
     const rows = c.scans.map((x) => {
-      const sc = all.find((y) => y.id === x.id) || {};
+      const saved = q(db, 'SELECT * FROM scans WHERE id=?', x.id)[0];
+      const sp = saved ? specOf(saved) : {};
+      const u = (cfg.noPrice || []).map(Number).includes(x.id) ? null : usd.get(x.id) ?? null;
+      const sc = all.find((y) => y.id === x.id) || { model: sp.model, effort: sp.effort,
+        usd: u == null ? null : round(u), usdPer100Kb: u == null || !c.basis.bytes ? null : round(u / (c.basis.bytes / 1024) * 100) };
       const tok = q(db, `SELECT COUNT(*) agents, SUM(input_tokens) i, SUM(output_tokens) o, SUM(cache_read) cr, SUM(cache_write) cw, SUM(1 - ok) failed,
         SUM((julianday(ended) - julianday(started)) * 86400) secs FROM agent_runs WHERE scan_id=? AND kind='review'`, x.id)[0] || {};
       const mine = clusters.filter((k) => k.seenBy[x.id]);
@@ -316,7 +320,7 @@ function exportStore(key, home) {
     const combos = (sd.combos || []).map((ids) => {
       const gotW = clusters.filter((k) => k.confirmed && ids.some((i) => k.seenBy[i])).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
       const parts = ids.map((i) => rows.find((r) => r.id === i)).filter(Boolean);
-      const usd_ = parts.reduce((s_, r) => s_ + (r.usd || 0), 0);
+      const usd_ = parts.length === ids.length && parts.every((r) => r.usd != null) ? parts.reduce((s_, r) => s_ + r.usd, 0) : null;
       return { runs: parts.map((r) => ({ model: r.model, effort: r.effort })), recall: realW ? round(gotW / realW) : null, usd: round(usd_) };
     });
     const repo = repoOf(sd.scans[0]);

@@ -165,7 +165,11 @@ function importCache({ automatic = false, env = process.env } = {}) {
   const [destination, source] = cacheRoots(env).map((dir) => path.resolve(dir));
   const result = { source, destination, imported: [], skipped: 0 };
   if (!fs.existsSync(source)) return result;
-  if (fs.existsSync(destination) && fs.realpathSync(source) === fs.realpathSync(destination)) return result;
+  const realPath = (p) => fs.existsSync(p) ? fs.realpathSync(p) : path.join(realPath(path.dirname(p)), path.basename(p));
+  const sourceReal = realPath(source), destReal = realPath(destination);
+  if (sourceReal === destReal) return result;
+  const contains = (parent, child) => { const r = path.relative(parent, child); return r === '' || r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r); };
+  if (contains(sourceReal, destReal) || contains(destReal, sourceReal)) throw new Error('legacy and destination cache roots overlap');
   const journal = path.join(destination, JOURNAL);
   const previous = readJson(journal);
   if (automatic && previous?.version === 1 && Array.isArray(previous.entries) && previous.complete) return result;

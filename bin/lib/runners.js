@@ -444,8 +444,6 @@ function resolve({ flagRunner, flagModel, storedModel, storedRunner }) {
 function extractJson(text) {
   const s = String(text || '').trim();
   try { return JSON.parse(s); } catch (e) { /* search */ }
-  const fence = [...s.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].map((m) => m[1]).reverse();
-  for (const f of fence) { try { return JSON.parse(f.trim()); } catch (e) { /* next */ } }
   for (let end = s.length - 1; end >= 0; end--) {
     const c = s[end];
     if (c !== '}' && c !== ']') continue;
@@ -547,7 +545,7 @@ function killTree(child, sig) {
 /**
  * Run one agent. Resolves (never rejects) with {ok, text, usage, costUsd, model, exit, error, ms, pid}.
  */
-function runAgent({ runner, model, effort, prompt, cwd, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, tmpDir, onSpawn, onOutput }) {
+function runAgent({ runner, model, effort, prompt, cwd, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput }) {
   const r = RUNNERS[runner];
   const bin = binOf(runner);
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
@@ -602,36 +600,40 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
     live.add(child);
     if (onSpawn) onSpawn(child.pid);
     const so = [], se = [];
-    let progressTail = '';
+    let progressTail = '', outputBytes = 0, failure = null;
     child.stdout.on('data', (b) => {
+      if (failure) return;
+      if (b.length > maxOutputBytes - outputBytes) { stop('agent stdout exceeded output limit'); return; }
+      outputBytes += b.length;
       so.push(b);
       if (onOutput) {
         progressTail = (progressTail + b.toString('utf8')).slice(-4096);
-        onOutput(progressTail);
+        try { onOutput(progressTail); } catch (e) { stop(`progress callback failed: ${e.message || e}`); }
       }
     });
     child.stderr.on('data', (b) => { se.push(b); if (se.length > 200) se.splice(0, se.length - 200); });
     if (sin) sin.close(); // the child has its own copy of the fd
     const kill = (sig) => killTree(child, sig);
     let killTimer = null;
-    let timedOut = false;
     // SIGTERM, then SIGKILL if the group (or a child holding our pipes) ignores it
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const stop = (reason) => {
+      if (failure) return;
+      failure = reason;
       terminating.add(child);
       kill('SIGTERM');
       child.killTimer = killTimer = setTimeout(() => {
         kill('SIGKILL'); terminating.delete(child);
         child.stdout.destroy(); child.stderr.destroy();
-        done(-1, 'agent timed out'); // output pipes must not keep the promise pending forever
+        done(-1, failure); // output pipes must not keep the promise pending forever
       }, 10000);
-    }, timeoutMs);
+    };
+    const timer = setTimeout(() => stop('agent timed out'), timeoutMs);
     let finished = false;
     const done = (code, errMsg) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      if (!timedOut) clearTimeout(killTimer);
+      if (!failure) clearTimeout(killTimer);
       cleanup();
       live.delete(child);
       const stdout = Buffer.concat(so).toString('utf8');
@@ -639,7 +641,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
       let parsed = {};
       try { parsed = r.parse(stdout) || {}; } catch (e) { parsed = { text: stdout }; }
       const text = parsed.text || '';
-      const error = (timedOut ? 'agent timed out' : null) || errMsg || parsed.error || (code !== 0 ? `exit ${code}: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : null);
+      const error = failure || errMsg || parsed.error || (code !== 0 ? `exit ${code}: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : null);
       res({ ok: code === 0 && !!text && !error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
         model: parsed.model || model || null, exit: code, error, ms: Date.now() - t0, pid: child.pid, stderrTail: stderr.slice(-2000) });
     };

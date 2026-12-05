@@ -520,11 +520,13 @@ function create(h) {
     }
   }
   function finalize(id) {
-    if (state(id)?.discovery_state !== 'done') return false;
-    const pending = db().prepare("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND state!='done'").get(id).n;
-    const review = db().prepare("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state IN ('pending','partial','in_progress')").get(id).n;
-    if (!review && !pending && ['active', 'stopped'].includes(getScan(id).status)) { setScanStatus(id, 'done'); return true; }
-    return false;
+    return tx(() => {
+      if (state(id)?.discovery_state !== 'done') return false;
+      const pending = db().prepare("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND state!='done'").get(id).n;
+      const review = db().prepare("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state IN ('pending','partial','in_progress')").get(id).n;
+      if (!review && !pending && ['active', 'stopped'].includes(getScan(id).status)) { setScanStatus(id, 'done'); return true; }
+      return false;
+    });
   }
   function discoveryPrompt(scan, performance = scanSpec(scan).performance) {
     const files = db().prepare("SELECT path,bytes FROM files WHERE scan_id=? AND (state!='excluded' OR reason='performance: not selected') ORDER BY path").all(scan.id);
@@ -1079,6 +1081,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       return pid;
     });
     if (a.f.detach) { out(`RUNNING performance benchmark ${b.id}: pid ${pid}, log ${logPath}; perf benchmark report ${b.id} shows progress`); return; }
+    h.onStopSignals();
     try {
     // Each trial uses exactly the same execution settings and shared accounting, with no spending cap.
     // No target worktree, optimization edits, or profiling execution is needed.
