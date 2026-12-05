@@ -641,7 +641,8 @@ function pluginText(rel) {
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').replace(/^---[\s\S]*?---\n/, '').trim() : null;
 }
 /** Reviewer instructions as the plugin ships them now (agent definition and the reply-variant for runners). */
-function reviewerSnapshot() { return { agent: pluginText('agents/reviewer.md'), reply: pluginText('prompts/reviewer.md') }; }
+function reviewerReplyPath(performance = false) { return performance ? 'prompts/performance-reviewer.md' : 'prompts/reviewer.md'; }
+function reviewerSnapshot(performance = false) { return { agent: pluginText('agents/reviewer.md'), reply: pluginText(reviewerReplyPath(performance)) }; }
 function profileRow(r) { return r ? { ...r, spec: JSON.parse(r.spec_json) } : null; }
 function profileLabel(p) { return `${p.name}@${p.version}`; }
 function profileById(id) { return id ? profileRow(db().prepare('SELECT * FROM review_profiles WHERE id=?').get(Number(id))) : null; }
@@ -708,7 +709,7 @@ function specFromFlags(f) {
   const spec = {
     v: 1,
     prompt: pr.text.trim(),
-    reviewer: reviewerSnapshot(),
+    reviewer: reviewerSnapshot(pr.name === 'performance'),
     runner: r.runner,
     model: modelId(r.model),
     // absent unless set, so profiles registered without it keep their hash
@@ -722,7 +723,6 @@ function specFromFlags(f) {
   if (pr.name === 'performance') {
     spec.performance = PERF.profileSnapshot(f.strategy);
     spec.planner = true;
-    spec.reviewer.reply = pluginText('prompts/performance-reviewer.md');
   } else if (f.strategy) die('--strategy requires --prompt performance');
   const chunkSource = f['chunk-kb'] !== undefined ? '--chunk-kb' : cal ? 'calibrated' : 'default (not calibrated)';
   return { spec, chunkSource, promptSource: f['prompt-file'] ? `file ${path.basename(f['prompt-file'])} → prompt ${pr.name} (${pr.hash})` : `prompt ${pr.name} (${pr.hash})` };
@@ -784,11 +784,12 @@ function runRecord(p, extra = {}) {
   const argv = runner ? RN.RUNNERS[runner].argv({ prompt: '<prompt>', model: s.model ? RN.splitModel(s.model).model : null, effort: s.effort, cwd: '<repo>', full: false,
     extra: Array.isArray(s.runnerArgs) ? s.runnerArgs : undefined }) : null;
   const host = RN.detectHost();
-  const cur = reviewerSnapshot();
+  const performance = PERF.isPerformance(s);
+  const cur = reviewerSnapshot(performance);
   const drift = [];
   if (s.reviewer) {
     if ((cur.agent || '') !== (s.reviewer.agent || '')) drift.push('agents/reviewer.md (Workflow reviewers use the installed agent definition; runner and --rules reviewers get the profile\'s copy)');
-    if ((cur.reply || '') !== (s.reviewer.reply || '')) drift.push('prompts/reviewer.md (runner reviewers get the profile\'s copy)');
+    if ((cur.reply || '') !== (s.reviewer.reply || '')) drift.push(`${reviewerReplyPath(performance)} (runner reviewers get the profile's copy)`);
   }
   return { at: now(), profile: { id: p.id, ref: profileLabel(p), hash: p.hash }, plugin: pluginInfo(), node: process.version,
     runner: runner ? { name: runner, bin, version: bin ? RN.version(runner) : null, argv } : null,

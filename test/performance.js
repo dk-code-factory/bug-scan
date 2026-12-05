@@ -91,6 +91,31 @@ function fixture(t, runner = 'codex') {
   return { dir, repo, env, run, cmd, sql, exec, git, commit, profile, start, apply, claim, submit };
 }
 
+test('run provenance compares each profile with its matching reviewer prompt', (t) => {
+  const f = fixture(t), root = path.join(f.dir, 'plugin');
+  for (const dir of ['bin', 'agents', 'prompts', 'profiles']) fs.cpSync(path.resolve(__dirname, '..', dir), path.join(root, dir), { recursive: true });
+  const run = (...args) => {
+    const r = RN.spawnSyncIn(process.execPath, [path.join(root, 'bin/bug-scan.js'), ...args.map(String)], { cwd: f.repo, env: f.env, input: '', encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    return r.stdout;
+  };
+  for (const prompt of ['performance', 'default']) run('profile', 'register', prompt, '--prompt', prompt, '--model', 'codex:m1', '--chunk-kb', '40');
+  const start = (name) => {
+    run(...(name === 'performance' ? ['perf', 'scan', '--profile', name, '--prepare'] : ['start', '--profile', name, '--new']));
+    return JSON.parse(f.sql('SELECT run_json FROM scans ORDER BY id DESC LIMIT 1')[0].run_json).reviewerDrift;
+  };
+  assert.deepEqual(start('performance'), []);
+  assert.deepEqual(start('default'), []);
+  fs.appendFileSync(path.join(root, 'prompts/reviewer.md'), '\nChanged bug reviewer instructions.\n');
+  assert.deepEqual(start('performance'), []);
+  assert.deepEqual(start('default'), ["prompts/reviewer.md (runner reviewers get the profile's copy)"]);
+  fs.appendFileSync(path.join(root, 'prompts/performance-reviewer.md'), '\nChanged performance reviewer instructions.\n');
+  // Resuming a prepared scan would preserve its original run record; create another from the same frozen profile.
+  run('start', '--profile', 'performance', '--new');
+  const drift = JSON.parse(f.sql('SELECT run_json FROM scans ORDER BY id DESC LIMIT 1')[0].run_json).reviewerDrift;
+  assert.deepEqual(drift, ["prompts/performance-reviewer.md (runner reviewers get the profile's copy)"]);
+});
+
 test('discovery validates ranges, quotes, connectivity, explicit dispatch and overlapping paths', () => {
   const p = plan(); P.validateDiscovery(p, read, new Set(['src/a.js']));
   p.paths.push({ ...clone(p.paths[0]), id: 'overlapping' }); P.validateDiscovery(p, read, new Set(['src/a.js']));
