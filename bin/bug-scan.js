@@ -5730,7 +5730,7 @@ async function cmdRun(a, acquire = null) {
     const current = getScan(scan.id);
     if (current.status !== 'active') throw new Error(`scan ${scan.id} is ${current.status} — \`continue\` it first`);
     if (current.workflow_task !== runnerTask() && pidAlive(current.workflow_task)) throw new Error(`scan ${scan.id} already has a runner (${current.workflow_task}); \`stop\` it first`);
-    const pid = a.f.detach ? detachSelf(logPath) : process.pid;
+    const pid = a.f.detach ? detachSelf(logPath, a.detachArgs) : process.pid;
     d.prepare('UPDATE scans SET workflow_task=?, updated=? WHERE id=?').run(runnerTask(pid), now(), scan.id);
     return pid;
   });

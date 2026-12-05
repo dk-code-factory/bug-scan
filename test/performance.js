@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { spawn, spawnSync } = require('node:child_process');
+const { once } = require('node:events');
 const { DatabaseSync } = require('node:sqlite');
 const RN = require('../bin/lib/runners');
 const P = require('../bin/lib/performance');
@@ -17,6 +18,13 @@ const plan = () => JSON.parse(fake('PERFORMANCE DISCOVERY'));
 const assessment = () => RN.extractJson(fake('PERFORMANCE ASSESSMENT'));
 const read = (p) => { assert.equal(p, 'src/a.js'); return source.trimEnd().split('\n'); };
 const clone = (o) => JSON.parse(JSON.stringify(o));
+async function waitFor(predicate, message) {
+  const deadline = Date.now() + 5000;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, message);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
 
 test('ordinary strategy snapshots are the exact evaluated frozen procedures and independent copies', () => {
   const { gunzipSync } = require('node:zlib');
@@ -210,7 +218,7 @@ test('legacy performance descriptions remain unavailable and latest pending asse
   assert.match(detail, new RegExp(`Latest recorded assessment: scan ${next}`));
   assert.equal(JSON.parse(f.run(['perf', 'findings', '--scan', old, '--json']))[0].recommendation.status, 'assessed');
   assert.equal(JSON.parse(f.run(['perf', 'findings', '--profile', 'perf', '--json']))[0].scan_id, old);
-  assert.equal(JSON.parse(f.run(['perf', 'findings', '--profile', 'perf', '--json']))[0].detail, candidate.detail);
+  assert.equal(JSON.parse(f.run(['perf', 'findings', '--profile', 'perf', '--json']))[0].detail, 'request maps cost over every item');
   assert.equal(JSON.parse(f.run(['perf', 'findings', '--profile', 'next', '--json']))[0].scan_id, next);
   f.run(['profile', 'register', 'bugs', '--prompt', 'default', '--model', 'codex:m1', '--no-plan']);
   const bugScan = Number(f.run(['start', '--profile', 'bugs', '--force']).match(/^scan (\d+)/m)[1]);
@@ -1036,9 +1044,10 @@ test('ensemble keeps successful independent review replies across continuation a
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review' AND ok=1")[0].n, before + 1);
 });
 
-test('ensemble queued discovery honors spending admission and serial concurrency', (t) => {
-  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble', ['--concurrency', '1', '--max-usd', '0.01']);
-  f.cmd(['run', id], null, { ...x.env, FAKE_SLEEP_MS: '50' });
+test('ensemble queued discovery honors spending admission and the run concurrency override', (t) => {
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble', ['--max-usd', '0.01']);
+  assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=?', id)[0].options_json).lanes || 10, 10);
+  f.cmd(['run', id, '--concurrency', '1'], null, { ...x.env, FAKE_SLEEP_MS: '50' });
   assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 1);
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, 0);
@@ -1064,14 +1073,16 @@ test('ensemble rejects unowned component output without silently completing revi
 });
 
 test('ensemble independent calls share the configured review and assessment concurrency budget', (t) => {
-  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble', ['--concurrency', '2']);
-  f.run(['run', id], null, { ...x.env, FAKE_SLEEP_MS: '80' });
+  const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble', ['--concurrency', '1']);
+  f.run(['run', id, '--concurrency', '2'], null, { ...x.env, FAKE_SLEEP_MS: '80' });
   const calls = f.sql('SELECT kind,started,ended FROM agent_runs');
   const points = calls.flatMap((r) => [[Date.parse(r.started), 1], [Date.parse(r.ended), -1]])
     .sort((a,b) => a[0] - b[0] || a[1] - b[1]);
   let active = 0, peak = 0;
   for (const [,n] of points) { active += n; peak = Math.max(peak, active); }
   assert.ok(peak <= 2); assert.equal(peak, 2);
+  const discovery = calls.filter((r) => r.kind === 'discovery');
+  assert.equal(Math.max(...discovery.map((r) => discovery.filter((x) => x.started <= r.started && x.ended > r.started).length)), 2);
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
 });
 
@@ -1101,13 +1112,100 @@ test('ensemble reuses compatible component discoveries without reusing their rev
 
 test('ensemble stop prevents queued component workers from starting', async (t) => {
   const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble', ['--concurrency', '1']);
-  const child = spawn(process.execPath, [CLI, 'run', String(id)], { cwd: f.repo, env: { ...f.env, ...x.env, FAKE_SLEEP_MS: '700' }, stdio: 'ignore' });
-  const done = new Promise((resolve) => child.once('exit', resolve));
-  t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
-  for (let i=0; i<100 && f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?', id)[0].discovery_state !== 'running'; i++) await new Promise((resolve) => setTimeout(resolve, 20));
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  f.run(['stop', '--scan', id]); await done;
-  assert.ok(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n <= 1);
-  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
-  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'stopped');
+  const gate = path.join(f.dir, 'discovery-gate');
+  const child = spawn(process.execPath, [CLI, 'run', String(id)], { cwd: f.repo, env: { ...f.env, ...x.env, FAKE_WORKER_GATE: gate }, stdio: 'ignore', detached: true });
+  const done = once(child, 'exit', { signal: AbortSignal.timeout(10000) });
+  done.catch(() => {}); // Observation may fail before the bounded exit promise is awaited.
+  try {
+    await waitFor(() => fs.existsSync(`${gate}.started`), 'discovery worker did not start');
+    assert.equal(fs.readFileSync(`${gate}.started`, 'utf8').trim().split('\n').length, 1);
+    f.run(['stop', '--scan', id]);
+    fs.writeFileSync(`${gate}.release`, '');
+    await done;
+    assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 1);
+    assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
+    assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'stopped');
+  } finally {
+    fs.writeFileSync(`${gate}.release`, '');
+    if (child.exitCode === null && child.signalCode === null) {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; }
+    }
+  }
+});
+
+test('LOC sorting orders multiple assessed recommendations in both directions', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id);
+  f.submit(id, f.claim(id), [candidate, { ...candidate, category: 'allocation', title: 'Repeated allocation per item' }]);
+  const ids = [];
+  for (const max of [6, 3]) {
+    const finding = Number(f.run(['perf', 'assessment-claim', id, '--owner', 'sort']).match(/ASSESSMENT (\d+)/)[1]);
+    const a = assessment(); a.alternatives[0].loc = { min: 2, max };
+    f.run(['perf', 'assessment-submit', id, finding, '--owner', 'sort'], a); ids.push(finding);
+  }
+  for (const [sort, expected] of [['loc', [...ids].reverse()], ['loc:asc', [...ids].reverse()], ['loc:desc', ids]]) {
+    assert.deepEqual(JSON.parse(f.run(['perf', 'findings', '--sort', sort, '--json'])).map((x) => x.id), expected);
+  }
+});
+
+test('detached perf scan executes its reserved scan through assessment', async (t) => {
+  const f = fixture(t); f.profile();
+  const output = f.run(['perf', 'scan', '--profile', 'perf', '--detach']);
+  const id = Number(output.match(/starting performance scan (\d+)/)[1]);
+  assert.match(output, /RUNNING scan/);
+  try {
+    await waitFor(() => f.sql('SELECT status FROM scans WHERE id=?', id)[0].status === 'done', 'detached scan did not complete');
+    assert.equal(f.sql("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND state='done'", id)[0].n, 1);
+    assert.deepEqual(f.sql('SELECT kind FROM agent_runs WHERE scan_id=? ORDER BY id', id).map((x) => x.kind), ['discovery', 'review', 'assessment']);
+  } finally {
+    if (f.sql('SELECT status FROM scans WHERE id=?', id)[0].status !== 'done') f.run(['stop', '--scan', id, '--now']);
+  }
+});
+
+test('assessment queues skip prior observations and only fill missing records', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const d = new DatabaseSync(path.join(f.env.BUGSCAN_HOME, 'codescan.db'));
+  try {
+    d.exec(`CREATE TABLE queue_attempts (finding_id INTEGER);
+      CREATE TRIGGER count_queue_attempts BEFORE INSERT ON perf_details BEGIN INSERT INTO queue_attempts VALUES(NEW.finding_id); END;`);
+    const api = P.create({ db: () => d, now: () => new Date().toISOString() });
+    api.enqueue({ id }, new Map());
+    api.enqueue({ id });
+    assert.equal(d.prepare('SELECT COUNT(*) n FROM queue_attempts').get().n, 0);
+    const finding = d.prepare('SELECT finding_id FROM perf_details WHERE scan_id=?').get(id).finding_id;
+    d.prepare('DELETE FROM perf_details WHERE scan_id=?').run(id);
+    api.enqueue({ id }, new Map([[finding, candidate]]));
+    assert.equal(d.prepare('SELECT COUNT(*) n FROM queue_attempts').get().n, 1);
+    assert.equal(JSON.parse(d.prepare('SELECT candidate_json FROM perf_details WHERE scan_id=?').get(id).candidate_json).title, candidate.title);
+    api.enqueue({ id }, new Map([[finding, candidate]]));
+    assert.equal(d.prepare('SELECT COUNT(*) n FROM queue_attempts').get().n, 1);
+  } finally { d.close(); }
+});
+
+test('assessment source trees are reused per pinned commit and refreshed for a new commit', async (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id);
+  f.submit(id, f.claim(id), [candidate, { ...candidate, category: 'allocation', title: 'Repeated allocation per item' }]);
+  const d = new DatabaseSync(path.join(f.env.BUGSCAN_HOME, 'codescan.db'));
+  let trees = 0;
+  const api = P.create({ db: () => d, now: () => new Date().toISOString(), tx: (fn) => fn(d),
+    getScan: (scan) => d.prepare('SELECT * FROM scans WHERE id=?').get(scan),
+    scanSpec: (scan) => JSON.parse(d.prepare('SELECT spec_json FROM review_profiles WHERE id=?').get(scan.profile_id).spec_json),
+    setScanStatus: (scan, status) => d.prepare('UPDATE scans SET status=? WHERE id=?').run(status, scan),
+    readInput: () => JSON.stringify(assessment()), catBlob: (sha) => f.git('cat-file', 'blob', sha),
+    lsTree: (sha) => {
+      trees++;
+      return f.git('ls-tree', '-r', sha).split('\n').map((line) => { const [, object, name] = line.match(/^\d+ blob ([a-f0-9]+)\t(.+)$/); return { path: name, sha: object }; });
+    },
+  });
+  try {
+    for (let i = 0; i < 2; i++) {
+      const finding = f.run(['perf', 'assessment-claim', id, '--owner', 'source']).match(/ASSESSMENT (\d+)/)[1];
+      await api.command({ pos: ['assessment-submit', id, finding], f: { owner: 'source' } });
+    }
+    assert.equal(trees, 1);
+    fs.writeFileSync(path.join(f.repo, 'src/b.js'), 'function changed() { return 2; }\n'); f.commit();
+    const next = f.start(); f.apply(next); f.submit(next, f.claim(next));
+    const finding = f.run(['perf', 'assessment-claim', next, '--owner', 'source']).match(/ASSESSMENT (\d+)/)[1];
+    await api.command({ pos: ['assessment-submit', next, finding], f: { owner: 'source' } });
+    assert.equal(trees, 2);
+  } finally { d.close(); }
 });

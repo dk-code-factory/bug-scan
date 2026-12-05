@@ -88,4 +88,12 @@ function emit() {
   }
 }
 const ms = Number(process.env.FAKE_SLEEP_MS || 0);
-if (ms) setTimeout(emit, ms); else emit();
+const gate = process.env.FAKE_WORKER_GATE;
+if (gate) {
+  fs.appendFileSync(`${gate}.started`, `${process.pid}\n`);
+  const deadline = setTimeout(() => { console.error('fake worker gate timed out'); process.exit(1); }, 10000);
+  const poll = setInterval(() => {
+    if (!fs.existsSync(`${gate}.release`)) return;
+    clearInterval(poll); clearTimeout(deadline); emit();
+  }, 10);
+} else if (ms) setTimeout(emit, ms); else emit();

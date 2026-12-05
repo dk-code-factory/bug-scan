@@ -27,8 +27,9 @@ calls and recovery; supervising chat/manual analysis cost is unknown and exclude
 
 ## Method and persistence
 
-Run `bug-scan perf scan --strategy ensemble`. Bidirectional remains the ordinary default; ensemble
-is an advanced strategy with frozen component snapshots.
+Register an ensemble profile with `bug-scan profile register perf-union --prompt performance --model codex:MODEL --strategy ensemble`,
+then run `bug-scan perf scan --profile perf-union`, replacing `codex:MODEL` with your configured model.
+Bidirectional remains the ordinary default; ensemble is an advanced strategy with frozen component snapshots.
 
 1. Freeze complete entry-point, cost-center and bidirectional procedures in one profile.
 2. Run discovery independently at the pinned commit and scope. Reuse a component only when commit,

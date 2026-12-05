@@ -410,6 +410,7 @@ function migrate(d) {
 
 function create(h) {
   const { db, tx, now, specHash, getScan, scanSpec, out, git, catBlob, pack, setScanStatus, agentCall, RN } = h;
+  const sourceTrees = new Map();
   const state = (id) => db().prepare('SELECT * FROM perf_scans WHERE scan_id=?').get(id);
   function sourceMirror(scan) {
     if (scanSpec(scan).runner !== 'opencode') return '';
@@ -435,7 +436,8 @@ function create(h) {
     return `Pinned-source mirror: ${dest}. Use native read/glob/grep tools there; no shell or Git execution is needed. Never read target source from another checkout revision.`;
   }
   const readAt = (scan) => {
-    const blobs = new Map(h.lsTree(scan.commit_sha).map((f) => [f.path, f.sha]));
+    if (!sourceTrees.has(scan.commit_sha)) sourceTrees.set(scan.commit_sha, new Map(h.lsTree(scan.commit_sha).map((f) => [f.path, f.sha])));
+    const blobs = sourceTrees.get(scan.commit_sha);
     const cache = new Map();
     return (p) => {
       if (!blobs.has(p)) throw new Error(`source not tracked at pinned commit: ${p}`);
@@ -502,11 +504,15 @@ function create(h) {
       finalize(scan.id);
     });
   }
-  function enqueue(scan, candidates = new Map()) {
-    const observations = db().prepare(`SELECT x.*,f.path FROM seen x JOIN findings f ON f.id=x.finding_id
-      WHERE x.scan_id=? AND x.type='performance'`).all(scan.id);
+  function enqueue(scan, candidates = null) {
+    if (candidates && !candidates.size) return;
+    const query = `SELECT x.*,f.path FROM seen x JOIN findings f ON f.id=x.finding_id
+      WHERE x.scan_id=? AND x.type='performance'
+      AND NOT EXISTS (SELECT 1 FROM perf_details d WHERE d.scan_id=x.scan_id AND d.finding_id=x.finding_id)`;
+    const lookup = candidates ? db().prepare(`${query} AND x.finding_id=?`) : null;
+    const observations = candidates ? [...candidates.keys()].flatMap((id) => lookup.get(scan.id, id) || []) : db().prepare(query).all(scan.id);
     for (const o of observations) {
-      const candidate = candidates.get(o.finding_id);
+      const candidate = candidates?.get(o.finding_id);
       const previous = candidate ? null : db().prepare(`SELECT d.candidate_json,d.provisional_json FROM perf_details d
         JOIN files f ON f.reuse_scan_id=d.scan_id WHERE d.finding_id=? AND f.scan_id=? AND f.path=?`).get(o.finding_id, scan.id, o.path);
       db().prepare(`INSERT OR IGNORE INTO perf_details(finding_id,scan_id,provisional_json,candidate_json,updated) VALUES(?,?,?,?,?)`)
@@ -569,8 +575,8 @@ paired numbers and a source-backed existing measurement artifact. Never invent n
 Preferred alternative needs selection_rationale and no unresolved correctness questions.
 ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndependently recheck this candidate and all alternatives; correct the indicated evidence/schema. This is a fresh combined assessment, not approval of the previous attempt.` : ''}`;
   }
-  function submitAssessment(scan, id, owner, a) {
-    validateAssessment(a, readAt(scan), scanSpec(scan).performance.assessmentVersion);
+  function submitAssessment(scan, id, owner, a, read = readAt(scan)) {
+    validateAssessment(a, read, scanSpec(scan).performance.assessmentVersion);
     tx((d) => {
       const r = d.prepare('SELECT * FROM perf_details WHERE scan_id=? AND finding_id=?').get(scan.id, id);
       if (!r || !['confirming', 'alternatives'].includes(r.state) || r.owner !== owner) throw new Error('assessment is no longer owned by this worker');
@@ -587,6 +593,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
   }
   async function assessOne(scan, ctx, detail, owner) {
     try {
+      const read = readAt(scan);
       const artifacts = path.join(h.stateDir(), 'scans', String(scan.id), 'assessments');
       if (fs.existsSync(artifacts)) {
         const replies = fs.readdirSync(artifacts).filter((f) => f.startsWith(`${detail.finding_id}-`) && f.endsWith('.json'))
@@ -596,12 +603,12 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           try {
             const previous = JSON.parse(fs.readFileSync(file, 'utf8'));
             if (previous.context_key !== contextKey(scan)) continue;
-            const a = locateAssessmentEvidence(extractAssessment(previous.text, RN.extractJson), readAt(scan));
-            validateAssessment(a, readAt(scan), scanSpec(scan).performance.assessmentVersion);
+            const a = locateAssessmentEvidence(extractAssessment(previous.text, RN.extractJson), read);
+            validateAssessment(a, read, scanSpec(scan).performance.assessmentVersion);
             recovered = a;
           } catch (e) { /* invalid saved result: obtain a fresh independent combined assessment */ }
           if (recovered) {
-            submitAssessment(scan, detail.finding_id, owner, recovered);
+            submitAssessment(scan, detail.finding_id, owner, recovered, read);
             h.log(`assessment #${detail.finding_id}: recovered saved independent result`);
             return;
           }
@@ -618,7 +625,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       const temporary = `${artifact}.${process.pid}.tmp`;
       fs.writeFileSync(temporary, JSON.stringify({ context_key: contextKey(scan), finding: detail.finding_id, text: r.text, saved: now() }), { mode: 0o600 });
       fs.renameSync(temporary, artifact);
-      submitAssessment(scan, detail.finding_id, owner, locateAssessmentEvidence(extractAssessment(r.text, RN.extractJson), readAt(scan)));
+      submitAssessment(scan, detail.finding_id, owner, locateAssessmentEvidence(extractAssessment(r.text, RN.extractJson), read), read);
     } catch (e) {
       db().prepare("UPDATE perf_details SET state='failed',error=?,owner=NULL,updated=? WHERE scan_id=? AND finding_id=? AND owner=?")
         .run(e.message, now(), scan.id, detail.finding_id, owner);
@@ -669,9 +676,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     if (performance.strategy !== 'ensemble') { applyDiscovery(scan, await discoverPart(scan, ctx)); return; }
     const components = performance.components;
     if (!Array.isArray(components) || components.length !== STRATEGIES.length || STRATEGIES.some((s) => components.filter((c) => c.strategy === s && typeof c.instructions === 'string' && c.instructions.trim()).length !== 1)) throw new Error('ensemble requires all three frozen component procedures');
-    const acquire = createLaneBudget(Math.min(3, JSON.parse(scan.options_json).lanes || 10), ctx.acquire);
     const results = await Promise.allSettled(components.map(async (c) => ({ strategy: c.strategy,
-      plan: await discoverPart(scan, { ...ctx, acquire }, c, c.strategy) })));
+      plan: await discoverPart(scan, ctx, c, c.strategy) })));
     const failed = results.find((r) => r.status === 'rejected');
     if (failed) throw failed.reason;
     applyDiscovery(scan, mergeDiscoveries(results.map((r) => r.value)));
@@ -752,6 +758,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     if (fs.existsSync(dir)) for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) fs.rmSync(path.join(dir,file),{force:true});
   }
   async function execute(scan, ctx, lanes, review) {
+    // Discovery, review and assessment all obey this invocation's lane override.
+    ctx = { ...ctx, acquire: createLaneBudget(lanes, ctx.acquire) };
     recover(scan.id);
     if (state(scan.id).discovery_state !== 'done') {
       const why = h.limitReason(scan);
@@ -772,8 +780,6 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       return;
     }
     if (getScan(scan.id).status === 'done') return;
-    // Keep each scan's own limit and, in benchmarks, also share the aggregate budget.
-    ctx = { ...ctx, acquire: createLaneBudget(lanes, ctx.acquire) };
     let reviewing = true;
     h.log('review and independent assessment');
     const reviewPromise = review(ctx).finally(() => { reviewing = false; });
@@ -830,7 +836,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     if (a.f['min-loc'] !== undefined && a.f['max-loc'] !== undefined && Number(a.f['min-loc']) > Number(a.f['max-loc'])) throw new Error('min-loc cannot exceed max-loc');
     const format = a.f.json ? 'json' : a.f.format || 'table';
     if (!['table','md','json','csv'].includes(format)) throw new Error('format must be table|md|json|csv');
-    const locSort = /^loc(?::(?:asc|desc))?$/.test(a.f.sort || '');
+    const sorts = h.listFlag(a.f.sort);
+    const locSort = sorts?.length === 1 && /^loc(?::(?:asc|desc))?$/.test(sorts[0]);
     const latest = a.f.latest && !a.f.scan ? db().prepare("SELECT MAX(s.id) id FROM scans s JOIN perf_scans p ON p.scan_id=s.id WHERE s.kind='scan' AND s.status!='deleted'").get().id : null;
     const scanRefs = a.f.scan || (latest ? String(latest) : undefined);
     const rows = a.f.latest && !a.f.scan && !latest ? [] : h.loadFindings({ ...a.f, scan: scanRefs,
@@ -858,7 +865,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     data = data.filter((r) => (a.f['max-loc'] === undefined || r.estimated_loc && r.estimated_loc.max <= Number(a.f['max-loc']))
       && (a.f['min-loc'] === undefined || r.estimated_loc && r.estimated_loc.min >= Number(a.f['min-loc'])));
     if (locSort) data.sort((x,z) => !x.estimated_loc ? !z.estimated_loc ? x.id-z.id : 1 : !z.estimated_loc ? -1
-      : (x.estimated_loc.max-z.estimated_loc.max) * (a.f.sort.endsWith(':desc') ? -1 : 1) || x.id-z.id);
+      : (x.estimated_loc.max-z.estimated_loc.max) * (sorts[0].endsWith(':desc') ? -1 : 1) || x.id-z.id);
     const matched = data.length;
     if (a.f.limit) data = data.slice(0, Number(a.f.limit));
     if (format === 'table' && !a.f.out) {
@@ -951,7 +958,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     out(`profile ${h.profileLabel(p)} #${p.id} ${p.hash}; pinned commit ${s.commit_sha}`);
     out(`status --scan ${s.id}; stop --scan ${s.id}; continue --scan ${s.id}; run ${s.id}`);
     if (a.f.prepare || s.status !== 'active' || h.pidAlive(s.workflow_task)) return;
-    await h.cmdRun({ pos: [String(s.id)], f: { detach: !!a.f.detach } });
+    await h.cmdRun({ pos: [String(s.id)], f: { detach: !!a.f.detach }, detachArgs: ['run', String(s.id)] });
   }
   async function command(a) {
     const sub = a.pos.shift();
