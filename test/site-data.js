@@ -19,6 +19,12 @@ function source() {
         basisKb: 10, rows: [{ id: 7, model: 'claude-opus-5-5', usd: 3 }], combos: [] }], triage: [] }] };
 }
 
+test('header-dominant C/C++ scans pass the publication language boundary', () => {
+  const input = source(); input.repos[0].lang = 'c/c++';
+  const data = anonymizeSiteData(input); validateSiteData(data);
+  assert.equal(data.repos[0].lang, 'c/c++');
+});
+
 test('publication reconstructs every object and strips public and private source metadata', () => {
   const original = source(), saved = structuredClone(original), data = anonymizeSiteData(original);
   validateSiteData(data);

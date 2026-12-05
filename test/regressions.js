@@ -13,6 +13,305 @@ const ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(ROOT, 'bin/bug-scan.js');
 const bug = { line: 1, severity: 'high', type: 'logic', category: 'logic', title: 'missing validation allows invalid data' };
 
+test('final unfenced JSON takes precedence over earlier fenced examples (scan 25)', () => {
+  const final = { 'src/a.js': [bug] };
+  for (const reply of [JSON.stringify(final), '```json\n' + JSON.stringify(final) + '\n```',
+    '```json\n{"src/a.js":[]}\n```\nFinal answer:\n' + JSON.stringify(final)]) {
+    assert.deepEqual(RN.extractJson(reply), final);
+  }
+});
+
+for (const reason of ['output-limit', 'progress-error', 'null-progress-error', 'undefined-progress-error']) test(`runner contains ${reason} failures and terminates its worker (scan 25)`, { timeout: 1000 }, async () => {
+  const { EventEmitter } = require('node:events');
+  const module = { exports: {} }, signals = [], timers = [];
+  const child = Object.assign(new EventEmitter(), { pid: process.pid, exitCode: null, signalCode: null,
+    stdout: new EventEmitter(), stderr: new EventEmitter() });
+  let pipesClosed = 0;
+  child.stdout.destroy = child.stderr.destroy = () => { pipesClosed++; };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
+    module, Buffer, setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {},
+    require: (name) => name === 'child_process' ? { spawn: () => child,
+      spawnSync: () => ({ status: 0, stdout: `${child.pid} 1 ${child.pid} fixture` }) }
+      : name === './identity' ? require('../bin/lib/identity') : require(name),
+    process: { platform: 'linux', env: { BUGSCAN_OPENCODE_BIN: process.execPath }, once() {}, kill: (pid, sig) => signals.push([pid, sig]) },
+  });
+  let callbacks = 0, settled = false;
+  const result = module.exports.runAgent({ runner: 'opencode', cwd: ROOT, prompt: 'fixture', maxOutputBytes: 8,
+    onOutput: () => {
+      callbacks++;
+      if (reason === 'null-progress-error') throw null;
+      if (reason === 'undefined-progress-error') throw undefined;
+      if (reason === 'progress-error') throw new Error('write failed');
+    } }).then((r) => { settled = true; return r; });
+  child.stdout.emit('data', Buffer.from('12345678'));
+  child.stdout.emit('data', Buffer.from('overflow'));
+  child.stdout.emit('data', Buffer.alloc(64));
+  // The worker ignores SIGTERM and keeps its output pipes open.
+  await Promise.resolve(); assert.equal(settled, false);
+  const escalation = timers.find((timer) => timer.ms === 10000); assert.ok(escalation); escalation.fn();
+  const reply = await result;
+  assert.equal(reply.ok, false); assert.match(reply.error, reason === 'output-limit' ? /output limit/ : /progress callback failed:/);
+  assert.equal(callbacks, 1); assert.ok(signals.some(([, sig]) => sig === 'SIGTERM'));
+  assert.ok(signals.some(([, sig]) => sig === 'SIGKILL')); assert.equal(pipesClosed, 2);
+});
+
+for (const flag of ['medium', 'big-kb', 'small-kb', 'sizes']) test(`init rejects nonfinite ${flag} before scheduling work (scan 25)`, (t) => {
+  const f = fixture(t); f.profile();
+  const result = f.cmd(['init', 'start', '--models', 'opus', '--efforts', 'low', '--' + flag, 'Infinity']);
+  assert.notEqual(result.status, 0); assert.match(result.stderr, /finite/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM calibrations')[0].n, 0);
+});
+
+for (const select of [['--all'], ['--profile', 'p']]) test(`restart supersedes older open repeats via ${select.join(' ')} (scan 25)`, (t) => {
+  const f = fixture(t); f.profile(); const original = f.start();
+  const replay = Number(f.run(['repeat', original]).match(/^scan (\d+)/m)[1]); f.drain(replay);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', original)[0].status, 'active');
+  const next = Number(f.run(['restart', ...select, '--force']).match(/^scan (\d+)/m)[1]);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', original)[0].status, 'superseded');
+  assert.deepEqual(f.sql("SELECT id FROM scans WHERE status IN ('active','stopped')").map((s) => s.id), [next]);
+});
+
+test('replay restores a required failed slice without reviving superseded whole files (scan 25)', (t) => {
+  const f = fixture(t); f.profile(); const first = f.start(); f.drain(first);
+  const d = f.db(), c = d.prepare('SELECT * FROM chunks WHERE scan_id=?').get(first), item = JSON.parse(c.items_json)[0];
+  d.prepare('UPDATE files SET slices_json=? WHERE scan_id=?').run(JSON.stringify([{ start: 1, end: 1 }, { start: 2, end: 2 }]), first);
+  d.prepare('UPDATE chunks SET items_json=? WHERE id=?').run(JSON.stringify([{ ...item, slice: 0 }]), c.id);
+  const ins = d.prepare("INSERT INTO chunks(scan_id,ord,unit,items_json,bytes,state) VALUES(?,1,?,?,1,'void')");
+  ins.run(first, c.unit, JSON.stringify([item]));
+  ins.run(first, c.unit, JSON.stringify([{ ...item, slice: 1 }])); d.close();
+  const replay = Number(f.run(['repeat', first]).match(/^scan (\d+)/m)[1]);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM chunks WHERE scan_id=?', replay)[0].n, 2);
+  f.drain(replay);
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=?', replay)[0].state, 'reviewed');
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', replay)[0].status, 'done');
+});
+
+test('stopped planners cannot settle follower plans before their final plan arrives (scan 25)', (t) => {
+  const f = fixture(t, { 'src/a.js': '// production\n', 'test/a.js': '// test\n' });
+  for (const name of ['a', 'b']) f.run(['profile', 'register', name, '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8']);
+  f.run(['start', '--profile', 'a,b']);
+  f.run(['set-run', 1, 'workflow-in-flight']); f.run(['stop', '--scan', 1]);
+  assert.match(f.run(['claim', 2]), /^NONE \(waiting for the plan/);
+  assert.ok(!JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=2')[0].options_json).planAdopted);
+  f.run(['apply-plan', 1], { include: [{ glob: 'test/', reason: 'inspect helper' }] });
+  assert.equal(f.sql("SELECT state FROM files WHERE scan_id=2 AND path='test/a.js'")[0].state, 'pending');
+});
+
+test('immediately stopped Workflow planners release followers without losing the cancellation task (scan 25)', (t) => {
+  const f = fixture(t);
+  for (const name of ['a', 'b']) f.run(['profile', 'register', name, '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8']);
+  f.run(['start', '--profile', 'a,b']); f.run(['set-run', 1, 'workflow-cancelled']);
+  assert.match(f.run(['stop', '--scan', 1, '--now']), /TASK workflow-cancelled/);
+  assert.equal(f.sql('SELECT workflow_task FROM scans WHERE id=1')[0].workflow_task, null);
+  const resumed = f.run(['continue', '--scan', 2]); assert.doesNotMatch(resumed, /waits for the plan/);
+  assert.match(f.run(['claim', 2, '--owner', 'follower']), /^CHUNK/);
+  assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=2')[0].options_json).planAdopted, 'none');
+});
+
+test('Workflow heuristic fallback stores planning before follower lanes launch (scan 25)', async () => {
+  let settled = false, followerReviewed = false, leadCalls = 0, followerCalls = 0;
+  const r = await workflow('scan', { cli: CLI, root: ROOT, scanId: 1, plan: true, workers: 1, lanes: 1,
+    follow: [{ scanId: 2, workers: 1, lanes: 1 }] }, async (prompt, opts) => {
+    if (opts.label === 'planner') return null;
+    if (opts.label === 'planner fallback') { assert.match(prompt, /apply-plan 1 --fallback/); settled = true; return { settled: true }; }
+    if (prompt.includes('claim --inline 1 ')) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { chunk: ++leadCalls === 1 ? 1 : null, files: 1, findings: 0 };
+    }
+    assert.ok(settled, 'follower cannot interpret an unsettled NONE as completed'); followerReviewed = true;
+    return { chunk: ++followerCalls === 1 ? 2 : null, files: 1, findings: 0 };
+  });
+  assert.ok(followerReviewed); assert.equal(r.chunks_reviewed, 2);
+});
+
+test('Workflow fallback shares its reviewer cap with followers (scan 25)', { timeout: 1000 }, async () => {
+  let leader = 0, follower = 0;
+  const r = await workflow('scan', { cli: CLI, root: ROOT, scanId: 1, plan: true, workers: 900, lanes: 1,
+    follow: [{ scanId: 2, workers: 1, lanes: 1 }] }, async (prompt, opts) => {
+    if (opts.label === 'planner') return null;
+    if (opts.label === 'planner fallback') return { settled: true };
+    if (prompt.includes('claim --inline 1 ')) return { chunk: ++leader, files: 1, findings: 0 };
+    return { chunk: ++follower === 1 ? 1001 : null, files: 1, findings: 0 };
+  });
+  assert.ok(follower >= 1, 'the leader must not exhaust the cap before followers start');
+  assert.ok(r.chunks_reviewed > 1);
+});
+
+test('Workflow fallback lets followers run when the first leader claim hits its budget (scan 25)', { timeout: 10000 }, async (t) => {
+  const f = fixture(t);
+  for (const name of ['a', 'b']) f.run(['profile', 'register', name, '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8']);
+  f.run(['start', '--profile', 'a,b', '--max-usd', 1]); f.run(['set-run', 1, 'workflow-budget']);
+  const d = f.db(); d.prepare("INSERT INTO agent_runs(scan_id,kind,runner,started,ok,usd) VALUES(1,'plan','claude',?,1,2)").run(new Date().toISOString()); d.close();
+  const result = await workflow('scan', { cli: CLI, root: f.repo, home: f.store, scanId: 1, plan: true, workers: 1, lanes: 1,
+    follow: [{ scanId: 2, workers: 1, lanes: 1 }] }, async (prompt, opts) => {
+    if (opts.label === 'planner') return null;
+    if (opts.label === 'planner fallback') { f.run(['apply-plan', 1, '--fallback']); return { settled: true }; }
+    const scan = Number(prompt.match(/claim --inline (\d+)/)[1]), owner = prompt.match(/--owner (\S+)/)[1];
+    const claimed = f.run(['claim', scan, '--owner', owner]);
+    if (claimed.startsWith('NONE')) return { chunk: null, files: 0, findings: 0 };
+    const chunk = Number(claimed.match(/^CHUNK (\d+)/)[1]); f.run(['submit', scan, chunk, '--owner', owner, '--file', 'src/a.js'], []);
+    return { chunk, files: 1, findings: 0 };
+  });
+  assert.equal(result.chunks_reviewed, 1);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=1')[0].status, 'stopped');
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=2')[0].status, 'done');
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=1')[0].plan_json, '{}');
+});
+
+test('fallback planning preserves existing plans and owned work (scan 25)', (t) => {
+  for (const planned of [false, true]) {
+    const f = fixture(t); f.profile(); const scan = f.start();
+    if (planned) f.run(['apply-plan', scan], { units: [{ name: 'saved-unit', globs: ['src/'] }] });
+    f.run(['claim', scan, '--owner', 'healthy']);
+    const before = f.sql('SELECT plan_json FROM scans WHERE id=?', scan)[0].plan_json;
+    f.run(['apply-plan', scan, '--fallback']);
+    assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', scan)[0].plan_json, before);
+    assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE scan_id=? AND state='claimed' AND owner='healthy'", scan)[0].n, 1);
+  }
+});
+
+test('a failed fallback settlement leaves Workflow review pending (scan 25)', async () => {
+  let calls = 0;
+  const result = await workflow('scan', { cli: CLI, root: ROOT, scanId: 1, plan: true, workers: 1 }, async (_, opts) => {
+    calls++; assert.ok(['planner', 'planner fallback'].includes(opts.label)); return null;
+  });
+  assert.equal(calls, 2); assert.equal(result.failed_agents, 1); assert.equal(result.chunks_reviewed, 0);
+});
+
+test('CLI failed-planner fallback persists before a spending-limited claim (scan 25)', (t) => {
+  const f = fixture(t);
+  t.after(installRunner(f, 'claude', `if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
+    console.log(JSON.stringify({result:'not a plan',total_cost_usd:2,usage:{input_tokens:0,output_tokens:0}}));`));
+  for (const name of ['a', 'b']) f.run(['profile', 'register', name, '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8']);
+  f.run(['start', '--profile', 'a,b', '--max-usd', 5]); f.run(['run', 1]);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=1')[0].plan_json, '{}');
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=1')[0].status, 'stopped');
+  assert.match(f.run(['claim', 2, '--owner', 'follower']), /^CHUNK/);
+});
+
+test('last triage submission finalizes the run without an extra empty claim (scan 25)', (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]);
+  f.run(['auto-triage', 'start', '--runner', 'codex']); f.run(['auto-triage', 'claim', 1, '--owner', 'worker']);
+  f.run(['auto-triage', 'submit', 1, 1, '--owner', 'worker'], [{ id: 1, verdict: 'real', severity: 'high', type: 'logic', fix_loc: 2, issue: null, note: 'Confirmed fixture.' }]);
+  assert.equal(f.sql('SELECT status FROM triage_runs WHERE id=1')[0].status, 'done');
+  f.run(['auto-triage', 'continue', 1]);
+  assert.equal(f.sql('SELECT status FROM triage_runs WHERE id=1')[0].status, 'done');
+});
+
+test('late worker cleanup preserves a replacement owner (scan 25)', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start();
+  const chunk = Number(f.run(['claim', scan, '--owner', 'replacement']).match(/^CHUNK (\d+)/)[1]);
+  const source = fs.readFileSync(CLI, 'utf8');
+  const cleanup = source.slice(source.indexOf('function releaseChunk('), source.indexOf('let stopSignalsInstalled'));
+  const d = f.db(); t.after(() => d.close());
+  const context = { tx: (fn) => fn(d), scan, chunk, attempts: new Map() };
+  vm.runInNewContext(cleanup + '\nreleaseChunk(scan,chunk,attempts,"stale");', context);
+  assert.equal(f.sql('SELECT owner FROM chunks WHERE id=?', chunk)[0].owner, 'replacement');
+  vm.runInNewContext('releaseChunk(scan,chunk,attempts,"replacement");', context);
+  assert.equal(f.sql('SELECT state FROM chunks WHERE id=?', chunk)[0].state, 'pending');
+});
+
+test('concurrent profile registration allocates unique versions atomically (scan 25)', { timeout: 10000 }, async (t) => {
+  const f = fixture(t); f.profile();
+  const preload = path.join(f.dir, 'synchronize-version.cjs'), ready = path.join(f.dir, 'first-ready'), competing = path.join(f.dir, 'second-attempt'), release = path.join(f.dir, 'release-first');
+  fs.writeFileSync(preload, `const {DatabaseSync}=require('node:sqlite'),fs=require('node:fs');const original=DatabaseSync.prototype.prepare,exec=DatabaseSync.prototype.exec;
+    const first=process.env.PROFILE_ALLOCATION_ROLE==='first';
+    DatabaseSync.prototype.exec=function(sql){if(!first&&sql==='BEGIN IMMEDIATE'&&fs.existsSync(${JSON.stringify(ready)}))fs.writeFileSync(${JSON.stringify(competing)},'transaction attempted');return exec.call(this,sql)};
+    DatabaseSync.prototype.prepare=function(sql){const st=original.call(this,sql);if(sql.startsWith('SELECT MAX(version)')){
+      const get=st.get.bind(st);st.get=(...args)=>{const r=get(...args);fs.writeFileSync(first?${JSON.stringify(ready)}:${JSON.stringify(competing)},'allocation read');
+        const end=Date.now()+5000;while(!fs.existsSync(${JSON.stringify(release)})){if(Date.now()>end)throw Error('allocation barrier timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)}return r}}return st};`);
+  f.env.NODE_OPTIONS = `--require=${preload}`;
+  const runs = [];
+  t.after(() => { for (const r of runs) r.child.kill('SIGKILL'); });
+  const waitForFile = async (file) => { const end = Date.now() + 5000; while (!fs.existsSync(file)) { assert.ok(Date.now() < end, 'allocation barrier was not reached'); await new Promise((resolve) => setTimeout(resolve, 10)); } };
+  f.env.PROFILE_ALLOCATION_ROLE = 'first';
+  runs.push(asyncCommand(f, ['profile', 'register', 'parallel', '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8', '--no-plan']));
+  await waitForFile(ready);
+  f.env.PROFILE_ALLOCATION_ROLE = 'second';
+  runs.push(asyncCommand(f, ['profile', 'register', 'parallel', '--prompt', 'default', '--model', 'sonnet', '--chunk-kb', '8', '--no-plan']));
+  await waitForFile(competing); fs.writeFileSync(release, 'go');
+  const results = await Promise.all(runs.map((r) => r.done));
+  for (const result of results) assert.equal(result.code, 0, result.err);
+  assert.deepEqual(f.sql("SELECT version FROM review_profiles WHERE name='parallel' ORDER BY version").map((r) => r.version), [1, 2]);
+});
+
+test('scan removal rechecks liveness under its write lock (scan 25)', { timeout: 10000 }, async (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.run(['stop', '--scan', scan]);
+  const ready = path.join(f.dir, 'ready'), proceed = path.join(f.dir, 'proceed'), preload = path.join(f.dir, 'pause-removal.cjs');
+  fs.writeFileSync(preload, `const {DatabaseSync}=require('node:sqlite'),fs=require('node:fs');const original=DatabaseSync.prototype.prepare;let paused=false;
+    DatabaseSync.prototype.prepare=function(sql){const st=original.call(this,sql);if(!sql.startsWith('SELECT * FROM scans WHERE'))return st;
+      const get=st.get.bind(st);st.get=(...args)=>{const r=get(...args);if(!paused&&r?.status==='stopped'){paused=true;fs.writeFileSync(${JSON.stringify(ready)},'ready');
+        const end=Date.now()+5000;while(!fs.existsSync(${JSON.stringify(proceed)})){if(Date.now()>end)throw Error('removal barrier timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)}}return r};return st};`);
+  f.env.NODE_OPTIONS = `--require=${preload}`; const running = asyncCommand(f, ['scans', 'rm', scan]); delete f.env.NODE_OPTIONS;
+  t.after(() => running.child.kill('SIGKILL'));
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(ready)) { assert.ok(Date.now() < deadline, 'removal did not reach its barrier'); await new Promise((resolve) => setTimeout(resolve, 10)); }
+  f.run(['continue', '--scan', scan]); fs.writeFileSync(proceed, 'go');
+  const result = await running.done; assert.notEqual(result.code, 0); assert.match(result.err, /active/);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'active');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE scan_id=? AND state!='void'", scan)[0].n, 1);
+});
+
+test('JSON-escaped Workflow paths retain spend attribution and cached costs (scan 25)', (t) => {
+  const f = fixture(t, undefined, 'store"with\\escapes'); f.profile(); const scan = f.start('p', ['--max-usd', '1']);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  const task = `Run: BUGSCAN_HOME='${f.store}' node x -C '${f.repo}' claim --inline ${scan}\n${'padding'.repeat(4000)}`;
+  fs.writeFileSync(path.join(dir, 'agent-review.jsonl'), [
+    { type: 'user', message: { content: task } },
+    { type: 'assistant', message: { id: 'cost', model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } },
+  ].map(JSON.stringify).join('\n') + '\n');
+  for (let i = 0; i < 2; i++) assert.match(f.run(['limits', '--scan', scan]), /spend: \$1\.20/);
+  assert.match(f.run(['claim', scan]), /^NONE \(spend/);
+});
+
+test('a Workflow head ending in an incomplete JSON escape still attributes spending (scan 25)', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start('p', ['--max-usd', '1']);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  const command = `Run: BUGSCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${scan}\n`;
+  const prefixBytes = Buffer.byteLength(JSON.stringify({ type: 'user', message: { content: command } }).slice(0, -3));
+  const content = command + 'x'.repeat(19999 - prefixBytes) + '\n' + 'x'.repeat(21000);
+  const transcript = [ { type: 'user', message: { content } },
+    { type: 'assistant', message: { id: 'cost', model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } } ].map(JSON.stringify).join('\n') + '\n';
+  assert.equal(Buffer.from(transcript)[19999], 92);
+  fs.writeFileSync(path.join(dir, 'agent-review.jsonl'), transcript);
+  for (let i = 0; i < 2; i++) assert.match(f.run(['limits', '--scan', scan]), /spend: \$1\.20/);
+  assert.match(f.run(['claim', scan]), /^NONE \(spend/);
+});
+
+test('empty scan enumeration stays JSON for benchmark-only store exports (scan 25)', (t) => {
+  const f = fixture(t); f.run(['init', 'start', '--models', 'opus', '--efforts', 'low']);
+  assert.deepEqual(JSON.parse(f.run(['scans', '--json'])), []);
+  const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  fs.writeFileSync(config, '{}');
+  const result = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', path.dirname(f.store), '--config', config, '--out', out], { env: f.env, encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr); assert.ok(fs.existsSync(out));
+});
+
+test('below-threshold effort studies retain effort and complete prices (scan 25)', (t) => {
+  const f = fixture(t); const ids = [];
+  for (const effort of ['low', 'high']) { f.profile(effort, ['--effort', effort]); const id = f.start(effort); f.drain(id, [bug]); ids.push(id); }
+  const d = f.db();
+  for (const id of ids) d.prepare("INSERT INTO agent_runs(scan_id,kind,runner,started,ok,usd) VALUES(?,'review','claude',?,1,?)").run(id, new Date().toISOString(), id);
+  d.close();
+  const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  fs.writeFileSync(config, JSON.stringify({ minScanKb: 100, effortStudies: [{ store: path.basename(f.store), scans: ids, combos: [ids] }] }));
+  const exportData = () => spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', path.dirname(f.store), '--config', config, '--out', out], { env: f.env, encoding: 'utf8', timeout: 15000 });
+  let result = exportData(); assert.equal(result.status, 0, result.stderr);
+  let study = JSON.parse(fs.readFileSync(out)).repos[0].efforts[0];
+  assert.deepEqual(study.rows.map((r) => r.effort), ['low', 'high']);
+  assert.deepEqual(study.rows.map((r) => r.usd), ids); assert.equal(study.combos[0].usd, 3);
+  fs.writeFileSync(config, JSON.stringify({ minScanKb: 100, stores: { [path.basename(f.store)]: { noPrice: [ids[1]] } }, effortStudies: [{ store: path.basename(f.store), scans: ids, combos: [ids] }] }));
+  result = exportData(); assert.equal(result.status, 0, result.stderr);
+  study = JSON.parse(fs.readFileSync(out)).repos[0].efforts[0]; assert.equal(study.combos[0].usd, null);
+  fs.writeFileSync(config, JSON.stringify({ minScanKb: 100, effortStudies: [{ store: path.basename(f.store), scans: ids, combos: [ids] }] }));
+  f.exec(`UPDATE agent_runs SET usd=NULL WHERE scan_id=${ids[1]}`);
+  result = exportData(); assert.equal(result.status, 0, result.stderr);
+  study = JSON.parse(fs.readFileSync(out)).repos[0].efforts[0]; assert.equal(study.rows[1].usd, null); assert.equal(study.combos[0].usd, null);
+  const mixed = f.db(); mixed.prepare("INSERT INTO agent_runs(scan_id,kind,runner,started,ok,usd) VALUES(?,'review','claude',?,1,3)").run(ids[1], new Date().toISOString()); mixed.close();
+  result = exportData(); assert.equal(result.status, 0, result.stderr);
+  study = JSON.parse(fs.readFileSync(out)).repos[0].efforts[0]; assert.equal(study.rows[1].usd, null); assert.equal(study.combos[0].usd, null);
+});
+
 test('Codex missing terminal usage remains unknown while complete zero and aggregate usage remain known', () => {
   const encode = (events) => events.map((e) => JSON.stringify(e)).join('\n');
   const parse = (events) => RN.RUNNERS.codex.parse(encode(events));

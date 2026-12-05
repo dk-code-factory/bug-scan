@@ -27,6 +27,54 @@ async function waitFor(predicate, message) {
 }
 const workerBarrier = (f, parties) => ({ FAKE_WORKER_BARRIER: path.join(f.dir, 'worker-barrier'), FAKE_WORKER_PARTIES: JSON.stringify(parties) });
 
+test('finalization excludes concurrent submissions across both completion counts (scan 25)', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start(); f.apply(scan);
+  f.exec(`UPDATE files SET state='reviewed' WHERE scan_id=${scan} AND state!='excluded'`);
+  const database = path.join(f.env.BUGSCAN_HOME, 'codescan.db'), d = new DatabaseSync(database), competitor = new DatabaseSync(database);
+  t.after(() => { competitor.close(); d.close(); });
+  let attempted = false;
+  const wrapper = { prepare: (sql) => {
+    const st = d.prepare(sql);
+    if (!sql.includes("FROM perf_details WHERE scan_id=? AND state!='done'")) return st;
+    return { get: (...args) => {
+      attempted = true;
+      assert.throws(() => competitor.prepare("UPDATE files SET state='pending' WHERE scan_id=?").run(scan), /locked/);
+      return st.get(...args);
+    } };
+  } };
+  const p = P.create({ db: () => wrapper,
+    tx: (fn) => { d.exec('BEGIN IMMEDIATE'); try { const r = fn(d); d.exec('COMMIT'); return r; } catch (e) { d.exec('ROLLBACK'); throw e; } },
+    getScan: (id) => d.prepare('SELECT * FROM scans WHERE id=?').get(id),
+    setScanStatus: (id, status) => d.prepare('UPDATE scans SET status=? WHERE id=?').run(status, id) });
+  assert.equal(p.finalize(scan), true); assert.ok(attempted);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'done');
+});
+
+test('audit-only continuation terminates workers and clears its reservation on signals (scan 25)', { timeout: 15000 }, async (t) => {
+  let child, ready;
+  t.after(() => {
+    if (child) child.kill('SIGKILL');
+    if (ready && fs.existsSync(ready)) for (const pid of fs.readFileSync(ready, 'utf8').trim().split('\n').map(Number)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+  });
+  const f = fixture(t); f.profile('base');
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD')]);
+  ready = path.join(f.dir, 'audit-worker');
+  const bin = path.join(f.dir, 'slow-auditor');
+  fs.writeFileSync(bin, `#!${process.execPath}\nconst fs=require('node:fs');
+    if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
+    const prompt=fs.readFileSync(0,'utf8');if(!prompt.startsWith('PERFORMANCE PATH AUDIT'))throw Error('expected audit-only work');
+    fs.appendFileSync(${JSON.stringify(ready)},process.pid+'\\n');setInterval(()=>{},1000);`, { mode: 0o755 });
+  child = spawn(process.execPath, [CLI, 'perf', 'benchmark', 'continue', 1, '--reaudit'],
+    { cwd: f.repo, env: { ...f.env, BUGSCAN_CODEX_BIN: bin }, stdio: 'ignore' });
+  const done = once(child, 'close');
+  await waitFor(() => fs.existsSync(ready), 'audit worker did not start');
+  const pids = fs.readFileSync(ready, 'utf8').trim().split('\n').map(Number);
+  child.kill('SIGTERM');
+  assert.equal((await done)[0], 130);
+  await waitFor(() => pids.every((pid) => !RN.processIdentity(pid)), 'audit worker survived its parent');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM config WHERE key='perf_benchmark_runner:1'")[0].n, 0);
+});
+
 test('ordinary strategy snapshots are the exact evaluated frozen procedures and independent copies', () => {
   const { gunzipSync } = require('node:zlib');
   const report = JSON.parse(gunzipSync(fs.readFileSync(path.resolve(__dirname, '../experiments/performance/rust-cycle-5.json.gz')))).report;

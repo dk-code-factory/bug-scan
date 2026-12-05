@@ -83,7 +83,14 @@ if (args.plan) {
     schema: { type: 'object', properties: { chunks: { type: 'integer' }, notes: { type: 'string' } }, required: ['chunks'] },
   })
   if (r && typeof r.chunks === 'number') workers = r.chunks
-  else log('planner failed; reviewing with the heuristic chunking')
+  else {
+    log('planner failed; settling heuristic planning before review')
+    const fallback = await agent(`Run exactly this command:\n  ${CLI} apply-plan ${args.scanId} --fallback\nIt records heuristic planning only when no plan or review already exists. Return {"settled":true} only after the command succeeds.`, {
+      label: 'planner fallback', phase: 'Plan', ...(args.model ? { model: args.model } : {}), ...(args.effort ? { effort: args.effort } : {}),
+      schema: { type: 'object', properties: { settled: { type: 'boolean' } }, required: ['settled'] },
+    })
+    if (!fallback || !fallback.settled) return { chunks_reviewed: 0, files: 0, findings: 0, failed_agents: 1 }
+  }
 }
 
 // Reviewers run in lanes rather than one queued agent per chunk: each lane keeps starting

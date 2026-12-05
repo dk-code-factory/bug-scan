@@ -28,6 +28,18 @@ function fixture(t) {
   return { cache, source, dest, env, store, rows, upgrade: (opts) => upgradeCache({ env, ...opts }) };
 }
 
+for (const direction of ['destination-inside-source', 'source-inside-destination']) test(`upgrade rejects overlapping real cache roots: ${direction}`, (t) => {
+  const f = fixture(t);
+  if (direction === 'destination-inside-source') {
+    const store = f.store('nested'); fs.symlinkSync(store, f.dest);
+  } else {
+    fs.rmSync(f.source, { recursive: true }); fs.mkdirSync(f.dest);
+    const inside = f.store('nested', f.dest); fs.symlinkSync(inside, f.source);
+  }
+  assert.throws(() => f.upgrade(), /cache roots overlap/);
+  assert.ok(!fs.existsSync(path.join(f.dest, '.code-scan-upgrade-lock.db')));
+});
+
 test('upgrade imports every store, logs, artifacts, root files and symlinks; repeats safely', (t) => {
   const f = fixture(t); f.store('one'); f.store('two');
   fs.writeFileSync(path.join(f.source, 'rate-limits-test.json'), '{"limit":5}');

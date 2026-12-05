@@ -76,7 +76,7 @@ function anonymizeSiteData(source) {
     };
     return {
       name: projectLabel(index),
-      lang: text(r.lang, /^[a-z+#]+$/, 'language'),
+      lang: text(r.lang, /^(?:[a-z+#]+|c\/c\+\+)$/, 'language'),
       scans: scans.map((s) => ({ id: scanIds.get(key(s.store, s.id)), ...setup(s),
         runner: text(s.runner, /^(claude|codex|gemini|agy|copilot|cursor|opencode)$/, 'runner'),
         revision: revision(s), ...fields(s, scanMetrics), severity: severity(s.severity),

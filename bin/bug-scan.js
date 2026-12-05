@@ -268,7 +268,7 @@ function pathMatcher(spec) {
 
 // ------------------------------------------------------------------ arg parse
 
-const BOOL_FLAGS = new Set(['reclaim', 'close', 'no-dismissed', 'all-versions', 'retired', 'include-tests', 'force', 'no-plan', 'replan', 'now', 'all',
+const BOOL_FLAGS = new Set(['fallback', 'reclaim', 'close', 'no-dismissed', 'all-versions', 'retired', 'include-tests', 'force', 'no-plan', 'replan', 'now', 'all',
   'latest', 'stale', 'no-stale', 'reported', 'unreported', 'primary-only', 'new',
   'ambiguous', 'dry-run', 'json', 'help', 'include-reported', 'include-stale', 'gone', 'include-gone', 'reset-scope', 'inline', 'rules', 'recheck',
   'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'full', 'uninstall', 'user', 'project', 'matrix', 'allow-unsearched', 'no-preflight']);
@@ -678,14 +678,15 @@ function runnableProfile(ref) {
 
 /** Store a spec under a name: the existing version when unchanged, else the next version. */
 function registerSpec(name, spec, { promptSource = null, note = null, legacy = 0 } = {}) {
-  const d = db();
   const hash = specHash(spec);
-  const ex = d.prepare('SELECT * FROM review_profiles WHERE name=? AND hash=?').get(name, hash);
-  if (ex) return { p: profileRow(ex), created: false };
-  const v = (d.prepare('SELECT MAX(version) m FROM review_profiles WHERE name=?').get(name).m || 0) + 1;
-  const r = d.prepare('INSERT INTO review_profiles(name,version,hash,spec_json,prompt_source,note,legacy,created) VALUES(?,?,?,?,?,?,?,?)')
-    .run(name, v, hash, JSON.stringify(canon(spec)), promptSource, note, legacy, now());
-  return { p: profileById(r.lastInsertRowid), created: true };
+  return tx((d) => {
+    const ex = d.prepare('SELECT * FROM review_profiles WHERE name=? AND hash=?').get(name, hash);
+    if (ex) return { p: profileRow(ex), created: false };
+    const v = (d.prepare('SELECT MAX(version) m FROM review_profiles WHERE name=?').get(name).m || 0) + 1;
+    const r = d.prepare('INSERT INTO review_profiles(name,version,hash,spec_json,prompt_source,note,legacy,created) VALUES(?,?,?,?,?,?,?,?)')
+      .run(name, v, hash, JSON.stringify(canon(spec)), promptSource, note, legacy, now());
+    return { p: profileById(r.lastInsertRowid), created: true };
+  });
 }
 
 /** Spec from `profile register` flags. */
@@ -810,8 +811,7 @@ function scanPromptText(scan) {
  * scope) becomes `legacy-<prompt name>@N`, and the scan, its ledger rows and its seen rows are linked.
  */
 function migrateLegacyScans(d) {
-  d.exec('BEGIN IMMEDIATE');
-  try {
+  tx(() => {
     for (const s of d.prepare("SELECT * FROM scans WHERE kind='scan' AND profile_id IS NULL ORDER BY id").all()) {
       const o = JSON.parse(s.options_json);
       const row = d.prepare('SELECT text FROM profiles WHERE name=?').get(s.profile_name);
@@ -831,8 +831,7 @@ function migrateLegacyScans(d) {
       d.prepare('UPDATE seen SET profile_id=? WHERE scan_id=?').run(p.id, s.id);
       d.prepare('UPDATE findings SET profile_name=? WHERE first_scan=?').run(name, s.id);
     }
-    d.exec('COMMIT');
-  } catch (e) { try { d.exec('ROLLBACK'); } catch (ignored) { /* none open */ } throw e; }
+  });
 }
 
 // ------------------------------------------------------------ scan selection
@@ -1320,7 +1319,8 @@ function createScan(f, opts, prof, { commit, label = null, planFrom = null, plan
 
 /** Whether a batch leader's planning is over (plan applied, failed, or skipped). */
 function planSettled(lead) {
-  if (lead.plan_json || lead.status !== 'active') return true;
+  if (lead.plan_json || !['active', 'stopped'].includes(lead.status)) return true;
+  if (lead.status === 'stopped' && !lead.workflow_task) return true;
   if (JSON.parse(lead.options_json).noPlan) return true;
   if (/^pid:/.test(lead.workflow_task || '') && pidAlive(lead.workflow_task) === false) return true; // its runner exited without a plan
   return !!db().prepare("SELECT 1 FROM chunks WHERE scan_id=? AND state IN ('claimed','done') LIMIT 1").get(lead.id);
@@ -1444,7 +1444,7 @@ function cmdStart(a) {
 function cmdRestart(a) {
   rejectSpecFlags(a.f, 'restart');
   const d = db();
-  const latestOf = (name) => d.prepare("SELECT * FROM scans WHERE kind='scan' AND profile_name=? ORDER BY id DESC LIMIT 1").get(name);
+  const latestOf = (name) => d.prepare("SELECT * FROM scans WHERE kind='scan' AND profile_name=? AND status!='deleted' ORDER BY (status IN ('active','stopped')) DESC, id DESC LIMIT 1").get(name);
   let pairs;
   if (a.f.all) {
     const names = [...new Set(openScans().map((s) => s.profile_name))];
@@ -1459,7 +1459,8 @@ function cmdRestart(a) {
   }
   const commit = git(['rev-parse', 'HEAD']).trim();
   const items = pairs.map(({ prev, prof }) => ({ prof, commit, opts: optsFromProfile(prof, a.f, prev ? JSON.parse(prev.options_json) : {}) }));
-  createBatch(items, a.f, pairs.filter(({ prev }) => prev && ['active', 'stopped'].includes(prev.status)).map(({ prev }) => prev.id));
+  const names = new Set(pairs.map(({ prof }) => prof.name));
+  createBatch(items, a.f, openScans().filter((s) => names.has(s.profile_name)).map((s) => s.id));
 }
 
 /** Put a repeated scan's own chunks back in the queue (it is never repacked: chunks stay as copied). */
@@ -1538,6 +1539,9 @@ function cmdStop(a) {
       if (now_) {
         d.prepare("UPDATE chunks SET state='void' WHERE scan_id=? AND state='claimed'").run(scan.id);
         d.prepare("UPDATE files SET state=CASE WHEN slices_done='[]' THEN 'pending' ELSE 'partial' END WHERE scan_id=? AND state='in_progress'").run(scan.id);
+        if (scan.workflow_task && !/^pid:/.test(scan.workflow_task)) {
+          d.prepare('UPDATE scans SET workflow_task=NULL WHERE id=? AND workflow_task=?').run(scan.id, scan.workflow_task);
+        }
       }
     });
     out(`scan ${scan.id} ${a.f.close ? 'closed' : 'stopped'}; workers stop claiming new chunks${now_ ? ', claimed chunks released' : ' and in-flight chunks finish'}`);
@@ -1579,6 +1583,21 @@ function cmdRepeat(a) {
         JSON.stringify(runRecord(prof, { repeatOf: src.id })), src.plan_json, src.dirset_hash, now(), now());
       const id = Number(r.lastInsertRowid);
       const chunks = d.prepare("SELECT * FROM chunks WHERE scan_id=? AND state!='void' ORDER BY ord, id").all(src.id);
+      // Legacy sliced scans can leave a required slice void after a worker failure.
+      // Restore only missing slice keys, never superseded whole-file chunks.
+      const covered = new Set(chunks.flatMap((c) => JSON.parse(c.items_json).map((it) => JSON.stringify([it.path, it.slice]))));
+      const sliced = new Map(d.prepare('SELECT path,slices_json FROM files WHERE scan_id=? AND slices_json IS NOT NULL').all(src.id)
+        .map((f) => [f.path, JSON.parse(f.slices_json)]));
+      for (const c of d.prepare("SELECT * FROM chunks WHERE scan_id=? AND state='void' ORDER BY id DESC").all(src.id)) {
+        const items = JSON.parse(c.items_json).filter((it) => {
+          const key = JSON.stringify([it.path, it.slice]);
+          if (!Number.isInteger(it.slice) || !sliced.get(it.path)?.[it.slice] || covered.has(key)
+            || covered.has(JSON.stringify([it.path, undefined]))) return false;
+          covered.add(key); return true;
+        });
+        if (items.length) chunks.push({ ...c, items_json: JSON.stringify(items), bytes: items.reduce((n, it) => n + Number(it.bytes || 0), 0) });
+      }
+      chunks.sort((a, b) => a.ord - b.ord || a.id - b.id);
       const inChunk = new Set(chunks.flatMap((c) => JSON.parse(c.items_json).map((it) => it.path)));
       for (const f of d.prepare('SELECT * FROM files WHERE scan_id=?').all(src.id)) {
         const state = inChunk.has(f.path) ? 'pending' : f.state === 'unchanged' || f.state === 'excluded' ? f.state : 'excluded';
@@ -1724,7 +1743,7 @@ class PlanError extends Error {}
 
 function cmdApplyPlan(a) {
   const scan = a.pos[0] ? getScan(a.pos[0]) : scanArg(a.f);
-  const src = a.f.file ? fs.readFileSync(a.f.file, 'utf8') : fs.readFileSync(0, 'utf8');
+  const src = a.f.fallback ? '{}' : a.f.file ? fs.readFileSync(a.f.file, 'utf8') : fs.readFileSync(0, 'utf8');
   let plan;
   try { plan = JSON.parse(src); } catch (e) { die(`plan is not valid JSON: ${e.message}`); }
   for (const k of ['include', 'exclude', 'units', 'groups']) {
@@ -1733,18 +1752,23 @@ function cmdApplyPlan(a) {
   let res;
   try {
     res = tx(() => {
-      const r = applyPlan(scan, plan);
+      const current = getScan(scan.id);
+      if (a.f.fallback && (current.plan_json || db().prepare("SELECT 1 FROM chunks WHERE scan_id=? AND state IN ('claimed','done') LIMIT 1").get(scan.id))) return null;
+      if (a.f.fallback && !['active', 'stopped'].includes(current.status)) throw new PlanError(`scan ${scan.id} is ${current.status}`);
+      const r = applyPlan(current, plan);
       const pk = pack(getScan(scan.id));
       if (!pk.chunks && !pk.keptClaims) setScanStatus(scan.id, 'done');
-      else if (scan.status === 'done') setScanStatus(scan.id, 'active');
+      else if (current.status === 'done') setScanStatus(scan.id, 'active');
       return { ...r, ...pk };
     });
   } catch (e) {
     if (e instanceof PlanError) die(e.message);
     throw e;
   }
-  out(`plan applied: +${res.added} included, -${res.removed} excluded, ${(plan.units || []).length} units`);
-  out(`chunks=${res.chunks} files=${res.files} bytes=${kb(res.bytes)}`);
+  if (res) {
+    out(`plan applied: +${res.added} included, -${res.removed} excluded, ${(plan.units || []).length} units`);
+    out(`chunks=${res.chunks} files=${res.files} bytes=${kb(res.bytes)}`);
+  } else out('planning already settled; existing plan and work preserved');
   // scans started in the same batch wait for this plan
   if (scan.kind === 'scan') adoptFollowers(scan.id);
 }
@@ -1960,7 +1984,7 @@ function cmdRelease(a) {
   const scanId = Number(a.pos[0]);
   const count = tx((d) => {
     const rows = d.prepare("SELECT id FROM chunks WHERE scan_id=? AND owner=? AND state='claimed'").all(scanId, String(a.f.owner));
-    for (const r of rows) releaseChunk(scanId, r.id, new Map());
+    for (const r of rows) releaseChunk(scanId, r.id, new Map(), String(a.f.owner));
     return rows.length;
   });
   out(`released ${count} chunk(s)`);
@@ -2799,14 +2823,14 @@ function cmdInit(a) {
     const prof = promptFromFlags(a.f);
     const commit = git(['rev-parse', 'HEAD']).trim();
     const medium = Number(a.f.medium || DEFAULT_CHUNK_KB);
-    if (!(medium >= MIN_CHUNK_KB)) die(`--medium must be at least ${MIN_CHUNK_KB} (KB)`);
+    if (!Number.isFinite(medium) || !(medium >= MIN_CHUNK_KB)) die(`--medium must be finite and at least ${MIN_CHUNK_KB} (KB)`);
     const bigKb = Number(a.f['big-kb'] || a.f['sample-kb'] || INIT_BIG_KB);
     const smallKb = Number(a.f['small-kb'] || a.f['sample-kb'] || INIT_SMALL_KB);
-    if (!(bigKb > 0) || !(smallKb > 0)) die('--big-kb / --small-kb must be positive (KB)');
+    if (!Number.isFinite(bigKb) || !Number.isFinite(smallKb) || !(bigKb > 0) || !(smallKb > 0)) die('--big-kb / --small-kb must be finite and positive (KB)');
     let sizes = null;
     if (a.f.sizes !== undefined) {
       sizes = [...new Set(listFlag(a.f.sizes).map(Number))].sort((x, y) => x - y);
-      if (!sizes.length || sizes.some((s) => !(s >= MIN_CHUNK_KB))) die(`--sizes: chunk sizes in KB, each at least ${MIN_CHUNK_KB}`);
+      if (!sizes.length || sizes.some((s) => !Number.isFinite(s) || !(s >= MIN_CHUNK_KB))) die(`--sizes: finite chunk sizes in KB, each at least ${MIN_CHUNK_KB}`);
     }
     const efforts = a.f.efforts !== undefined ? listFlag(a.f.efforts) : null;
     if (a.f.efforts !== undefined && !(efforts && efforts.length)) die('--efforts: a comma-separated list of levels');
@@ -3247,11 +3271,10 @@ function transcriptSpendUsd(scan) {
   const d = db();
   d.exec(`CREATE TABLE IF NOT EXISTS spend_files2 (path TEXT PRIMARY KEY, size INTEGER NOT NULL, scan_key TEXT,
     usd REAL NOT NULL, last_id TEXT)`);
-  // Earlier ownership matchers cached fallback --rules reviewers as unrelated. Reclassify those
-  // unchanged transcripts once after upgrading, including heads too short to decide an owner.
-  if (cfgGet('_spend_owner_format') !== '3') tx(() => {
-    d.prepare("DELETE FROM spend_files2 WHERE scan_key='' OR scan_key IS NULL").run();
-    cfgSet('_spend_owner_format', '3');
+  // Reclassify unmatched transcripts and owners previously read with undecoded JSON escapes.
+  if (cfgGet('_spend_owner_format') !== '4') tx(() => {
+    d.prepare("DELETE FROM spend_files2 WHERE scan_key='' OR scan_key IS NULL OR instr(scan_key,char(92))>0").run();
+    cfgSet('_spend_owner_format', '4');
   });
   const spendHome = process.env.BUGSCAN_READONLY_REPO === '1' && process.env.BUGSCAN_SPEND_HOME || process.env.BUGSCAN_HOME;
   const origins = JSON.parse(cfgGet('_upgrade_origins', '[]'));
@@ -3294,7 +3317,16 @@ function transcriptSpendUsd(scan) {
       if (belongs === null) {
         const head = Buffer.alloc(Math.min(size, 20000));
         fs.readSync(fd, head, 0, head.length, 0);
-        const m = head.toString('utf8').match(owner);
+        // Ownership lives in JSON string values: decode escapes before shell words.
+        const strings = head.toString('utf8').match(/"(?:[^"\\]|\\.)*(?:"|\\?$)/g) || [];
+        const m = strings.map((s) => {
+          // The task string can extend past the bounded head read.
+          for (let trim = 0; trim < 7 && trim < s.length; trim++) {
+            const part = trim ? s.slice(0, -trim) : s;
+            try { return JSON.parse(part.endsWith('"') ? part : part + '"').match(owner); } catch { /* incomplete escape */ }
+          }
+          return null;
+        }).find(Boolean);
         const ownerKey = m ? `${unshw(m[2])}|${m[1] ? path.resolve(unshw(m[1])) : ''}|${m[3]}` : null;
         belongs = keys.has(ownerKey);
         // another scan's agent: remember its owner (usage is counted when that scan asks)
@@ -4043,7 +4075,7 @@ function cmdScans(a) {
       params.push(a.f.model);
     }
     const rows = d.prepare(`SELECT * FROM scans WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ?`).all(...params, Number(a.f.limit || 50));
-    if (!rows.length) { out('no scans match'); return; }
+    if (!rows.length) { out(a.f.json ? '[]' : 'no scans match'); return; }
     const data = rows.map((s) => {
       const fs_ = scanFileStats(s.id);
       const n = d.prepare('SELECT COUNT(*) n FROM seen WHERE scan_id=?').get(s.id).n;
@@ -4096,8 +4128,9 @@ function cmdScans(a) {
     const trial = d.prepare('SELECT benchmark_id FROM perf_trials WHERE scan_id=?').get(s.id);
     if (trial) die(`scan ${s.id} is a trial of performance benchmark ${trial.benchmark_id}; retain it for reproducible reports`);
     if (s.kind !== 'scan') die(`scan ${s.id} is a calibration round`);
-    if (s.status === 'active' || pidAlive(s.workflow_task)) die(`scan ${s.id} is ${s.status}${pidAlive(s.workflow_task) ? ' with a running runner' : ''} — \`stop --scan ${s.id} --now\` first`);
     const { keep, drop } = tx(() => {
+      const current = getScan(s.id);
+      if (current.status === 'active' || pidAlive(current.workflow_task)) throw new Error(`scan ${s.id} is ${current.status}${pidAlive(current.workflow_task) ? ' with a running runner' : ''} — \`stop --scan ${s.id} --now\` first`);
       const followers = d.prepare(`SELECT id FROM scans WHERE status!='deleted' AND json_extract(options_json,'$.planFrom')=?
         AND json_extract(options_json,'$.planAdopted') IS NULL`).all(s.id);
       if (followers.length) die(`scan ${s.id} supplies a pending plan to scan(s) ${followers.map((x) => x.id).join(', ')} — apply its plan or remove the followers first`);
@@ -5212,7 +5245,7 @@ function atContinue(a) {
     if (a.f.reclaim && pidAlive(run.task_id)) die(`auto-triage run ${run.id} still has a live runner — stop it before reclaiming`);
     db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL, owner=NULL WHERE run_id=? AND state='claimed'").run(run.id);
   }
-  db().prepare("UPDATE triage_runs SET status='active' WHERE id=?").run(run.id);
+  db().prepare("UPDATE triage_runs SET status=CASE WHEN EXISTS (SELECT 1 FROM triage_groups WHERE run_id=? AND state!='done') THEN 'active' ELSE 'done' END WHERE id=?").run(run.id, run.id);
   if (a.f.concurrency !== undefined) db().prepare('UPDATE triage_runs SET lanes=? WHERE id=?').run(parseConcurrency(a.f.concurrency), run.id);
   if (a.f.effort !== undefined) {
     const effErr = RN.effortError(run.runner || 'claude', a.f.effort, run.model);
@@ -5442,6 +5475,9 @@ function atSubmit(a) {
       summary.push(`#${x.id} ${x.verdict}${old ? ` ${old}→${x.severity}` : ''}${oldType ? ` ${oldType}→${x.type}` : ''} fix~${x.fix_loc}${issue ? ` ${issue}` : ''}${failed.length ? ` SEARCH FAILED ${failed.join(',')}` : ''}`);
     }
     d.prepare("UPDATE triage_groups SET state='done', done_at=? WHERE run_id=? AND gid=?").run(now(), runId, gid);
+    if (!d.prepare("SELECT 1 FROM triage_groups WHERE run_id=? AND state!='done' LIMIT 1").get(runId)) {
+      d.prepare("UPDATE triage_runs SET status='done' WHERE id=?").run(runId);
+    }
   });
   out(`group ${gid} recorded: ${summary.join('; ')}`);
 }
@@ -5578,12 +5614,12 @@ ${reply.slice(0, 20000)}` });
   }
 }
 
-function releaseChunk(scanId, chunkId, attempts) {
-  const n = (attempts.get(chunkId) || 0) + 1;
-  attempts.set(chunkId, n);
+function releaseChunk(scanId, chunkId, attempts, owner) {
   tx((d) => {
     const c = d.prepare('SELECT * FROM chunks WHERE id=? AND scan_id=?').get(chunkId, scanId);
-    if (!c || c.state !== 'claimed') return;
+    if (!c || c.state !== 'claimed' || c.owner !== owner) return;
+    const n = (attempts.get(chunkId) || 0) + 1;
+    attempts.set(chunkId, n);
     // twice failed: leave it for `continue` (it repacks) instead of burning more agents on it now
     d.prepare('UPDATE chunks SET state=?, claimed_at=NULL, owner=NULL WHERE id=?').run(n >= 2 ? 'void' : 'pending', chunkId);
     const st = d.prepare("UPDATE files SET state=CASE WHEN slices_done='[]' THEN 'pending' ELSE 'partial' END WHERE scan_id=? AND path=? AND state='in_progress'");
@@ -5591,7 +5627,10 @@ function releaseChunk(scanId, chunkId, attempts) {
   });
 }
 
+let stopSignalsInstalled = false;
 function onStopSignals() {
+  if (stopSignalsInstalled) return;
+  stopSignalsInstalled = true;
   const task = runnerTask();
   process.once('exit', () => {
     try {
@@ -5599,6 +5638,7 @@ function onStopSignals() {
       db().prepare('UPDATE triage_runs SET task_id=NULL WHERE task_id=?').run(task);
       db().prepare("DELETE FROM config WHERE key LIKE 'init_runner:%' AND value=?").run(task);
       db().prepare("DELETE FROM config WHERE key LIKE 'calibration_runner:%' AND value=?").run(task);
+      db().prepare("DELETE FROM config WHERE key LIKE 'perf_benchmark_runner:%' AND value=?").run(task);
     } catch (e) { /* best effort during synchronous signal shutdown */ }
   });
   const h = (sig) => {
@@ -5606,7 +5646,7 @@ function onStopSignals() {
     STOPPING = true;
     RN.killAll('SIGKILL');
     try {
-      for (const [chunkId, scanId] of INFLIGHT.chunks) releaseChunk(scanId, chunkId, new Map([[chunkId, 1]]));
+      for (const [chunkId, { scanId, owner }] of INFLIGHT.chunks) releaseChunk(scanId, chunkId, new Map([[chunkId, 1]]), owner);
       for (const [gid, { runId, owner }] of INFLIGHT.groups) db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL,owner=NULL WHERE run_id=? AND gid=? AND state='claimed' AND owner=?").run(runId, gid, owner);
     } catch (e) { /* best effort */ }
     log(`${sig}: agents stopped, unfinished work released`);
@@ -5631,7 +5671,7 @@ async function reviewLanes(scanId, ctx, lanes) {
       if (!c.ok) { log(`claim failed: ${c.err}`); if (++failures >= 2) break; continue; }
       if (/^NONE/.test(c.out.trim())) { const why = c.out.trim().match(/^NONE \((.*)\)/); if (why) log(`no more chunks: ${why[1]}`); break; }
       const chunkId = Number((c.out.match(/^CHUNK (\d+)/m) || [])[1]);
-      INFLIGHT.chunks.set(chunkId, scanId);
+      INFLIGHT.chunks.set(chunkId, { scanId, owner });
       const keys = Object.keys(RN.extractJson((c.out.match(/^Reply with exactly one JSON object[^\n]*\n(.*)$/m) || [])[1] || '{}') || {});
       const scan = getScan(scanId), ensemble = isPerf(scan) && scanSpec(scan).performance.strategy === 'ensemble';
       const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'review', unit: chunkId, submitArgs: ['submit', String(scanId), String(chunkId), '--owner', owner],
@@ -5650,7 +5690,7 @@ async function reviewLanes(scanId, ctx, lanes) {
         if (ensemble && r.invalidReply) perf.invalidateReviews(scan, chunkId);
         res.failed++;
         log(`chunk ${chunkId} failed: ${String(r.error).split('\n')[0].slice(0, 300)}`);
-        if (!STOPPING) releaseChunk(scanId, chunkId, attempts);
+        if (!STOPPING) releaseChunk(scanId, chunkId, attempts, owner);
         if (++failures >= 2) { log('lane stops after 2 failures in a row'); break; }
       }
     }
@@ -5783,7 +5823,11 @@ async function cmdRun(a, acquire = null) {
       process.exitCode = 1;
       return;
     }
-    if (!plan) log('no plan; reviewing with the heuristic chunking');
+    if (!plan) {
+      const fallback = self(['apply-plan', String(scan.id), '--fallback']);
+      if (!fallback.ok) { log(`cannot settle heuristic planning: ${fallback.err}`); process.exitCode = 1; return; }
+      log('no plan; reviewing with the heuristic chunking');
+    }
     scan = getScan(scan.id);
   }
   const workers = pendingChunks(scan.id);
@@ -6112,7 +6156,7 @@ runner:    run [scan] [--concurrency N] [--detach]     (runner, model and CLI ar
            runners  (installed agent CLIs, detected host, what a new scan would use) | run-prompt <file> [--runner r] [--model m] [--effort e] [--full]
            auto-triage run [run] | calibrate run [id] | init run [id]   (same flags; agents are headless CLI processes)
 install:   install [--user|--project|--dir d] [--uninstall]   (render skills into ~/.agents/skills for non-Claude hosts)
-planner:   plan-context <scan> | apply-plan <scan> --file plan.json
+planner:   plan-context <scan> | apply-plan <scan> --file plan.json | apply-plan <scan> --fallback
 workers:   claim <scan> [--owner token] | release <scan> --owner token | submit <scan> <chunk> --file <path> [--slice k] < findings.json
 limits:    start/restart/continue/limits [--max-usd N] [--max-5h-pct P]; start/restart/continue [--concurrency 1-32, default 10; Workflow caps at 16]  | statusline [-- <wrapped status line cmd>]
 progress:  status [--scan s|--all] | files [--scan s] [--state s] [--path p] [--out f]
@@ -6147,7 +6191,7 @@ const perf = PERF.create({
   db, tx, now, specHash, getScan, scanSpec, out, git, catBlob, pack, setScanStatus, agentCall, RN, lsTree, repoRoot, stateDir,
   hasClaimedChunks, pathMatcher, stopping: () => STOPPING, limitReason, cfgSet, log, runnerTask, loadFindings, listFlag, scanByRef, emit, cmdShow,
   runnableProfile, getProfile, rejectSpecFlags, defaultProfileRef, defaultModelChoice, preferredRunner, specFromFlags, builtinPrompt, pluginText, registerSpec,
-  pidAlive, cfgGet, detachSelf, benchmarkLog: (id) => path.join(stateDir(), 'perf-benchmarks', String(id), 'run.log'), cmdContinue, createScan, optsFromProfile, profileLabel, cmdRun,
+  pidAlive, cfgGet, detachSelf, benchmarkLog: (id) => path.join(stateDir(), 'perf-benchmarks', String(id), 'run.log'), cmdContinue, createScan, optsFromProfile, profileLabel, cmdRun, onStopSignals,
   readInput: (a) => fs.readFileSync(a.f.file || 0, 'utf8'),
 });
 
