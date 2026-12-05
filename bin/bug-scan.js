@@ -1609,7 +1609,8 @@ function cmdRepeat(a) {
     const r = createScan(a.f, opts, prof, { commit, label, planJson: isPerf(src) ? null : src.plan_json, runExtra: { repeatOf: src.id } });
     r.lines.forEach((l) => out(l));
     scan = r.scan;
-    out(`repeats scan ${src.id} at another commit: same profile and plan, chunks re-packed for the changed files`);
+    out(isPerf(src) ? `repeats scan ${src.id} at another commit: same profile; discovery and review use the new pinned commit`
+      : `repeats scan ${src.id} at another commit: same profile and plan, chunks re-packed for the changed files`);
   }
   const cur = JSON.parse(scan.run_json);
   const drift = [];

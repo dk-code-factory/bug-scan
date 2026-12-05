@@ -33,7 +33,9 @@ function read(file) {
       cwd: repository, encoding: 'utf8', maxBuffer: 40 * 1024 * 1024,
     });
     if (result.error || result.status !== 0) throw new Error(`pinned source unavailable: ${file}`);
-    cache.set(file, result.stdout.split(/\r?\n/));
+    const lines = result.stdout.split('\n');
+    if (lines.at(-1) === '') lines.pop();
+    cache.set(file, lines);
   }
   return cache.get(file);
 }

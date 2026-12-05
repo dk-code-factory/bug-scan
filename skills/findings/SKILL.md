@@ -53,7 +53,7 @@ builds, profiling or reproduction. Ordinary query/global bug totals exclude perf
 
 `$CS query` flags (all combinable):
 - `--severity critical,high` or `--severity high+` · `--type crash,leak` (fixed types: crash memory-safety leak
-  concurrency data-integrity logic error-handling integer validation security dos other) · `--category memory,leak` (substring of the reviewer's free-form tag)
+  concurrency data-integrity logic error-handling integer validation security dos performance other) · `--category memory,leak` (substring of the reviewer's free-form tag)
 - `--path src/net/` (dir) · `--path 'src/**/*.cc'` (glob) · `--path src/a.cc` (file)
 - `--triage open,confirmed` (default) · `--triage all` · `--triage false_positive`
 - `--confirmation confirmed|not_confirmed|unchecked` (comma list; default: any) — table marks `C` / `NC`

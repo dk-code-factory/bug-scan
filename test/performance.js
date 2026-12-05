@@ -349,7 +349,10 @@ test('performance repeat preserves plan, chunks and context; changed commits req
   assert.equal(f.sql('SELECT context_json FROM chunks WHERE scan_id=?', replay)[0].context_json, f.sql('SELECT context_json FROM chunks WHERE scan_id=?', id)[0].context_json);
   f.run(['run', replay]); assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n, 1);
   fs.appendFileSync(path.join(f.repo, 'src/b.js'), '// changed\n'); const head = f.commit();
-  const changed = Number(f.run(['repeat', id, '--commit', head]).match(/^scan (\d+)/m)[1]);
+  const output = f.run(['repeat', id, '--commit', head]);
+  const changed = Number(output.match(/^scan (\d+)/m)[1]);
+  assert.match(output, /discovery and review use the new pinned commit/);
+  assert.doesNotMatch(output, /same profile and plan/);
   assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', changed)[0].plan_json, null);
 });
 
@@ -1101,6 +1104,13 @@ test('ensemble keeps successful independent review replies across continuation a
   assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n, 0);
   const before = f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review' AND ok=1")[0].n;
   assert.equal(before, 3);
+  f.run(['continue', '--scan', id]);
+  const chunk = f.claim(id, 'external');
+  const submitted = f.cmd(['submit', id, chunk, '--owner', 'external'], { 'src/a.js': [] });
+  assert.notEqual(submitted.status, 0); assert.match(submitted.stderr, /validated ensemble cost-centers required/);
+  assert.notEqual(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details WHERE scan_id=?', id)[0].n, 0);
+  f.run(['release', id, '--owner', 'external']);
   delete x.data['cost-centers'].review_error; x.save(); f.run(['continue', '--scan', id]); f.run(['run', id], null, x.env);
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review' AND ok=1")[0].n, before + 1);
@@ -1269,5 +1279,69 @@ test('assessment source trees are reused per pinned commit and refreshed for a n
     const finding = f.run(['perf', 'assessment-claim', next, '--owner', 'source']).match(/ASSESSMENT (\d+)/)[1];
     await api.command({ pos: ['assessment-submit', next, finding], f: { owner: 'source' } });
     assert.equal(trees, 2);
+  } finally { d.close(); }
+});
+
+test('reused observations belong to the recipient profile when names share a spec', (t) => {
+  const f = fixture(t); f.profile('donor'); const donor = f.start('donor'); f.run(['run', donor]);
+  f.profile('recipient'); const id = f.start('recipient');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='unchanged'", id)[0].n, 1);
+  const profile = f.sql('SELECT profile_id FROM scans WHERE id=?', id)[0].profile_id;
+  assert.equal(f.sql('SELECT profile_id FROM seen WHERE scan_id=?', id)[0].profile_id, profile);
+  f.run(['run', id]);
+  const rows = JSON.parse(f.run(['perf', 'findings', '--profile', 'recipient', '--json']));
+  assert.equal(rows.length, 1); assert.equal(rows[0].performance.scan_id, id);
+});
+
+test('assessment revalidation preserves CRLF quotes and native EOF bounds', (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.repo, 'src/a.js'), source.replaceAll('\n', '\r\n')); f.commit();
+  f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const finding = f.run(['perf', 'assessment-claim', id, '--owner', 'crlf']).match(/ASSESSMENT (\d+)/)[1];
+  const reply = assessment(); reply.evidence = [{ path: 'src/a.js', line: 1, end_line: 2, quote: source.replaceAll('\n', '\r\n').replace(/\n$/, '') }];
+  f.run(['perf', 'assessment-submit', id, finding, '--owner', 'crlf'], reply);
+  const destination = path.join(f.dir, 'validation.json');
+  const validate = () => spawnSync(process.execPath, [path.resolve(__dirname, '../experiments/performance/validate-assessments.js'), f.env.BUGSCAN_HOME, String(id), f.repo, destination], { env: f.env, encoding: 'utf8' });
+  const result = validate(); assert.equal(result.status, 0, result.stdout || result.stderr);
+  reply.evidence[0].quote += '\n';
+  assert.throws(() => P.validateAssessment(reply, () => source.replaceAll('\n', '\r\n').replace(/\n$/, '').split('\n'), 2));
+  f.exec(`UPDATE perf_details SET assessment_json='${JSON.stringify(reply).replace(/'/g, "''")}' WHERE scan_id=${id}`);
+  assert.notEqual(validate().status, 0);
+});
+
+test('token inventory separates unreported usage from reported zero totals', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start();
+  f.exec(`INSERT INTO agent_runs(scan_id,kind,runner,started,input_tokens,cache_read,cache_write,output_tokens)
+    VALUES(${id},'assessment','codex','2026-01-01',NULL,NULL,NULL,NULL),
+    (${id},'assessment','codex','2026-01-01',0,0,0,0),
+    (${id},'assessment','codex','2026-01-01',0,NULL,NULL,NULL),
+    (${id},'assessment','codex','2026-01-01',NULL,8,NULL,NULL)`);
+  const ids = f.sql('SELECT id FROM agent_runs ORDER BY id').map((x) => x.id);
+  const destination = path.join(f.dir, 'tokens.json');
+  const result = spawnSync(process.execPath, [path.resolve(__dirname, '../experiments/performance/token-consumption.js'), f.env.BUGSCAN_HOME, String(id), destination], { env: f.env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(fs.readFileSync(destination));
+  assert.equal(report.totals.calls_without_token_usage, 1);
+  assert.deepEqual(report.totals.calls_with_zero_reported_tokens, [ids[1], ids[2]]);
+  assert.equal(report.totals.total_reported_tokens, 8);
+});
+
+test('empty assessment lanes avoid scan-plan reads, budget work and write reservations', async (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id);
+  const d = new DatabaseSync(path.join(f.env.BUGSCAN_HOME, 'codescan.db'));
+  let fullReads = 0, transactions = 0, budgetChecks = 0;
+  const scan = d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+  const api = P.create({ db: () => d, now: () => new Date().toISOString(),
+    tx: (fn) => { transactions++; return fn(d); },
+    getScan: (ref) => { fullReads++; return d.prepare('SELECT * FROM scans WHERE id=?').get(ref); },
+    stopping: () => false, runnerTask: () => 'idle', log: () => {},
+    limitReason: () => { budgetChecks++; return null; },
+  });
+  try {
+    await api.execute(scan, {}, 10, async () => {
+      fullReads = 0;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    assert.equal(fullReads, 0); assert.equal(transactions, 0); assert.equal(budgetChecks, 0);
   } finally { d.close(); }
 });

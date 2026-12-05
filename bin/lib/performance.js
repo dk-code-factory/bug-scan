@@ -491,8 +491,8 @@ function create(h) {
           selected.has(f.path) ? old ? 'unchanged' : 'pending' : 'excluded', selected.has(f.path) ? null : 'performance: not selected', old?.scan_id ?? null, scan.id, f.path);
         if (old) {
           d.prepare(`INSERT OR IGNORE INTO seen(finding_id,scan_id,profile_id,severity,type,category,line,end_line,title,confidence)
-            SELECT x.finding_id,?,x.profile_id,x.severity,x.type,x.category,x.line,x.end_line,x.title,x.confidence FROM seen x
-            JOIN findings f ON f.id=x.finding_id WHERE x.scan_id=? AND f.path=?`).run(scan.id, old.scan_id, f.path);
+            SELECT x.finding_id,?,?,x.severity,x.type,x.category,x.line,x.end_line,x.title,x.confidence FROM seen x
+            JOIN findings f ON f.id=x.finding_id WHERE x.scan_id=? AND f.path=?`).run(scan.id, scan.profile_id, old.scan_id, f.path);
         }
       }
       d.prepare('UPDATE scans SET plan_json=?,updated=? WHERE id=?').run(JSON.stringify(plan), now(), scan.id);
@@ -549,9 +549,11 @@ function create(h) {
     if (state(id)?.discovery_state === 'running') db().prepare("UPDATE perf_scans SET discovery_state='pending' WHERE scan_id=?").run(id);
   }
   function claimAssessment(id, owner) {
+    if (!db().prepare("SELECT 1 FROM perf_details WHERE scan_id=? AND state='pending' LIMIT 1").get(id)) return null;
     return tx((d) => {
-      if (getScan(id).status !== 'active' || state(id)?.discovery_state !== 'done' || h.stopping()) return null;
-      const why = h.limitReason(getScan(id));
+      const scan = getScan(id);
+      if (scan.status !== 'active' || state(id)?.discovery_state !== 'done' || h.stopping()) return null;
+      const why = h.limitReason(scan);
       if (why) { setScanStatus(id, 'stopped'); h.cfgSet(`stop_reason:${id}`, why); return null; }
       const r = d.prepare("SELECT * FROM perf_details WHERE scan_id=? AND state='pending' ORDER BY finding_id LIMIT 1").get(id);
       if (!r) return null;
@@ -717,12 +719,17 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     if (performance.strategy !== 'ensemble' || performance.version < 2 && !performance.review) return;
     const chunk = db().prepare('SELECT items_json,context_json FROM chunks WHERE scan_id=? AND id=?').get(scan.id, chunkId);
     const items = JSON.parse(chunk.items_json);
-    const coverage = reviewPasses(scan, items, reviewContext(scan, items)).find((pass) => pass.strategy === 'coverage');
-    const file = path.join(reviewArtifact(scan, chunkId), 'coverage.json');
-    if (!fs.existsSync(file)) throw new Error('validated ensemble coverage required before submission; run the scan to complete its independent reviews');
-    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (saved.key !== reviewKey(scan, chunk, 'coverage')) throw new Error('ensemble coverage does not match the current review context');
-    validateCoverage(RN.extractJson(saved.text), coverage.units, coverage.checks, coverage.read, items.map((it) => it.path));
+    const passes = reviewPasses(scan, items, reviewContext(scan, items));
+    // Check coverage first to retain the actionable diagnostic for a fresh manual claim.
+    for (const pass of [...passes].sort((a, b) => Number(!!b.units) - Number(!!a.units))) {
+      const file = path.join(reviewArtifact(scan, chunkId), `${pass.strategy}.json`);
+      if (!fs.existsSync(file)) throw new Error(`validated ensemble ${pass.strategy} required before submission; run the scan to complete its independent reviews`);
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (saved.key !== reviewKey(scan, chunk, pass.strategy)) throw new Error(`ensemble ${pass.strategy} does not match the current review context`);
+      const reply = RN.extractJson(saved.text), keys = items.map((it) => it.path);
+      if (pass.units) validateCoverage(reply, pass.units, pass.checks, pass.read, keys);
+      else mergeCandidates([reply], keys);
+    }
   }
   async function reviewChunk(scan, chunkId, ctx, prompt, keys) {
     const chunk = db().prepare('SELECT items_json,context_json FROM chunks WHERE scan_id=? AND id=?').get(scan.id, chunkId);
@@ -804,7 +811,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         const owner = `${h.runnerTask()}:assessment:${lane}:${++n}`;
         const detail = claimAssessment(scan.id, owner);
         if (detail) { await assessOne(getScan(scan.id), ctx, detail, owner); continue; }
-        if (!reviewing || getScan(scan.id).status !== 'active') break;
+        if (!reviewing || db().prepare('SELECT status FROM scans WHERE id=?').get(scan.id).status !== 'active') break;
         await new Promise((r) => setTimeout(r, 100));
       }
     });

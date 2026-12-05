@@ -37,7 +37,8 @@ const summarize = (rows) => {
     ...totals,
     total_reported_tokens: fields.slice(0, 4).reduce((n, k) => n + totals[k], 0),
     calls_without_token_usage: rows.filter((r) => fields.slice(0, 4).every((k) => r[k] == null)).length,
-    calls_with_zero_reported_tokens: rows.filter((r) => fields.slice(0, 4).every((k) => !r[k])).map((r) => r.id),
+    calls_with_zero_reported_tokens: rows.filter((r) => fields.slice(0, 4).some((k) => r[k] != null)
+      && fields.slice(0, 4).every((k) => r[k] == null || r[k] === 0)).map((r) => r.id),
     calls_without_cost: rows.filter((r) => r.usd == null).length,
     calls_with_estimated_cost: rows.filter((r) => r.usd_estimated === 1).length,
     per_call: {
