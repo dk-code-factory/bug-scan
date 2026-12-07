@@ -175,6 +175,42 @@ test('native triage history keeps default and custom stores separate at the same
   }
 });
 
+test('deleted historical calibration prompts do not block fresh stage forecasts', (t) => {
+  const f=fixture(t,{'src/a.js':'function a() { return 1; }\n'.repeat(1200)});
+  const prompt=path.join(f.dir,'custom.md'); fs.writeFileSync(prompt,'Review this custom calibration.');
+  f.run(['prompt','add','old-custom','--file',prompt]);
+  f.run(['calibrate','start','--model','codex:m1','--prompt','old-custom','--medium','8']);
+  const frozen=JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=1')[0].options_json).costProtocol;
+  f.exec(`UPDATE scans SET status='done'; UPDATE files SET state='reviewed'; UPDATE calibrations SET status='done';
+    INSERT INTO agent_runs(scan_id,kind,runner,started,ended,ok,input_tokens,output_tokens,cache_read,cache_write,usd)
+    VALUES(1,'review','codex','2026-12-01','2026-12-02',1,10,2,0,0,1);`);
+  f.run(['prompt','rm','old-custom']);
+  f.profile(); const scan=f.start();
+  const estimate=JSON.parse(f.run(['cost','check',`scan-${scan}`,'review','--threshold-usd','off','--json']));
+  assert.ok(estimate.usd > 0);
+  const job=f.sql("SELECT payload_json FROM cost_observations WHERE operation='calibration-1'")[0];
+  assert.equal(JSON.parse(job.payload_json).candidates[0].protocol,frozen);
+});
+
+test('first legacy triage admission prices the selected model before direct or detached launch', (t) => {
+  const f=fixture(t); f.profile(); f.drain(f.start(),[bug]);
+  f.exec(`WITH RECURSIVE n(x) AS (SELECT 2 UNION ALL SELECT x+1 FROM n WHERE x<500)
+    INSERT INTO findings(fingerprint,first_scan,last_scan,commit_sha,path,severity,category,title,created,updated)
+    SELECT 'legacy-'||x,first_scan,last_scan,commit_sha,path,severity,category,title||x,created,updated FROM findings,n WHERE id=1;`);
+  f.run(['auto-triage','start','--model','haiku','--threshold-usd','off']);
+  f.exec("DELETE FROM cost_stages; DELETE FROM config WHERE key='cost_threshold:triage-1'");
+  for (const extra of [[],['--detach']]) {
+    const r=f.cmd(['auto-triage','run',1,'--model','opus',...extra]);
+    assert.equal(r.status,2,r.stderr); assert.match(r.stderr,/cost approve triage-1 triage/);
+    const stage=f.sql("SELECT status,estimate_json FROM cost_stages WHERE operation='triage-1'")[0];
+    assert.equal(stage.status,'pending');
+    const estimate=JSON.parse(stage.estimate_json);
+    assert.equal(estimate.units,500); assert.match(estimate.model,/opus/); assert.ok(estimate.usd > 50);
+    assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,0);
+    assert.equal(f.sql('SELECT task_id FROM triage_runs WHERE id=1')[0].task_id,null);
+  }
+});
+
 test('fallback planning preserves existing plans and owned work (scan 25)', (t) => {
   for (const planned of [false, true]) {
     const f = fixture(t); f.profile(); const scan = f.start();

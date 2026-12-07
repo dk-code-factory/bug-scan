@@ -6017,7 +6017,9 @@ async function atRunCmd(a) {
   if (runTrackers(run).length) ctx.network = true;
   const pending = db().prepare("SELECT COUNT(*) n FROM triage_groups WHERE run_id=? AND state!='done'").get(run.id).n;
   const lanes = Math.min(a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : run.lanes || 10, Math.max(1, pending));
-  costs.ensure(`triage-${run.id}`, 'triage', { flag:a.f['threshold-usd'], start:!a.f.detach });
+  const operation=`triage-${run.id}`;
+  costs.ensure(operation, 'triage', { flag:a.f['threshold-usd'], start:!a.f.detach,
+    desc:{...costs.descriptor(operation,'triage'),model:ctx.model,runner:ctx.runner,effort:ctx.effort || null} });
   const logPath = path.join(stateDir(), 'runs', `auto-triage-${run.id}.log`);
   const pid = tx((d) => {
     const current = atRun(run.id);

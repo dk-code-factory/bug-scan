@@ -122,7 +122,9 @@ function create(h) {
         const rounds = io.fixed ? io.sizes.length : c.single ? 1 : Math.max(3, Math.ceil(Math.log(Math.max(c.sample_bytes/1024, c.medium_kb)/8)/Math.log(1.5)) + 2);
         const expansion = c.init_opts && c.role === 'bracket' && !io.matrix ? 2 : 1;
         const completed=historical ? 0 : db().prepare('SELECT id FROM scans WHERE cal_id=?').all(c.id).reduce((n,s) => n+scanLoc(s.id)-scanLoc(s.id,true),0);
-        candidates.push({ ...scanMeta({ options_json:JSON.stringify({ model:c.model }), profile_hash:h.calProtocol(c.profile_name) },'review'), effort:c.effort, units:!historical && c.status !== 'running' ? 0 : Math.max(0,lines*rounds*expansion-completed) });
+        const frozen=historical ? db().prepare('SELECT options_json,profile_hash FROM scans WHERE cal_id=? ORDER BY id LIMIT 1').get(c.id) : null;
+        const protocol=historical ? (frozen ? JSON.parse(frozen.options_json).costProtocol || `legacy-cal:${frozen.profile_hash}` : `unavailable-cal:${c.profile_name}`) : h.calProtocol(c.profile_name);
+        candidates.push({ ...scanMeta({ options_json:JSON.stringify({ model:c.model }), profile_hash:protocol },'review'), effort:c.effort, units:!historical && c.status !== 'running' ? 0 : Math.max(0,lines*rounds*expansion-completed) });
       }
       return { operation, stage, units:candidates.reduce((n,c) => n+c.units,0), workload:`${cals.length} model/effort candidates, all forecast rounds and refinement`, candidates };
     }
