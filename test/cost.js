@@ -98,6 +98,7 @@ function contextFixture() {
     CREATE TABLE scans(id INTEGER,status TEXT,kind TEXT,cal_id INTEGER);
     CREATE TABLE triage_runs(id INTEGER,status TEXT);
     CREATE TABLE perf_trials(scan_id INTEGER,benchmark_id INTEGER,round INTEGER);
+    CREATE TABLE perf_benchmarks(id INTEGER,status TEXT);
     CREATE TABLE calibrations(id INTEGER,init_id INTEGER,model TEXT,effort TEXT,profile_name TEXT,sample_json TEXT,sample_bytes INTEGER,medium_kb INTEGER,single INTEGER,init_opts TEXT,role TEXT,status TEXT);
     CREATE TABLE config(key TEXT PRIMARY KEY,value TEXT);`);
   let reads=0;
@@ -163,4 +164,53 @@ test('cold LOC priming batches at most 64 blobs, reuses cache, and never caches 
   put.run('src/unavailable','absent'); h.countBlobs=(shas)=>new Map(shas.map((s)=>[s,null]));
   assert.throws(()=>c.scanLoc(1),/source Git blob unavailable/);
   assert.equal(d.prepare("SELECT COUNT(*) n FROM cost_loc WHERE blob='absent'").get().n,0); d.close();
+});
+
+test('runner accounting distinguishes missing or partial usage from reported zero', () => {
+  const {RUNNERS}=require('../bin/lib/runners');
+  const shapes=[
+    ['claude', (u)=>({result:'ok',...(u === undefined ? {} : {usage:u})}),{input_tokens:0,output_tokens:0},{input_tokens:1}],
+    ['gemini', (u)=>({response:'ok',...(u === undefined ? {} : {stats:{models:{m:{tokens:u}}}})}),{prompt:0,candidates:0},{prompt:1}],
+    ['agy', (u)=>({response:'ok',...(u === undefined ? {} : {usage:u})}),{input_tokens:0,output_tokens:0},{input_tokens:1}],
+    ['copilot', (u)=>({type:'assistant.message',data:{content:'ok',...(u === undefined ? {} : {usage:u})}}),{inputTokens:0,outputTokens:0},{inputTokens:1}],
+    ['cursor', (u)=>({result:'ok',...(u === undefined ? {} : {usage:u})}),{inputTokens:0,outputTokens:0},{inputTokens:1}],
+    ['opencode', (u)=>[{type:'text',part:{text:'ok'}},{type:'step_finish',part:u === undefined ? {} : {tokens:u}}],{input:0,output:0},{input:1}],
+  ];
+  for (const [runner,shape,zero,partial] of shapes) {
+    const parse=(u)=>{const events=shape(u);return RUNNERS[runner].parse((Array.isArray(events)?events:[events]).map(JSON.stringify).join('\n'));};
+    assert.equal(parse().text,'ok',runner);
+    assert.equal(parse().usage,null,runner);
+    assert.equal(parse({}).usage,null,runner);
+    assert.equal(parse(partial).usage,null,runner);
+    assert.deepEqual(parse(zero).usage,{input:0,output:0,cacheRead:0,cacheWrite:0},runner);
+  }
+  assert.equal(RUNNERS.opencode.parse(JSON.stringify({type:'text',part:{text:'ok'}})).usage,null);
+  assert.equal(RUNNERS.claude.parse(JSON.stringify({result:'ok',total_cost_usd:3})).costUsd,3);
+});
+
+test('whole-job history includes failed calibration spend without treating failed rounds as complete samples', () => {
+  const {d,h}=contextFixture();
+  try {
+    d.exec(`DROP TABLE agent_runs;
+      CREATE TABLE agent_runs(id INTEGER,scan_id INTEGER,kind TEXT,input_tokens INTEGER,output_tokens INTEGER,cache_read INTEGER,cache_write INTEGER,usd REAL,started TEXT,ended TEXT);
+      ALTER TABLE scans ADD COLUMN options_json TEXT;
+      ALTER TABLE scans ADD COLUMN profile_hash TEXT;`);
+    d.prepare("INSERT INTO calibrations(id,init_id,model,profile_name,sample_json,sample_bytes,medium_kb,single,init_opts,role,status) VALUES(1,1,'codex:m','default',?,100,8,1,'{}','bracket','running')").run(JSON.stringify([{path:'src/a',sha:'a'}]));
+    d.exec(`INSERT INTO scans VALUES(1,'done','calibration',1,'{}','p'),(2,'failed','calibration',1,'{}','p');
+      INSERT INTO files VALUES(1,'src/a','a','reviewed',NULL,NULL,'[]');
+      INSERT INTO agent_runs VALUES(1,1,'review',10,20,0,0,20,'2026-12-01','2026-12-02'),(2,2,'review',30,40,0,0,40,'2026-12-03','2026-12-04');`);
+    h.getScan=(id)=>d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+    const context=require('../bin/lib/cost-context').create(h);
+    context.harvest();
+    assert.equal(context.observations().some((r)=>r.operation==='init-1'),false);
+    d.exec("UPDATE calibrations SET status='done'");
+    context.harvest();
+    const rows=context.observations(), job=rows.find((r)=>r.operation==='init-1');
+    assert.equal(job.usd,60); assert.equal(job.missing,0);
+    assert.deepEqual(JSON.parse(job.usage_json),{input:40,output:60,cacheRead:0,cacheWrite:0});
+    assert.equal(rows.some((r)=>r.operation==='scan-2'),false);
+    assert.equal(rows.find((r)=>r.operation==='scan-1').sample_only,1);
+    const replay=C.replay(rows,price);
+    assert.equal(replay.stages,1); assert.equal(replay.rows[0].actual,60);
+  } finally { d.close(); }
 });

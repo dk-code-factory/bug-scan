@@ -124,6 +124,22 @@ test('Workflow uses the same persisted fallback and follower planning as CLI exe
   assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=2')[0].options_json).planAdopted,1);
 });
 
+test('next and detached preflights skip planning while reviewers own chunks', (t) => {
+  const f=fixture(t,{'src/a.js':'function a() { return 1; }\n'.repeat(500),'src/b.js':'function b() { return 2; }\n'.repeat(500)});
+  t.after(installRunner(f,'claude',`if(process.argv.includes('--version')){console.log('fixture');process.exit(0)};throw Error('no worker should launch');`));
+  f.run(['profile','register','p','--prompt','default','--model','opus','--chunk-kb','8']);
+  const scan=f.start('p',['--threshold-usd','0']);
+  assert.ok(f.sql('SELECT COUNT(*) n FROM chunks WHERE scan_id=?',scan)[0].n >= 2);
+  assert.match(f.run(['claim',scan,'--owner','existing']),/^CHUNK/);
+  for (const args of [['cost','check',`scan-${scan}`,'next'],['run',scan,'--detach'],['run',scan]]) {
+    const r=f.cmd(args); assert.equal(r.status,2,r.stderr);
+    assert.match(r.stderr,new RegExp(`cost approve scan-${scan} review`));
+  }
+  const stages=f.sql('SELECT stage,status FROM cost_stages');
+  assert.equal(stages.length,1); assert.equal(stages[0].stage,'review'); assert.equal(stages[0].status,'pending');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,0);
+});
+
 test('fallback planning preserves existing plans and owned work (scan 25)', (t) => {
   for (const planned of [false, true]) {
     const f = fixture(t); f.profile(); const scan = f.start();
@@ -315,7 +331,7 @@ function fixture(t, files = { 'src/a.js': 'function a() { return 1; }\n' }, stor
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo'), store = path.join(dir, 'stores', storeName);
   fs.mkdirSync(repo, { recursive: true });
-  const env = { ...process.env, BUGSCAN_HOME: store, BUGSCAN_DETECT: 'env', CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
+  const env = { ...process.env, XDG_CONFIG_HOME: path.join(dir, 'config'), BUGSCAN_HOME: store, BUGSCAN_DETECT: 'env', CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
   for (const k of Object.keys(env)) if (k.startsWith('CODESCAN_')) delete env[k];
   for (const k of ['BUGSCAN_RUNNER', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED',
     'CODEX_THREAD_ID', 'GEMINI_CLI', 'ANTIGRAVITY_CLI', 'ANTIGRAVITY_AGENT', 'COPILOT_CLI', 'COPILOT_AGENT', 'CURSOR_AGENT', 'CURSOR_CLI', 'OPENCODE']) delete env[k];

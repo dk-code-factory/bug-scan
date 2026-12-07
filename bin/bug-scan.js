@@ -5809,7 +5809,7 @@ async function cmdRun(a, acquire = null) {
   const lanesMax = a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : so.lanes || 10;
   if (a.f.detach) {
     const stage = isPerf(scan) ? (perf.state(scan.id)?.discovery_state !== 'done' ? 'discovery' : 'review')
-      : !scan.plan_json && !so.noPlan && !so.replay && !so.planFrom && scan.kind === 'scan' ? 'plan' : 'review';
+      : !scan.plan_json && !so.noPlan && !so.replay && !so.planFrom && scan.kind === 'scan' && !hasClaimedChunks(scan.id) ? 'plan' : 'review';
     const at = costs.parent({ scanId: scan.id }, stage);
     costs.ensure(at.operation, at.stage, { start: false });
   }
@@ -6318,7 +6318,7 @@ function cmdCost(a) {
     if (stage === 'next' && operation.startsWith('scan-')) {
       const scan=getScan(Number(operation.slice(5))), so=JSON.parse(scan.options_json);
       const kind=isPerf(scan) ? (perf.state(scan.id)?.discovery_state !== 'done' ? 'discovery' : 'review')
-        : !scan.plan_json && !so.noPlan && !so.replay && !so.planFrom && scan.kind === 'scan' ? 'plan' : 'review';
+        : !scan.plan_json && !so.noPlan && !so.replay && !so.planFrom && scan.kind === 'scan' && !hasClaimedChunks(scan.id) ? 'plan' : 'review';
       target=costs.parent({scanId:scan.id},kind);
     }
     const e=costs.ensure(target.operation,target.stage,{ flag:a.f['threshold-usd'], start:false });

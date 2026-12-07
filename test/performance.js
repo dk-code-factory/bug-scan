@@ -120,7 +120,7 @@ function fixture(t, runner = 'codex') {
   fs.writeFileSync(path.join(repo, 'src/a.js'), source);
   fs.writeFileSync(path.join(repo, 'src/b.js'), 'function background() { return 1; }\n');
   fs.writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${path.resolve(__dirname, 'fake-runners/fake-agent.js')}' '${runner}' "$@"\n`, { mode: 0o755 });
-  const env = { ...process.env, BUGSCAN_HOME: store, BUGSCAN_RUNNER: runner, BUGSCAN_DETECT: 'env', [`BUGSCAN_${runner.toUpperCase()}_BIN`]: bin,
+  const env = { ...process.env, XDG_CONFIG_HOME: path.join(dir, 'config'), BUGSCAN_HOME: store, BUGSCAN_RUNNER: runner, BUGSCAN_DETECT: 'env', [`BUGSCAN_${runner.toUpperCase()}_BIN`]: bin,
     NODE_NO_WARNINGS: '1', CODEX_HOME: path.join(dir, 'codex'), CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
   for (const k of Object.keys(env)) if (k.startsWith('CODESCAN_') || k.startsWith('FAKE_')) delete env[k];
   for (const k of ['CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED']) delete env[k];
@@ -1544,12 +1544,26 @@ test('cost configuration inheritance, user overrides and linked worktree repo se
   assert.equal(JSON.parse(call(['cost-config','--json'])).source,'default');
 });
 
-test('simultaneous preflights publish one pending request and no workers', async (t) => {
+test('simultaneous preflights publish one pending request and no workers', {timeout:15000}, async (t) => {
   const f=fixture(t); f.profile(); const scan=f.start('perf',['--threshold-usd','0']);
-  const requests=await Promise.all([1,2,3].map(() => new Promise((resolve,reject) => {
-    const child=spawn(process.execPath,[CLI,'cost','check',`scan-${scan}`,'discovery'],{cwd:f.repo,env:f.env});
-    let output=''; child.stderr.on('data',(s) => { output+=s; }); child.on('error',reject); child.on('close',(code) => resolve({code,output}));
-  })));
+  const children=[], completions=[];
+  let requests;
+  try {
+    for (let i=0;i<3;i++) {
+      const child=spawn(process.execPath,[CLI,'cost','check',`scan-${scan}`,'discovery'],{cwd:f.repo,env:f.env,timeout:5000,killSignal:'SIGKILL'});
+      children.push(child);
+      completions.push(new Promise((resolve) => {
+        let output='',error=null;
+        child.stderr.on('data',(s)=>{output+=s;}); child.on('error',(e)=>{error=e;});
+        child.on('close',(code)=>resolve({code,output,error}));
+      }));
+    }
+    requests=await Promise.all(completions);
+  } finally {
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await Promise.all(completions);
+  }
+  assert.ok(requests.every((r)=>!r.error));
   assert.ok(requests.every((r) => r.code === 2));
   assert.equal(requests.reduce((n,r) => n+(r.output.match(/^COST /gm)||[]).length,0),1);
   assert.equal(f.sql('SELECT COUNT(*) n FROM cost_stages')[0].n,1);

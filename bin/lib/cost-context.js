@@ -164,19 +164,28 @@ function create(h) {
   let harvestVersion=null;
   function harvest() {
     const d = db();
-    const version=JSON.stringify(d.prepare("SELECT (SELECT COUNT(*) FROM agent_runs) a,(SELECT COUNT(*) FROM scans WHERE status='done') s,(SELECT COUNT(*) FROM triage_runs WHERE status='done') t").get());
+    const version=JSON.stringify(d.prepare(`SELECT (SELECT COUNT(*) FROM agent_runs) a,
+      (SELECT COUNT(*) FROM scans WHERE status='done') s,(SELECT COUNT(*) FROM triage_runs WHERE status='done') t,
+      (SELECT COUNT(*) FROM calibrations WHERE status!='running') c,
+      (SELECT COUNT(*) FROM perf_benchmarks WHERE status IN ('awaiting-decision','done')) b`).get());
     if (version === harvestVersion) return;
     harvestVersion=version;
-    const scans = d.prepare("SELECT * FROM scans WHERE status='done' AND status!='deleted'").all();
-    const entries = [];
+    const scans = d.prepare("SELECT * FROM scans WHERE status='done' OR cal_id IS NOT NULL OR id IN (SELECT scan_id FROM perf_trials)").all();
+    const entries = [], jobs=new Map();
     for (const s of scans) {
     const workflow=h.workflowRows ? h.workflowRows(s) : [];
     for (const stage of ['plan','discovery','review','assessment','path-audit']) {
       const kinds = stage === 'review' ? ['review','fix'] : stage === 'discovery' ? ['discovery','discovery-fix'] : [stage];
       const rows = [...d.prepare(`SELECT * FROM agent_runs WHERE scan_id=? AND kind IN (${kinds.map(() => '?')})`).all(s.id,...kinds), ...workflow.filter((r) => kinds.includes(r.kind))];
       if (rows.length) {
+        const at=parent({scanId:s.id},stage);
+        if (at.operation !== `scan-${s.id}`) {
+          if (!jobs.has(at.operation)) jobs.set(at.operation,{stage:at.stage,rows:[]});
+          jobs.get(at.operation).rows.push(...rows);
+        }
+        if (s.status !== 'done') continue;
         try {
-          const desc=descriptor(`scan-${s.id}`,stage,true), at=parent({scanId:s.id},stage);
+          const desc=descriptor(`scan-${s.id}`,stage,true);
           desc.sampleOnly=at.operation !== desc.operation; desc.parentOperation=at.operation; desc.parentStage=at.stage;
           entries.push({ desc,rows });
         }
@@ -187,12 +196,6 @@ function create(h) {
     for (const r of d.prepare("SELECT * FROM triage_runs WHERE status='done'").all()) {
       const rows=[...d.prepare('SELECT * FROM agent_runs WHERE triage_run_id=?').all(r.id), ...(h.workflowTriageRows ? h.workflowTriageRows(r) : [])];
       if (rows.length) entries.push({ desc:descriptor(`triage-${r.id}`,'triage',true), rows });
-    }
-    const jobs=new Map();
-    for (const entry of entries.filter((e) => e.desc.sampleOnly)) {
-      const key=entry.desc.parentOperation;
-      if (!jobs.has(key)) jobs.set(key,{stage:entry.desc.parentStage,rows:[]});
-      jobs.get(key).rows.push(...entry.rows);
     }
     for (const [operation,job] of jobs) {
       const id=Number(operation.match(/^perf-benchmark-(\d+)/)?.[1] || operation.split('-').at(-1));
