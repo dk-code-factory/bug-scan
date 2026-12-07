@@ -9,6 +9,23 @@ description: Triage bug-scan findings with agents — split the chosen findings 
 CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
 ```
 
+
+## Stage cost preflight
+
+The CLI forecasts every paid stage locally, with no estimator agents. Default approval threshold:
+$50 per stage. Precedence: run `--threshold-usd` → repo → user → $50. `off` disables notices and
+approval gates. `cost-config [--user|--repo] --threshold-usd <N|off|inherit>` saves a setting;
+`cost-config --operation <operation> --json` shows a run's effective setting and source.
+
+Show the `COST` notice (stage, workload, tokens, best dollars, range and basis). Only the **best**
+estimate strictly above the threshold requires approval. When the CLI exits 2 with `cost approval
+required`, ask once about that operation/stage and wait for an explicit answer. After approval, run
+`$CS cost approve <operation> <stage>` and resume the original command. Never run that command on
+the user's behalf without their approval. Do not repeat the request on resume: `$CS cost status`
+retains pending requests and admitted stages, including requests reached by detached runners.
+Running stages finish, even if their actual cost exceeds the forecast. Existing `--max-usd` limits
+remain separate. Keep other admitted stages running while one stage waits for approval.
+
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
 **Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
@@ -63,6 +80,11 @@ With neither `--repo` nor `--jira` the search is skipped and those findings cann
 `minimal…xhigh`, opencode any — only if the user asks, change it later with `auto-triage continue <run> --effort e`;
 `--model`/`--runner` only if the user names one — the runner
 otherwise is the agent CLI you are running in, as for scans). Its last lines are `RUN ...` and `NEXT {...}`.
+
+`auto-triage start/continue` performs the stage preflight before emitting NEXT. After an approval,
+run `auto-triage continue <runId>` to obtain refreshed NEXT with `costApproved:true`. Use that object
+verbatim; the native Workflow retains session MCP tools for tracker searches. Headless execution
+uses the same admission and normalized usage ledger.
 
 With the `Workflow` tool and `"runner":"claude"` in NEXT:
 ```

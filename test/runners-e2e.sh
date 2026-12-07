@@ -5,7 +5,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 W=${1:-$(mktemp -d)}
 rm -rf "$W"; mkdir -p "$W/repo" "$W/bin" "$W/home"
-export PATH=$W/bin:$PATH FAKE_LOG=$W/argv.log HOME=$W/home
+export XDG_CONFIG_HOME=$W/config PATH=$W/bin:$PATH FAKE_LOG=$W/argv.log HOME=$W/home
 export BUGSCAN_DETECT=env
 unset BUGSCAN_RUNNER CLAUDECODE CLAUDE_CODE_ENTRYPOINT CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID
 unset GEMINI_CLI ANTIGRAVITY_CLI ANTIGRAVITY_AGENT COPILOT_CLI COPILOT_AGENT CURSOR_AGENT CURSOR_CLI OPENCODE

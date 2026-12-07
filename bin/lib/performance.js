@@ -829,6 +829,10 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       try {
         await discover(scan, ctx);
       } catch (e) {
+        if (e.code === 'COST_APPROVAL') {
+          db().prepare("UPDATE perf_scans SET discovery_state='pending',error=NULL WHERE scan_id=?").run(scan.id);
+          h.log(e.message); process.exitCode=2; return;
+        }
         db().prepare("UPDATE perf_scans SET discovery_state='failed',error=? WHERE scan_id=?").run(e.message, scan.id);
         h.log(`discovery failed: ${e.message}; continue --scan ${scan.id} retries discovery`);
         process.exitCode = 1;
@@ -840,12 +844,21 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       return;
     }
     if (getScan(scan.id).status === 'done') return;
+    h.costStage?.(getScan(scan.id), 'review');
+    let assessmentAllowed = true, assessmentAdmitted = false;
     let reviewing = true;
     h.log('review and independent assessment');
     const reviewPromise = review(ctx).finally(() => { reviewing = false; });
-    const assessmentLanes = Array.from({ length: Math.max(1, lanes) }, async (_, lane) => {
+    const assessmentLanes = Array.from({ length: assessmentAllowed ? Math.max(1, lanes) : 0 }, async (_, lane) => {
       let n = 0;
-      while (!h.stopping()) {
+      while (!h.stopping() && assessmentAllowed) {
+        if (!assessmentAdmitted && db().prepare("SELECT 1 FROM perf_details WHERE scan_id=? AND state!='done' LIMIT 1").get(scan.id)) {
+          try { h.costStage?.(getScan(scan.id), 'assessment'); assessmentAdmitted = true; }
+          catch (e) {
+            if (e.code !== 'COST_APPROVAL') throw e;
+            assessmentAllowed = false; h.log(e.message); process.exitCode = 2; break;
+          }
+        }
         const owner = `${h.runnerTask()}:assessment:${lane}:${++n}`;
         const detail = claimAssessment(scan.id, owner);
         if (detail) { await assessOne(getScan(scan.id), ctx, detail, owner); continue; }
@@ -1018,7 +1031,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     out(`profile ${h.profileLabel(p)} #${p.id} ${p.hash}; pinned commit ${s.commit_sha}`);
     out(`status --scan ${s.id}; stop --scan ${s.id}; continue --scan ${s.id}; run ${s.id}`);
     if (a.f.prepare || s.status !== 'active' || h.pidAlive(s.workflow_task)) return;
-    await h.cmdRun({ pos: [String(s.id)], f: { detach: !!a.f.detach }, detachArgs: ['run', String(s.id)] });
+    await h.cmdRun({ pos: [String(s.id)], f: { detach: !!a.f.detach, 'threshold-usd':a.f['threshold-usd'] }, detachArgs: ['run', String(s.id)] });
   }
   async function command(a) {
     const sub = a.pos.shift();
@@ -1073,6 +1086,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       }
     }
     if (!db().prepare('SELECT 1 FROM perf_trials WHERE benchmark_id=?').get(b.id)) addRound(b, 1, revision);
+    h.costBenchmark?.(b.id, a.f);
     if (a.f.prepare) { out(`prepared benchmark ${b.id}; perf benchmark continue ${b.id} executes the prepared round`); return; }
     const runnerKey = `perf_benchmark_runner:${b.id}`;
     const logPath = h.benchmarkLog(b.id);

@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "calibratedThrough": "2026-12-03T02:32:33.270Z",
+  "calibrationStages": 88,
+  "basis": "Component medians of complete historical stages ending on/before calibratedThrough. LOC is counted from pinned production Git blobs; assessment and triage units are candidates/findings. Models and protocols are pooled only for the cold-start prior. Verification uses a labeled triage proxy until separate usage exists.",
+  "assessmentCandidatesPerLoc": 0.00087248322147651,
+  "rates": {
+    "bug:review": {
+      "observations": 53,
+      "usage": {
+        "input": 0.040229885057471264,
+        "output": 4.867549668874172,
+        "cacheRead": 214.03994252873562,
+        "cacheWrite": 29.90258620689655
+      }
+    },
+    "bug:plan": {
+      "observations": 7,
+      "usage": {
+        "input": 0.000496031746031746,
+        "output": 0.037513607056130854,
+        "cacheRead": 0.46289111563904317,
+        "cacheWrite": 0.07354293905225624
+      }
+    },
+    "bug:triage": {
+      "observations": 16,
+      "usage": {
+        "input": 14927.179971239999,
+        "output": 1038.0048027396497,
+        "cacheRead": 109050.4872219158,
+        "cacheWrite": 0
+      }
+    },
+    "perf:discovery": {
+      "observations": 3,
+      "usage": {
+        "input": 2.8399222443322327,
+        "output": 0.90385212620343,
+        "cacheRead": 38.48877948906705,
+        "cacheWrite": 0
+      }
+    },
+    "perf:review": {
+      "observations": 3,
+      "usage": {
+        "input": 44.3040794417606,
+        "output": 1.865271068169619,
+        "cacheRead": 217.9317871759891,
+        "cacheWrite": 0
+      }
+    },
+    "perf:assessment": {
+      "observations": 3,
+      "usage": {
+        "input": 135110.08333333334,
+        "output": 10750,
+        "cacheRead": 769642.6666666666,
+        "cacheWrite": 0
+      }
+    },
+    "perf:path-audit": {
+      "observations": 3,
+      "usage": {
+        "input": 9.157624094868297,
+        "output": 0.7599433308846678,
+        "cacheRead": 69.60814356175884,
+        "cacheWrite": 0
+      }
+    }
+  }
+}

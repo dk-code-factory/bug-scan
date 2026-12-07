@@ -10,7 +10,10 @@ export const meta = {
 // shell word: bare when plainly safe, single-quoted otherwise (same rule as the CLI's own command lines)
 const shw = (t) => (/^[\w@%+=:,./-]+$/.test(String(t)) ? String(t) : `'${String(t).replace(/'/g, `'\\''`)}'`)
 const CLI = `${args.home ? `BUGSCAN_HOME=${shw(args.home)} ` : ''}node ${shw(args.cli)} -C ${shw(args.root)}`
+if (!args.costApproved) return { approval_required:true, command:`${CLI} cost check triage-${args.runId} triage; then auto-triage continue ${args.runId} for refreshed NEXT` }
 
+// costApproved is issued by auto-triage start/continue only after the persistent stage preflight.
+// Supervising hosts must run cost check triage-<runId> triage before replaying older saved NEXT objects.
 // Standing instructions live in agents/triager.md; host MCP tools stay available for tracker searches.
 const PROMPT = `Run: ${CLI} auto-triage claim ${args.runId}
 Then follow your instructions. Final reply: {"group": <id or null>, "findings": <findings submitted>}.`

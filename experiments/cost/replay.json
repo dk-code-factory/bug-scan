@@ -1,0 +1,204 @@
+{
+  "date": "2026-12-07",
+  "thresholdUsd": 50,
+  "source": "Consistent temporary snapshots of local scanner stores; original stores were not modified.",
+  "observations": 171,
+  "stores": 11,
+  "coldPriorCalibrationThrough": "2026-12-03T02:32:33.270Z",
+  "coldPriorObservations": 88,
+  "scoring": "Only stage starts after cold-prior calibration; history must have ended before the evaluated stage started. Same-repository compatible summaries precede other-repository summaries. Calibration and benchmark worker samples train rates but are not also scored as separate job approvals.",
+  "inputSha256": "cefba8f83e7a893d87a8076b2f4975840c1ee345e4de521fc0ae89e7fdeaae23",
+  "result": {
+    "stages": 19,
+    "approvals": 5,
+    "missedExpensive": 1,
+    "promptsBelowThreshold": 4,
+    "calibrationStages": 51,
+    "skippedMissing": 0,
+    "approvalFrequency": 0.2631578947368421
+  },
+  "byStage": {
+    "benchmark": {
+      "stages": 5,
+      "approvals": 5,
+      "expensive": 1,
+      "missedExpensive": 0,
+      "promptsBelowThreshold": 4
+    },
+    "review": {
+      "stages": 4,
+      "approvals": 0,
+      "expensive": 0,
+      "missedExpensive": 0,
+      "promptsBelowThreshold": 0
+    },
+    "assessment": {
+      "stages": 5,
+      "approvals": 0,
+      "expensive": 1,
+      "missedExpensive": 1,
+      "promptsBelowThreshold": 0
+    },
+    "discovery": {
+      "stages": 1,
+      "approvals": 0,
+      "expensive": 0,
+      "missedExpensive": 0,
+      "promptsBelowThreshold": 0
+    },
+    "triage": {
+      "stages": 3,
+      "approvals": 0,
+      "expensive": 0,
+      "missedExpensive": 0,
+      "promptsBelowThreshold": 0
+    },
+    "plan": {
+      "stages": 1,
+      "approvals": 0,
+      "expensive": 0,
+      "missedExpensive": 0,
+      "promptsBelowThreshold": 0
+    }
+  },
+  "limits": [
+    "Historical records do not retain the exact queue at first assessment admission. Replay forecasts its candidate workload from pinned production LOC and earlier compatible candidate density; runtime uses queued candidates plus pending LOC.",
+    "Benchmark forecasts reconstruct whole jobs from the initial scope, candidates and search bounds. This replay exposes conservative below-threshold prompts for adaptive benchmarks.",
+    "Dollars are recorded scanner estimates, not invoices. No model calls were made for estimation or replay."
+  ],
+  "rows": [
+    {
+      "sample": 1,
+      "stage": "benchmark",
+      "forecastUsd": 150.5439408,
+      "actualUsd": 34.548834,
+      "approval": true
+    },
+    {
+      "sample": 2,
+      "stage": "benchmark",
+      "forecastUsd": 150.5439408,
+      "actualUsd": 43.9296216,
+      "approval": true
+    },
+    {
+      "sample": 3,
+      "stage": "benchmark",
+      "forecastUsd": 150.5439408,
+      "actualUsd": 44.49755159999999,
+      "approval": true
+    },
+    {
+      "sample": 4,
+      "stage": "benchmark",
+      "forecastUsd": 113.15957956879171,
+      "actualUsd": 38.6349972,
+      "approval": true
+    },
+    {
+      "sample": 5,
+      "stage": "benchmark",
+      "forecastUsd": 629.7027414110428,
+      "actualUsd": 52.38574920000001,
+      "approval": true
+    },
+    {
+      "sample": 6,
+      "stage": "review",
+      "forecastUsd": 24.696301899999998,
+      "actualUsd": 15.6835404,
+      "approval": false
+    },
+    {
+      "sample": 7,
+      "stage": "assessment",
+      "forecastUsd": 25.3049882,
+      "actualUsd": 42.18692800000001,
+      "approval": false
+    },
+    {
+      "sample": 8,
+      "stage": "review",
+      "forecastUsd": 32.9284011,
+      "actualUsd": 34.232013599999995,
+      "approval": false
+    },
+    {
+      "sample": 9,
+      "stage": "assessment",
+      "forecastUsd": 25.3049882,
+      "actualUsd": 178.46720600000026,
+      "approval": false
+    },
+    {
+      "sample": 10,
+      "stage": "discovery",
+      "forecastUsd": 2.8331584,
+      "actualUsd": 1.1499076000000001,
+      "approval": false
+    },
+    {
+      "sample": 11,
+      "stage": "review",
+      "forecastUsd": 1.1346376,
+      "actualUsd": 2.0837975999999996,
+      "approval": false
+    },
+    {
+      "sample": 12,
+      "stage": "assessment",
+      "forecastUsd": 3.4878271,
+      "actualUsd": 3.437530400000001,
+      "approval": false
+    },
+    {
+      "sample": 13,
+      "stage": "assessment",
+      "forecastUsd": 0.17187652000000003,
+      "actualUsd": 4.200305999999999,
+      "approval": false
+    },
+    {
+      "sample": 14,
+      "stage": "assessment",
+      "forecastUsd": 0.19094591,
+      "actualUsd": 3.34469,
+      "approval": false
+    },
+    {
+      "sample": 15,
+      "stage": "triage",
+      "forecastUsd": 0.29976784920634925,
+      "actualUsd": 0.23517120000000002,
+      "approval": false
+    },
+    {
+      "sample": 16,
+      "stage": "triage",
+      "forecastUsd": 0.23517120000000002,
+      "actualUsd": 0.1896952,
+      "approval": false
+    },
+    {
+      "sample": 17,
+      "stage": "triage",
+      "forecastUsd": 0.42486640000000003,
+      "actualUsd": 0.537018,
+      "approval": false
+    },
+    {
+      "sample": 18,
+      "stage": "plan",
+      "forecastUsd": 0.10122487615116728,
+      "actualUsd": 0.0963016,
+      "approval": false
+    },
+    {
+      "sample": 19,
+      "stage": "review",
+      "forecastUsd": 2.4710424393661086,
+      "actualUsd": 2.7498296,
+      "approval": false
+    }
+  ]
+}

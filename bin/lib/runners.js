@@ -113,6 +113,7 @@ function effortError(runner, effort, model) {
   return null;
 }
 const effortArgs = (runner, o) => (o.effort && EFFORT[runner] ? EFFORT[runner].args(String(o.effort)) : []);
+const reportedTokens = (...values) => values.every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0);
 
 const RUNNERS = {
   claude: {
@@ -130,7 +131,7 @@ const RUNNERS = {
       return {
         text: typeof j.structured_output === 'object' && j.structured_output ? JSON.stringify(j.structured_output) : String(j.result ?? ''),
         error: j.is_error ? String(j.result || j.subtype || 'error') : null,
-        usage: { input: num(u.input_tokens), output: num(u.output_tokens), cacheRead: num(u.cache_read_input_tokens), cacheWrite: num(u.cache_creation_input_tokens) },
+        usage: reportedTokens(u.input_tokens,u.output_tokens) ? { input: num(u.input_tokens), output: num(u.output_tokens), cacheRead: num(u.cache_read_input_tokens), cacheWrite: num(u.cache_creation_input_tokens) } : null,
         costUsd: typeof j.total_cost_usd === 'number' ? j.total_cost_usd : null,
         model: models[0] || null,
       };
@@ -192,16 +193,17 @@ const RUNNERS = {
       const j = firstJson(stdout);
       if (!j) return { text: stdout };
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-      let model = null;
+      let model = null, sawUsage = false, missingUsage = false;
       for (const [id, m] of Object.entries((j.stats && j.stats.models) || {})) {
         const t = m.tokens || {};
+        sawUsage = true; missingUsage ||= !reportedTokens(t.prompt,t.candidates);
         const cached = num(t.cached);
         usage.input += Math.max(0, num(t.prompt) - cached);
         usage.cacheRead += cached;
         usage.output += num(t.candidates) + num(t.thoughts);
         model = model || id;
       }
-      return { text: String(j.response ?? ''), error: j.error ? (j.error.message || String(j.error)) : null, usage, costUsd: null, model };
+      return { text: String(j.response ?? ''), error: j.error ? (j.error.message || String(j.error)) : null, usage: sawUsage && !missingUsage ? usage : null, costUsd: null, model };
     },
   },
   agy: {
@@ -215,7 +217,7 @@ const RUNNERS = {
       return {
         text: typeof j.structured_output === 'object' && j.structured_output ? JSON.stringify(j.structured_output) : String(j.response ?? ''),
         error: j.status && !/^(ok|success|completed?)$/i.test(j.status) && !j.response ? String(j.status) : null,
-        usage: { input: Math.max(0, num(u.input_tokens) - num(u.cache_read_tokens)), output: num(u.output_tokens) + num(u.thinking_tokens), cacheRead: num(u.cache_read_tokens), cacheWrite: 0 },
+        usage: reportedTokens(u.input_tokens,u.output_tokens) ? { input: Math.max(0, num(u.input_tokens) - num(u.cache_read_tokens)), output: num(u.output_tokens) + num(u.thinking_tokens), cacheRead: num(u.cache_read_tokens), cacheWrite: 0 } : null,
         costUsd: null, model: null,
       };
     },
@@ -228,7 +230,7 @@ const RUNNERS = {
     parse(stdout) {
       let text = '';
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-      let sawUsage = false;
+      let sawUsage = false, missingUsage = false;
       const evs = jsonLines(stdout);
       for (const e of evs) {
         const d = e.data || e;
@@ -236,13 +238,14 @@ const RUNNERS = {
         const u = d.usage || e.usage;
         if (u && typeof u === 'object') {
           sawUsage = true;
+          missingUsage ||= !reportedTokens(u.input_tokens ?? u.inputTokens,u.output_tokens ?? u.outputTokens);
           usage.input += num(u.input_tokens ?? u.inputTokens);
           usage.output += num(u.output_tokens ?? u.outputTokens);
           usage.cacheRead += num(u.cache_read_tokens ?? u.cacheReadTokens);
         }
       }
       if (!evs.length) text = stdout;
-      return { text, usage: sawUsage ? usage : null, costUsd: null, model: null };
+      return { text, usage: sawUsage && !missingUsage ? usage : null, costUsd: null, model: null };
     },
   },
   cursor: {
@@ -255,7 +258,7 @@ const RUNNERS = {
       const u = j.usage;
       return {
         text: String(j.result ?? ''), error: j.is_error ? String(j.result || j.subtype || 'error') : null,
-        usage: u ? { input: num(u.inputTokens ?? u.input_tokens), output: num(u.outputTokens ?? u.output_tokens), cacheRead: num(u.cacheReadTokens ?? u.cache_read_tokens), cacheWrite: num(u.cacheWriteTokens ?? u.cache_write_tokens) } : null,
+        usage: u && reportedTokens(u.inputTokens ?? u.input_tokens,u.outputTokens ?? u.output_tokens) ? { input: num(u.inputTokens ?? u.input_tokens), output: num(u.outputTokens ?? u.output_tokens), cacheRead: num(u.cacheReadTokens ?? u.cache_read_tokens), cacheWrite: num(u.cacheWriteTokens ?? u.cache_write_tokens) } : null,
         costUsd: null, model: null,
       };
     },
@@ -276,13 +279,14 @@ const RUNNERS = {
           'bug-scan-review': { mode: 'primary', permission } } }) };
     },
     parse(stdout) {
-      let text = '', cost = 0, sawCost = false, err = null;
+      let text = '', cost = 0, sawCost = false, err = null, sawUsage = false, missingUsage = false;
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
       for (const e of jsonLines(stdout)) {
         const p = e.part || {};
         if (e.type === 'text' && p.text) text = p.text;
         if (e.type === 'step_finish') {
           const t = p.tokens || {};
+          sawUsage = true; missingUsage ||= !reportedTokens(t.input,t.output);
           usage.input += num(t.input);
           usage.output += num(t.output) + num(t.reasoning);
           usage.cacheRead += num(t.cache && t.cache.read);
@@ -291,7 +295,7 @@ const RUNNERS = {
         }
         if (e.type === 'error') err = (e.error && ((e.error.data && e.error.data.message) || e.error.message || e.error.name)) || 'error';
       }
-      return { text, error: err, usage, costUsd: sawCost ? cost : null, model: null };
+      return { text, error: err, usage: sawUsage && !missingUsage ? usage : null, costUsd: sawCost ? cost : null, model: null };
     },
   },
 };
