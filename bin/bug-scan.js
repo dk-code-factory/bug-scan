@@ -25,6 +25,9 @@ const PERF = require('./lib/performance');
 const COST = require('./lib/cost');
 const COST_CONTEXT = require('./lib/cost-context');
 const COST_WORKFLOW = require('./lib/cost-workflow');
+const STAGES = require('./lib/stages');
+const API = require('./lib/api');
+let API_ACTIVE = false, CAPTURE = null;
 const isPerf = (scan) => PERF.isPerformance(scanSpec(scan));
 const { repositoryKey } = require('./lib/repository');
 const { normalizeEnv, cacheRoots, storeDirectory } = require('./lib/identity');
@@ -169,10 +172,11 @@ function classifyPath(p, mode, size, opts) {
 // ------------------------------------------------------------------- helpers
 
 function die(msg, code = 1) {
+  if (API_ACTIVE) STAGES.fail('invalid_request', msg);
   process.stderr.write(`bug-scan: ${msg}\n`);
   process.exit(code);
 }
-function out(s) { process.stdout.write(s.endsWith('\n') ? s : s + '\n'); }
+function out(s) { if (CAPTURE) { CAPTURE.push(s); return; } if (API_ACTIVE) { process.stderr.write(s + '\n'); return; } process.stdout.write(s.endsWith('\n') ? s : s + '\n'); }
 function now() { return new Date().toISOString(); }
 function sha1(s, n = 16) { return crypto.createHash('sha1').update(s).digest('hex').slice(0, n); }
 function kb(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.round(n / 1024) + 'KB'; }
@@ -274,7 +278,7 @@ function pathMatcher(spec) {
 const BOOL_FLAGS = new Set(['fallback', 'reclaim', 'close', 'no-dismissed', 'all-versions', 'retired', 'include-tests', 'force', 'no-plan', 'replan', 'now', 'all',
   'latest', 'stale', 'no-stale', 'reported', 'unreported', 'primary-only', 'new',
   'ambiguous', 'dry-run', 'json', 'help', 'include-reported', 'include-stale', 'gone', 'include-gone', 'reset-scope', 'inline', 'rules', 'recheck',
-  'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'full', 'uninstall', 'user', 'project', 'matrix', 'allow-unsearched', 'no-preflight']);
+  'all-ready', 'rerun', 'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'full', 'uninstall', 'user', 'project', 'matrix', 'allow-unsearched', 'no-preflight']);
 const MULTI_FLAGS = new Set(['include', 'exclude', 'only', 'force-path', 'path', 'severity',
   'category', 'triage', 'confirmation', 'sort', 'label', 'jira']);
 
@@ -289,7 +293,7 @@ function parseArgs(argv, command) {
       let val;
       const eq = name.indexOf('=');
       if (eq >= 0) { val = name.slice(eq + 1); name = name.slice(0, eq); }
-      if (BOOL_FLAGS.has(name) || name === 'repo' && command === 'cost-config') { f[name] = val === undefined ? true : val !== 'false'; continue; }
+      if (BOOL_FLAGS.has(name) || name === 'group' && command === 'job' || name === 'repo' && ['cost-config','config'].includes(command)) { f[name] = val === undefined ? true : val !== 'false'; continue; }
       if (val === undefined) {
         if (i + 1 >= argv.length) die(`--${name} needs a value`);
         val = argv[++i];
@@ -477,6 +481,7 @@ function db() {
     }
   };
   PERF.migrate(DB);
+  STAGES.migrate(DB);
   addCols('scans', [['profile_id', 'INTEGER'], ['label', 'TEXT'], ['run_json', 'TEXT']]);
   addCols('findings', [['sync_triage', 'TEXT']]);
   addCols('triage_groups', [['owner', 'TEXT']]);
@@ -724,17 +729,24 @@ function specFromFlags(f) {
     planner: !f['no-plan'],
     dismissedContext: !f['no-dismissed'],
   };
-  if (pr.name === 'performance') {
+  if (f.type !== undefined || f.stage !== undefined) {
+    const type = f.type || 'bugs', stage = f.stage || 'scan';
+    if (!['bugs','perf'].includes(type) || !(type === 'perf' ? ['scan','review','alternatives'] : ['scan','triage']).includes(stage)) die('invalid profile --type/--stage combination');
+    spec.type = type; spec.stage = stage;
+  }
+  if (f.type === 'perf' && (!f.stage || f.stage === 'scan') || f.type === undefined && pr.name === 'performance') {
     spec.performance = PERF.profileSnapshot(f.strategy);
     spec.planner = true;
     spec.reviewer.reply = pluginText('prompts/performance-reviewer.md');
-  } else if (f.strategy) die('--strategy requires --prompt performance');
+  } else if (f.strategy) die('--strategy requires a performance scan profile');
   const chunkSource = f['chunk-kb'] !== undefined ? '--chunk-kb' : cal ? 'calibrated' : 'default (not calibrated)';
   return { spec, chunkSource, promptSource: f['prompt-file'] ? `file ${path.basename(f['prompt-file'])} → prompt ${pr.name} (${pr.hash})` : `prompt ${pr.name} (${pr.hash})` };
 }
 
 /** Scan options from a profile spec plus run-time flags (lanes, limits, force); `base` = run-time knobs to carry over. */
 function optsFromProfile(p, f, base = {}) {
+  if (p.spec.stage && p.spec.stage !== 'scan') die('a follow-up profile cannot run the scan stage');
+  if (f['approval-threshold-usd'] !== undefined) f = { ...f, 'threshold-usd':f['approval-threshold-usd'] };
   const s = p.spec;
   const sc = s.scope || {};
   const o = {};
@@ -1542,7 +1554,7 @@ function cmdStop(a) {
   const now_ = a.f.now || a.f.close;
   for (const scan of scans) {
     tx((d) => {
-      setScanStatus(scan.id, a.f.close ? 'closed' : 'stopped');
+      if (scan.status!=='done' || a.f.close || !d.prepare('SELECT 1 FROM stage_jobs WHERE scan_id=? LIMIT 1').get(scan.id)) setScanStatus(scan.id, a.f.close ? 'closed' : 'stopped');
       if (now_) {
         d.prepare("UPDATE chunks SET state='void' WHERE scan_id=? AND state='claimed'").run(scan.id);
         d.prepare("UPDATE files SET state=CASE WHEN slices_done='[]' THEN 'pending' ELSE 'partial' END WHERE scan_id=? AND state='in_progress'").run(scan.id);
@@ -1551,6 +1563,7 @@ function cmdStop(a) {
         }
       }
     });
+    for (const j of stages.list(scan)) if (j.status !== 'completed') stages.stop(j.jobId,!!now_);
     out(`scan ${scan.id} ${a.f.close ? 'closed' : 'stopped'}; workers stop claiming new chunks${now_ ? ', claimed chunks released' : ' and in-flight chunks finish'}`);
     if (now_ && scan.workflow_task) {
       if (/^pid:/.test(scan.workflow_task)) out(killRunner(scan.workflow_task) ? `runner ${scan.workflow_task} killed` : `runner ${scan.workflow_task} was not running`);
@@ -1654,6 +1667,7 @@ function cmdRepeat(a) {
   for (const x of drift) out(`drift: ${x}`);
   out('note: model sampling is not deterministic — identical runs can still report different findings');
   out(nextLine(getScan(scan.id), false));
+  return getScan(scan.id);
 }
 
 function cmdSetRun(a) {
@@ -2155,6 +2169,9 @@ function cmdSubmit(a) {
       if (performance && !submittedCandidates.has(findingId)) submittedCandidates.set(findingId, f);
     }
     if (performance) perf.enqueue(scan, submittedCandidates);
+    for (const r of d.prepare('SELECT finding_id FROM seen WHERE scan_id=?').all(scan.id)) {
+      d.prepare('INSERT OR IGNORE INTO finding_observations VALUES(?,?,?)').run(scan.id,r.finding_id,JSON.stringify(stages.observe(scan,r.finding_id)));
+    }
     // progress is per file: a file is reviewed once all its slices are in
     const fr = d.prepare('SELECT * FROM files WHERE scan_id=? AND path=?').get(scanId, file);
     let state = 'reviewed';
@@ -4147,6 +4164,7 @@ function cmdScans(a) {
     return;
   }
   if (sub === 'rm') {
+    if (d.prepare('SELECT 1 FROM stage_jobs WHERE scan_id=? LIMIT 1').get(s.id)) die('scan has persisted stage jobs; retain it to preserve selected work and historical results');
     const trial = d.prepare('SELECT benchmark_id FROM perf_trials WHERE scan_id=?').get(s.id);
     if (trial) die(`scan ${s.id} is a trial of performance benchmark ${trial.benchmark_id}; retain it for reproducible reports`);
     if (s.kind !== 'scan') die(`scan ${s.id} is a calibration round`);
@@ -5597,7 +5615,7 @@ async function agentCall({ ctx, prompt, kind, unit, full = false }) {
   let r;
   try {
     const workerScan = sourceOnly && ctx.scanId ? getScan(ctx.scanId) : null;
-    const why = workerScan && (limitReason(workerScan) || (kind !== 'path-audit' && workerScan.status !== 'active' ? `scan ${workerScan.id} is ${workerScan.status}` : null));
+    const why = workerScan && ((!ctx.stageJob && limitReason(workerScan)) || (!ctx.stageJob && kind !== 'path-audit' && workerScan.status !== 'active' ? `scan ${workerScan.id} is ${workerScan.status}` : null));
     if (why || STOPPING) return { ok: false, error: why || 'worker stopped before admission' };
     r = await RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
     tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput }); } finally { release(); }
@@ -6180,6 +6198,23 @@ function cmdInstall(a) {
 // ---------------------------------------------------------------------- main
 
 const HELP = `bug-scan.js [-C repo] <command> [...]
+scan:      scan --type bugs|perf [--profile p] [--commit rev] [--prepare|--detach] [--json]
+           scan stops at candidates; follow-up stages are explicitly selected:
+advance:   advance --scan N (--ids 1,2|filters|--all-ready) [--to end|triage|review|alternatives]
+                 [--dry-run|--prepare|--detach] [--rerun] [--concurrency N] [--group-size N] [--json]
+           no --to: one next stage per finding; --to end: all remaining stages for the fixed selection
+control:   status|resume|stop (--scan N|--job job-N) [--json]; resume [--detach|--prepare] [--reclaim]; stop [--now]
+findings:  findings list --scan N [--ready-for triage|review|alternatives] [filters] [--format json|csv|md] [--out file]
+           findings show ID --scan N [--json]; findings update|confirm|retype|duplicates|link|unlink|sync-issues
+cost API:  cost estimate --scan N (--ids ...|filters|--all-ready) [--to end|stage] [--json]
+           cost status --scan N|--job job-N [--json]; cost approve job-N [stage]
+config:    config show [--json]; config set|unset cost.approval-threshold-usd [N|off] --user|--repo
+           runtime --approval-threshold-usd N|off|inherit (alias --threshold-usd); --max-usd is separate
+profiles:  profile register NAME --type bugs|perf --stage scan|triage|review|alternatives --prompt P --model M
+benchmark: benchmark models start|status|resume|report|pick; calibrate start|status|resume|report|set
+workers:   job plan|claim|submit|release job-N (structured native Workflow API; --owner on claim/submit)
+           Full contract: skills/bugs/references/api.md
+Legacy compatibility commands follow:
 upgrade:   upgrade [--json]     (import all legacy code-scan cache data; source retained as backup)
 performance: perf scan [--profile p] [--detach] | perf findings [--confirmation pending,confirmed,rejected] [--recommendation assessed,investigate,pending,rejected] [--min-loc N] [--max-loc N] [--sort loc] [--text s] [--scan s] [--format table|md|json|csv] [--out file] [--json]
            advanced filters: --impact high,medium,low --benefit-evidence static-work-reduction,modeled,measured,unknown
@@ -6273,7 +6308,7 @@ function costBlobLines(shas) {
 
 const costs = COST_CONTEXT.create({ db, tx, cfgGet, cfgSet, catBlob, getScan, scanSpec, price:usageUsd,
   emit:(s) => process.stderr.write(s + '\n'), countBlobs:costBlobLines, isTest:(p) => TEST_PAT.test(p), runnerOf:(m) => m ? RN.splitModel(m).runner : null,
-  stateDir, cacheRoots, hash:specHash, calProtocol:(name) => specHash({ prompt:resolvePrompt(name).text.trim(),reviewer:reviewerSnapshot() }), workflowTriageRows:(run) => {
+  stateDir, cacheRoots, hash:specHash, jobDescriptor:(id,stage,historical) => stages.descriptor(id,stage,historical), jobRows:(id,stage) => stages.usage(id,stage).rows, calProtocol:(name) => specHash({ prompt:resolvePrompt(name).text.trim(),reviewer:reviewerSnapshot() }), workflowTriageRows:(run) => {
     const owner=new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) auto-triage claim(?: --(?:rules|reply))* (\\d+)\\b`);
     const files=recentAgentTranscripts(Date.parse(run.created)-60000).filter((f) => {
       const task=COST_WORKFLOW.task(f.p), m=task.match(owner);
@@ -6340,6 +6375,35 @@ function cmdCost(a) {
   else for (const r of rows) out(`${r.operation} ${r.stage}: ${r.status}${r.status === 'pending' ? `; cost approve ${r.operation} ${r.stage}, then resume` : ''}`);
 }
 
+function nativeStageRows(j,stage) {
+  const leases=db().prepare(`SELECT c.*,t.stage FROM stage_claims c JOIN stage_tasks t ON t.id=c.task_id
+    WHERE t.job_id=? ${stage?'AND t.stage=?':''} AND c.owner LIKE 'native-%'`).all(j.id,...(stage?[stage]:[]));
+  if (!leases.length) return [];
+  const prefix=new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE})`);
+  const files=recentAgentTranscripts(Date.parse(j.created)-60000),result=[];
+  for (const file of files) {
+    const prompt=COST_WORKFLOW.task(file.p), owned=leases.filter((l) => prompt.includes(l.owner));
+    if (!owned.length) continue;
+    const match=prompt.match(prefix);
+    if (!match || unshw(match[2])!==repoRoot()) continue;
+    const ownerStore=match[1]?unshw(match[1]):storeDirectory(repositoryKey(repoRoot(),false) || sha1(repoRoot(),12));
+    if (path.resolve(ownerStore)!==path.resolve(stateDir())) continue;
+    result.push(...COST_WORKFLOW.rows([{path:file.p,created:j.created}],messageUsd).map((r) => ({...r,kind:owned[0].stage,taskIds:owned.map((l) => l.task_id)})));
+  }
+  return result;
+}
+
+const stages = STAGES.create({db,tx,getScan,scanSpec,isPerf,now,listFlag,loadFindings,runnableProfile,parseConcurrency,
+  forecast:(d) => costs.forecast(d),costConfig:(op,flag) => costs.config(op,flag),notice:(s) => process.stderr.write(s+'\n'),
+  lsTree,catBlob,repoRoot,stateDir,agentCall,perfContext:(s,items) => perf.reviewContext(s,items),
+  severities:SEVERITIES,types:TYPES,nativeRows:nativeStageRows,runnerTask,pidAlive,killRunner,detachSelf,onStopSignals,stopping:() => STOPPING});
+const api = API.create({db,tx,stages,getScan,isPerf,scanSpec,scanByRef,runnableProfile,defaultProfileRef,specFromFlags,registerSpec,
+  hostModel:() => { const runner=preferredRunner(), choice=defaultModelChoice(runner); return { model:choice.model || (runner && RN.defaultModel(runner) ? RN.joinModel(runner,RN.defaultModel(runner)) : null),effort:choice.effort }; },
+  git,optsFromProfile,listFlag,createScan,loadFindings,now,pidAlive,rejectSpecFlags,
+  repeatScan:(s,f) => { const previous=CAPTURE; CAPTURE=[]; try { return cmdRepeat({pos:[String(s.id)],f:{...f,commit:'same'}}); } finally { CAPTURE=previous; } },
+  runScan:async(s,f) => { if (s.status === 'active') return cmdRun({pos:[String(s.id)],f:{detach:!!f.detach,concurrency:f.concurrency,'threshold-usd':f['approval-threshold-usd'] ?? f['threshold-usd']},detachArgs:['run',String(s.id)]}); },
+  legacy:async(command,a) => { const saved=CAPTURE; CAPTURE=[]; try { await COMMANDS[command](a); return CAPTURE.join('\n'); } finally { CAPTURE=saved; } }});
+
 const COMMANDS = {
   'cost-config':cmdCostConfig, cost:cmdCost,
   perf: (a) => perf.command(a),
@@ -6368,17 +6432,30 @@ function main() {
   }
   const cmd = argv[0];
   if (!cmd || cmd === 'help' || cmd === '--help') { out(HELP); return; }
-  const fn = COMMANDS[cmd];
+  const canonical = ['scan','advance','resume','findings','config','job','benchmark','report','verify','doctor','uninstall'];
+  API_ACTIVE = canonical.includes(cmd);
+  const parsed = parseArgs(argv.slice(1),cmd);
+  if (parsed.f.help) { API_ACTIVE=false;out(HELP);return; }
+  const useApi = canonical.includes(cmd) || ['restart','repeat'].includes(cmd) && parsed.f.scan || cmd === 'profile' && (parsed.f.stage || ['bugs','perf'].includes(parsed.f.type)) || cmd === 'scans' && parsed.pos[0] === 'remove' || cmd === 'prompt' && parsed.pos[0] === 'remove' || cmd === 'compare' && parsed.f.scans || cmd === 'calibrate' && parsed.pos[0] === 'resume' || ['status','stop'].includes(cmd) && (parsed.f.json || parsed.f.job) || cmd === 'cost' && (['estimate'].includes(parsed.pos[0]) || parsed.f.scan || parsed.f.job || /^job-/.test(parsed.pos[1] || ''));
+  const fn = useApi ? async(a) => { API_ACTIVE=true; api.print(await api.execute(cmd,a),a.f); } : COMMANDS[cmd];
   if (!fn) die(`unknown command '${cmd}'\n${HELP}`);
   if (cmd !== 'upgrade' && !process.env.BUGSCAN_HOME && process.env.BUGSCAN_READONLY_REPO !== '1') {
     upgradeCache({ automatic: true });
   }
-  return fn(parseArgs(argv.slice(1),cmd));
+  if (parsed.f['approval-threshold-usd'] !== undefined) parsed.f['threshold-usd'] = parsed.f['approval-threshold-usd'];
+  return fn(parsed);
 }
 
+function fatal(e) {
+  RN.killAll('SIGKILL');
+  if (API_ACTIVE) {
+    if (e.code==='COST_APPROVAL' && e.operation) e.details={...e.details,operation:e.operation,stage:e.stage,nextActions:[{command:'cost',args:['approve',e.operation,e.stage]},...(e.details?.nextActions || [])]};
+    process.stdout.write(JSON.stringify({apiVersion:1,jobs:[],nextActions:e.details?.nextActions || [],error:{code:e.code === 'COST_APPROVAL' ? 'approval_required' : e.code || 'internal_error',message:e.message || String(e),details:e.details}})+'\n');
+    process.exitCode=['COST_APPROVAL','approval_required'].includes(e.code) ? 2 : 1; return;
+  }
+  die(e && e.message ? e.message : String(e),e.code === 'COST_APPROVAL' ? 2 : 1);
+}
 try {
   const r = main();
-  if (r && typeof r.then === 'function') r.catch((e) => { RN.killAll('SIGKILL'); die(e && e.message ? e.message : String(e), e.code === 'COST_APPROVAL' ? 2 : 1); });
-} catch (e) {
-  die(e && e.message ? e.message : String(e), e.code === 'COST_APPROVAL' ? 2 : 1);
-}
+  if (r && typeof r.then === 'function') r.catch(fatal);
+} catch (e) { fatal(e); }

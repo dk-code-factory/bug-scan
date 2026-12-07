@@ -11,7 +11,7 @@ CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
 
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
-**Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
+Use the permissions available in the current host. Request escalation only if an actual operation is blocked and escalation is available.
 
 If a bug-scan failure points to a defect in the plugin's infrastructure, read
 `${CLAUDE_PLUGIN_ROOT}/skills/report-issue/SKILL.md` and follow that internal reporting flow as the
@@ -29,12 +29,11 @@ change makes the next version (old scans keep pointing at theirs).
 Refs everywhere: `name` (latest version), `name@2`, `#12`, or a hash prefix.
 
 Performance profiles use `--prompt performance`. Advanced `--strategy entry-points|cost-centers|bidirectional|ensemble`
-selects discovery (default bidirectional); its version/instructions and the combined independent
-assessment instructions are frozen in the profile. Discovery is mandatory. `perf scan` automatically
+selects discovery (default bidirectional); its version/instructions and the independent stage instructions are frozen in the profile. Discovery is part of scanning. A scan stops at candidates; review and alternatives require explicit advance requests. `perf scan` automatically
 derives a performance profile from this host's configured defaults when no profile is selected.
 Registering a performance profile does not replace the ordinary bug default.
 `ensemble` preserves the union of three independent discoveries and review perspectives, then
-assesses shared candidates once. It does not require consensus or claim exhaustive recall.
+retains shared candidates for explicitly requested review and alternatives. It does not require consensus or claim exhaustive recall.
 Finding agents must inspect source only and must not run tests, builds, benchmarks, profiling,
 application code or reproduction scripts.
 
@@ -73,3 +72,5 @@ application code or reproduction scripts.
 
 The profile's hash keys the "already reviewed" ledger, so a new version re-reviews every file on
 the next `restart`, while unchanged versions skip unchanged files.
+
+Register new profiles with explicit `--type bugs|perf --stage scan|triage|review|alternatives` (valid pairs: bugs scan/triage; perf scan/review/alternatives). Mode is independent of the prompt name. A custom stage profile must match the domain and requested stage. Use stage-specific prompts; review must not develop alternatives. Old performance-prompt profiles remain compatible.

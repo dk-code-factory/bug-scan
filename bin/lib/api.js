@@ -1,0 +1,207 @@
+'use strict';
+const fs = require('node:fs');
+const { fail } = require('./stages');
+function create(h) {
+  const {db,stages,getScan,isPerf,scanSpec} = h;
+  const envelope = (x) => ({apiVersion:1,jobs:[],nextActions:[],...x});
+  const scanOf = (f) => {
+    if (!f.scan) fail('scan_required','--scan is required');
+    const s = h.scanByRef(f.scan); if (!s || s.status === 'deleted') fail('not_found',`unknown scan ${f.scan}`); return s;
+  };
+  function scanStatus(scan) {
+    return {scanId:scan.id,type:isPerf(scan)?'perf':'bugs',commit:scan.commit_sha,status:scan.status,
+      profile:scan.profile_name,files:db().prepare('SELECT state,COUNT(*) count FROM files WHERE scan_id=? GROUP BY state').all(scan.id),
+      findings:db().prepare('SELECT COUNT(*) count FROM seen WHERE scan_id=?').get(scan.id).count,jobs:stages.list(scan),
+      nextActions:scan.status === 'done' ? [{command:'findings',args:['list','--scan',String(scan.id)]}] : [{command:'resume',args:['--scan',String(scan.id)]}]};
+  }
+  async function scan(a) {
+    h.rejectSpecFlags(a.f,'scan');
+    const type = a.f.type || 'bugs';
+    if (!['bugs','perf'].includes(type)) fail('invalid_type','--type must be bugs or perf');
+    let p,template;
+    if (a.f.profile) p=h.runnableProfile(a.f.profile);
+    else {
+      const def = h.defaultProfileRef();
+      if (def) { const candidate=h.runnableProfile(def); template=candidate.spec; if ((isPerf({profile_id:candidate.id})?'perf':'bugs') === type) p=candidate; }
+      if (!p) {
+        const rr=h.hostModel();
+        if (!template?.model && !rr.model) fail('configuration_required','configure a scan profile or select a host runner/model; benchmarking is optional');
+        const spec=h.specFromFlags({prompt:type==='perf'?'performance':'default',model:template?.model || rr.model,effort:template?.effort || rr.effort,type,stage:'scan'}).spec;
+        if (template) { spec.chunkKb=template.chunkKb;spec.scope=structuredClone(template.scope);spec.runnerArgs=structuredClone(template.runnerArgs || []);spec.dismissedContext=template.dismissedContext; }
+        p = a.f['dry-run'] ? {name:`${type}-${spec.runner}`,spec} : h.registerSpec(`${type}-${spec.runner}`,spec,{promptSource:type==='perf'?'performance':'default'}).p;
+      }
+    }
+    if ((!!p.spec.performance !== (type==='perf')) || (p.spec.stage && p.spec.stage !== 'scan')) fail('invalid_profile',`profile is not a ${type} scan profile`);
+    const commit=h.git(['rev-parse','--verify',`${a.f.commit || 'HEAD'}^{commit}`]).trim();
+    if (a.f['dry-run']) return {type,commit,profile:p.name,status:'preview',nextActions:[{command:'scan',args:['--type',type,...(a.f.profile?['--profile',a.f.profile]:[])]}]};
+    const opts=h.optsFromProfile(p,a.f);
+    let created;
+    h.tx(() => {
+      const existing=db().prepare("SELECT * FROM scans WHERE kind='scan' AND profile_hash=? AND status IN ('active','stopped') ORDER BY id DESC LIMIT 1").get(p.hash);
+      if (existing) fail('already_exists',`scan ${existing.id} already exists at ${existing.commit_sha}`,{scanId:existing.id,nextActions:[{command:'resume',args:['--scan',String(existing.id)]},{command:'restart',args:['--scan',String(existing.id)]}]});
+      created=h.createScan(a.f,opts,p,{commit,label:h.listFlag(a.f.label)?.[0] || null});
+    });
+    const s=created.scan;
+    if (!a.f.prepare && s.status==='active') { try { await h.runScan(s,a.f); } catch(e) { e.details={scanId:s.id,nextActions:[{command:'resume',args:['--scan',String(s.id)]}]}; throw e; } }
+    return scanStatus(getScan(s.id));
+  }
+  async function copyScan(command,a) {
+    const source=scanOf(a.f), p=h.runnableProfile(`#${source.profile_id}`);
+    const commit=command==='repeat'?source.commit_sha:h.git(['rev-parse','--verify',`${a.f.commit || 'HEAD'}^{commit}`]).trim();
+    if (a.f['dry-run']) return {scanId:source.id,type:isPerf(source)?'perf':'bugs',commit,status:'preview'};
+    if (h.pidAlive(source.workflow_task)) fail('already_running','stop the source scan before restarting or repeating it');
+    const opts=h.optsFromProfile(p,a.f,JSON.parse(source.options_json));
+    const created=command==='repeat'?{scan:h.repeatScan(source,a.f)}:h.createScan(a.f,opts,p,{commit,label:h.listFlag(a.f.label)?.[0] || null});
+    if (!a.f.prepare) await h.runScan(created.scan,a.f);
+    return scanStatus(getScan(created.scan.id));
+  }
+  async function advance(a) {
+    const s=scanOf(a.f), result=stages.prepare(s,a.f);
+    if (a.f['dry-run']) return result;
+    const j=(!a.f.prepare && result.status!=='completed') ? await stages.run(result.jobId,a.f) : result;
+    return {scanId:s.id,selection:j.selection,jobs:[j],nextActions:j.nextActions};
+  }
+  async function control(command,a) {
+    if (!!a.f.job === !!a.f.scan) fail('target_required',`use ${command} --job job-N or --scan N`);
+    if (a.f.job) {
+      const j=command==='status'?stages.status(a.f.job):command==='stop'?stages.stop(a.f.job,!!a.f.now):await stages.run(a.f.job,a.f);
+      return {scanId:j.scanId,jobs:[j],nextActions:j.nextActions};
+    }
+    const s=scanOf(a.f);
+    if (command==='stop') {
+      await h.legacy('stop',{...a,pos:[]});
+    } else if (command==='resume') {
+      if (s.status!=='done' && !h.pidAlive(s.workflow_task)) {
+        await h.legacy('continue',{pos:[],f:{scan:String(s.id)}});
+        await h.runScan(getScan(s.id),a.f);
+      }
+      for (const j of stages.list(s)) if (j.status!=='completed' && j.status!=='running') await stages.run(j.jobId,a.f);
+    }
+    return scanStatus(getScan(s.id));
+  }
+  async function findings(a) {
+    const [sub='list',id]=a.pos;
+    const aliases={update:'triage',confirm:'confirm',retype:'retype',link:'link',unlink:'unlink','sync-issues':'issues-sync'};
+    if (aliases[sub]) {
+      const f={...a.f}; let pos=a.pos.slice(1);
+      if (sub==='update') {f.set=h.listFlag(f.triage)?.[0]; delete f.triage;}
+      if (['confirm','retype'].includes(sub)) {f.set=pos.shift() || f.set;}
+      return legacy(aliases[sub],{pos,f});
+    }
+    if (sub==='duplicates') return legacy('dupes',{pos:a.pos.slice(1),f:a.f});
+    if (!['list','show'].includes(sub)) fail('invalid_command','findings list|show|update|confirm|retype|duplicates|link|unlink|sync-issues');
+    const s=scanOf(a.f);
+    let rows=stages.load(s,{...a.f,...(sub==='show'?{ids:id}:{})});
+    if (sub==='show' && !rows.length) fail('not_found',`finding ${id} not observed in scan ${s.id}`);
+    if (a.f.limit !== undefined) {
+      const limit=Number(a.f.limit); if (!Number.isInteger(limit)||limit<1) fail('invalid_selection','--limit must be positive'); rows=rows.slice(0,limit);
+    }
+    const results=rows.map((r) => ({...stages.observe(s,r.id),triage:({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[stages.state(s,r.id).triage?.result?.verdict] || r.triage,annotations:{triage:r.triage,confirmation:r.confirmation,type:r.type},reported_as:r.reported_as,stages:stages.state(s,r.id),
+      ...(sub==='show'?{history:stages.history(s,r.id)}:{})}));
+    return {scanId:s.id,results,count:results.length};
+  }
+  function config(a) {
+    const [sub='show',key,value]=a.pos;
+    if (!['show','set','unset'].includes(sub)) fail('invalid_command','config show|set|unset');
+    if (sub!=='show') {
+      if (key!=='cost.approval-threshold-usd') fail('invalid_configuration','supported key: cost.approval-threshold-usd');
+      if (!!a.f.user===!!a.f.repo) fail('invalid_configuration','choose --user or --repo');
+      return legacy('cost-config',{pos:[],f:{...a.f,'threshold-usd':sub==='unset'?'inherit':value,json:true}});
+    }
+    return legacy('cost-config',{pos:[],f:{json:true}});
+  }
+  async function cost(a) {
+    const [sub='status',ref,stage]=a.pos;
+    if (sub==='estimate') {
+      const s=scanOf(a.f);
+      if (!a.f.to) a.f.to='end';
+      const result=stages.prepare(s,{...a.f,'dry-run':true}); return result;
+    }
+    if (sub==='approve' && /^job-\d+$/.test(ref || '')) {
+      const j=stages.job(ref);
+      const rows=db().prepare("SELECT * FROM cost_stages WHERE operation=? AND status='pending'").all(ref);
+      if (stage && !rows.some((r) => r.stage===stage)) fail('not_found','no pending approval for that stage');
+      if (!stage && rows.length!==1) fail('stage_required','name the pending stage to approve',rows.map((r) => r.stage));
+      const selected=stage || rows[0].stage;
+      db().prepare("UPDATE cost_stages SET status='approved',approved=? WHERE operation=? AND stage=? AND status='pending'").run(h.now(),ref,selected);
+      return {scanId:j.scan_id,approved:{jobId:ref,stage:selected},nextActions:[{command:'resume',args:['--job',ref]}]};
+    }
+    if (sub==='status' && (a.f.job || a.f.scan)) {
+      const operations=a.f.job?[`job-${stages.job(a.f.job).id}`]:[`scan-${scanOf(a.f).id}`,...stages.list(scanOf(a.f)).map((j) => j.jobId)];
+      return {results:operations.flatMap((op) => db().prepare('SELECT * FROM cost_stages WHERE operation=?').all(op)).map((r) => ({...r,estimate:JSON.parse(r.estimate_json),config:JSON.parse(r.threshold_json),estimate_json:undefined,threshold_json:undefined}))};
+    }
+    return legacy('cost',a);
+  }
+  async function legacy(command,a) {
+    const lines=await h.legacy(command,a);
+    try { return {results:JSON.parse(lines)}; } catch { return {output:lines}; }
+  }
+  async function execute(command,a) {
+    // Canonical approval flag is also accepted on all legacy paid commands.
+    if (a.f['approval-threshold-usd']!==undefined) a.f['threshold-usd']=a.f['approval-threshold-usd'];
+    let result;
+    if (command==='scan') result=await scan(a);
+    else if (['restart','repeat'].includes(command)) result=await copyScan(command,a);
+    else if (command==='advance') result=await advance(a);
+    else if (['resume','status','stop'].includes(command)) result=await control(command,a);
+    else if (command==='findings') result=await findings(a);
+    else if (command==='config') result=await config(a);
+    else if (command==='cost') result=await cost(a);
+    else if (command==='job') {
+      const [sub,ref]=a.pos;
+      if (sub==='plan') result=stages.work(ref);
+      else if (sub==='claim') {
+        const tasks=a.f.group ? stages.claimGroup(ref,a.f.owner,a.f.stage) : [stages.claim(ref,a.f.owner,a.f.stage)].filter(Boolean);
+        const t=tasks[0];
+        const claimed=t?{taskId:t.id,findingId:t.finding_id,stage:t.stage,owner:t.owner,configuration:JSON.parse(t.config_json),prompt:stages.groupPrompt(tasks),
+          tasks:tasks.map((t) => ({taskId:t.id,findingId:t.finding_id})),
+          submitArgs:['job','submit',ref,tasks.length===1?String(t.id):'group','--owner',t.owner,'--json']}:null;
+        result={task:claimed};
+      } else if (sub==='submit') {
+        const payload=JSON.parse(fs.readFileSync(a.f.file || 0,'utf8'));
+        result={result:a.pos[2]==='group'?stages.submitGroup(ref,a.f.owner,payload):stages.submit(ref,a.pos[2],a.f.owner,payload)};
+      }
+      else if (sub==='release') { stages.release(ref,a.f.owner); result={released:true}; }
+      else fail('invalid_command','job plan|claim|submit|release');
+    } else if (command==='benchmark') {
+      const [kind,sub,...rest]=a.pos; if (kind!=='models') fail('invalid_command','benchmark models start|status|resume|report|pick');
+      result=await legacy('init',{pos:[({resume:'run',report:'report'})[sub]||sub,...rest],f:a.f});
+    } else if (command==='report') {
+      const [sub,...rest]=a.pos;
+      const map={prepare:'render',show:'drafts',publish:'file-gh'};
+      if (!map[sub]) fail('invalid_command','report prepare|show|publish');
+      result=await legacy(map[sub],{pos:rest,f:a.f});
+    } else if (command==='verify') {
+      const s=scanOf(a.f), rows=stages.selection(s,a.f);
+      // This script API prepares fresh upstream verification; the skill supplies the independent agents.
+      const results=[];
+      for (const r of rows) {
+        const prepared=await legacy('verify-prompt',{pos:[String(r.id)],f:a.f});
+        results.push({findingId:r.id,scanId:s.id,commit:s.commit_sha,prompt:prepared.output});
+      }
+      result={scanId:s.id,results};
+    } else if (command==='scans' && a.pos[0]==='remove') result=await legacy('scans',{...a,pos:['rm',...a.pos.slice(1)]});
+    else if (command==='prompt' && a.pos[0]==='remove') result=await legacy('prompt',{...a,pos:['rm',...a.pos.slice(1)]});
+    else if (command==='compare' && a.f.scans) result=await legacy('compare',{...a,pos:h.listFlag(a.f.scans)});
+    else if (command==='calibrate' && a.pos[0]==='resume') result=await legacy('calibrate',{...a,pos:['run',...a.pos.slice(1)]});
+    else if (command==='uninstall') result=await legacy('install',{pos:[],f:{...a.f,uninstall:true}});
+    else if (command==='doctor') result=await legacy('runners',a);
+    else result=await legacy(command,a);
+    return envelope(result);
+  }
+  function print(result,f) {
+    const format=f.format || (f.json?'json':null);
+    let content;
+    if (format==='csv' && Array.isArray(result.results)) {
+      const fields=['id','scanId','commit_sha','severity','type','path','line','title','detail','evidence','triage','stages','history']; const cell=(v)=>`"${(typeof v==='object' && v!==null?JSON.stringify(v):String(v??'')).replace(/"/g,'""')}"`;
+      content=[fields.join(','),...result.results.map((r)=>fields.map((k)=>cell(r[k])).join(','))].join('\n');
+    } else if (format==='md' && Array.isArray(result.results)) content=['| ID | Severity | Path | Title |','| --- | --- | --- | --- |',...result.results.map((r)=>`| ${r.id} | ${r.severity} | ${r.path}:${r.line} | ${String(r.title).replace(/\|/g,'\\|')} |`)].join('\n');
+    else if (format==='json' || f.out) content=JSON.stringify(result,null,2);
+    else if (result.jobs.length) content=result.jobs.map((j)=>`${j.jobId} scan ${j.scanId}: ${j.status}; ${j.counts.completed}/${j.counts.selected} findings completed${j.counts.blocked?`; ${j.counts.blocked} inconclusive`:''}`).join('\n');
+    else if (Array.isArray(result.results)) content=result.results.map((r)=>r.id?`${r.id}\t${r.severity}\t${r.path}:${r.line}\t${r.title}\t${r.stages?.next || 'end'}`:JSON.stringify(r)).join('\n') || 'No results';
+    else content=result.output || JSON.stringify(result,null,2);
+    if (f.out) fs.writeFileSync(f.out,content+'\n'); else process.stdout.write(content+'\n');
+  }
+  return {execute,print,scanStatus};
+}
+module.exports={create};

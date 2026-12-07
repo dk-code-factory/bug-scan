@@ -1,8 +1,10 @@
 {
   "name": "bug-scan",
   "version": "2.4.0",
-  "description": "Repository-wide bug scanning: scan, status, findings, triage, auto-triage, dupes, report, profiles. Reviewer agents run as headless agent CLI processes (codex exec, …) started by bin/bug-scan.js.",
-  "author": { "name": "Dmitry Kropachev" },
+  "description": "Repository bug and performance scans with explicit selected-finding stages: bugs scan/triage; performance scan/review/alternatives. Shared jobs, cost approval, history and native or headless workers.",
+  "author": {
+    "name": "Dmitry Kropachev"
+  },
   "license": "MIT",
   "repository": "https://github.com/dk-code-factory/bug-scan",
   "skills": "./skills/"

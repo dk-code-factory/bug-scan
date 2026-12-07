@@ -80,6 +80,7 @@ function create(h) {
   function descriptor(operation, stage, historical = false) {
     const benchmark=operation.match(/^perf-benchmark-(\d+)(?:-round-(\d+))?$/);
     const id = benchmark ? Number(benchmark[1]) : Number(operation.split('-').at(-1));
+    if (operation.startsWith('job-')) return h.jobDescriptor(id,stage,historical);
     if (operation.startsWith('scan-')) {
       const s = getScan(id), meta = scanMeta(s,stage), p = scanSpec(s)?.performance;
       const passes = stage === 'review' && p?.strategy === 'ensemble' ? 3 + +!!p.review : 1;
@@ -171,10 +172,10 @@ function create(h) {
   let harvestVersion=null;
   function harvest() {
     const d = db();
-    const version=JSON.stringify(d.prepare(`SELECT (SELECT COUNT(*) FROM agent_runs) a,
+    const version=JSON.stringify([h.jobDescriptor ? d.prepare("SELECT COUNT(*) n FROM stage_jobs WHERE status='completed'").get().n : 0,d.prepare(`SELECT (SELECT COUNT(*) FROM agent_runs) a,
       (SELECT COUNT(*) FROM scans WHERE status='done') s,(SELECT COUNT(*) FROM triage_runs WHERE status='done') t,
       (SELECT COUNT(*) FROM calibrations WHERE status!='running') c,
-      (SELECT COUNT(*) FROM perf_benchmarks WHERE status IN ('awaiting-decision','done')) b`).get());
+      (SELECT COUNT(*) FROM perf_benchmarks WHERE status IN ('awaiting-decision','done')) b`).get()]);
     if (version === harvestVersion) return;
     harvestVersion=version;
     const scans = d.prepare("SELECT * FROM scans WHERE status='done' OR cal_id IS NOT NULL OR id IN (SELECT scan_id FROM perf_trials)").all();
@@ -183,7 +184,7 @@ function create(h) {
     const workflow=h.workflowRows ? h.workflowRows(s) : [];
     for (const stage of ['plan','discovery','review','assessment','path-audit']) {
       const kinds = stage === 'review' ? ['review','fix'] : stage === 'discovery' ? ['discovery','discovery-fix'] : [stage];
-      const rows = [...d.prepare(`SELECT * FROM agent_runs WHERE scan_id=? AND kind IN (${kinds.map(() => '?')})`).all(s.id,...kinds), ...workflow.filter((r) => kinds.includes(r.kind))];
+      const rows = [...d.prepare(`SELECT * FROM agent_runs WHERE scan_id=? AND (cost_operation IS NULL OR cost_operation NOT LIKE 'job-%') AND kind IN (${kinds.map(() => '?')})`).all(s.id,...kinds), ...workflow.filter((r) => kinds.includes(r.kind))];
       if (rows.length) {
         const at=parent({scanId:s.id},stage);
         if (at.operation !== `scan-${s.id}`) {
@@ -199,6 +200,12 @@ function create(h) {
         catch { /* Missing historical Git blobs cannot supply a LOC denominator. */ }
       }
     }
+    }
+    if (h.jobDescriptor) for (const j of d.prepare("SELECT * FROM stage_jobs WHERE status='completed'").all()) {
+      for (const stage of ['triage','review','alternatives']) {
+        const rows=h.jobRows ? h.jobRows(j.id,stage) : d.prepare('SELECT * FROM agent_runs WHERE cost_operation=? AND cost_stage=?').all(`job-${j.id}`,stage);
+        if (rows.length) entries.push({desc:descriptor(`job-${j.id}`,stage,true),rows});
+      }
     }
     for (const r of d.prepare("SELECT * FROM triage_runs WHERE status='done'").all()) {
       const rows=[...d.prepare('SELECT * FROM agent_runs WHERE triage_run_id=?').all(r.id), ...(h.workflowTriageRows ? h.workflowTriageRows(r) : [])];

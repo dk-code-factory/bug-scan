@@ -1,6 +1,6 @@
 ---
 name: benchmark
-description: Benchmark bug-scan reviewer models (Opus, Sonnet, Haiku, Fable) and reasoning efforts on two batches of the repo's code (its biggest files, and small files), find each candidate's best chunk size, compare quality against all-in price ($ per 100KB / per 1k lines, including every agent's preamble and coordination tokens), and let the user pick the model and effort scans will use. Use for "benchmark models", "init bug-scan", "set up the bug scanner for this repo", "which model should scan this repo", "re-benchmark models"; /bug-scan:scan runs it first on a repo that has no model chosen.
+description: Benchmark bug-scan reviewer models (Opus, Sonnet, Haiku, Fable) and reasoning efforts on two batches of the repo's code (its biggest files, and small files), find each candidate's best chunk size, compare quality against all-in price ($ per 100KB / per 1k lines, including every agent's preamble and coordination tokens), and let the user pick the model and effort scans will use. Use for "benchmark models", "init bug-scan", "set up the bug scanner for this repo", "which model should scan this repo", "re-benchmark models"; Benchmarking is optional and never starts automatically as part of a scan.
 ---
 
 # bug-scan: benchmark
@@ -28,7 +28,7 @@ remain separate. Keep other admitted stages running while one stage waits for ap
 
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
-**Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
+Use the permissions available in the current host. Request escalation only if an actual operation is blocked and escalation is available.
 
 If a bug-scan failure points to a defect in the plugin's infrastructure, read
 `${CLAUDE_PLUGIN_ROOT}/skills/report-issue/SKILL.md` and follow that internal reporting flow as the
@@ -82,3 +82,5 @@ other models or a runner. Do not select a foreign model merely because an old be
 `default` (Claude) or `default-<runner>` (other runners) review profile and makes it the default for
 `start` on that runner. Other candidates stay usable: register a
 profile for them (`/bug-scan:profiles`, with `--effort`) and run several side by side.
+
+Canonical namespace: `benchmark models start|status|resume|report|pick`; `init` remains supported for retained jobs and detailed tuning options. Never run benchmarking automatically for an ordinary scan.

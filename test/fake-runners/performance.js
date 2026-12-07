@@ -38,6 +38,17 @@ module.exports = (prompt) => {
     if (process.env.FAKE_PERF_EMPTY) return JSON.stringify({ targets: [], paths: [], reason: 'No repeated candidates' });
     return JSON.stringify(discovery);
   }
+  if (prompt.startsWith('PERFORMANCE REVIEW')) {
+    const {alternatives,preferred,selection_rationale,measurement,...review} = assessment;
+    return JSON.stringify({...review,confirmation:process.env.FAKE_PERF_INCONCLUSIVE ? 'inconclusive' : process.env.FAKE_PERF_REJECT ? 'rejected' : 'confirmed'});
+  }
+  if (prompt.startsWith('PERFORMANCE ALTERNATIVES')) {
+    const {alternatives,preferred,selection_rationale,measurement} = assessment;
+    return JSON.stringify({alternatives,preferred,selection_rationale,measurement});
+  }
+  if (prompt.startsWith('BUG TRIAGE GROUP')) return JSON.stringify([...prompt.matchAll(/== TASK (\d+) ==/g)].map((m) => ({taskId:Number(m[1]),result:{verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'source checked',evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]}})));
+  if (prompt.startsWith('BUG TRIAGE')) return JSON.stringify({verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'source checked',
+    evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]});
   if (prompt.startsWith('PERFORMANCE ASSESSMENT')) {
     if (process.env.FAKE_PERF_ASSESSMENT) return fs.readFileSync(process.env.FAKE_PERF_ASSESSMENT, 'utf8');
     if (process.env.FAKE_PERF_REJECT) return JSON.stringify({ ...assessment, confirmation: 'rejected', alternatives: [], preferred: null });
