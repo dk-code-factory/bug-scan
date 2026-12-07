@@ -5808,9 +5808,7 @@ async function cmdRun(a, acquire = null) {
   }
   const lanesMax = a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : so.lanes || 10;
   if (a.f.detach) {
-    const stage = isPerf(scan) ? (perf.state(scan.id)?.discovery_state !== 'done' ? 'discovery' : 'review')
-      : !scan.plan_json && !so.noPlan && !so.replay && !so.planFrom && scan.kind === 'scan' && !hasClaimedChunks(scan.id) ? 'plan' : 'review';
-    const at = costs.parent({ scanId: scan.id }, stage);
+    const at = costs.parent({ scanId: scan.id }, nextCostStage(scan));
     costs.ensure(at.operation, at.stage, { start: false });
   }
   const logPath = path.join(scanDir(scan.id), 'run.log');
@@ -5850,7 +5848,7 @@ async function cmdRun(a, acquire = null) {
     adoptPlan(scan.id);
     scan = getScan(scan.id);
     log(scan.plan_json ? `adopted the plan of scan ${so.planFrom}` : `scan ${so.planFrom} has no plan; heuristic chunking`);
-  } else if (!scan.plan_json && !so.noPlan && !so.replay && scan.kind === 'scan' && !hasClaimedChunks(scan.id)) {
+  } else if (nextCostStage(scan) === 'plan') {
     log('planning');
     const plan = await runPlanner(scan, ctx);
     if (plan && plan.agentFailed) {
@@ -6277,7 +6275,9 @@ const costs = COST_CONTEXT.create({ db, tx, cfgGet, cfgSet, catBlob, getScan, sc
     const owner=new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) auto-triage claim(?: --(?:rules|reply))* (\\d+)\\b`);
     const files=recentAgentTranscripts(Date.parse(run.created)-60000).filter((f) => {
       const task=COST_WORKFLOW.task(f.p), m=task.match(owner);
-      return m && Number(m[3]) === run.id && unshw(m[2]) === repoRoot() && (!m[1] || path.resolve(unshw(m[1])) === path.resolve(process.env.BUGSCAN_HOME || stateDir()));
+      if (!m || Number(m[3]) !== run.id || unshw(m[2]) !== repoRoot()) return false;
+      const ownerHome=m[1] ? unshw(m[1]) : storeDirectory(repositoryKey(repoRoot(),false) || sha1(repoRoot(),12));
+      return path.resolve(ownerHome) === path.resolve(process.env.BUGSCAN_HOME || stateDir());
     });
     return COST_WORKFLOW.rows(files.map((f) => ({ path:f.p,created:run.created })),messageUsd).map((r) => ({ ...r,kind:'triage' }));
   }, workflowRows:(scan) => {
@@ -6287,6 +6287,12 @@ const costs = COST_CONTEXT.create({ db, tx, cfgGet, cfgSet, catBlob, getScan, sc
       .filter((r) => keys.has(r.scan_key));
     return COST_WORKFLOW.rows(files.map((r) => ({ ...r,created:scan.updated })),messageUsd);
   } });
+
+function nextCostStage(scan) {
+  if (isPerf(scan)) return perf.state(scan.id)?.discovery_state !== 'done' ? 'discovery' : 'review';
+  const so=JSON.parse(scan.options_json);
+  return !scan.plan_json && !so.noPlan && !so.replay && !so.planFrom && scan.kind === 'scan' && !hasClaimedChunks(scan.id) ? 'plan' : 'review';
+}
 
 function cmdCostConfig(a) {
   if (a.f.user && a.f.repo) die('choose --user or --repo');
@@ -6316,10 +6322,8 @@ function cmdCost(a) {
     if (!operation || !stage) die('usage: cost check <operation> <stage> [--threshold-usd N|off]');
     let target={ operation,stage };
     if (stage === 'next' && operation.startsWith('scan-')) {
-      const scan=getScan(Number(operation.slice(5))), so=JSON.parse(scan.options_json);
-      const kind=isPerf(scan) ? (perf.state(scan.id)?.discovery_state !== 'done' ? 'discovery' : 'review')
-        : !scan.plan_json && !so.noPlan && !so.replay && !so.planFrom && scan.kind === 'scan' && !hasClaimedChunks(scan.id) ? 'plan' : 'review';
-      target=costs.parent({scanId:scan.id},kind);
+      const scan=getScan(Number(operation.slice(5)));
+      target=costs.parent({scanId:scan.id},nextCostStage(scan));
     }
     const e=costs.ensure(target.operation,target.stage,{ flag:a.f['threshold-usd'], start:false });
     out(a.f.json ? JSON.stringify(e) : `cost admitted ${target.operation} ${target.stage}`); return;

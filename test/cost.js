@@ -212,5 +212,36 @@ test('whole-job history includes failed calibration spend without treating faile
     assert.equal(rows.find((r)=>r.operation==='scan-1').sample_only,1);
     const replay=C.replay(rows,price);
     assert.equal(replay.stages,1); assert.equal(replay.rows[0].actual,60);
+    d.prepare('UPDATE calibrations SET sample_json=?').run(JSON.stringify([{path:'src/old',sha:'unavailable'}]));
+    d.exec('DELETE FROM cost_observations');
+    h.countBlobs=(shas)=>new Map(shas.map((sha)=>[sha,sha === 'unavailable' ? null : 2]));
+    const fresh=require('../bin/lib/cost-context').create(h);
+    const estimate=fresh.ensure('verification-fresh','verification',{flag:'off',desc:{...desc,operation:'verification-fresh',stage:'verification'}});
+    assert.ok(estimate.usd > 0);
+    assert.equal(fresh.observations().some((r)=>r.operation==='init-1'),false);
+    assert.equal(d.prepare("SELECT COUNT(*) n FROM cost_loc WHERE blob='unavailable'").get().n,0);
+  } finally { d.close(); }
+});
+
+test('assessment ignores unavailable historical source while requiring its current source', () => {
+  const {d,h}=contextFixture();
+  try {
+    d.exec(`ALTER TABLE scans ADD COLUMN options_json TEXT;
+      ALTER TABLE scans ADD COLUMN profile_hash TEXT;
+      CREATE TABLE perf_scans(scan_id INTEGER,discovery_state TEXT);
+      CREATE TABLE perf_details(scan_id INTEGER,state TEXT);
+      INSERT INTO scans VALUES(1,'active','scan',NULL,'{}','p'),(2,'done','scan',NULL,'{}','p');
+      INSERT INTO files VALUES(1,'src/a','a','pending',NULL,NULL,'[]'),(2,'src/old','unavailable','reviewed',NULL,NULL,'[]');
+      INSERT INTO perf_scans VALUES(1,'done'),(2,'done');
+      INSERT INTO perf_details VALUES(2,'done');`);
+    h.getScan=(id)=>d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+    h.scanSpec=()=>({model:'m',runner:'codex',performance:{strategy:'bidirectional'}});
+    h.countBlobs=(shas)=>new Map(shas.map((sha)=>[sha,sha === 'a' ? 2 : null]));
+    const context=require('../bin/lib/cost-context').create(h);
+    const estimate=context.descriptor('scan-1','assessment');
+    assert.match(estimate.workload,/bundled.*candidate density/);
+    assert.equal(estimate.units,2*C.EMPIRICAL.assessmentCandidatesPerLoc);
+    d.exec("UPDATE files SET blob_sha='missing-current' WHERE scan_id=1");
+    assert.throws(()=>context.descriptor('scan-1','assessment'),{code:'COST_BLOB_UNAVAILABLE'});
   } finally { d.close(); }
 });

@@ -140,6 +140,41 @@ test('next and detached preflights skip planning while reviewers own chunks', (t
   assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,0);
 });
 
+test('native triage history keeps default and custom stores separate at the same run ID', (t) => {
+  const f=fixture(t), cache=path.join(f.dir,'cache');
+  const defaultEnv={BUGSCAN_HOME:'',XDG_CACHE_HOME:cache};
+  for (const extra of [{},defaultEnv]) {
+    f.run(['profile','register','p','--prompt','default','--model','opus','--chunk-kb','8','--no-plan'],undefined,extra);
+    f.run(['start','--profile','p'],undefined,extra);
+    const claim=f.run(['claim',1,'--owner','fixture'],undefined,extra);
+    const chunk=Number(claim.match(/^CHUNK (\d+)/m)[1]);
+    f.run(['submit',1,chunk,'--owner','fixture'],{'src/a.js':[bug]},extra);
+    f.run(['auto-triage','start','--model','opus','--threshold-usd','off'],undefined,extra);
+  }
+  const key=require('../bin/lib/repository').repositoryKey(f.repo,false);
+  const defaultHome=require('../bin/lib/identity').storeDirectory(key,{XDG_CACHE_HOME:cache});
+  for (const home of [f.store,defaultHome]) {
+    const d=new DatabaseSync(path.join(home,'codescan.db'));
+    try { d.exec("UPDATE triage_runs SET status='done'"); } finally { d.close(); }
+  }
+  const dir=path.join(f.env.CLAUDE_CONFIG_DIR,'projects/p/s/subagents/workflows/wf_triage');
+  fs.mkdirSync(dir,{recursive:true});
+  for (const [name,prefix,input] of [['default','',100],['custom',`BUGSCAN_HOME=${f.store} `,9]]) {
+    fs.writeFileSync(path.join(dir,`agent-${name}.jsonl`),[
+      {type:'user',message:{content:`Run: ${prefix}node cli -C ${f.repo} auto-triage claim 1`}},
+      {type:'assistant',timestamp:new Date().toISOString(),message:{id:name,model:'claude-opus-5-5',usage:{input_tokens:input,output_tokens:1}}},
+    ].map(JSON.stringify).join('\n'));
+  }
+  for (const [extra,home,input] of [[{},f.store,9],[defaultEnv,defaultHome,100]]) {
+    f.run(['cost','replay','--json'],undefined,extra);
+    const d=new DatabaseSync(path.join(home,'codescan.db'));
+    try {
+      const rows=d.prepare("SELECT usage_json,missing FROM cost_observations WHERE operation='triage-1'").all();
+      assert.equal(rows.length,1); assert.equal(JSON.parse(rows[0].usage_json).input,input); assert.equal(rows[0].missing,0);
+    } finally { d.close(); }
+  }
+});
+
 test('fallback planning preserves existing plans and owned work (scan 25)', (t) => {
   for (const planned of [false, true]) {
     const f = fixture(t); f.profile(); const scan = f.start();

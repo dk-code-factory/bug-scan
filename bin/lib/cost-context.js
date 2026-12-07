@@ -21,7 +21,9 @@ function create(h) {
     let n;
     if (h.countBlobs) {
       n=h.countBlobs([sha]).get(sha);
-      if (n == null) throw Error(`source Git blob unavailable: ${sha}`);
+      if (n == null) {
+        const error=Error(`source Git blob unavailable: ${sha}`); error.code='COST_BLOB_UNAVAILABLE'; throw error;
+      }
     } else {
       const text=catBlob(sha); n=text ? text.split('\n').length - +text.endsWith('\n') : 0;
     }
@@ -91,7 +93,10 @@ function create(h) {
         const density = db().prepare(`SELECT s.*,(SELECT COUNT(*) FROM perf_details WHERE scan_id=s.id) candidates FROM scans s
           WHERE s.status='done' AND s.kind='scan' AND s.id!=? AND s.id IN (SELECT scan_id FROM perf_scans)`).all(id)
           .filter((old) => C.signature(scanMeta(old,'assessment')) === C.signature(meta))
-          .map((old) => ({ n:old.candidates, loc:scanLoc(old.id) })).filter((x) => x.loc > 0);
+          .flatMap((old) => {
+            try { return [{ n:old.candidates, loc:scanLoc(old.id) }]; }
+            catch (e) { if (e.code !== 'COST_BLOB_UNAVAILABLE') throw e; return []; }
+          }).filter((x) => x.loc > 0);
         const rate = density.length ? density.reduce((n,x) => n+x.n,0)/density.reduce((n,x) => n+x.loc,0) : C.EMPIRICAL.assessmentCandidatesPerLoc;
         units = historical ? counts : counts + scanLoc(id,true) * rate;
         workload = `${units.toFixed(1)} forecast candidates (${counts} queued; ${density.length ? 'historical' : 'bundled'} candidate density)`;
@@ -202,7 +207,10 @@ function create(h) {
       const finished=operation.startsWith('init-') ? !d.prepare("SELECT 1 FROM calibrations WHERE init_id=? AND status='running'").get(id)
         : operation.startsWith('calibration-') ? d.prepare("SELECT 1 FROM calibrations WHERE id=? AND status!='running'").get(id)
         : d.prepare("SELECT 1 FROM perf_benchmarks WHERE id=? AND status IN ('awaiting-decision','done')").get(id);
-      if (finished) entries.push({desc:descriptor(operation,job.stage,true),rows:job.rows});
+      if (finished) {
+        try { entries.push({desc:descriptor(operation,job.stage,true),rows:job.rows}); }
+        catch (e) { if (e.code !== 'COST_BLOB_UNAVAILABLE') throw e; }
+      }
     }
     for (const stage of d.prepare("SELECT * FROM cost_stages WHERE stage='verification'").all()) {
       const rows=d.prepare('SELECT * FROM agent_runs WHERE cost_operation=? AND cost_stage=? ORDER BY id').all(stage.operation,stage.stage);
