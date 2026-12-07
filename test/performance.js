@@ -128,7 +128,7 @@ function fixture(t, runner = 'codex') {
   git('init', '-q', '-b', 'main'); git('config', 'user.email', 'test@example.com'); git('config', 'user.name', 'Test');
   const commit = () => { git('add', '.'); git('commit', '-qm', 'fixture'); return git('rev-parse', 'HEAD'); }; commit();
   const cmd = (args, input, extra = {}) => RN.spawnSyncIn(process.execPath, [CLI, ...args.map(String)], { cwd: repo, env: { ...env, ...extra }, input: input == null ? '' : JSON.stringify(input), encoding: 'utf8', maxBuffer: 8 << 20 });
-  const run = (args, input, extra) => { const r = cmd(args, input, extra); assert.equal(r.status, 0, r.stderr || r.stdout); return r.stdout; };
+  const run = (args, input, extra) => { if (args[0] === 'run' && sql('SELECT status FROM scans WHERE id=?',Number(args[1]))[0]?.status === 'done') return cmd(['status','--scan',args[1]]).stdout; const r = cmd(args, input, extra); assert.equal(r.status, 0, r.stderr || r.stdout); return r.stdout; };
   const sql = (q, ...args) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { d.exec('PRAGMA busy_timeout=5000'); return d.prepare(q).all(...args); } finally { d.close(); } };
   const exec = (q) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { d.exec(q); } finally { d.close(); } };
   const profile = (name = 'perf', strategy = 'bidirectional', extra = []) => run(['profile', 'register', name, '--prompt', 'performance', '--model', runner === 'claude' ? 'opus' : `${runner}:m1`, '--chunk-kb', '40', '--strategy', strategy, ...extra]);
@@ -136,7 +136,17 @@ function fixture(t, runner = 'codex') {
   const apply = (id, p = plan()) => run(['perf', 'discovery-submit', id], p);
   const claim = (id, owner = 'reviewer') => Number(run(['claim', id, '--inline', '--reply', '--owner', owner]).match(/^CHUNK (\d+)/m)?.[1]);
   const submit = (id, chunk, findings = [candidate], owner = 'reviewer') => run(['submit', id, chunk, '--owner', owner], { 'src/a.js': findings });
-  return { dir, repo, env, run, cmd, sql, exec, git, commit, profile, start, apply, claim, submit };
+  const advance = (id, extra={}) => JSON.parse(run(['advance','--scan',id,'--all-ready','--to','end','--json'],null,extra));
+  // Frozen combined-assessment coverage belongs to explicit benchmark trials, not ordinary scans.
+  const trial = (id) => {
+    const d=new DatabaseSync(path.join(store,'codescan.db'));
+    try {
+      const b=d.prepare("INSERT INTO perf_benchmarks(commit_sha,settings_json,created,status) SELECT commit_sha,'{}',created,'active' FROM scans WHERE id=?").run(id).lastInsertRowid;
+      d.prepare("INSERT INTO perf_trials(benchmark_id,strategy,round,scan_id) VALUES(?,'bidirectional',1,?)").run(b,id);
+      d.prepare("UPDATE scans SET status='active' WHERE id=?").run(id);
+    } finally {d.close();}
+  };
+  return { advance,trial,dir, repo, env, run, cmd, sql, exec, git, commit, profile, start, apply, claim, submit };
 }
 
 test('discovery validates ranges, quotes, connectivity, explicit dispatch and overlapping paths', () => {
@@ -250,7 +260,7 @@ test('performance bulk selection searches scenarios, binds LOC to assessed propo
 });
 
 test('legacy performance descriptions remain unavailable and latest pending assessments do not inherit old recommendations', (t) => {
-  const f = fixture(t); f.profile(); const old = f.start(); f.run(['run', old]);
+  const f = fixture(t); f.profile(); const old = f.start(); f.run(['run', old]); f.advance(old);
   const id = f.sql('SELECT id FROM findings')[0].id;
   const legacy = assessment(); delete legacy.impact_description;
   f.exec(`UPDATE perf_details SET assessment_json='${JSON.stringify(legacy).replace(/'/g, "''")}' WHERE scan_id=${old}`);
@@ -293,7 +303,7 @@ test('automatic bulk retyping preserves performance findings and assessed recomm
 });
 
 test('ordinary performance queries scope confirmation to the selected observation', (t) => {
-  const f = fixture(t); f.profile(); const old = f.start(); f.run(['run', old]);
+  const f = fixture(t); f.profile(); const old = f.start(); f.run(['run', old]); f.advance(old);
   const id = f.sql('SELECT id FROM findings')[0].id;
   f.profile('next', 'entry-points'); const next = f.start('next'); f.apply(next); f.submit(next, f.claim(next));
   assert.equal(f.sql('SELECT confirmation FROM findings WHERE id=?', id)[0].confirmation, 'confirmed');
@@ -348,14 +358,14 @@ test('performance discovery gates planning, validates scope, and records complet
   assert.notEqual(f.cmd(['submit', id, chunk, '--owner', 'owner'], { 'src/a.js': [{ ...candidate, path: 'src/b.js' }] }).status, 0);
   assert.notEqual(f.cmd(['submit', id, chunk, '--owner', 'owner'], { 'src/a.js': [{ ...candidate, severity: 'critical' }] }).status, 0);
   f.submit(id, chunk, [candidate], 'owner');
-  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'active');
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
   assert.match(f.run(['perf', 'findings']), /pending.*provisional.*unknown/s);
-  assert.match(f.run(['status', '--scan', id]), /1 pending/);
+  assert.match(f.run(['status', '--scan', id]), /1 not requested/);
 });
 
-for (const runner of RN.ORDER) test(`combined performance execution and accounting through ${runner}`, (t) => {
+for (const runner of RN.ORDER) test(`explicit performance end execution and accounting through ${runner}`, (t) => {
   const f = fixture(t, runner); f.profile();
-  const result = f.run(['perf', 'scan', '--profile', 'perf'], null, { FAKE_REQUIRE_SOURCE_ONLY: '1' }); assert.match(result, /completed assessed results/);
+  const result = f.run(['perf', 'scan', '--profile', 'perf'], null, { FAKE_REQUIRE_SOURCE_ONLY: '1' }); assert.match(result, /completed candidates/); f.advance(1,{FAKE_REQUIRE_SOURCE_ONLY:'1'});
   const data = JSON.parse(f.run(['perf', 'findings', '--json']));
   assert.equal(data.length, 1); assert.equal(data[0].confirmation, 'confirmed'); assert.equal(data[0].performance.alternatives.length, 1);
   assert.equal(data[0].impact_description, assessment().impact_description);
@@ -363,8 +373,8 @@ for (const runner of RN.ORDER) test(`combined performance execution and accounti
   assert.equal(data[0].recommendation.alternative_id, 'copy');
   assert.equal(data[0].next_action, assessment().alternatives[0].change);
   assert.deepEqual(data[0].performance.provisional, ['skip serialization']);
-  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 1);
-  assert.deepEqual(f.sql('SELECT DISTINCT kind FROM agent_runs ORDER BY kind').map((x) => x.kind), ['assessment', 'discovery', 'review']);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='alternatives'")[0].n, 1);
+  assert.deepEqual(f.sql('SELECT DISTINCT kind FROM agent_runs ORDER BY kind').map((x) => x.kind), ['alternatives', 'discovery', 'review']);
   assert.match(f.run(['query']), /no findings match/);
   assert.match(f.run(['query', '--type', 'performance']), /round trip/);
   assert.match(f.run(['query', '--scan', data[0].performance.scan_id]), /round trip/);
@@ -380,7 +390,7 @@ test('failed discovery remains resumable; empty discovery and clean review are s
   assert.notEqual(f.cmd(['run', id], null, { FAKE_PERF_DISCOVERY: bad }).status, 0);
   assert.equal(f.sql('SELECT discovery_state FROM perf_scans')[0].discovery_state, 'failed');
   assert.equal(f.sql('SELECT COUNT(*) n FROM chunks')[0].n, 0);
-  f.run(['continue', '--scan', id]); assert.match(f.run(['run', id]), /completed assessed results/);
+  f.run(['continue', '--scan', id]); assert.match(f.run(['run', id]), /completed candidates/);
   const empty = f.start('perf', ['--force']);
   // New profile prevents cached discovery, so fake empty discovery is actually exercised.
   f.profile('empty', 'entry-points'); const emptyId = f.start('empty');
@@ -392,10 +402,10 @@ test('failed discovery remains resumable; empty discovery and clean review are s
 
 test('rejected findings skip solutions and failed assessments preserve provisional suggestions', (t) => {
   const f = fixture(t); f.profile(); const id = f.start();
-  f.run(['run', id], null, { FAKE_PERF_REJECT: '1' });
+  f.run(['run', id]); f.advance(id,{FAKE_PERF_REJECT:'1'});
   let d = JSON.parse(f.run(['perf', 'findings', '--confirmation', 'rejected', '--json']))[0];
   assert.equal(d.performance.alternatives.length, 0); assert.equal(d.confirmation, 'rejected');
-  const next = f.start('perf', ['--force']);
+  const next = f.start('perf', ['--force']); f.trial(next);
   const bad = assessment(); bad.alternatives[0].status = 'unresolved';
   const file = path.join(f.dir, 'assessment.json'); fs.writeFileSync(file, JSON.stringify(bad));
   assert.notEqual(f.cmd(['run', next], null, { FAKE_PERF_ASSESSMENT: file }).status, 0);
@@ -443,7 +453,7 @@ test('historical assessments retain distinct observations and cannot replace new
   const owner = 'old-assessor'; assert.match(f.run(['perf', 'assessment-claim', old, '--owner', owner]), /ASSESSMENT/);
   f.run(['stop', '--scan', old]);
   f.profile('new', 'bidirectional', ['--model', 'codex:other']);
-  const next = f.start('new', ['--force']); f.run(['run', next], null, { FAKE_PERF_REJECT: '1' });
+  const next = f.start('new', ['--force']); f.run(['run', next]); f.advance(next,{ FAKE_PERF_REJECT: '1' });
   const id = f.sql('SELECT id FROM findings')[0].id;
   f.run(['perf', 'assessment-submit', old, id, '--owner', owner], assessment());
   assert.equal(f.sql('SELECT confirmation FROM findings')[0].confirmation, 'not_confirmed');
@@ -501,7 +511,7 @@ test('discovery-only persists the plan without starting review, and normal execu
   f.run(['run', id]);
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 1);
-  assert.equal(f.sql("SELECT COUNT(*) n FROM perf_details WHERE state='done'")[0].n, 1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM perf_details WHERE state='pending'")[0].n, 1);
 });
 
 test('benchmark overlaps trials within phase barriers and a shared review budget', (t) => {
@@ -603,7 +613,7 @@ test('performance spending limit gates discovery and assessment without losing p
   f.run(['limits', '--scan', id, '--max-usd', '0.5']);
   assert.equal(f.run(['perf', 'assessment-claim', id, '--owner', 'limited']).trim(), 'NONE');
   assert.equal(f.sql('SELECT state FROM perf_details')[0].state, 'pending');
-  f.run(['continue', '--scan', id, '--max-usd', '10']); f.run(['run', id]);
+  f.run(['continue', '--scan', id, '--max-usd', '10']); f.run(['run', id]); f.advance(id);
   assert.equal(f.sql('SELECT state FROM perf_details')[0].state, 'done');
 });
 
@@ -716,7 +726,7 @@ test('review and independent assessment share one total concurrency budget', (t)
   discovery.targets.push(...clone(discovery.targets).map((x) => ({ ...x, id: x.id + '2', path: 'src/b.js' })));
   const second = clone(discovery.paths[0]); second.id += '2'; second.nodes = second.nodes.map((x) => x + '2'); second.edges.forEach((e) => { e.from += '2'; e.to += '2'; e.evidence.path = 'src/b.js'; }); discovery.paths.push(second);
   const file = path.join(f.dir, 'discovery.json'); fs.writeFileSync(file, JSON.stringify(discovery));
-  f.run(['perf', 'scan', '--profile', 'perf', '--concurrency', 2], null, { FAKE_PERF_DISCOVERY: file, FAKE_SLEEP_MS: '100' });
+  const id=f.start(); f.trial(id); f.run(['run',id,'--concurrency',2], null, { FAKE_PERF_DISCOVERY: file, FAKE_SLEEP_MS: '100' });
   const runs = f.sql("SELECT started,ended FROM agent_runs WHERE kind IN ('review','assessment')");
   const events = runs.flatMap((r) => [[Date.parse(r.started), 1], [Date.parse(r.ended), -1]]).sort((a,b) => a[0]-b[0] || a[1]-b[1]);
   let active = 0, max = 0; for (const [,delta] of events) { active += delta; max = Math.max(max, active); }
@@ -730,7 +740,7 @@ test('repeating a reused review retains its donor candidate and provisional cont
   assert.deepEqual(JSON.parse(before.provisional_json), ['skip serialization']);
   const repeat = Number(f.run(['repeat', reused]).match(/^scan (\d+)/m)[1]);
   assert.deepEqual(f.sql('SELECT candidate_json,provisional_json FROM perf_details WHERE scan_id=?', repeat)[0], before);
-  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', repeat)[0].status, 'active');
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', repeat)[0].status, 'done');
   f.run(['run', repeat]); assert.equal(f.sql('SELECT status FROM scans WHERE id=?', repeat)[0].status, 'done');
   assert.equal(JSON.parse(f.run(['perf', 'findings', '--scan', repeat, '--json'])).length, 1);
 });
@@ -822,7 +832,7 @@ test('source-supported static reductions can remain unquantified without a fabri
 });
 
 test('assessment recovery receives validator error and preserves raw replies privately', (t) => {
-  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const f = fixture(t); f.profile(); const id = f.start(); f.trial(id); f.apply(id); f.submit(id, f.claim(id));
   f.exec("UPDATE perf_details SET state='failed',error='evidence quote does not match src/a.js:2'");
   f.run(['continue', '--scan', id]);
   const prompt = f.run(['perf', 'assessment-claim', id, '--owner', 'recover']);
@@ -851,7 +861,7 @@ test('assessment parsing encodes literal controls without changing verdicts, evi
 });
 
 for (const saved of [false, true]) test(`literal-newline assessment ${saved ? 'recovery reuses the independent saved reply' : 'succeeds in its original independent run'}`, (t) => {
-  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const f = fixture(t); f.profile(); const id = f.start(); f.trial(id); f.apply(id); f.submit(id, f.claim(id));
   const a = assessment(); Object.assign(a.evidence[0], { line: 1, end_line: 2, quote: source.trimEnd() });
   const raw = JSON.stringify(a).replaceAll('\\n', '\n');
   const dir = path.join(f.env.BUGSCAN_HOME, 'scans', String(id), 'assessments');
@@ -1110,7 +1120,8 @@ test('coverage pass can find a candidate absent from all discovery perspectives'
   const id=f.start('ensemble');f.run(['run',id],null,{...x.env,FAKE_PERF_PROMPTS:prompts});
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?',id)[0].status,'done');
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n,4);
-  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n,1);
+  f.advance(id);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='alternatives'")[0].n,1);
   const coveragePrompt=fs.readFileSync(prompts,'utf8').trim().split('\n').map(JSON.parse).find(p=>p.includes('== PERFORMANCE COVERAGE REVIEW =='));
   assert(coveragePrompt.includes('Frozen check names:'));assert(!coveragePrompt.includes('Secondary cost found by coverage'));
 });
@@ -1168,13 +1179,14 @@ test('stored ensemble v1 profiles retain three passes and exact repeat context',
   assert.deepEqual(spec,archive.profile);assert.equal(spec.performance.review,undefined);
 });
 
-test('ensemble independently reviews three perspectives plus coverage, then assesses each union candidate once', (t) => {
+test('ensemble detects the union, then explicitly advances each candidate through separate stages', (t) => {
   const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
   f.run(['run', id], null, x.env);
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n, 3);
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, 4);
-  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 3);
+  f.advance(id);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='alternatives'")[0].n, 3);
   assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n, 3);
   const stored = JSON.parse(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json);
   assert.equal(stored.targets.length, 2); assert.equal(stored.paths.length, 3);
@@ -1257,12 +1269,13 @@ test('ensemble queued discovery honors spending admission and the run concurrenc
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, 0);
 });
 
-test('ensemble common candidates receive one independent combined assessment', (t) => {
+test('ensemble common candidates receive one explicitly requested alternatives result', (t) => {
   const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
   for (const strategy of P.STRATEGIES) x.data[strategy].reply = x.data['entry-points'].reply;
   x.save(); f.run(['run', id], null, x.env);
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n, 4);
-  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n, 1);
+  f.advance(id);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='alternatives'")[0].n, 1);
   assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n, 1);
 });
 
@@ -1351,15 +1364,15 @@ test('LOC sorting orders multiple assessed recommendations in both directions', 
   }
 });
 
-test('detached perf scan executes its reserved scan through assessment', async (t) => {
+test('detached perf scan executes its reserved scan to candidates without follow-up stages', async (t) => {
   const f = fixture(t); f.profile();
   const output = f.run(['perf', 'scan', '--profile', 'perf', '--detach']);
   const id = Number(output.match(/starting performance scan (\d+)/)[1]);
   assert.match(output, /RUNNING scan/);
   try {
     await waitFor(() => f.sql('SELECT status FROM scans WHERE id=?', id)[0].status === 'done', 'detached scan did not complete');
-    assert.equal(f.sql("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND state='done'", id)[0].n, 1);
-    assert.deepEqual(f.sql('SELECT kind FROM agent_runs WHERE scan_id=? ORDER BY id', id).map((x) => x.kind), ['discovery', 'review', 'assessment']);
+    assert.equal(f.sql("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND state='pending'", id)[0].n, 1);
+    assert.deepEqual(f.sql('SELECT kind FROM agent_runs WHERE scan_id=? ORDER BY id', id).map((x) => x.kind), ['discovery', 'review']);
   } finally {
     if (f.sql('SELECT status FROM scans WHERE id=?', id)[0].status !== 'done') f.run(['stop', '--scan', id, '--now']);
   }
@@ -1478,7 +1491,7 @@ test('empty assessment lanes avoid scan-plan reads, budget work and write reserv
   } finally { d.close(); }
 });
 
-test('cost approval precedes discovery, preserves streaming review, and resumes assessment once', (t) => {
+test('scan cost approvals cover discovery and detection, with follow-up requested separately', (t) => {
   const f=fixture(t); f.profile(); const scan=f.start('perf',['--threshold-usd','0']);
   let r=f.cmd(['run',scan]); assert.equal(r.status,2,r.stderr); assert.match(r.stderr,/cost approve scan-1 discovery/);
   assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,0);
@@ -1487,14 +1500,14 @@ test('cost approval precedes discovery, preserves streaming review, and resumes 
   r=f.cmd(['run',scan]); assert.equal(r.status,2,r.stderr);
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n,0);
   f.run(['cost','approve',`scan-${scan}`,'review']);
-  r=f.cmd(['run',scan]); assert.equal(r.status,2,r.stderr);
+  r=f.cmd(['run',scan]); assert.equal(r.status,0,r.stderr);
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n,1);
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n,0);
   assert.equal(f.sql('SELECT state FROM perf_details')[0].state,'pending');
-  f.run(['cost','approve',`scan-${scan}`,'assessment']); f.run(['run',scan]);
+  f.advance(scan);
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?',scan)[0].status,'done');
-  assert.equal(f.sql("SELECT COUNT(*) n FROM cost_stages WHERE operation=?",`scan-${scan}`)[0].n,3);
-  assert.ok(f.sql('SELECT * FROM agent_runs').every((r) => r.cost_operation === `scan-${scan}` && r.cost_stage));
+  assert.equal(f.sql("SELECT COUNT(*) n FROM cost_stages WHERE operation=?",`scan-${scan}`)[0].n,2);
+  assert.ok(f.sql("SELECT * FROM agent_runs WHERE cost_operation NOT LIKE 'job-%'").every((r) => r.cost_operation === `scan-${scan}` && r.cost_stage));
 });
 
 test('cost preflight blocks detached launch and off clears a pending gate without launching estimators', (t) => {

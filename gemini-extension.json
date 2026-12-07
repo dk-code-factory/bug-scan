@@ -1,5 +1,5 @@
 {
   "name": "bug-scan",
-  "version": "2.4.0",
-  "description": "Repository-wide bug scanning: scan, status, findings, triage, auto-triage, dupes, report, profiles. Reviewer agents run as headless CLI processes started by bin/bug-scan.js."
+  "version": "2.5.0",
+  "description": "Repository bug and performance scans with explicit selected-finding stages: bugs scan/triage; performance scan/review/alternatives. Shared jobs, cost approval, history and native or headless workers."
 }

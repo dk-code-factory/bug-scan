@@ -525,7 +525,9 @@ function create(h) {
     if (state(id)?.discovery_state !== 'done' || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('pending','partial','in_progress') LIMIT 1").get(id)) return false;
     return tx(() => {
       if (state(id)?.discovery_state !== 'done') return false;
-      const pending = db().prepare("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND state!='done'").get(id).n;
+      const combined = db().prepare('SELECT 1 FROM perf_trials WHERE scan_id=?').get(id);
+      const unfinished = db().prepare("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND state!='done'").get(id).n;
+      const pending = combined ? unfinished : 0;
       const review = db().prepare("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state IN ('pending','partial','in_progress')").get(id).n;
       if (!review && !pending && ['active', 'stopped'].includes(getScan(id).status)) { setScanStatus(id, 'done'); return true; }
       return false;
@@ -557,7 +559,7 @@ function create(h) {
     if (!db().prepare("SELECT 1 FROM perf_details WHERE scan_id=? AND state='pending' LIMIT 1").get(id)) return null;
     return tx((d) => {
       const scan = getScan(id);
-      if (scan.status !== 'active' || state(id)?.discovery_state !== 'done' || h.stopping()) return null;
+      if (!['active','done'].includes(scan.status) || state(id)?.discovery_state !== 'done' || h.stopping()) return null;
       const why = h.limitReason(scan);
       if (why) { setScanStatus(id, 'stopped'); h.cfgSet(`stop_reason:${id}`, why); return null; }
       const r = d.prepare("SELECT * FROM perf_details WHERE scan_id=? AND state='pending' ORDER BY finding_id LIMIT 1").get(id);
@@ -845,6 +847,12 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     }
     if (getScan(scan.id).status === 'done') return;
     h.costStage?.(getScan(scan.id), 'review');
+    // Only the explicitly invoked comparative benchmark retains its frozen combined procedure.
+    // An ordinary scan ends with candidates; follow-up stages require advance.
+    if (!db().prepare('SELECT 1 FROM perf_trials WHERE scan_id=?').get(scan.id)) {
+      h.log('candidate detection (review and alternatives are not requested)');
+      await review(ctx); finalize(scan.id); return;
+    }
     let assessmentAllowed = true, assessmentAdmitted = false;
     let reviewing = true;
     h.log('review and independent assessment');
@@ -891,13 +899,13 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const reviewed = db().prepare("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='reviewed'").get(scan.id).n;
     const total = db().prepare('SELECT COUNT(*) n FROM perf_details WHERE scan_id=?').get(scan.id).n;
     const phase = s.discovery_state !== 'done' ? `discovery ${s.discovery_state}` : scan.status === 'done'
-      ? !functions.length ? 'completed discovery with no candidates' : !total ? 'completed review with no findings' : 'completed assessed results'
+      ? !functions.length ? 'completed discovery with no candidates' : !total ? 'completed review with no findings' : 'completed candidates; use advance for review and alternatives'
       : counts.failed ? 'incomplete execution: assessment failure' : `review ${reviewed} files; assessment ${pending} pending`;
     const costs = db().prepare(`SELECT CASE WHEN kind IN ('discovery','discovery-fix','path-audit') THEN 'discovery' WHEN kind='assessment' THEN 'assessment' ELSE 'review' END phase,
       COUNT(*) calls,SUM(usd) usd,SUM(usd IS NULL) unknown,SUM((julianday(ended)-julianday(started))*86400) seconds FROM agent_runs WHERE scan_id=? GROUP BY 1`).all(scan.id);
-    return [`performance: discovery → review → assessment; ${phase}`,
+    return [`performance: scan → review → alternatives; ${phase}`,
       `selected: ${new Set(functions.map((t) => t.path)).size} files, ${functions.length} functions, ${plan?.paths.length || 0} call paths`,
-      `assessment: ${counts.done || 0} done, ${counts.pending || 0} pending, ${counts.confirming || 0} confirming, ${counts.alternatives || 0} assessing alternatives, ${counts.failed || 0} failed`,
+      `legacy assessment: ${counts.done || 0} done, ${counts.pending || 0} not requested, ${counts.confirming || 0} confirming, ${counts.alternatives || 0} assessing alternatives, ${counts.failed || 0} failed`,
       ...costs.map((c) => `${c.phase}: ${c.calls} agent runs, cost ${c.usd == null ? 'unknown' : `$${c.usd.toFixed(4)}`}${c.unknown ? ` + ${c.unknown} unknown` : ''}, agent duration ${Math.round(c.seconds || 0)}s`),
       'remaining time/cost: unknown (no calibrated performance workload basis)', ...(s.error ? [`discovery error: ${s.error}`] : [])];
   }

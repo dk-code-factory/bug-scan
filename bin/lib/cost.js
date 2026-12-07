@@ -67,10 +67,12 @@ function estimate(spec, local = [], shared = [], price) {
     usd = median(costs); range = [Math.min(...costs) * 0.6, Math.max(...costs) * 1.8];
   } else {
     const proxy=spec.stage === 'verification';
-    const prior=EMPIRICAL.rates[`${spec.mode || 'bug'}:${proxy ? 'triage' : spec.stage}`] || EMPIRICAL.rates['bug:review'];
+    const candidateStage = spec.mode === 'perf' && ['review','alternatives'].includes(spec.stage) && spec.operation?.startsWith('job-');
+    const prior=EMPIRICAL.rates[`${spec.mode || 'bug'}:${candidateStage ? 'assessment' : proxy ? 'triage' : spec.stage}`] || EMPIRICAL.rates['bug:review'];
     basis = `bundled empirical token rates (${prior.observations} observations) scaled by production LOC/candidates${proxy ? '; triage proxy for uncalibrated isolated verification' : ''}`;
     usage = Object.fromEntries(TOKEN_KEYS.map((k) => [k,Math.round(units*prior.usage[k])]));
     const priced=price(spec.model,spec.runner,usage);
+    if (candidateStage) basis+='; legacy combined-assessment proxy until separate-stage history is available';
     if (priced.estimated) basis+='; fallback list pricing for unresolved model';
     usd = priced.usd; range = [usd * .25, usd * 4];
   }
@@ -78,7 +80,7 @@ function estimate(spec, local = [], shared = [], price) {
     basis, observations: history.length, missingObservations: [...local, ...shared].filter((x) => x.signature === key && x.missing > 0).length };
 }
 class ApprovalRequired extends Error {
-  constructor(operation, stage) { super(`cost approval required: run cost approve ${operation} ${stage}, then resume the original command`); this.code = 'COST_APPROVAL'; }
+  constructor(operation, stage) { super(`cost approval required: run cost approve ${operation} ${stage}, then resume the original command`); this.code = 'COST_APPROVAL'; this.operation=operation; this.stage=stage; }
 }
 function notice(e, config) {
   return `COST ${e.operation} / ${e.stage}: ${e.workload}; ~${Math.round(e.tokens).toLocaleString('en-US')} tokens ` +

@@ -192,13 +192,13 @@ test('whole-job history includes failed calibration spend without treating faile
   const {d,h}=contextFixture();
   try {
     d.exec(`DROP TABLE agent_runs;
-      CREATE TABLE agent_runs(id INTEGER,scan_id INTEGER,kind TEXT,input_tokens INTEGER,output_tokens INTEGER,cache_read INTEGER,cache_write INTEGER,usd REAL,started TEXT,ended TEXT);
+      CREATE TABLE agent_runs(id INTEGER,scan_id INTEGER,kind TEXT,input_tokens INTEGER,output_tokens INTEGER,cache_read INTEGER,cache_write INTEGER,usd REAL,started TEXT,ended TEXT,cost_operation TEXT);
       ALTER TABLE scans ADD COLUMN options_json TEXT;
       ALTER TABLE scans ADD COLUMN profile_hash TEXT;`);
     d.prepare("INSERT INTO calibrations(id,init_id,model,profile_name,sample_json,sample_bytes,medium_kb,single,init_opts,role,status) VALUES(1,1,'codex:m','default',?,100,8,1,'{}','bracket','running')").run(JSON.stringify([{path:'src/a',sha:'a'}]));
     d.exec(`INSERT INTO scans VALUES(1,'done','calibration',1,'{}','p'),(2,'failed','calibration',1,'{}','p');
       INSERT INTO files VALUES(1,'src/a','a','reviewed',NULL,NULL,'[]');
-      INSERT INTO agent_runs VALUES(1,1,'review',10,20,0,0,20,'2026-12-01','2026-12-02'),(2,2,'review',30,40,0,0,40,'2026-12-03','2026-12-04');`);
+      INSERT INTO agent_runs VALUES(1,1,'review',10,20,0,0,20,'2026-12-01','2026-12-02',NULL),(2,2,'review',30,40,0,0,40,'2026-12-03','2026-12-04',NULL);`);
     h.getScan=(id)=>d.prepare('SELECT * FROM scans WHERE id=?').get(id);
     const context=require('../bin/lib/cost-context').create(h);
     context.harvest();

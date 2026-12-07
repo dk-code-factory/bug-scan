@@ -1,10 +1,24 @@
 # bug-scan
 
 Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI, Gemini CLI,
-Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.4.0.
+Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.5.0.
 
 Almost all coordination is done by a deterministic CLI (`bin/bug-scan.js`, Node 22.5+, no
 dependencies, SQLite via `node:sqlite`), so tokens go to reviewing code rather than orchestrating it.
+
+## Explicit scan stages
+
+```sh
+bug-scan scan --type bugs --json
+bug-scan scan --type perf --json
+bug-scan advance --scan 15 --ids 80,81 --json        # one next stage per finding
+bug-scan advance --scan 15 --ids 80,81 --to end --json
+```
+
+A scan stops at candidates. Bug triage, performance review and performance alternatives require an
+explicit selection. Use `/bug-scan:bugs` or `/bug-scan:perf`; both use the same persisted-job API.
+See the complete [CLI and skill contract](skills/bugs/references/api.md), including preparation,
+resume, cost approval and compatibility aliases.
 
 ## Install
 
@@ -115,9 +129,8 @@ bug-scan run 12                   # or resume the original job command
 
 Approval persists for that operation/stage across resume and detached execution. A new scan or
 repeat has a new operation. Detached execution reports an initial approval request before launching;
-later requests remain in `cost status` and its log. In performance scans, review continues while
-assessment waits for approval. Assessment is estimated when its first candidate becomes ready,
-before its first worker starts, using the queued candidates plus forecast remaining candidates.
+later requests remain in `cost status` and its log. Selected follow-up jobs cross a separate cost gate for each requested stage. Independent admitted
+work can continue while another stage waits. Ordinary scans stop at candidates.
 
 Estimation makes **no model calls**. It counts scoped source lines from pinned Git blobs in bounded batches, caches counts
 by blob hash and excludes reused/completed work. Production scope is the default; explicitly
@@ -236,7 +249,7 @@ projects are anonymous. `npm run site:check` checks the public data schema and f
 
 - `/bug-scan:benchmark` — benchmark reviewer models and reasoning efforts on two batches of the repo's code
   (its biggest files, and small files of one area) — quality, all-in $/100KB and $/1k lines, best chunk
-  size per model and effort — and pick what scans use. Runs automatically before the first scan.
+  size per model and effort — and pick what scans use. Optional; starts only when requested.
 - `/bug-scan:scan` — start, continue (same commit), restart (new HEAD; unchanged files skipped by
   content hash), repeat, stop. Runs one or several registered review profiles side by side.
 - `/bug-scan:status` — progress, per-file state.
@@ -371,147 +384,42 @@ against rescans and noted as `[type: old → new]`.
 ## Performance scans
 
 ```sh
-bug-scan perf scan                         # discovery → review → independent assessment
-bug-scan perf scan --detach                # same work in the background
-bug-scan status --scan 12
-bug-scan perf findings
-bug-scan perf findings --confirmation confirmed --recommendation assessed --max-loc 30 --sort loc
-bug-scan perf findings --text 'large batches' --format json --out perf-findings.json
-bug-scan perf show 42                      # all alternatives and historical assessments
-bug-scan perf paths --scan 12              # persisted functions, regions and source-backed edges
+bug-scan scan --type perf --json                    # discovery and candidate detection only
+bug-scan findings list --scan 15 --ready-for review --json
+bug-scan advance --scan 15 --ids 80,81 --json         # independent review only
+bug-scan advance --scan 15 --ids 80,81 --json         # alternatives for confirmed findings
+bug-scan advance --scan 15 --ids 82,83 --to end --json # all remaining stages for this selection
+bug-scan status --job job-3 --json
+bug-scan resume --job job-3 --json
 ```
 
-`perf scan` creates a performance profile using this host's configured default model, effort,
-runner arguments, chunk size and scope. A missing model uses the existing `init` flow. It resumes
-the most recent open scan only when HEAD and the complete profile hash match; otherwise it creates
-a new scan and preserves older scans. The output identifies the profile, pinned commit, and
-status/stop/resume commands. Explicit `continue --scan 12` followed by `run 12 --detach` can resume
-an older commit. `--prepare` creates/selects the scan without launching workers.
+Bugs and performance use the same selection and control API. Bugs have one follow-up stage,
+triage. Performance has two separate stages: review decides confirmed, rejected or inconclusive;
+alternatives compares solutions only for confirmed findings. Neither starts automatically after a scan.
+An ordinary advance resolves one next stage per finding. `--to end` explicitly requests the remaining
+pipeline for the fixed selection and retains that target on resume.
 
-Discovery reads the pinned commit and defaults to bidirectional analysis: frequent product entry
-points traced downwards, expensive repeated work traced through its callers upwards, then reconciled.
-Foreground and background operations are considered. Advanced strategy selection is immutable:
+Use `--dry-run` to preview per-finding destinations and remaining costs, or `--prepare` to persist a
+job without execution. Select findings by IDs, filters, or explicit `--all-ready`. Jobs pin the scan's
+commit and configuration. Completed matching work is reused; `--rerun` creates a fresh historical
+result. Alternatives belong to one particular review, so old recommendations do not become current
+after re-review. Manual annotations do not manufacture independent review results.
 
-```sh
-bug-scan profile register perf-entry --prompt performance --model codex:MODEL --chunk-kb 40 --strategy entry-points
-bug-scan profile register perf-cost --prompt performance --model codex:MODEL --strategy cost-centers
-bug-scan profile register perf-union --prompt performance --model codex:MODEL --chunk-kb 40 --strategy ensemble
-bug-scan perf scan --profile perf-entry
-```
+Discovery defaults to the evaluated bidirectional procedure; `entry-points`, `cost-centers` and
+`ensemble` remain available through scan profiles. Discovery preserves qualified functions, source
+regions, hotness hypotheses, complete call paths and literal source evidence. Candidate detection
+reads owned files and relevant call-path context. Workers inspect pinned source only: no builds,
+tests, profiling, benchmarks, reproductions or source edits. Discovery and candidate artifacts remain
+resumable and reusable only under matching revision, scope and frozen procedures.
 
-The `ensemble` strategy freezes all three component procedures. It runs independent discoveries,
-merges every selected region and complete path without majority voting, and keeps independent
-review perspectives wherever they selected an owned file. New ensemble profiles also run an
-independent whole-file coverage pass over every ownership chunk. It checks eight frozen cost
-families and records literal source evidence and inspection notes for every nonblank 240-line
-region, including helpers outside discovered functions. Missing or invalid region records block
-submission; continuation reuses valid passes and retries missing ones. This record demonstrates
-inspection, not exhaustive recall. Stored v1 profiles and exact repeats retain their three passes.
-Candidate outputs are combined before
-shared finding deduplication and one independent combined assessment per identity. Completed
-component discoveries and review replies persist for continuation; a failed component cannot
-silently become a partial success. Matching pinned component discoveries can be reused without
-reusing reviews from a different profile. All agent calls share the configured concurrency and
-spending limits.
+Alternatives record correctness constraints, unresolved questions, tradeoffs, assumptions, confidence,
+production LOC and benefit evidence separately for every option. An assessed recommendation must
+have no unresolved correctness questions. Otherwise the result records a concrete investigation or
+measurement plan. Static work reduction is distinct from a measured runtime improvement. Historical
+combined assessments remain available through the legacy result views and strategy experiment.
 
-Finding agents inspect source only: no tests, builds, benchmarks, profiling, application execution,
-or reproduction scripts. Runtime benefit stays unknown without existing supported evidence.
-Scanner maintainers still run the scanner's own regression suite separately. The ensemble retains
-complementary findings; it cannot promise exhaustive recall in an arbitrary repository. See the
-[ensemble experiment](experiments/performance/ensemble.md) for the 95-family ScyllaDB baseline and
-[completed coverage trial](experiments/performance/coverage.md) for the latest results, cost and
-remaining omissions. That trial retained all 128 historical families and freshly matched 120;
-the other eight remain visible as historical findings. Static discovery cannot guarantee that a
-fresh run rediscovers every previous finding.
-
-The profile freezes discovery version/instructions and assessment instructions.
-New profiles use the evaluated entry-point revision 4, cost-center revision 3 and bidirectional
-revision 4 procedures; bidirectional remains the default. Existing profiles and their repeats keep
-their original snapshots. The [experiment record](experiments/performance/results.md) retains the
-selection evidence and limitations. Explicit benchmark revision files replace the advanced procedure
-without stacking it on the promoted default.
-
-Discovery persists qualified functions, full source regions, hotness hypotheses, confidence and
-complete call paths.
-Each edge carries a checked source quote; branch, async, recursion and unresolved dispatch remain
-explicit. Context-only functions can be retained without selecting their files for review. A failed
-or invalid discovery blocks review and stays resumable. Discovery gets one bounded format correction;
-failed replies are retained privately so continuation can repair them without discarding analysis.
-An empty successful discovery is a completed
-scan with no candidates. Files remain whole chunks with the existing ownership, recovery and limits.
-Workflow entry and direct runner execution share the same performance executor.
-
-Discovery can be shared only at the same commit, scope and frozen discovery snapshot. Completed file
-reviews additionally require the same full profile and complete discovery context. Changes to a
-caller, strategy or review profile invalidate reuse. Bug planners and performance discovery never
-adopt each other's plans, including `--incremental-from any-profile`. Same-commit `repeat` retains
-the exact discovery, chunk order and context; a repeat at a different commit needs fresh discovery.
-
-Review produces candidates with `type=performance`; suggested fixes remain provisional. One
-independent worker per candidate first confirms the repeated operation and avoidable work, rejects
-unsupported findings without solution analysis, and otherwise develops and assesses alternatives
-in that same run. Assessment can start while other files are still being reviewed. Reviewers and
-assessors share the scan's concurrency limit. Failed assessments stay pending for recovery and never
-publish a final recommendation. `status` reports discovery, review and assessment progress, selected
-files/functions, confirming versus assessing alternatives, pending/failed work, and phase usage.
-Remaining cost/time stays unknown without a defensible estimation basis.
-
-Three states are independent: source confirmation (`pending`, `confirmed`, `rejected`), each solution's
-assessment (`assessed`, `unresolved`), and benefit evidence (`static-work-reduction`, `modeled`,
-`measured`, `unknown`). A confirmed bottleneck establishes neither a measured speedup nor a tested
-fix. Unknown benefits have no numerical estimates. Source-supported static work reductions may retain
-symbolic before/after expressions or unknown numerical magnitude without claiming a speedup. Measured results require an existing artifact
-with checked source evidence at the pinned commit; the scanner never executes a profiling workload.
-Alternatives retain correctness constraints/questions, tradeoffs, assumptions, confidence, a
-production LOC range and benefit scope/workload/units. A preferred alternative must be assessed
-without unresolved correctness questions and have a selection rationale; otherwise the result
-recommends a concrete measurement. Benefit per LOC is computed only within a quantified alternative's
-matching units, scope and workload, and is not a comparison across different metrics.
-
-Each finding describes when the bottleneck occurs, what work is avoidable, and how its cost grows
-or affects that operation. Workload assumptions and unknown runtime impact are explicit. The list
-shows this description, file/line, scan/commit, source-confirmation status, and the recommended
-proposal with its production LOC range, or a concrete investigation needed before recommending a
-proposal. `perf show` displays source evidence and every alternative separately, including correctness
-constraints, open questions, assumptions, tradeoffs and benefit evidence. Source-confirmed findings
-may still need investigation; assessed proposals have not been runtime-tested.
-
-Findings, locations, triage and scan history share the ordinary database. Performance assessments
-and fix alternatives use separate tables keyed by finding and scan. A recommendation references an
-assessed alternative; its action and LOC are derived from that proposal rather than maintained as
-independent summaries. Historical assessments retain their original instructions and results. New
-profiles freeze assessment contract v2 without changing the evaluated discovery procedures. Old
-assessments without an impact description show it as unavailable. A pending latest observation
-never inherits an older confirmation or recommendation.
-
-For bulk selection, ask the findings skill, for example: "Pull confirmed performance findings
-affecting large batches with recommended changes under 30 production LOC, and address them."
-It filters the full matching set, reads scenario descriptions, and hands the selected finding and
-proposal IDs to the requested investigation or implementation work. `--text` searches finding text,
-impact descriptions, assessment reasoning and proposed changes. `--recommendation` accepts
-`assessed`, `investigate`, `pending`, or `rejected`; it describes the available next action, separately
-from triage. `--max-loc` bounds the recommended proposal's upper estimate; `--min-loc` bounds its
-lower estimate. LOC counts production lines added, changed and removed, excluding tests; it is not
-a complete effort estimate. Findings without a recommended-proposal estimate fail LOC filters, and
-the interactive output reports their count. `--sort loc` orders by the upper estimate, unknown last.
-If selecting any alternative instead of the recommendation, inspect the alternatives explicitly and
-retain the selected proposal ID. The list defaults to ID order; it does not rank incomparable benefits.
-JSON, Markdown and CSV exports support `--out` for complete batch handoff.
-
-Potential impact maps to the shared severity field: **high** means substantial avoidable work on a
-normal frequent path, **medium** means substantial workload/scale-dependent savings, and **low** means
-limited/local savings. Performance does not produce critical severity. Confidence stays separate.
-Shared finding identities and triage apply, while performance details/alternatives are stored per
-finding and scan. Performance cannot automatically merge with correctness findings. Ordinary `query`
-and default global bug totals exclude performance; `--type performance` or an explicit performance
-`--scan` exposes them. High/medium/low and benefit-evidence filters remain advanced compatibility
-controls; the scenario description explains relevance. `--primary-only` uses existing duplicate
-groups and does not establish that ungrouped findings are distinct. `--latest` selects the latest
-performance scan; `--scan` and `--profile` scope the displayed assessment as well as membership.
-Performance verification also
-uses source inspection only; the ordinary bug reproduction instructions do not apply.
-Raw assessment replies are retained privately; resumed independent assessments receive validator
-errors so a bad quote or schema cannot repeatedly consume work without feedback.
+The full [CLI, skill and Workflow API](skills/bugs/references/api.md) describes the shared contract,
+JSON envelopes, compatibility commands, cost approvals, stage profiles and native tracker access.
 
 ### Performance strategy experiment
 
@@ -591,8 +499,7 @@ Calibration rounds are separate scans and do not count toward a scan's dollar ca
 ## Chunk size
 
 Review quality drops when a reviewer gets too much code at once. The chunk size is calibrated per
-repo and model (`bug-scan.js calibrate`, run automatically by `/bug-scan:scan` the first time a model
-scans a repo): a ~200KB sample is reviewed at the medium size, then half of it; if half is clearly
+repo and model (`bug-scan.js calibrate`, run explicitly when requested): a ~200KB sample is reviewed at the medium size, then half of it; if half is clearly
 better it keeps halving, otherwise it grows by 1.5x until recall falls more than 0.15 below the best
 seen. Recall of a round = severity-weighted share of all distinct issues found across rounds.
 
