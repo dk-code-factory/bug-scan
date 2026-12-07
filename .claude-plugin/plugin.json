@@ -1,6 +1,6 @@
 {
   "name": "bug-scan",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "description": "Repository-wide bug scanning for Claude Code and other agentic CLIs (Codex, Gemini, Antigravity, Copilot, Cursor, OpenCode): path-based code inventory, a planner, calibrated chunk sizes, parallel minimal-preamble reviewers, per-file progress with a content-hash ledger, a queryable findings store, duplicate and tracker matching, and filing to GitHub or Jira.",
   "author": { "name": "Dmitry Kropachev" },
   "license": "MIT",
