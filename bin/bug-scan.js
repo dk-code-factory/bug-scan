@@ -6243,7 +6243,11 @@ const perf = PERF.create({
   hasClaimedChunks, pathMatcher, stopping: () => STOPPING, limitReason, cfgSet, log, runnerTask, loadFindings, listFlag, scanByRef, emit, cmdShow,
   runnableProfile, getProfile, rejectSpecFlags, defaultProfileRef, defaultModelChoice, preferredRunner, specFromFlags, builtinPrompt, pluginText, registerSpec,
   costStage: (scan, stage) => { const at = costs.parent({ scanId:scan.id }, stage); return costs.ensure(at.operation, at.stage); },
-  costBenchmark: (id, f) => costs.ensure(`perf-benchmark-${id}-round-${db().prepare('SELECT MAX(round) n FROM perf_trials WHERE benchmark_id=?').get(id).n}`, 'benchmark', { flag:f['threshold-usd'], start:!f.detach }),
+  costBenchmark: (id, f) => {
+    const operation = `perf-benchmark-${id}-round-${db().prepare('SELECT MAX(round) n FROM perf_trials WHERE benchmark_id=?').get(id).n}`;
+    costs.config(operation, f['threshold-usd']);
+    if (!f.prepare) return costs.ensure(operation, 'benchmark', { start:!f.detach });
+  },
   pidAlive, cfgGet, detachSelf, benchmarkLog: (id) => path.join(stateDir(), 'perf-benchmarks', String(id), 'run.log'), cmdContinue, createScan, optsFromProfile, profileLabel, cmdRun, onStopSignals,
   readInput: (a) => fs.readFileSync(a.f.file || 0, 'utf8'),
 });

@@ -22,7 +22,7 @@ test('exact boundary, only best estimate triggers, notice once and persistent ad
     assert.equal(C.admit(d,e,{thresholdUsd:0,source:'run'},(s) => notices.push(s)),allowed);
   }
   assert.equal(notices.length,3);
-  d.prepare("UPDATE cost_stages SET status='approved' WHERE stage='b'").run();
+  d.prepare("UPDATE cost_stages SET status='approved',approved='now' WHERE stage='b'").run();
   assert.equal(C.admit(d,{...desc,stage:'b'},{thresholdUsd:0},() => assert.fail()),true);
   d.close();
 });
@@ -30,6 +30,22 @@ test('off emits no notice; preflight does not mark a stage started', () => {
   const d=database(), e={...C.estimate(desc,[],[],price),usd:100};
   assert.equal(C.admit(d,e,{thresholdUsd:null},() => assert.fail(),false),true);
   assert.equal(d.prepare('SELECT status FROM cost_stages').get().status,'approved'); d.close();
+});
+test('competing preflights use the winning persisted estimate for admission', () => {
+  const d=database(), config={thresholdUsd:50}, notices=[];
+  try {
+    const high={...C.estimate(desc,[],[],price),usd:100};
+    const low={...high,usd:1};
+    assert.equal(C.admit(d,high,config,(s)=>notices.push(s),false),false);
+    assert.equal(C.admit(d,low,config,()=>assert.fail()),false);
+    const row=d.prepare('SELECT * FROM cost_stages').get();
+    assert.equal(row.status,'pending'); assert.equal(JSON.parse(row.estimate_json).usd,100);
+    assert.equal(row.started,null); assert.equal(notices.length,1);
+    const admitted={...low,stage:'other'};
+    assert.equal(C.admit(d,admitted,config,()=>{},false),true);
+    assert.equal(C.admit(d,{...high,stage:'other'},config,()=>assert.fail()),true);
+    assert.equal(d.prepare("SELECT status FROM cost_stages WHERE stage='other'").get().status,'started');
+  } finally { d.close(); }
 });
 test('history matches complete protocol/model/effort, keeps cached tokens and missing usage separate', () => {
   const signature=C.signature(desc);
@@ -56,15 +72,24 @@ test('Workflow usage counts repeated cached context once per message and keeps s
     fs.writeFileSync(file,[{type:'user',message:{content:'Run node cli -C /repo plan-context 1'}},message,message,{...message,message:{...message.message,id:'two'}}].map(JSON.stringify).join('\n'));
     const [row]=W.rows([{path:file}],()=>1);
     assert.equal(row.kind,'plan'); assert.equal(row.cache_read,200); assert.equal(row.input_tokens,10); assert.equal(row.usd,2);
+    const absent={type:'assistant',timestamp:'2026-12-02',message:{id:'missing',model:'m'}};
+    fs.appendFileSync(file,'\n'+JSON.stringify(absent)+'\n'+JSON.stringify(absent));
+    const [partial]=W.rows([{path:file}],()=>1);
+    assert.equal(partial.input_tokens,null); assert.equal(partial.usd,2);
+    fs.appendFileSync(file,'\n'+JSON.stringify({...message,message:{...message.message,id:'missing'}}));
+    const [completed]=W.rows([{path:file}],()=>1);
+    assert.equal(completed.input_tokens,15); assert.equal(completed.usd,3);
   } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 });
 
 test('replay seeds earlier calibration without scoring it and never uses concurrent future completion', () => {
   const usage_json=JSON.stringify({input:10,output:10,cacheRead:100,cacheWrite:0});
-  const seed={operation:'seed',stage:'review',signature:C.signature(desc),units:100,usage_json,usd:1,missing:0,ended:'2026-01'};
-  const late={...seed,operation:'late',usd:100,ended:'2026-03'};
-  const r=C.replay([late,seed],price,50,{startAfter:'2026-02'});
-  assert.equal(r.calibrationStages,1); assert.equal(r.stages,1); assert.equal(r.rows[0].forecast,1);
+  const seed={operation:'seed',stage:'review',signature:C.signature(desc),units:100,usage_json,usd:1,missing:0,started:'2026-01-01',ended:'2026-01-02'};
+  const concurrent={...seed,operation:'concurrent',usd:100,started:'2026-02-15',ended:'2026-04-01'};
+  const late={...seed,operation:'late',usd:100,started:'2026-03-01',ended:'2026-03-02'};
+  const r=C.replay([late,concurrent,seed],price,50,{startAfter:'2026-02'});
+  assert.equal(r.calibrationStages,1); assert.equal(r.stages,2);
+  assert.equal(r.rows.find((x)=>x.operation==='late').forecast,1);
 });
 
 function contextFixture() {
@@ -84,6 +109,23 @@ function contextFixture() {
     price,emit:()=>{},isTest:(p)=>p.startsWith('test/'),runnerOf:()=> 'codex',hash:JSON.stringify,calProtocol:()=> 'p',stateDir:()=>'/unused',cacheRoots:()=>[]};
   return {d,h,c:require('../bin/lib/cost-context').create(h),reads:()=>reads};
 }
+test('performance compatibility includes frozen reviewer and prompt instructions', () => {
+  const {d,h}=contextFixture();
+  try {
+    const original={model:'m',runner:'codex',prompt:'original',reviewer:{reply:'first'},performance:{strategy:'bidirectional',version:1,instructions:'discover'}};
+    let spec=original; h.scanSpec=()=>spec;
+    // create() captures scanSpec when constructed.
+    const context=require('../bin/lib/cost-context').create(h);
+    const first={...context.descriptor('scan-1','review'),units:100};
+    const record={signature:C.signature(first),units:100,usage_json:JSON.stringify({input:1,output:1,cacheRead:0,cacheWrite:0}),usd:100,missing:0};
+    assert.equal(C.estimate(first,[record],[],price).observations,1);
+    for (const change of [{reviewer:{reply:'second'}},{prompt:'changed'}]) {
+      spec={...original,...change};
+      const next={...context.descriptor('scan-1','review'),units:100};
+      assert.equal(C.estimate(next,[record],[],price).observations,0);
+    }
+  } finally { d.close(); }
+});
 test('blob LOC caching honors EOF, exclusions, incremental reuse, partial and completed work', () => {
   const {d,c,reads}=contextFixture();
   const put=d.prepare('INSERT INTO files VALUES(1,?,?,?,?,?,?)');

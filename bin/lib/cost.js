@@ -89,6 +89,7 @@ function notice(e, config) {
 // Caller holds BEGIN IMMEDIATE. The first caller publishes the notice; all others reuse it.
 function admit(d, e, config, emit, start = true) {
   let row = d.prepare('SELECT * FROM cost_stages WHERE operation=? AND stage=?').get(e.operation, e.stage);
+  if (row) e = JSON.parse(row.estimate_json);
   if (!row) {
     const status = config.thresholdUsd !== null && e.usd > config.thresholdUsd ? 'pending' : 'approved';
     d.prepare('INSERT INTO cost_stages(operation,stage,status,estimate_json,threshold_json,created) VALUES(?,?,?,?,?,?)')

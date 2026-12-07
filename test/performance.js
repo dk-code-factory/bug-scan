@@ -1507,6 +1507,27 @@ test('cost preflight blocks detached launch and off clears a pending gate withou
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?',scan)[0].status,'done');
 });
 
+test('prepared performance benchmarks retain run thresholds until execution', (t) => {
+  const f=fixture(t); f.profile('base');
+  f.run(['cost-config','--repo','--threshold-usd','0']);
+  f.run(['perf','benchmark','start','--profile','base','--commit',f.git('rev-parse','HEAD'),'--prepare','--threshold-usd','off']);
+  const operation='perf-benchmark-1-round-1';
+  let config=JSON.parse(f.run(['cost-config','--operation',operation,'--json']));
+  assert.equal(config.thresholdUsd,null); assert.equal(config.source,'run');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM cost_stages')[0].n,0);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,0);
+  f.run(['perf','benchmark','continue',1]);
+  assert.equal(f.sql('SELECT status FROM cost_stages WHERE operation=?',operation)[0].status,'started');
+  f.run(['perf','benchmark','start','--profile','base','--commit',f.git('rev-parse','HEAD'),'--prepare','--threshold-usd','0']);
+  config=JSON.parse(f.run(['cost-config','--operation','perf-benchmark-2-round-1','--json']));
+  assert.equal(config.thresholdUsd,0); assert.equal(config.source,'run');
+  const before=f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n;
+  const pending=f.cmd(['perf','benchmark','continue',2]);
+  assert.equal(pending.status,2,pending.stderr);
+  assert.match(pending.stderr,/cost approve perf-benchmark-2-round-1 benchmark/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,before);
+});
+
 test('cost configuration inheritance, user overrides and linked worktree repo settings', (t) => {
   const f=fixture(t), config=path.join(f.dir,'config'), extra={ XDG_CONFIG_HOME:config, XDG_CACHE_HOME:path.join(f.dir,'cache'), BUGSCAN_HOME:undefined };
   const call=(args) => f.run(args,null,extra);

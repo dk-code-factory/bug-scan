@@ -1086,8 +1086,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       }
     }
     if (!db().prepare('SELECT 1 FROM perf_trials WHERE benchmark_id=?').get(b.id)) addRound(b, 1, revision);
-    if (a.f.prepare) { out(`prepared benchmark ${b.id}; perf benchmark continue ${b.id} executes the prepared round`); return; }
     h.costBenchmark?.(b.id, a.f);
+    if (a.f.prepare) { out(`prepared benchmark ${b.id}; perf benchmark continue ${b.id} executes the prepared round`); return; }
     const runnerKey = `perf_benchmark_runner:${b.id}`;
     const logPath = h.benchmarkLog(b.id);
     const pid = tx(() => {

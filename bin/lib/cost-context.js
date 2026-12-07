@@ -58,7 +58,7 @@ function create(h) {
     const spec = scanSpec(s) || {}, o = JSON.parse(s.options_json), p = spec.performance;
     return { stage, model: spec.model || o.model, runner: spec.runner || o.runner || h.runnerOf(o.model), effort: spec.effort || null,
       mode: p ? 'perf' : 'bug', strategy: p?.strategy || null,
-      protocol: p ? h.hash({ version:p.version, instructions:p.instructions, review:p.review, assessment:p.assessmentVersion, components:p.components }) : (spec.prompt ? h.hash({ prompt:spec.prompt, reviewer:spec.reviewer }) : s.profile_hash) };
+      protocol: p ? h.hash({ version:p.version, instructions:p.instructions, review:p.review, assessment:p.assessmentVersion, components:p.components, prompt:spec.prompt, reviewer:spec.reviewer }) : (spec.prompt ? h.hash({ prompt:spec.prompt, reviewer:spec.reviewer }) : s.profile_hash) };
   }
   function parent(ctx, kind) {
     if (ctx.costOperation) return { operation: ctx.costOperation, stage: ctx.costStage || kind };
@@ -230,7 +230,7 @@ function create(h) {
     if (e.operation !== operation || e.stage !== stage) throw Error(`cost stage for ${operation} is ${e.stage}, not ${stage}`);
     const allowed = tx((d) => C.admit(d,e,conf,emit,start));
     if (!allowed) throw new C.ApprovalRequired(operation,stage);
-    return e;
+    return JSON.parse(db().prepare('SELECT estimate_json FROM cost_stages WHERE operation=? AND stage=?').get(operation,stage).estimate_json);
   }
   return { config, loc, scanLoc, parent, descriptor, forecast, harvest, ensure, observations };
 }
