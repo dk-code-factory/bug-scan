@@ -108,54 +108,20 @@ test('immediately stopped Workflow planners release followers without losing the
   assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=2')[0].options_json).planAdopted, 'none');
 });
 
-test('Workflow heuristic fallback stores planning before follower lanes launch (scan 25)', async () => {
-  let settled = false, followerReviewed = false, leadCalls = 0, followerCalls = 0;
-  const r = await workflow('scan', { cli: CLI, root: ROOT, scanId: 1, plan: true, workers: 1, lanes: 1,
-    follow: [{ scanId: 2, workers: 1, lanes: 1 }] }, async (prompt, opts) => {
-    if (opts.label === 'planner') return null;
-    if (opts.label === 'planner fallback') { assert.match(prompt, /apply-plan 1 --fallback/); settled = true; return { settled: true }; }
-    if (prompt.includes('claim --inline 1 ')) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      return { chunk: ++leadCalls === 1 ? 1 : null, files: 1, findings: 0 };
-    }
-    assert.ok(settled, 'follower cannot interpret an unsettled NONE as completed'); followerReviewed = true;
-    return { chunk: ++followerCalls === 1 ? 2 : null, files: 1, findings: 0 };
+test('Workflow uses the same persisted fallback and follower planning as CLI execution', async (t) => {
+  const f=fixture(t);
+  t.after(installRunner(f,'claude',`if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
+    const p=require('fs').readFileSync(0,'utf8');
+    console.log(JSON.stringify({result:p.includes('== YOUR TASK ==')?'not a plan':JSON.stringify({'src/a.js':[]}),total_cost_usd:0,usage:{input_tokens:0,output_tokens:0}}));`));
+  for (const name of ['a','b']) f.run(['profile','register',name,'--prompt','default','--model','opus','--chunk-kb','8']);
+  f.run(['start','--profile','a,b']);
+  const r=await workflow('scan',{cli:CLI,root:f.repo,home:f.store,scanId:1,plan:true,workers:1,follow:[{scanId:2,workers:1}]},async (prompt) => {
+    const scan=Number(prompt.match(/ run (\d+)/)[1]); f.run(['run',scan]);
+    return {scan,completed:f.sql('SELECT status FROM scans WHERE id=?',scan)[0].status === 'done'};
   });
-  assert.ok(followerReviewed); assert.equal(r.chunks_reviewed, 2);
-});
-
-test('Workflow fallback shares its reviewer cap with followers (scan 25)', { timeout: 1000 }, async () => {
-  let leader = 0, follower = 0;
-  const r = await workflow('scan', { cli: CLI, root: ROOT, scanId: 1, plan: true, workers: 900, lanes: 1,
-    follow: [{ scanId: 2, workers: 1, lanes: 1 }] }, async (prompt, opts) => {
-    if (opts.label === 'planner') return null;
-    if (opts.label === 'planner fallback') return { settled: true };
-    if (prompt.includes('claim --inline 1 ')) return { chunk: ++leader, files: 1, findings: 0 };
-    return { chunk: ++follower === 1 ? 1001 : null, files: 1, findings: 0 };
-  });
-  assert.ok(follower >= 1, 'the leader must not exhaust the cap before followers start');
-  assert.ok(r.chunks_reviewed > 1);
-});
-
-test('Workflow fallback lets followers run when the first leader claim hits its budget (scan 25)', { timeout: 10000 }, async (t) => {
-  const f = fixture(t);
-  for (const name of ['a', 'b']) f.run(['profile', 'register', name, '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8']);
-  f.run(['start', '--profile', 'a,b', '--max-usd', 1]); f.run(['set-run', 1, 'workflow-budget']);
-  const d = f.db(); d.prepare("INSERT INTO agent_runs(scan_id,kind,runner,started,ok,usd) VALUES(1,'plan','claude',?,1,2)").run(new Date().toISOString()); d.close();
-  const result = await workflow('scan', { cli: CLI, root: f.repo, home: f.store, scanId: 1, plan: true, workers: 1, lanes: 1,
-    follow: [{ scanId: 2, workers: 1, lanes: 1 }] }, async (prompt, opts) => {
-    if (opts.label === 'planner') return null;
-    if (opts.label === 'planner fallback') { f.run(['apply-plan', 1, '--fallback']); return { settled: true }; }
-    const scan = Number(prompt.match(/claim --inline (\d+)/)[1]), owner = prompt.match(/--owner (\S+)/)[1];
-    const claimed = f.run(['claim', scan, '--owner', owner]);
-    if (claimed.startsWith('NONE')) return { chunk: null, files: 0, findings: 0 };
-    const chunk = Number(claimed.match(/^CHUNK (\d+)/)[1]); f.run(['submit', scan, chunk, '--owner', owner, '--file', 'src/a.js'], []);
-    return { chunk, files: 1, findings: 0 };
-  });
-  assert.equal(result.chunks_reviewed, 1);
-  assert.equal(f.sql('SELECT status FROM scans WHERE id=1')[0].status, 'stopped');
-  assert.equal(f.sql('SELECT status FROM scans WHERE id=2')[0].status, 'done');
-  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=1')[0].plan_json, '{}');
+  assert.ok(r.every((x) => x.completed));
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=1')[0].plan_json,'{}');
+  assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=2')[0].options_json).planAdopted,1);
 });
 
 test('fallback planning preserves existing plans and owned work (scan 25)', (t) => {
@@ -170,12 +136,12 @@ test('fallback planning preserves existing plans and owned work (scan 25)', (t) 
   }
 });
 
-test('a failed fallback settlement leaves Workflow review pending (scan 25)', async () => {
-  let calls = 0;
-  const result = await workflow('scan', { cli: CLI, root: ROOT, scanId: 1, plan: true, workers: 1 }, async (_, opts) => {
-    calls++; assert.ok(['planner', 'planner fallback'].includes(opts.label)); return null;
+test('Workflow preserves an executor cost-approval request without admitting workers', async () => {
+  let calls=0;
+  const r=await workflow('scan',{cli:CLI,root:ROOT,scanId:1,plan:true,workers:1},async (prompt) => {
+    calls++; assert.match(prompt,/run 1/); return {scan:1,completed:false,reason:'cost approval required'};
   });
-  assert.equal(calls, 2); assert.equal(result.failed_agents, 1); assert.equal(result.chunks_reviewed, 0);
+  assert.equal(calls,1); assert.equal(r.completed,false); assert.match(r.reason,/cost approval/);
 });
 
 test('CLI failed-planner fallback persists before a spending-limited claim (scan 25)', (t) => {
@@ -980,26 +946,19 @@ async function workflow(name, args, agent, extra = {}) {
   return vm.runInNewContext(`(async () => { ${source}\n})()`, context);
 }
 
-test('Workflow calibration executes valid searches longer than eight rounds (#30)', async () => {
-  let calls = 0;
-  const r = await workflow('calibrate', { cli: CLI, root: ROOT, calId: 1, scanId: 1, workers: 1 }, async () => {
-    calls++; return calls === 10 ? { done: true, chunk_kb: 180 } : { done: false, next: { scanId: calls + 1, workers: 1 } };
-  }, { workflow: async () => {} });
-  assert.equal(calls, 10); assert.equal(r.chunk_kb, 180);
-});
-
-test('Workflow init drains rounds larger than 600 chunks (#32)', async () => {
-  let chunks = 0;
-  const r = await workflow('init', { cli: CLI, root: ROOT, initId: 1, rounds: [{ scanId: 1, workers: 701 }] }, async (_, opts) => {
-    if (opts.phase === 'Decide') return { done: true };
-    return { chunk: ++chunks <= 701 ? chunks : null, files: 1, findings: 0 };
+for (const [name,args,command] of [
+  ['calibrate',{calId:1},'calibrate run 1'], ['init',{initId:1},'init run 1'],
+]) test(`Workflow ${name} delegates the complete job to its admitted executor`, async () => {
+  let calls=0;
+  const r=await workflow(name,{cli:CLI,root:ROOT,...args},async (prompt) => {
+    calls++; assert.ok(prompt.includes(command)); assert.match(prompt,/without approving/); return {done:true};
   });
-  assert.equal(r.done, true); assert.ok(chunks > 701);
+  assert.equal(calls,1); assert.equal(r.done,true);
 });
 
 test('Workflow triage releases a failed owner before starting a replacement (#29)', async () => {
   let calls = 0, released = false;
-  const r = await workflow('auto-triage', { cli: CLI, root: ROOT, runId: 1, groups: 1, lanes: 1 }, async (prompt, opts) => {
+  const r = await workflow('auto-triage', { cli: CLI, root: ROOT, runId: 1, groups: 1, lanes: 1, costApproved:true }, async (prompt, opts) => {
     if (opts.label.startsWith('release')) { assert.match(prompt, /release 1 --owner workflow-1-/); released = true; return { released: true }; }
     calls++;
     if (calls === 1) { assert.match(prompt, /claim 1 --owner workflow-1-/); return null; }
@@ -1140,18 +1099,6 @@ test('cancellation kills detached descendant shell processes (#38)', async (t) =
   // A dead child can briefly remain as a zombie until PID 1 reaps it.
   const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
   assert.ok(ps.status !== 0 || /^Z/.test(ps.stdout.trim()), `descendant still alive: ${ps.stdout}`);
-});
-
-test('Workflow init releases only its failed reviewer before retrying (#44)', async () => {
-  let calls = 0, released = false;
-  const r = await workflow('init', { cli: CLI, root: ROOT, initId: 1, rounds: [{ scanId: 1, workers: 1 }] }, async (prompt, opts) => {
-    if (opts.phase === 'Decide') return { done: true };
-    if (opts.label.startsWith('release')) { assert.match(prompt, /release 1 --owner init-1-1-/); released = true; return { released: true }; }
-    calls++;
-    if (calls === 1) return null;
-    assert.ok(released); return { chunk: null, files: 0, findings: 0 };
-  });
-  assert.equal(r.done, true); assert.ok(released);
 });
 
 test('releasing a failed reviewer preserves other reviewers claims (#44)', (t) => {
@@ -1578,7 +1525,7 @@ for (const recover of [false, true]) test(`standalone calibration owns its runne
   const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(6000) });
   t.after(installRunner(f, 'codex', `process.argv.splice(2,0,'codex');require(${JSON.stringify(path.join(ROOT, 'test/fake-runners/fake-agent.js'))});`));
   f.env.FAKE_SLEEP_MS = '300';
-  f.run(['calibrate', 'start', '--model', 'codex:m1', '--medium', '8']);
+  f.run(['calibrate', 'start', '--model', 'codex:m1', '--medium', '8', '--threshold-usd', 'off']);
   if (recover) {
     f.run(['claim', 1]); f.exec("INSERT OR REPLACE INTO config VALUES('calibration_runner:1','pid:2147483647')");
   }
@@ -1597,7 +1544,7 @@ for (const recover of [false, true]) test(`standalone calibration owns its runne
 test('detached calibration passes its reservation to its own runner (#93)', async (t) => {
   const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(6000) });
   t.after(installRunner(f, 'codex', `process.argv.splice(2,0,'codex');require(${JSON.stringify(path.join(ROOT, 'test/fake-runners/fake-agent.js'))});`));
-  f.run(['calibrate', 'start', '--model', 'codex:m1', '--medium', '8']);
+  f.run(['calibrate', 'start', '--model', 'codex:m1', '--medium', '8', '--threshold-usd', 'off']);
   const pid = Number(f.run(['calibrate', 'run', 1, '--detach']).match(/pid (\d+)/)[1]), identity = RN.processIdentity(pid);
   t.after(() => { if (identity && RN.processIdentity(pid) === identity) { try { process.kill(pid, 'SIGTERM'); } catch {} } });
   const finished = () => f.sql('SELECT status FROM calibrations')[0].status === 'done' && !f.sql("SELECT 1 FROM config WHERE key='calibration_runner:1'").length;
@@ -1748,27 +1695,12 @@ test('released reviewers cannot submit into replacement claims (#103)', (t) => {
   assert.notEqual(f.cmd(['submit', scan, chunk, '--owner', 'old'], { 'src/a.js': [] }).status, 0);
 });
 
-for (const throws of [false, true]) test(`Workflow scan releases failed reviewers before calibration retry (throws=${throws}) (#104)`, async (t) => {
-  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(6000) });
-  f.run(['calibrate', 'start', '--model', 'opus', '--medium', '8']);
-  const scan = f.sql('SELECT id FROM scans')[0].id;
-  let calls = 0, released = false;
-  const r = await workflow('scan', { cli: CLI, root: f.repo, home: f.store, scanId: scan, workers: 1, lanes: 1 }, async (prompt, opts) => {
-    const owner = prompt.match(/--owner (\S+)/)[1];
-    if (opts.label.startsWith('release')) {
-      f.run(['release', scan, '--owner', owner]); released = true; return { released: true };
-    }
-    const out = f.run(['claim', scan, '--owner', owner]);
-    if (++calls === 1) { if (throws) throw new Error('reviewer failed'); return null; }
-    assert.ok(released);
-    if (out.startsWith('NONE')) return { chunk: null, files: 0, findings: 0 };
-    const chunk = Number(out.match(/^CHUNK (\d+)/)[1]);
-    f.run(['submit', scan, chunk, '--owner', owner, '--file', 'src/a.js'], []);
-    return { chunk, files: 1, findings: 0 };
+test('Workflow scans delegate legacy NEXT and all followers through cost admission', async () => {
+  const scans=[];
+  const r=await workflow('scan',{cli:CLI,root:ROOT,scanId:1,workers:1,follow:[{scanId:2,workers:1}]},async (prompt) => {
+    const id=Number(prompt.match(/ run (\d+)/)[1]); scans.push(id); return {scan:id,completed:true};
   });
-  assert.equal(r.failed_agents, 1); assert.equal(r.chunks_reviewed, 1);
-  assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE state='claimed'")[0].n, 0);
-  assert.doesNotMatch(f.run(['calibrate', 'next', 1]), /^WAIT/);
+  assert.deepEqual(scans.sort(),[1,2]); assert.equal(r.length,2);
 });
 
 test('latest finding filters skip deleted scan stubs (#105)', (t) => {

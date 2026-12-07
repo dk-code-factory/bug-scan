@@ -11,6 +11,23 @@ All bookkeeping is done by the CLI. Your job is ~3 tool calls; spend no tokens o
 CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
 ```
 
+
+## Stage cost preflight
+
+The CLI forecasts every paid stage locally, with no estimator agents. Default approval threshold:
+$50 per stage. Precedence: run `--threshold-usd` → repo → user → $50. `off` disables notices and
+approval gates. `cost-config [--user|--repo] --threshold-usd <N|off|inherit>` saves a setting;
+`cost-config --operation <operation> --json` shows a run's effective setting and source.
+
+Show the `COST` notice (stage, workload, tokens, best dollars, range and basis). Only the **best**
+estimate strictly above the threshold requires approval. When the CLI exits 2 with `cost approval
+required`, ask once about that operation/stage and wait for an explicit answer. After approval, run
+`$CS cost approve <operation> <stage>` and resume the original command. Never run that command on
+the user's behalf without their approval. Do not repeat the request on resume: `$CS cost status`
+retains pending requests and admitted stages, including requests reached by detached runners.
+Running stages finish, even if their actual cost exceeds the forecast. Existing `--max-usd` limits
+remain separate. Keep other admitted stages running while one stage waits for approval.
+
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
 **Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
@@ -143,12 +160,18 @@ stores the best size for this repo + model:
 
 ## 3. Launch
 
+Before launching a Workflow, run `$CS cost check scan-<scanId> next` for each scan in NEXT.
+Calibration uses `$CS cost check calibration-<calId> calibration`; model benchmarks use
+`$CS cost check init-<initId> benchmark`. The executor preflights later stages when they become
+ready. Workflow supervises the same CLI executor, so reviewer usage and retries share its ledger.
+
+
 **Claude Code with the `Workflow` tool, and `"runner":"claude"` in NEXT (or no runner):**
 ```
 Workflow({ scriptPath: "${CLAUDE_PLUGIN_ROOT}/workflows/scan.js", args: <the NEXT JSON object, verbatim> })
 ```
-Then `$CS set-run <scanId>[,<follow scanIds>…] <task id from the Workflow result>`. That one Workflow
-reviews NEXT's `scanId` and every scan in its `follow` list. Then also run the printed `RUN` line of
+The executor records its own PID; keep that reservation. That Workflow supervises NEXT's
+`scanId` and every scan in its `follow` list. Then also run the printed `RUN` line of
 every scan NOT covered by NEXT (non-Claude models), exactly as printed.
 
 **Anything else** (another agent CLI, no Workflow tool, or NEXT's runner is not claude): run every

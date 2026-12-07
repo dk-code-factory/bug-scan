@@ -22,6 +22,9 @@ const { spawn, spawnSync } = require('child_process');
 const { DatabaseSync } = require('node:sqlite');
 const RN = require('./lib/runners');
 const PERF = require('./lib/performance');
+const COST = require('./lib/cost');
+const COST_CONTEXT = require('./lib/cost-context');
+const COST_WORKFLOW = require('./lib/cost-workflow');
 const isPerf = (scan) => PERF.isPerformance(scanSpec(scan));
 const { repositoryKey } = require('./lib/repository');
 const { normalizeEnv, cacheRoots, storeDirectory } = require('./lib/identity');
@@ -275,7 +278,7 @@ const BOOL_FLAGS = new Set(['fallback', 'reclaim', 'close', 'no-dismissed', 'all
 const MULTI_FLAGS = new Set(['include', 'exclude', 'only', 'force-path', 'path', 'severity',
   'category', 'triage', 'confirmation', 'sort', 'label', 'jira']);
 
-function parseArgs(argv) {
+function parseArgs(argv, command) {
   const pos = [];
   const f = {};
   for (let i = 0; i < argv.length; i++) {
@@ -286,7 +289,7 @@ function parseArgs(argv) {
       let val;
       const eq = name.indexOf('=');
       if (eq >= 0) { val = name.slice(eq + 1); name = name.slice(0, eq); }
-      if (BOOL_FLAGS.has(name)) { f[name] = val === undefined ? true : val !== 'false'; continue; }
+      if (BOOL_FLAGS.has(name) || name === 'repo' && command === 'cost-config') { f[name] = val === undefined ? true : val !== 'false'; continue; }
       if (val === undefined) {
         if (i + 1 >= argv.length) die(`--${name} needs a value`);
         val = argv[++i];
@@ -454,6 +457,7 @@ function db() {
     usd REAL, usd_estimated INTEGER NOT NULL DEFAULT 0, error TEXT);
   CREATE INDEX IF NOT EXISTS agent_runs_scan ON agent_runs(scan_id);
   CREATE INDEX IF NOT EXISTS agent_runs_tr ON agent_runs(triage_run_id);`);
+  COST.migrate(DB);
   const trunCols = DB.prepare('PRAGMA table_info(triage_runs)').all().map((c) => c.name);
   // trackers: JSON list the triagers must search for duplicates (gh:owner/repo, jira:PROJ)
   for (const col of ['runner', 'effort', 'trackers']) {
@@ -735,6 +739,7 @@ function optsFromProfile(p, f, base = {}) {
   const sc = s.scope || {};
   const o = {};
   for (const k of ['lanes', 'maxUsd', 'max5hPct']) if (base[k] !== undefined) o[k] = base[k];
+  if (f['threshold-usd'] !== undefined && COST.threshold(f['threshold-usd'], true) !== undefined) o.costThresholdUsd = COST.threshold(f['threshold-usd']);
   o.model = s.model || null;
   o.runner = s.runner || null;
   o.runnerWhy = `review profile ${profileLabel(p)}`;
@@ -1221,7 +1226,7 @@ function modelAlias(id) {
 function nextObj(scan, plan) {
   const workers = Math.min(pendingChunks(scan.id), MAX_WORKERS_PER_RUN);
   // Planning repacks the queue; existing reviewers keep the heuristic layout until they finish.
-  const o = { cli: CLI, root: repoRoot(), scanId: scan.id, plan: !!plan && !hasClaimedChunks(scan.id), workers };
+  const o = { cli: CLI, root: repoRoot(), costManaged:true, scanId: scan.id, plan: !!plan && !hasClaimedChunks(scan.id), workers };
   const so = JSON.parse(getScan(scan.id).options_json);
   const alias = modelAlias(so.model);
   if (alias) o.model = alias;
@@ -1277,6 +1282,7 @@ function createScan(f, opts, prof, { commit, label = null, planFrom = null, plan
     s.stats = stats;
     return s;
   });
+  if (opts.costThresholdUsd !== undefined) cfgSet(`cost_threshold:scan-${scan.id}`, JSON.stringify(opts.costThresholdUsd));
   writeTree(scan);
   if (performance) {
     const ps = perf.initialize(scan, planJson);
@@ -1483,6 +1489,7 @@ function cmdContinue(a) {
   const pidRun = /^pid:/.test(scan.workflow_task || '');
   const mayBeRunning = !a.f.reclaim && (pidRun ? pidAlive(scan.workflow_task) : scan.status === 'stopped');
   const keepClaimedSince = mayBeRunning ? new Date(Date.now() - CLAIM_LIVE_MS).toISOString() : null;
+  costs.config(costs.parent({ scanId:scan.id },'review').operation,a.f['threshold-usd']);
   const head = git(['rev-parse', 'HEAD']).trim();
   setScanStatus(scan.id, 'active');
   db().prepare('DELETE FROM config WHERE key=?').run(`stop_reason:${scan.id}`);
@@ -1621,6 +1628,7 @@ function cmdRepeat(a) {
       if (!chunks.length && !isPerf(src)) setScanStatus(id, 'done');
       return getScan(id);
     });
+    if (opts.costThresholdUsd !== undefined) cfgSet(`cost_threshold:scan-${scan.id}`,JSON.stringify(opts.costThresholdUsd));
     writeTree(scan);
     const n = pendingChunks(scan.id);
     out(`scan ${scan.id}${label ? ` (${label})` : ''} repeats scan ${src.id} @ ${commit.slice(0, 12)} profile=${profileLabel(prof)} #${prof.id} ${prof.hash}`);
@@ -1652,7 +1660,13 @@ function cmdSetRun(a) {
   const [id, task] = a.pos;
   if (!id || !task) die('usage: set-run <scanId> <taskId>');
   // one Workflow can serve several scans of a batch (its NEXT `follow` list): `set-run 7,8,9 <task>`
-  for (const x of String(id).split(',').filter(Boolean)) db().prepare('UPDATE scans SET workflow_task=?, updated=? WHERE id=?').run(task, now(), Number(x));
+  tx((d) => {
+    for (const x of String(id).split(',').filter(Boolean)) {
+      const scan=getScan(Number(x));
+      if (pidAlive(scan.workflow_task)) continue; // the shared executor owns its live PID reservation
+      d.prepare('UPDATE scans SET workflow_task=?, updated=? WHERE id=?').run(task, now(), Number(x));
+    }
+  });
   out('ok');
 }
 
@@ -2217,7 +2231,7 @@ function calSample(commit, opts, sampleKb) {
 
 function calRound(cal, sizeKb) {
   const d = db();
-  const opts = { chunkKb: sizeKb, noPlan: true, model: cal.model, chunkSource: 'calibration' };
+  const opts = { chunkKb: sizeKb, noPlan: true, model: cal.model, chunkSource: 'calibration', costProtocol:specHash({ prompt:resolvePrompt(cal.profile_name).text.trim(),reviewer:reviewerSnapshot() }) };
   const prof = resolvePrompt(cal.profile_name);
   return tx(() => {
     const r = d.prepare(`INSERT INTO scans(commit_sha,profile_name,profile_hash,options_json,status,kind,cal_id,created,updated)
@@ -2294,7 +2308,7 @@ function calNext(cal) {
 }
 
 function calLine(cal, round) {
-  const o = { cli: CLI, root: repoRoot(), calId: cal.id, scanId: round.scanId, workers: Math.min(round.workers, MAX_WORKERS_PER_RUN) };
+  const o = { cli: CLI, root: repoRoot(), costManaged:true, calId: cal.id, scanId: round.scanId, workers: Math.min(round.workers, MAX_WORKERS_PER_RUN) };
   if (modelAlias(cal.model)) o.model = modelAlias(cal.model);
   o.runner = RN.splitModel(cal.model).runner;
   if (process.env.BUGSCAN_HOME) o.home = path.resolve(process.env.BUGSCAN_HOME);
@@ -2431,6 +2445,7 @@ function aLayout(cal, sizeKb) {
 function initRound(cal, batch, sizeKb) {
   const d = db();
   const opts = { chunkKb: sizeKb, noPlan: true, model: cal.model, effort: cal.effort || undefined, batch, chunkSource: 'calibration' };
+  opts.costProtocol=specHash({ prompt:resolvePrompt(cal.profile_name).text.trim(),reviewer:reviewerSnapshot() });
   if (batch === 'a') opts.layout = aLayout(cal, sizeKb);
   const prof = resolvePrompt(cal.profile_name);
   return tx(() => {
@@ -2712,7 +2727,7 @@ function initNextLine(initId, ids) {
     if (cal.effort) r.effort = cal.effort;
     return r;
   });
-  const o = { cli: CLI, root: repoRoot(), initId, rounds };
+  const o = { cli: CLI, root: repoRoot(), costManaged:true, initId, rounds };
   if (process.env.BUGSCAN_HOME) o.home = path.resolve(process.env.BUGSCAN_HOME);
   return `RUN ${cliPrefix()} init run ${initId} --detach\nNEXT ` + JSON.stringify(o);
 }
@@ -2851,6 +2866,7 @@ function cmdInit(a) {
       for (const p of plans) for (const x of p.list) initAddCal({ ...base, model: p.model }, x.effort, x.role, io.refine ? 'screen' : 'refined');
       return id;
     });
+    costs.config(`init-${initId}`,a.f['threshold-usd']);
     const { run, notes } = initNext(initId);
     const cands = initCals(initId);
     out(`init ${initId}: ${models.length} model(s), ${cands.length} candidate(s) [${cands.map(candLabel).join(', ')}]`);
@@ -2982,6 +2998,7 @@ function cmdCalibrate(a) {
       VALUES(?,?,?,?,?,?,'running',?,?)`).run(model, prof.name, commit,
       JSON.stringify(pick.map((t) => ({ path: t.path, sha: t.sha, mode: t.mode, size: t.size }))), total, medium, now(), now());
     const cal = d.prepare('SELECT * FROM calibrations WHERE id=?').get(r.lastInsertRowid);
+    costs.config(`calibration-${cal.id}`,a.f['threshold-usd']);
     const dirs = [...new Set(pick.map((t) => t.path.split('/').slice(0, -1).join('/') || '.'))];
     out(`calibration ${cal.id} for model ${model}: sample ${pick.length} files, ${kb(total)} from ${dirs.slice(0, 4).join(', ')}${dirs.length > 4 ? ' …' : ''}`);
     out(`round 1: ${medium}KB chunks`);
@@ -3266,16 +3283,7 @@ function scanSpendUsd(scan) {
   return transcriptSpendUsd(scan) + (db().prepare('SELECT SUM(usd) s FROM agent_runs WHERE scan_id=?').get(scan.id).s || 0);
 }
 
-/** Dollars of the Workflow agents of one scan, read incrementally from their Claude transcripts. */
-function transcriptSpendUsd(scan) {
-  const d = db();
-  d.exec(`CREATE TABLE IF NOT EXISTS spend_files2 (path TEXT PRIMARY KEY, size INTEGER NOT NULL, scan_key TEXT,
-    usd REAL NOT NULL, last_id TEXT)`);
-  // Reclassify unmatched transcripts and owners previously read with undecoded JSON escapes.
-  if (cfgGet('_spend_owner_format') !== '4') tx(() => {
-    d.prepare("DELETE FROM spend_files2 WHERE scan_key='' OR scan_key IS NULL OR instr(scan_key,char(92))>0").run();
-    cfgSet('_spend_owner_format', '4');
-  });
+function transcriptKeys(scan) {
   const spendHome = process.env.BUGSCAN_READONLY_REPO === '1' && process.env.BUGSCAN_SPEND_HOME || process.env.BUGSCAN_HOME;
   const origins = JSON.parse(cfgGet('_upgrade_origins', '[]'));
   const defaultSpendHome = process.env.BUGSCAN_READONLY_REPO === '1' && process.env.BUGSCAN_SPEND_DEFAULT_HOME;
@@ -3290,6 +3298,20 @@ function transcriptSpendUsd(scan) {
     keys.add(`${repoRoot()}|${origin.home}|${scan.id}`);
     if (origin.defaultKey && origin.defaultKey === defaultKey) keys.add(`${repoRoot()}||${scan.id}`);
   }
+  return keys;
+}
+
+/** Dollars of the Workflow agents of one scan, read incrementally from their Claude transcripts. */
+function transcriptSpendUsd(scan) {
+  const d = db();
+  d.exec(`CREATE TABLE IF NOT EXISTS spend_files2 (path TEXT PRIMARY KEY, size INTEGER NOT NULL, scan_key TEXT,
+    usd REAL NOT NULL, last_id TEXT)`);
+  // Reclassify unmatched transcripts and owners previously read with undecoded JSON escapes.
+  if (cfgGet('_spend_owner_format') !== '4') tx(() => {
+    d.prepare("DELETE FROM spend_files2 WHERE scan_key='' OR scan_key IS NULL OR instr(scan_key,char(92))>0").run();
+    cfgSet('_spend_owner_format', '4');
+  });
+  const keys = transcriptKeys(scan), key = [...keys][0];
   // an agent belongs to this scan when its task command runs the CLI against this repo + state + scan;
   // the prefix is matched on the command itself (code under review may mention BUGSCAN_HOME too)
   // The owner (repo, state dir, scan) is parsed from the task command itself — never judged against
@@ -5187,7 +5209,8 @@ function atRun(id) {
 
 function atNext(run) {
   const pending = db().prepare("SELECT COUNT(*) n FROM triage_groups WHERE run_id=? AND state!='done'").get(run.id).n;
-  const o = { cli: CLI, root: repoRoot(), runId: run.id, groups: pending, lanes: Math.min(run.lanes || 10, Math.max(1, pending)) };
+  if (pending) costs.ensure(`triage-${run.id}`, 'triage', { start:false });
+  const o = { cli: CLI, root: repoRoot(), costApproved:true, runId: run.id, groups: pending, lanes: Math.min(run.lanes || 10, Math.max(1, pending)) };
   const alias = modelAlias(run.model);
   if (alias) o.model = alias;
   if (run.effort) o.effort = run.effort;
@@ -5236,6 +5259,7 @@ function atStart(a) {
   });
   out(`auto-triage run ${run.id}${trackers.length ? ` (duplicates searched in ${trackers.join(', ')})` : ' (no --repo/--jira: duplicate search skipped; findings cannot be filed from this run alone)'}; runner ${rr.runner || 'none'}${run.effort ? ` effort ${run.effort}` : ''} — ${rr.why}`);
   atListing(groups);
+  costs.config(`triage-${run.id}`,a.f['threshold-usd']);
   out(atNext(run));
 }
 
@@ -5252,6 +5276,7 @@ function atContinue(a) {
     if (effErr) die(effErr);
     db().prepare('UPDATE triage_runs SET effort=? WHERE id=?').run(a.f.effort ? String(a.f.effort) : null, run.id);
   }
+  costs.config(`triage-${run.id}`,a.f['threshold-usd']);
   out(atNext(atRun(run.id)));
 }
 
@@ -5283,6 +5308,7 @@ function atRelease(a) {
 function atClaim(a) {
   const runId = Number(a.pos[0]);
   if (!runId) die('usage: auto-triage claim <run>');
+  costs.ensure(`triage-${runId}`, 'triage');
   const got = tx((d) => {
     const run = d.prepare('SELECT * FROM triage_runs WHERE id=?').get(runId);
     if (!run || run.status !== 'active') return null;
@@ -5557,6 +5583,8 @@ function runnerFor(f, stored = {}) {
 
 /** One agent: run it, price it, record it in agent_runs. */
 async function agentCall({ ctx, prompt, kind, unit, full = false }) {
+  const attribution = costs.parent(ctx, kind);
+  costs.ensure(attribution.operation, attribution.stage);
   const sourceOnly = ctx.sourceOnly || ['review', 'plan', 'discovery', 'discovery-fix', 'assessment', 'path-audit', 'fix'].includes(kind);
   if (sourceOnly) {
     if (full) return { ok: false, error: 'source-only workers cannot use full execution permissions' };
@@ -5577,10 +5605,10 @@ async function agentCall({ ctx, prompt, kind, unit, full = false }) {
   const priced = typeof r.costUsd === 'number' ? { usd: r.costUsd, estimated: false } : usageUsd(r.model || ctx.model, ctx.runner, r.usage);
   const u = r.usage || {};
   db().prepare(`INSERT INTO agent_runs(scan_id,triage_run_id,kind,runner,model,unit,pid,started,ended,exit_code,ok,input_tokens,output_tokens,
-    cache_read,cache_write,usd,usd_estimated,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    cache_read,cache_write,usd,usd_estimated,error,cost_operation,cost_stage) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     ctx.scanId || null, ctx.triageRunId || null, kind, ctx.runner, r.model || ctx.model || null, unit == null ? null : String(unit), pid, started, now(),
     r.exit ?? null, r.ok ? 1 : 0, r.usage ? u.input || 0 : null, r.usage ? u.output || 0 : null, r.usage ? u.cacheRead || 0 : null,
-    r.usage ? u.cacheWrite || 0 : null, priced.usd, priced.estimated ? 1 : 0, r.error ? String(r.error).slice(0, 1000) : null);
+    r.usage ? u.cacheWrite || 0 : null, priced.usd, priced.estimated ? 1 : 0, r.error ? String(r.error).slice(0, 1000) : null, attribution.operation, attribution.stage);
   return r;
 }
 
@@ -5601,7 +5629,7 @@ async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, shape, check,
       err = s.err;
     }
     if (produce || attempt >= 1 || STOPPING) return { ok: false, error: err, invalidReply: true };
-    r = await agentCall({ ctx, kind: 'fix', unit, prompt: `Your answer to an automated code-review task was rejected by its validator.
+    r = await agentCall({ ctx: { ...ctx, costStage: costs.parent(ctx, kind).stage, costOperation: costs.parent(ctx, kind).operation }, kind: 'fix', unit, prompt: `Your answer to an automated code-review task was rejected by its validator.
 
 Validator message:
 ${err}
@@ -5659,6 +5687,8 @@ function onStopSignals() {
 /** Reviewer lanes over one scan until no chunk is left (or 2 failures in a row on a lane). */
 async function reviewLanes(scanId, ctx, lanes) {
   const res = { chunks: 0, findings: 0, failed: 0 };
+  const at = costs.parent({ ...ctx, scanId }, 'review');
+  costs.ensure(at.operation, at.stage);
   const attempts = new Map();
   let started = 0;
   const c0 = { ...ctx, scanId };
@@ -5757,6 +5787,8 @@ async function cmdRun(a, acquire = null) {
   if (spec && (a.f.runner || a.f.model)) die(`scan ${scan.id} runs review profile ${scan.profile_name} (${spec.runner}${spec.model ? ` ${spec.model}` : ''}); --runner/--model belong to a profile — register another one`);
   if (scan.status !== 'active') die(`scan ${scan.id} is ${scan.status} — \`continue\` it first`);
   const so = JSON.parse(scan.options_json);
+  const costParent = costs.parent({ scanId: scan.id }, isPerf(scan) ? 'discovery' : 'review');
+  costs.config(costParent.operation, a.f['threshold-usd']);
   let ctx;
   if (spec) {
     ctx = runnerFor({}, { runner: spec.runner || so.runner, model: spec.model || so.model });
@@ -5775,6 +5807,12 @@ async function cmdRun(a, acquire = null) {
     }
   }
   const lanesMax = a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : so.lanes || 10;
+  if (a.f.detach) {
+    const stage = isPerf(scan) ? (perf.state(scan.id)?.discovery_state !== 'done' ? 'discovery' : 'review')
+      : !scan.plan_json && !so.noPlan && !so.replay && !so.planFrom && scan.kind === 'scan' ? 'plan' : 'review';
+    const at = costs.parent({ scanId: scan.id }, stage);
+    costs.ensure(at.operation, at.stage, { start: false });
+  }
   const logPath = path.join(scanDir(scan.id), 'run.log');
   const pid = tx((d) => {
     const current = getScan(scan.id);
@@ -5870,6 +5908,7 @@ async function cmdCalibrateRun(a) {
   const cal = id && db().prepare('SELECT * FROM calibrations WHERE id=?').get(id);
   if (!cal) die('no running calibration — `calibrate start --model <m>` first');
   if (cal.status !== 'running') die(`calibration ${cal.id} is ${cal.status}`);
+  costs.ensure(cal.init_id ? `init-${cal.init_id}` : `calibration-${cal.id}`, cal.init_id ? 'benchmark' : 'calibration', { flag:a.f['threshold-usd'], start:!a.f.detach });
   const lanes = a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : 10;
   const ownerKey = `calibration_runner:${cal.id}`;
   const logPath = path.join(stateDir(), 'runs', `calibrate-${cal.id}.log`);
@@ -5894,6 +5933,7 @@ async function cmdInitRun(a) {
   const all = initId ? initCals(initId) : [];
   const cals = all.filter((c) => c.status === 'running');
   if (!cals.length) die(initId ? `init ${initId} has nothing running — \`init report\`` : 'no init yet — `init start`');
+  costs.ensure(`init-${initId}`, 'benchmark', { flag:a.f['threshold-usd'], start:!a.f.detach });
   const lanes = a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : 12;
   const missing = [...new Set(cals.map((c) => RN.splitModel(c.model).runner).filter((r) => !RN.binOf(r)))];
   if (missing.length) die(`not on PATH: ${missing.join(', ')} — install them or start init without those models`);
@@ -5979,6 +6019,7 @@ async function atRunCmd(a) {
   if (runTrackers(run).length) ctx.network = true;
   const pending = db().prepare("SELECT COUNT(*) n FROM triage_groups WHERE run_id=? AND state!='done'").get(run.id).n;
   const lanes = Math.min(a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : run.lanes || 10, Math.max(1, pending));
+  costs.ensure(`triage-${run.id}`, 'triage', { flag:a.f['threshold-usd'], start:!a.f.detach });
   const logPath = path.join(stateDir(), 'runs', `auto-triage-${run.id}.log`);
   const pid = tx((d) => {
     const current = atRun(run.id);
@@ -6035,8 +6076,14 @@ async function cmdRunPrompt(a) {
   if (effErr) die(effErr);
   if (a.f.effort) ctx.effort = String(a.f.effort);
   onStopSignals();
-  const r = await agentCall({ ctx, prompt, kind: 'prompt', full: !!a.f.full });
+  const verificationKey=`verification_pending:${sha1(path.resolve(file) + prompt)}`;
+  ctx.costOperation = a.f.operation || cfgGet(verificationKey) || `verification-${crypto.randomUUID()}`;
+  if (!a.f.operation) cfgSet(verificationKey,ctx.costOperation);
+  ctx.costStage = 'verification';
+  costs.ensure(ctx.costOperation, 'verification', { flag:a.f['threshold-usd'], desc: { operation:ctx.costOperation, stage:'verification', units:1, workload:'one isolated verification', model:ctx.model, runner:ctx.runner, effort:ctx.effort, protocol:'isolated-v1' } });
+  const r = await agentCall({ ctx, prompt, kind: 'verification', full: !!a.f.full });
   if (!r.ok) die(`${ctx.runner} agent failed: ${r.error}`);
+  if (!a.f.operation) db().prepare('DELETE FROM config WHERE key=?').run(verificationKey);
   out(r.text);
 }
 
@@ -6158,6 +6205,10 @@ runner:    run [scan] [--concurrency N] [--detach]     (runner, model and CLI ar
 install:   install [--user|--project|--dir d] [--uninstall]   (render skills into ~/.agents/skills for non-Claude hosts)
 planner:   plan-context <scan> | apply-plan <scan> --file plan.json | apply-plan <scan> --fallback
 workers:   claim <scan> [--owner token] | release <scan> --owner token | submit <scan> <chunk> --file <path> [--slice k] < findings.json
+cost:      cost-config [--user|--repo] [--threshold-usd N|off|inherit] [--json]
+           cost status [operation] [--json] | cost check <operation> <stage> [--threshold-usd N|off|inherit]
+           cost approve <operation> <stage> | cost replay [--json]
+           paid commands accept --threshold-usd N|off|inherit (default $50 per stage; no runtime cost interruption)
 limits:    start/restart/continue/limits [--max-usd N] [--max-5h-pct P]; start/restart/continue [--concurrency 1-32, default 10; Workflow caps at 16]  | statusline [-- <wrapped status line cmd>]
 progress:  status [--scan s|--all] | files [--scan s] [--state s] [--path p] [--out f]
 findings:  query [--severity critical,high|high+] [--category c] [--type t1,t2] [--path p] [--triage t|all] [--confirmation c|all] [--reported|--unreported]
@@ -6191,11 +6242,96 @@ const perf = PERF.create({
   db, tx, now, specHash, getScan, scanSpec, out, git, catBlob, pack, setScanStatus, agentCall, RN, lsTree, repoRoot, stateDir,
   hasClaimedChunks, pathMatcher, stopping: () => STOPPING, limitReason, cfgSet, log, runnerTask, loadFindings, listFlag, scanByRef, emit, cmdShow,
   runnableProfile, getProfile, rejectSpecFlags, defaultProfileRef, defaultModelChoice, preferredRunner, specFromFlags, builtinPrompt, pluginText, registerSpec,
+  costStage: (scan, stage) => { const at = costs.parent({ scanId:scan.id }, stage); return costs.ensure(at.operation, at.stage); },
+  costBenchmark: (id, f) => costs.ensure(`perf-benchmark-${id}-round-${db().prepare('SELECT MAX(round) n FROM perf_trials WHERE benchmark_id=?').get(id).n}`, 'benchmark', { flag:f['threshold-usd'], start:!f.detach }),
   pidAlive, cfgGet, detachSelf, benchmarkLog: (id) => path.join(stateDir(), 'perf-benchmarks', String(id), 'run.log'), cmdContinue, createScan, optsFromProfile, profileLabel, cmdRun, onStopSignals,
   readInput: (a) => fs.readFileSync(a.f.file || 0, 'utf8'),
 });
 
+// One Git process per bounded group, rather than per file. Count physical lines in pinned blobs.
+function costBlobLines(shas) {
+  const buffer=git(['cat-file','--batch'],{buffer:true,input:shas.join('\n')+'\n'}), counts=new Map();
+  let offset=0;
+  for (const sha of shas) {
+    const end=buffer.indexOf(10,offset);
+    if (end < 0) throw Error('incomplete Git blob batch header');
+    const header=buffer.subarray(offset,end).toString('utf8'), match=header.match(/^[a-f0-9]+ blob (\d+)$/);
+    offset=end+1;
+    if (!match) { counts.set(sha,null); continue; } // unavailable historical objects have no LOC denominator
+    const size=Number(match[1]), stop=offset+size;
+    if (stop >= buffer.length) throw Error('incomplete Git blob batch contents');
+    let lines=0;for(let i=offset;i<stop;i++) if(buffer[i] === 10) lines++;
+    if (size && buffer[stop-1] !== 10) lines++;
+    counts.set(sha,lines);offset=stop+1;
+  }
+  return counts;
+}
+
+const costs = COST_CONTEXT.create({ db, tx, cfgGet, cfgSet, catBlob, getScan, scanSpec, price:usageUsd,
+  emit:(s) => process.stderr.write(s + '\n'), countBlobs:costBlobLines, isTest:(p) => TEST_PAT.test(p), runnerOf:(m) => m ? RN.splitModel(m).runner : null,
+  stateDir, cacheRoots, hash:specHash, calProtocol:(name) => specHash({ prompt:resolvePrompt(name).text.trim(),reviewer:reviewerSnapshot() }), workflowTriageRows:(run) => {
+    const owner=new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) auto-triage claim(?: --(?:rules|reply))* (\\d+)\\b`);
+    const files=recentAgentTranscripts(Date.parse(run.created)-60000).filter((f) => {
+      const task=COST_WORKFLOW.task(f.p), m=task.match(owner);
+      return m && Number(m[3]) === run.id && unshw(m[2]) === repoRoot() && (!m[1] || path.resolve(unshw(m[1])) === path.resolve(process.env.BUGSCAN_HOME || stateDir()));
+    });
+    return COST_WORKFLOW.rows(files.map((f) => ({ path:f.p,created:run.created })),messageUsd).map((r) => ({ ...r,kind:'triage' }));
+  }, workflowRows:(scan) => {
+    transcriptSpendUsd(scan);
+    const keys=transcriptKeys(scan);
+    const files=db().prepare('SELECT path,scan_key FROM spend_files2 WHERE scan_key LIKE ?').all(`%|${scan.id}`)
+      .filter((r) => keys.has(r.scan_key));
+    return COST_WORKFLOW.rows(files.map((r) => ({ ...r,created:scan.updated })),messageUsd);
+  } });
+
+function cmdCostConfig(a) {
+  if (a.f.user && a.f.repo) die('choose --user or --repo');
+  const value = a.f['threshold-usd'];
+  if (value !== undefined) {
+    if (!a.f.user && !a.f.repo) die('cost-config changes need --user or --repo');
+    const n = COST.threshold(value,true);
+    if (a.f.user) COST.writeUser(n);
+    else if (n === undefined) db().prepare("DELETE FROM config WHERE key='cost_threshold_usd'").run();
+    else cfgSet('cost_threshold_usd',JSON.stringify(n));
+  }
+  const inRepo=spawnSync('git',['rev-parse','--show-toplevel'],{encoding:'utf8'}).status === 0;
+  const repo = inRepo ? cfgGet('cost_threshold_usd') : null, user = COST.readUser();
+  const effective = a.f.operation ? costs.config(a.f.operation) : COST.effective(undefined,repo === null ? undefined : JSON.parse(repo),user);
+  const result = { ...effective, user:user === undefined ? 'inherit' : user, repo:repo === null ? 'inherit' : JSON.parse(repo), userFile:COST.userFile() };
+  out(a.f.json ? JSON.stringify(result) : `cost threshold: ${effective.thresholdUsd === null ? 'off' : '$' + effective.thresholdUsd} (${effective.source}); user=${result.user}, repo=${result.repo}`);
+}
+function cmdCost(a) {
+  const [sub = 'status', operation, stage] = a.pos;
+  if (sub === 'approve') {
+    if (!operation || !stage) die('usage: cost approve <operation> <stage>');
+    const r=db().prepare("UPDATE cost_stages SET status='approved',approved=? WHERE operation=? AND stage=? AND status='pending'").run(now(),operation,stage);
+    if (!r.changes && !db().prepare('SELECT 1 FROM cost_stages WHERE operation=? AND stage=?').get(operation,stage)) die('no pending cost request for that operation/stage');
+    out(`cost approved ${operation} ${stage}; resume the original command`); return;
+  }
+  if (sub === 'check') {
+    if (!operation || !stage) die('usage: cost check <operation> <stage> [--threshold-usd N|off]');
+    let target={ operation,stage };
+    if (stage === 'next' && operation.startsWith('scan-')) {
+      const scan=getScan(Number(operation.slice(5))), so=JSON.parse(scan.options_json);
+      const kind=isPerf(scan) ? (perf.state(scan.id)?.discovery_state !== 'done' ? 'discovery' : 'review')
+        : !scan.plan_json && !so.noPlan && !so.replay && !so.planFrom && scan.kind === 'scan' ? 'plan' : 'review';
+      target=costs.parent({scanId:scan.id},kind);
+    }
+    const e=costs.ensure(target.operation,target.stage,{ flag:a.f['threshold-usd'], start:false });
+    out(a.f.json ? JSON.stringify(e) : `cost admitted ${target.operation} ${target.stage}`); return;
+  }
+  if (sub === 'replay') {
+    costs.harvest(); const r=COST.replay(costs.observations(),usageUsd,50,{ startAfter:COST.EMPIRICAL.calibratedThrough });
+    out(a.f.json ? JSON.stringify(r,null,2) : `${r.stages} historical stages; approvals=${r.approvals}, missed expensive=${r.missedExpensive}, prompts below $50=${r.promptsBelowThreshold}`); return;
+  }
+  if (sub !== 'status') die('usage: cost status [operation] [--json] | check <operation> <stage> | approve <operation> <stage> | replay');
+  const rows=db().prepare(`SELECT * FROM cost_stages ${operation ? 'WHERE operation=?' : ''} ORDER BY created`).all(...(operation ? [operation] : []));
+  if (a.f.json) out(JSON.stringify(rows.map((r) => ({ ...r, estimate:JSON.parse(r.estimate_json), config:JSON.parse(r.threshold_json) })),null,2));
+  else for (const r of rows) out(`${r.operation} ${r.stage}: ${r.status}${r.status === 'pending' ? `; cost approve ${r.operation} ${r.stage}, then resume` : ''}`);
+}
+
 const COMMANDS = {
+  'cost-config':cmdCostConfig, cost:cmdCost,
   perf: (a) => perf.command(a),
   start: cmdStart, continue: cmdContinue, restart: cmdRestart, stop: cmdStop, 'set-run': cmdSetRun,
   'plan-context': cmdPlanContext, 'apply-plan': cmdApplyPlan, claim: cmdClaim, release: cmdRelease, submit: cmdSubmit,
@@ -6227,12 +6363,12 @@ function main() {
   if (cmd !== 'upgrade' && !process.env.BUGSCAN_HOME && process.env.BUGSCAN_READONLY_REPO !== '1') {
     upgradeCache({ automatic: true });
   }
-  return fn(parseArgs(argv.slice(1)));
+  return fn(parseArgs(argv.slice(1),cmd));
 }
 
 try {
   const r = main();
-  if (r && typeof r.then === 'function') r.catch((e) => { RN.killAll('SIGKILL'); die(e && e.message ? e.message : String(e)); });
+  if (r && typeof r.then === 'function') r.catch((e) => { RN.killAll('SIGKILL'); die(e && e.message ? e.message : String(e), e.code === 'COST_APPROVAL' ? 2 : 1); });
 } catch (e) {
-  die(e && e.message ? e.message : String(e));
+  die(e && e.message ? e.message : String(e), e.code === 'COST_APPROVAL' ? 2 : 1);
 }

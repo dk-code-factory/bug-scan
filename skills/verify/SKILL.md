@@ -9,6 +9,23 @@ description: Double-check a single bug-scan finding (or each of several, separat
 CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
 ```
 
+
+## Stage cost preflight
+
+The CLI forecasts every paid stage locally, with no estimator agents. Default approval threshold:
+$50 per stage. Precedence: run `--threshold-usd` → repo → user → $50. `off` disables notices and
+approval gates. `cost-config [--user|--repo] --threshold-usd <N|off|inherit>` saves a setting;
+`cost-config --operation <operation> --json` shows a run's effective setting and source.
+
+Show the `COST` notice (stage, workload, tokens, best dollars, range and basis). Only the **best**
+estimate strictly above the threshold requires approval. When the CLI exits 2 with `cost approval
+required`, ask once about that operation/stage and wait for an explicit answer. After approval, run
+`$CS cost approve <operation> <stage>` and resume the original command. Never run that command on
+the user's behalf without their approval. Do not repeat the request on resume: `$CS cost status`
+retains pending requests and admitted stages, including requests reached by detached runners.
+Running stages finish, even if their actual cost exceeds the forecast. Existing `--max-usd` limits
+remain separate. Keep other admitted stages running while one stage waits for approval.
+
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
 **Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
@@ -37,12 +54,12 @@ For each finding id the user gives (one agent per finding, never batched into on
 4. Prompt: `$CS verify-prompt <id> --repo <upstream> --base $BASE --worktree <that dir> > <scratchpad>/verify-<id>.md`.
 5. Start a fresh agent on the prompt file and nothing else — no summary of this conversation, so it starts with
    no inherited context. Several findings → one agent per finding, started together.
-   - Claude Code: `Agent` with `subagent_type: "general-purpose"`, `run_in_background: true`, the file's
-     contents as `prompt`; all Agent calls in the same message.
-   - Any other agent CLI: `$CS run-prompt <scratchpad>/verify-<id>.md --full` (in the background if your shell
-     tool allows it, one per finding). It starts a headless agent of the CLI you are running in (`--runner`
-     to pick another) with full access, which verifying needs (worktree, `gh`, recording the outcome); its
-     reply is printed when it finishes. Tell the user it runs unattended with full access before starting.
+   - Every host, including Claude Code: `$CS run-prompt <scratchpad>/verify-<id>.md --full`
+     (in the background if your shell tool allows it, one per finding). This preserves fresh context
+     and records verification usage under its own operation/stage. The CLI retains its operation
+     across an approval request or failed attempt; a completed new verification gets a fresh check.
+     Use `--runner` to select another installed CLI. Tell the user it runs unattended with full
+     access before starting. Handle the CLI's stage approval request before launching a worker.
 6. When each agent finishes: relay its verdict and issue URL in one line; check `$CS show <id>` shows the triage
    state and link it was told to record (record it yourself from its report if it did not); then
    `git worktree remove --force <dir>` (and its `-target` build dir if one was created).

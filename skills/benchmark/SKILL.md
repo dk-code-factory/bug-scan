@@ -9,6 +9,23 @@ description: Benchmark bug-scan reviewer models (Opus, Sonnet, Haiku, Fable) and
 CS="node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js"
 ```
 
+
+## Stage cost preflight
+
+The CLI forecasts every paid stage locally, with no estimator agents. Default approval threshold:
+$50 per stage. Precedence: run `--threshold-usd` → repo → user → $50. `off` disables notices and
+approval gates. `cost-config [--user|--repo] --threshold-usd <N|off|inherit>` saves a setting;
+`cost-config --operation <operation> --json` shows a run's effective setting and source.
+
+Show the `COST` notice (stage, workload, tokens, best dollars, range and basis). Only the **best**
+estimate strictly above the threshold requires approval. When the CLI exits 2 with `cost approval
+required`, ask once about that operation/stage and wait for an explicit answer. After approval, run
+`$CS cost approve <operation> <stage>` and resume the original command. Never run that command on
+the user's behalf without their approval. Do not repeat the request on resume: `$CS cost status`
+retains pending requests and admitted stages, including requests reached by detached runners.
+Running stages finish, even if their actual cost exceeds the forecast. Existing `--max-usd` limits
+remain separate. Keep other admitted stages running while one stage waits for approval.
+
 If the plugin root above was not filled in by your agent CLI (Codex, Copilot, …), the plugin root is the directory two levels above this SKILL.md: use its absolute path wherever this file says `${CLAUDE_PLUGIN_ROOT}`.
 
 **Codex:** `$CS` writes its store under `~/.cache/bug-scan` and starts agent CLIs that need the network, so the Codex sandbox blocks it. Run every `$CS` command outside the sandbox: request escalation (`sandbox_permissions: "require_escalated"`, proposing the prefix rule `["node", "<plugin root>/bin/bug-scan.js"]` so the user approves it once). If escalation is unavailable (approval policy `never`, e.g. `codex exec`), do not work around it: tell the user to rerun Codex with `--sandbox danger-full-access` (or approvals on).
@@ -45,7 +62,9 @@ other models or a runner. Do not select a foreign model merely because an old be
    Before launching, tell the user in one line what the output's first lines say: candidates (model ×
    effort), the two sample batches (A biggest files, B small files) and the first step's rounds and
    reviewer agents (this costs real usage; on a subscription it draws on the 5-hour window).
-3. If you have the `Workflow` tool and every entry of NEXT `rounds` has `"runner":"claude"`:
+3. Run `$CS cost check init-<initId> benchmark` for the **whole job**, including all candidates,
+   effort refinement and size-search rounds; handle any approval request before launching.
+   If you have the `Workflow` tool and every entry of NEXT `rounds` has `"runner":"claude"`:
    `Workflow({ scriptPath: "${CLAUDE_PLUGIN_ROOT}/workflows/init.js", args: <the NEXT object> })` and wait
    for the completion notification. Otherwise run the printed `RUN` command (`init run <id> --detach`)
    and tell the user it runs in the background; `$CS init status` shows when every candidate is done. Do not poll.

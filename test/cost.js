@@ -1,0 +1,124 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
+const C = require('../bin/lib/cost');
+const price = (model,runner,u) => ({ usd:(u.input*3+u.output*15+u.cacheRead*.3+u.cacheWrite*3.75)/1e6 });
+const desc = { operation:'scan-1', stage:'review', model:'m', runner:'codex', units:100, workload:'100 LOC' };
+function database() { const d = new DatabaseSync(':memory:'); d.exec('CREATE TABLE agent_runs(id INTEGER)'); C.migrate(d); return d; }
+test('threshold precedence, inheritance, disabled mode and input validation', () => {
+  assert.deepEqual(C.effective(undefined,undefined,undefined),{ thresholdUsd:50,source:'default' });
+  assert.equal(C.effective(undefined,undefined,10).source,'user');
+  assert.equal(C.effective(undefined,null,10).thresholdUsd,null);
+  assert.equal(C.effective(80,20,10).source,'run');
+  assert.equal(C.threshold('inherit',true),undefined); assert.equal(C.threshold('off'),null);
+  for (const v of ['',-1,'nan',Infinity,true]) assert.throws(() => C.threshold(v));
+});
+test('exact boundary, only best estimate triggers, notice once and persistent admission', () => {
+  const d=database(), notices=[];
+  for (const [stage,usd,allowed] of [['a',50,true],['b',50.001,false],['c',49,true]]) {
+    const e={ ...C.estimate(desc,[],[],price),stage,usd,range:[0,200] };
+    assert.equal(C.admit(d,e,{thresholdUsd:50,source:'default'},(s) => notices.push(s)),allowed);
+    assert.equal(C.admit(d,e,{thresholdUsd:0,source:'run'},(s) => notices.push(s)),allowed);
+  }
+  assert.equal(notices.length,3);
+  d.prepare("UPDATE cost_stages SET status='approved' WHERE stage='b'").run();
+  assert.equal(C.admit(d,{...desc,stage:'b'},{thresholdUsd:0},() => assert.fail()),true);
+  d.close();
+});
+test('off emits no notice; preflight does not mark a stage started', () => {
+  const d=database(), e={...C.estimate(desc,[],[],price),usd:100};
+  assert.equal(C.admit(d,e,{thresholdUsd:null},() => assert.fail(),false),true);
+  assert.equal(d.prepare('SELECT status FROM cost_stages').get().status,'approved'); d.close();
+});
+test('history matches complete protocol/model/effort, keeps cached tokens and missing usage separate', () => {
+  const signature=C.signature(desc);
+  const record={ signature,units:50,usage_json:JSON.stringify({input:10,output:20,cacheRead:1000,cacheWrite:4}),usd:3,missing:0 };
+  const e=C.estimate(desc,[record],[],price);
+  assert.equal(e.usd,6); assert.equal(e.usage.cacheRead,2000); assert.equal(e.tokens,2068);
+  assert.equal(C.estimate({...desc,effort:'high'},[record],[],price).observations,0);
+  assert.equal(C.estimate({...desc,protocol:'v2'},[record],[],price).observations,0);
+  assert.equal(C.estimate(desc,[{...record,missing:1}],[record],price).basis,'compatible other-repository history');
+  assert.equal(C.estimate(desc,[{...record,missing:1}],[],price).missingObservations,1);
+  assert.equal(C.estimate({...desc,units:0},[],[],price).usd,0);
+});
+test('historical replay uses only earlier observations', () => {
+  const rec=(operation,usd,ended) => ({operation,stage:'review',signature:C.signature(desc),units:100,usage_json:JSON.stringify({input:10,output:10,cacheRead:100,cacheWrite:0}),usd,missing:0,ended});
+  const r=C.replay([rec('new',100,'2026-02'),rec('old',1,'2026-01')],price);
+  assert.equal(r.rows[0].operation,'old'); assert.equal(r.rows[1].forecast,1); assert.equal(r.missedExpensive,1);
+});
+
+test('Workflow usage counts repeated cached context once per message and keeps stages separate', () => {
+  const W=require('../bin/lib/cost-workflow'), fs=require('node:fs'), os=require('node:os'), path=require('node:path');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-cost-workflow-')), file=path.join(dir,'a.jsonl');
+  try {
+    const message={type:'assistant',timestamp:'2026-12-01',message:{id:'one',model:'m',usage:{input_tokens:5,output_tokens:2,cache_read_input_tokens:100}}};
+    fs.writeFileSync(file,[{type:'user',message:{content:'Run node cli -C /repo plan-context 1'}},message,message,{...message,message:{...message.message,id:'two'}}].map(JSON.stringify).join('\n'));
+    const [row]=W.rows([{path:file}],()=>1);
+    assert.equal(row.kind,'plan'); assert.equal(row.cache_read,200); assert.equal(row.input_tokens,10); assert.equal(row.usd,2);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('replay seeds earlier calibration without scoring it and never uses concurrent future completion', () => {
+  const usage_json=JSON.stringify({input:10,output:10,cacheRead:100,cacheWrite:0});
+  const seed={operation:'seed',stage:'review',signature:C.signature(desc),units:100,usage_json,usd:1,missing:0,ended:'2026-01'};
+  const late={...seed,operation:'late',usd:100,ended:'2026-03'};
+  const r=C.replay([late,seed],price,50,{startAfter:'2026-02'});
+  assert.equal(r.calibrationStages,1); assert.equal(r.stages,1); assert.equal(r.rows[0].forecast,1);
+});
+
+function contextFixture() {
+  const d=database();
+  d.exec(`CREATE TABLE files(scan_id INTEGER,path TEXT,blob_sha TEXT,state TEXT,reason TEXT,slices_json TEXT,slices_done TEXT);
+    CREATE TABLE scans(id INTEGER,status TEXT,kind TEXT,cal_id INTEGER);
+    CREATE TABLE triage_runs(id INTEGER,status TEXT);
+    CREATE TABLE perf_trials(scan_id INTEGER,benchmark_id INTEGER,round INTEGER);
+    CREATE TABLE calibrations(id INTEGER,init_id INTEGER,model TEXT,effort TEXT,profile_name TEXT,sample_json TEXT,sample_bytes INTEGER,medium_kb INTEGER,single INTEGER,init_opts TEXT,role TEXT,status TEXT);
+    CREATE TABLE config(key TEXT PRIMARY KEY,value TEXT);`);
+  let reads=0;
+  const hashes={a:'one\ntwo',b:'one\ntwo\nthree\nfour\n',test:'test\n'};
+  const h={db:()=>d,tx:(fn)=>{d.exec('BEGIN IMMEDIATE');try{const r=fn(d);d.exec('COMMIT');return r;}catch(e){d.exec('ROLLBACK');throw e;}},
+    cfgGet:(k)=>d.prepare('SELECT value FROM config WHERE key=?').get(k)?.value ?? null,
+    cfgSet:(k,v)=>d.prepare('INSERT OR REPLACE INTO config VALUES(?,?)').run(k,v),
+    catBlob:(sha)=>{reads++;return hashes[sha];},getScan:(id)=>({id,options_json:'{}',profile_hash:'p'}),scanSpec:()=>null,
+    price,emit:()=>{},isTest:(p)=>p.startsWith('test/'),runnerOf:()=> 'codex',hash:JSON.stringify,calProtocol:()=> 'p',stateDir:()=>'/unused',cacheRoots:()=>[]};
+  return {d,h,c:require('../bin/lib/cost-context').create(h),reads:()=>reads};
+}
+test('blob LOC caching honors EOF, exclusions, incremental reuse, partial and completed work', () => {
+  const {d,c,reads}=contextFixture();
+  const put=d.prepare('INSERT INTO files VALUES(1,?,?,?,?,?,?)');
+  for(const [p,sha,state,slices,done] of [['src/a','a','pending',null,'[]'],['src/b','b','partial','[{},{}]','[0]'],
+    ['src/done','a','reviewed',null,'[]'],['src/reuse','a','unchanged',null,'[]'],['src/excluded','a','excluded',null,'[]'],['test/explicit','test','pending',null,'[]']]) put.run(p,sha,state,null,slices,done);
+  assert.equal(c.scanLoc(1,true),5); assert.equal(c.scanLoc(1),9); assert.equal(reads(),3);
+  assert.equal(c.descriptor('scan-1','review').units,5); d.close();
+});
+test('benchmark preflight sums all candidates and fixed rounds under one parent admission', () => {
+  const {d,c}=contextFixture();
+  const put=d.prepare('INSERT INTO calibrations VALUES(?,1,?,?,?,?,100000,8,0,?,?,?)');
+  for(const [id,effort] of [[1,'low'],[2,'high']]) put.run(id,'codex:m',effort,'default',JSON.stringify([{path:'src/a',sha:'a'}]),JSON.stringify({fixed:true,sizes:[8,16,32]}),'fixed','running');
+  const desc=c.descriptor('init-1','benchmark');
+  assert.equal(desc.candidates.length,2); assert.equal(desc.units,12);
+  assert.throws(()=>c.ensure('init-1','benchmark',{flag:'0'}),{code:'COST_APPROVAL'});
+  assert.equal(d.prepare('SELECT COUNT(*) n FROM cost_stages').get().n,1);
+  assert.equal(d.prepare('SELECT COUNT(*) n FROM agent_runs').get().n,0); d.close();
+});
+
+test('a lower run override applies before first worker admission; explicit approval survives it', () => {
+  const d=database(), e={...C.estimate(desc,[],[],price),usd:40};
+  assert.equal(C.admit(d,e,{thresholdUsd:50},()=>{},false),true);
+  assert.equal(C.admit(d,e,{thresholdUsd:10},()=>{},false),false);
+  d.prepare("UPDATE cost_stages SET status='approved',approved='now'").run();
+  assert.equal(C.admit(d,e,{thresholdUsd:0},()=>{}),true); d.close();
+});
+
+test('cold LOC priming batches at most 64 blobs, reuses cache, and never caches unavailable blobs as zero', () => {
+  const {d,h,c}=contextFixture(), batches=[];
+  const put=d.prepare("INSERT INTO files VALUES(1,?,?,'pending',NULL,NULL,'[]')");
+  for(let i=0;i<150;i++) put.run(`src/${i}`,`sha${i}`);
+  h.countBlobs=(shas)=>{batches.push(shas.length);return new Map(shas.map((s)=>[s,2]));};
+  assert.equal(c.scanLoc(1),300); assert.deepEqual(batches,[64,64,22]);
+  assert.equal(c.scanLoc(1),300); assert.equal(batches.length,3);
+  put.run('src/unavailable','absent'); h.countBlobs=(shas)=>new Map(shas.map((s)=>[s,null]));
+  assert.throws(()=>c.scanLoc(1),/source Git blob unavailable/);
+  assert.equal(d.prepare("SELECT COUNT(*) n FROM cost_loc WHERE blob='absent'").get().n,0); d.close();
+});

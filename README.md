@@ -81,11 +81,75 @@ Site exports discover both cache roots and prefer a new-name store when the same
 Running `bug-scan.js install` replaces standalone skills owned by the old installer with
 `bug-scan-*` skills; unrelated skills are preserved. Existing issue fingerprint markers still link.
 
+## Stage cost estimates and approval
+
+Every paid stage prints its workload, estimated tokens (uncached input, cached input, cache writes
+and output), best dollar estimate, uncertainty range and basis. The default approval threshold is
+**$50**: exactly $50 proceeds; only a best estimate above $50 requires approval. The upper range
+alone never triggers it. An admitted stage runs through without further cost approval, including
+repairs and retries. `--max-usd` remains an independent, explicit spending limit.
+
+```sh
+bug-scan cost-config --user --threshold-usd 50
+bug-scan cost-config --repo --threshold-usd 100
+bug-scan cost-config --repo --threshold-usd off
+bug-scan cost-config --repo --threshold-usd inherit
+bug-scan cost-config --json
+bug-scan run 12 --threshold-usd 75
+bug-scan cost-config --operation scan-12 --json
+```
+
+Precedence is run override → repo setting → user setting → $50. User configuration lives in
+`$XDG_CONFIG_HOME/bug-scan/cost.json` (default `~/.config/bug-scan/cost.json`). Repo settings and stage
+admissions live in the existing shared repository store, including across linked worktrees. `off`
+disables notices and approval gates; `inherit` clears that scope's override.
+
+When approval is required, the command exits 2 **before launching that stage** and prints its
+operation, stage and approval command. A supervising host asks the user once; after approval:
+
+```sh
+bug-scan cost status
+bug-scan cost approve scan-12 review
+bug-scan run 12                   # or resume the original job command
+```
+
+Approval persists for that operation/stage across resume and detached execution. A new scan or
+repeat has a new operation. Detached execution reports an initial approval request before launching;
+later requests remain in `cost status` and its log. In performance scans, review continues while
+assessment waits for approval. Assessment is estimated when its first candidate becomes ready,
+before its first worker starts, using the queued candidates plus forecast remaining candidates.
+
+Estimation makes **no model calls**. It counts scoped source lines from pinned Git blobs in bounded batches, caches counts
+by blob hash and excludes reused/completed work. Production scope is the default; explicitly
+included tests also count toward the workload. Review includes its pass count. The estimator
+prefers compatible repository usage, then compatible summaries in other local repository stores,
+then bundled empirical priors. Compatibility includes stage, model, effort, mode, strategy and
+protocol. Missing usage is tracked separately from reported zero. Benchmarks and calibrations are
+forecast as complete jobs, including all candidates and rounds. Worker repairs and retries remain
+under their parent stage. Isolated verification has explicit attribution; Workflow scan/benchmark
+workers use the shared executor. Native Workflow triagers retain host MCP tools and their
+transcripts supply separate usage observations. Supervising chat and Workflow launcher agents are
+outside scanner worker accounting.
+
+`cost check scan-12 next` preflights the next scan stage without launching workers. `cost status
+--json` exposes saved estimates and their configuration. `cost replay --json` replays completed
+local stages in start-time order using only observations already completed at each start and reports approvals,
+missed expensive stages, and prompts for stages that finished at or below $50. The bundled prior is calibrated through its recorded cutoff; replay seeds those earlier observations
+and scores later starts, avoiding lookahead into its calibration data. Benchmark rounds supply
+estimator samples and are replayed as complete jobs without counting the same work twice. Forecasts can be
+wrong: actual spend above $50 does not interrupt an admitted stage.
+
+A [held-out local replay](experiments/cost/replay.json) scored 19 whole jobs/stages after the
+cold-prior calibration cutoff: 5 would request approval (26%), with 1 missed expensive assessment
+and 4 prompts for benchmarks that finished below $50. These forecasts remain uncertain, particularly
+for new assessment protocols and adaptive benchmarks. The replay used no model calls and left the
+original stores untouched.
+
 ## Runners
 
-Reviewer, planner and triage agents run either as Claude Code `Workflow` agents (Claude Code with a
-Claude model, as before) or as headless processes of an agent CLI started by `bug-scan.js run` — which
-works from any host, a plain shell or CI. The runner claims work and stores results itself, so these
+Reviewer and planner agents run as headless processes of an agent CLI started by `bug-scan.js run`,
+from any host, a plain shell or CI. Claude Code Workflow supervises this same executor. Triage can
+also use native Workflow agents to retain session MCP tools. The runner claims work and stores results itself, so these
 agents are read-only: they get the code and reply with JSON.
 
 | runner | binary | started as | usage / cost |

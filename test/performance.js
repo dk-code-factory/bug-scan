@@ -1477,3 +1477,77 @@ test('empty assessment lanes avoid scan-plan reads, budget work and write reserv
     assert.equal(fullReads, 0); assert.equal(transactions, 0); assert.equal(budgetChecks, 0);
   } finally { d.close(); }
 });
+
+test('cost approval precedes discovery, preserves streaming review, and resumes assessment once', (t) => {
+  const f=fixture(t); f.profile(); const scan=f.start('perf',['--threshold-usd','0']);
+  let r=f.cmd(['run',scan]); assert.equal(r.status,2,r.stderr); assert.match(r.stderr,/cost approve scan-1 discovery/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,0);
+  f.run(['cost','approve',`scan-${scan}`,'discovery']);
+  f.run(['run',scan,'--discovery-only']);
+  r=f.cmd(['run',scan]); assert.equal(r.status,2,r.stderr);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n,0);
+  f.run(['cost','approve',`scan-${scan}`,'review']);
+  r=f.cmd(['run',scan]); assert.equal(r.status,2,r.stderr);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review'")[0].n,1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='assessment'")[0].n,0);
+  assert.equal(f.sql('SELECT state FROM perf_details')[0].state,'pending');
+  f.run(['cost','approve',`scan-${scan}`,'assessment']); f.run(['run',scan]);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?',scan)[0].status,'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM cost_stages WHERE operation=?",`scan-${scan}`)[0].n,3);
+  assert.ok(f.sql('SELECT * FROM agent_runs').every((r) => r.cost_operation === `scan-${scan}` && r.cost_stage));
+});
+
+test('cost preflight blocks detached launch and off clears a pending gate without launching estimators', (t) => {
+  const f=fixture(t); f.profile(); const scan=f.start('perf',['--threshold-usd','0']);
+  const r=f.cmd(['run',scan,'--detach']); assert.equal(r.status,2,r.stderr);
+  assert.equal(f.sql('SELECT workflow_task FROM scans WHERE id=?',scan)[0].workflow_task,null);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,0);
+  const resumed=f.cmd(['run',scan,'--threshold-usd','off']); assert.equal(resumed.status,0,resumed.stderr);
+  assert.doesNotMatch(resumed.stderr,/^COST /m);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?',scan)[0].status,'done');
+});
+
+test('cost configuration inheritance, user overrides and linked worktree repo settings', (t) => {
+  const f=fixture(t), config=path.join(f.dir,'config'), extra={ XDG_CONFIG_HOME:config, XDG_CACHE_HOME:path.join(f.dir,'cache'), BUGSCAN_HOME:undefined };
+  const call=(args) => f.run(args,null,extra);
+  assert.equal(JSON.parse(call(['cost-config','--json'])).source,'default');
+  call(['cost-config','--user','--threshold-usd','70']);
+  assert.equal(JSON.parse(call(['cost-config','--json'])).thresholdUsd,70);
+  call(['cost-config','--repo','--threshold-usd','90']);
+  const worktree=path.join(f.dir,'worktree'); f.git('worktree','add','--detach',worktree);
+  const r=spawnSync(process.execPath,[CLI,'-C',worktree,'cost-config','--json'],{env:{...f.env,...extra},encoding:'utf8'});
+  assert.equal(r.status,0,r.stderr); assert.equal(JSON.parse(r.stdout).thresholdUsd,90);
+  call(['cost-config','--repo','--threshold-usd','inherit']);
+  assert.equal(JSON.parse(call(['cost-config','--json'])).source,'user');
+  call(['cost-config','--user','--threshold-usd','inherit']);
+  assert.equal(JSON.parse(call(['cost-config','--json'])).source,'default');
+});
+
+test('simultaneous preflights publish one pending request and no workers', async (t) => {
+  const f=fixture(t); f.profile(); const scan=f.start('perf',['--threshold-usd','0']);
+  const requests=await Promise.all([1,2,3].map(() => new Promise((resolve,reject) => {
+    const child=spawn(process.execPath,[CLI,'cost','check',`scan-${scan}`,'discovery'],{cwd:f.repo,env:f.env});
+    let output=''; child.stderr.on('data',(s) => { output+=s; }); child.on('error',reject); child.on('close',(code) => resolve({code,output}));
+  })));
+  assert.ok(requests.every((r) => r.code === 2));
+  assert.equal(requests.reduce((n,r) => n+(r.output.match(/^COST /gm)||[]).length,0),1);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM cost_stages')[0].n,1);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,0);
+});
+
+test('verification approval reuses its operation and complete invocations receive a fresh check', (t) => {
+  const f=fixture(t), prompt=path.join(f.dir,'verify.md'); fs.writeFileSync(prompt,'Review this isolated fixture.');
+  const first=f.cmd(['run-prompt',prompt,'--model','codex:m1','--threshold-usd','0']);
+  assert.equal(first.status,2,first.stderr);
+  const row=f.sql('SELECT operation,stage FROM cost_stages')[0]; assert.equal(row.stage,'verification');
+  const second=f.cmd(['run-prompt',prompt,'--model','codex:m1']); assert.equal(second.status,2,second.stderr);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM cost_stages')[0].n,1);
+  f.run(['cost','approve',row.operation,'verification']);
+  // A failed runner keeps its operation for recovery; successful work clears only the pending-file mapping.
+  const admitted=f.cmd(['run-prompt',prompt,'--model','codex:m1']);
+  assert.equal(admitted.status,0,admitted.stderr);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM cost_stages')[0].n,1);
+  const fresh=f.cmd(['run-prompt',prompt,'--model','codex:m1','--threshold-usd','0']);
+  assert.equal(fresh.status,2,fresh.stderr);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM cost_stages')[0].n,2);
+});
