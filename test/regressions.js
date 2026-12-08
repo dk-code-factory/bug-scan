@@ -1942,6 +1942,27 @@ test('cancellation never adopts unrelated processes sharing redirected stdio (#1
   assert.ok(!signals.includes(unrelated) && !signals.includes(-unrelated));
 });
 
+test('canonical detached resume preserves concurrency override instead of reusing stored lanes', async (t) => {
+  const f = fixture(t);
+  t.after(installRunner(f, 'codex', `if(process.argv.includes('--version')){console.log('fixture 1');process.exit(0)}setInterval(()=>{},1000);`));
+  f.profile('p', ['--model', 'codex:m1']);
+  const scan = f.start('p', ['--concurrency', '4']);
+  const result = JSON.parse(f.run(['resume', '--scan', scan, '--detach', '--concurrency', '1', '--json']));
+  assert.equal(result.scanId, scan);
+  try {
+    const logPath = path.join(f.store, 'scans', String(scan), 'run.log');
+    const deadline = Date.now() + 5000;
+    let log = '';
+    while (Date.now() < deadline) {
+      if (fs.existsSync(logPath)) log = fs.readFileSync(logPath, 'utf8');
+      if (log.includes('lane(s)')) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.match(log, /reviewing .* in 1 lane\(s\)/);
+  } finally { f.run(['stop', '--scan', scan, '--now']); }
+});
+
+
 for (const triage of [false, true]) for (const detach of [false, true]) test(`concurrent ${triage ? 'triage' : 'scan'} launches reserve one runner (detach=${detach}) (#107)`, async (t) => {
   const f = fixture(t);
   t.after(installRunner(f, 'codex', `if(process.argv.includes('--version')){console.log('fixture 1');process.exit(0)}setInterval(()=>{},1000);`));
@@ -1979,4 +2000,37 @@ for (const triage of [false, true]) for (const detach of [false, true]) test(`co
   t.after(() => { if (identity && RN.processIdentity(pid) === identity) { try { process.kill(pid, 'SIGTERM'); } catch {} } });
   if (triage) f.run(['auto-triage', 'stop', 1, '--now']); else f.run(['stop', '--scan', scan, '--now']);
   if (!detach) await Promise.all(running.map((r) => r.done));
+});
+
+
+test('OpenCode uses explicit headless titles and configured provider/model IDs', () => {
+  for (const full of [false, true]) {
+    const args = RN.RUNNERS.opencode.argv({ cwd: '/repo', model: 'provider/model', prompt: 'review', full });
+    assert.equal(args[args.indexOf('--title') + 1], 'bug-scan');
+    assert.equal(args[args.indexOf('-m') + 1], 'provider/model');
+    assert.equal(args.includes('--agent'), !full);
+  }
+});
+
+test('OpenCode preserves provider configuration while disabling read-only language servers', (t) => {
+  const previous = process.env.OPENCODE_CONFIG_CONTENT;
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENCODE_CONFIG_CONTENT;
+    else process.env.OPENCODE_CONFIG_CONTENT = previous;
+  });
+  const config = { provider: { custom: { options: { baseURL: 'https://example.invalid/v1', apiKey: '{env:PROVIDER_API_KEY}' } } },
+    small_model: 'custom/helper', lsp: { custom: { command: ['language-server'] } }, agent: { custom: { mode: 'subagent' } } };
+  process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config);
+  const env = RN.RUNNERS.opencode.env({ full: false });
+  const actual = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
+  assert.deepEqual(actual.provider, config.provider);
+  assert.equal(actual.small_model, config.small_model);
+  assert.deepEqual(actual.agent.custom, config.agent.custom);
+  assert.equal(actual.lsp, false);
+  assert.equal(env.OPENCODE_DISABLE_PROJECT_CONFIG, 'true');
+  assert.equal(actual.agent['bug-scan-review'].permission.bash, 'deny');
+  assert.equal(actual.agent['bug-scan-review'].permission.edit, undefined);
+  assert.equal(actual.agent['bug-scan-review'].permission['*'], 'deny');
+  assert.deepEqual(RN.RUNNERS.opencode.env({ full: true }), {});
+  assert.equal(process.env.OPENCODE_CONFIG_CONTENT, JSON.stringify(config));
 });
