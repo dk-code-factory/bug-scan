@@ -4005,7 +4005,7 @@ function cmdProfile(a) {
     }
     if (!RN.binOf(p.spec.runner || 'claude')) out(`  warning: the ${p.spec.runner} CLI is not on PATH here`);
     if (chunkSource.startsWith('default')) out(`  note: ${p.spec.model} has no chunk-size calibration in this repo (\`calibrate start --model ${p.spec.model}\`, then register again)`);
-    if (!PERF.isPerformance(p.spec) && !cfgGet(`default_profile:${p.spec.runner}`)) {
+    if (!PERF.isPerformance(p.spec) && (!p.spec.stage || p.spec.stage === 'scan') && !cfgGet(`default_profile:${p.spec.runner}`)) {
       if (!cfgGet('default_profile')) cfgSet('default_profile', name);
       cfgSet(`default_profile:${p.spec.runner}`, name);
       out(`  default profile for ${p.spec.runner}: ${profileLabel(p)}`);

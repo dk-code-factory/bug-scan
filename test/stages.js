@@ -179,6 +179,23 @@ test('stage profiles declare their type independently of prompt name and reject 
   const wrong=f.cmd(['advance','--scan',id,'--all-ready','--profile','perf','--prepare','--json']);
   assert.equal(JSON.parse(wrong.stdout).error.code,'configuration_required');
 });
+for (const [type,stage] of [['bugs','triage'],['perf','review']]) test(`custom ${stage} profile selects findings from the original scan`,t=>{
+  const {f,id,ids}=candidates(t,type);
+  f.run(['profile','register','independent','--type',type,'--stage',stage,'--prompt','default','--model','codex:m2']);
+  const args=['advance','--scan',id,'--ids',ids.slice(0,2).join(','),'--profile','independent'];
+  const preview=api(f,[...args,'--dry-run']);
+  assert.equal(preview.selection.length,2);
+  const job=api(f,[...args,'--prepare']).jobs[0];
+  assert.deepEqual(job.selection.map(r=>r.findingId).sort((a,b)=>a-b),ids.slice(0,2));
+  assert.equal(job.execution.stages[stage].model,'codex:m2');
+  const completed=api(f,['resume','--job',job.jobId]).jobs[0];
+  assert.equal(completed.status,'completed');assert.equal(completed.counts.completed,2);
+});
+test('registering a triage profile does not install it as a scan default',t=>{
+  const f=fixture(t);
+  f.run(['profile','register','independent','--type','bugs','--stage','triage','--prompt','default','--model','codex:m2']);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM config WHERE key IN ('default_profile','default_profile:codex')")[0].n,0);
+});
 test('config namespace, complete JSON export, and current review filters work consistently',t=>{
   const {f,id}=ready(t);
   api(f,['config','set','cost.approval-threshold-usd','off','--repo']);
