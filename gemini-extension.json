@@ -1,5 +1,5 @@
 {
   "name": "bug-scan",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "description": "Repository bug and performance scans with explicit selected-finding stages: bugs scan/triage; performance scan/review/alternatives. Shared jobs, cost approval, history and native or headless workers."
 }
