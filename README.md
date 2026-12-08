@@ -219,6 +219,22 @@ their `effort`. Other runners have no effort setting.
 OpenCode reviewers use native read tools with shell access disabled, since command-prefix permissions
 cannot block shell redirection. OpenCode auto-triage agents must report unavailable GitHub searches as
 failed; findings remain held until another runner completes those searches.
+Read-only OpenCode workers disable language servers to prevent background compiler checks.
+Headless sessions use an explicit title to avoid auxiliary title-generation requests.
+
+Configure providers and authentication in OpenCode's user configuration, then select a model using
+`opencode:<provider>/<model>`:
+
+```sh
+bug-scan profile register opencode-review --prompt default --model opencode:provider/model
+bug-scan scan --type bugs --profile opencode-review --concurrency 2
+bug-scan resume --scan 1 --detach --concurrency 1
+```
+
+Replace `provider/model` with an ID available in your OpenCode installation and use the scan ID
+returned by the scan command when resuming. User-level and inline provider configuration are preserved.
+`BUGSCAN_OPENCODE_BIN` selects a different OpenCode executable. Detached resumes preserve an
+explicit concurrency override.
 
 Owned review submissions must pass the same `--owner` token as their claim; released reviewers cannot
 submit into replacement claims. Workflow scan and calibration reviewers release failed claims before retrying.

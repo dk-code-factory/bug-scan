@@ -265,7 +265,8 @@ const RUNNERS = {
   },
   opencode: {
     bins: ['opencode'], vendor: null, stdin: false,
-    argv: (o) => ['run', '--format', 'json', '--dir', o.cwd, ...(o.model ? ['-m', o.model] : []), ...effortArgs('opencode', o), ...extraArgs('opencode', o),
+    // Explicit titles avoid an auxiliary title-generation model request.
+    argv: (o) => ['run', '--format', 'json', '--title', 'bug-scan', '--dir', o.cwd, ...(o.model ? ['-m', o.model] : []), ...effortArgs('opencode', o), ...extraArgs('opencode', o),
       ...(!o.full ? ['--agent', 'bug-scan-review'] : []), o.prompt],
     env: (o) => {
       if (o.full) return {};
@@ -275,7 +276,7 @@ const RUNNERS = {
       // dedicated agent whose own permissions are supplied after all file-based configuration.
       const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
       return { OPENCODE_DISABLE_PROJECT_CONFIG: 'true', OPENCODE_PERMISSION: JSON.stringify(permission),
-        OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, agent: { ...config.agent,
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, lsp: false, agent: { ...config.agent,
           'bug-scan-review': { mode: 'primary', permission } } }) };
     },
     parse(stdout) {
