@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs');
+const VIEW = require('./performance-findings');
 const { fail } = require('./stages');
 function create(h) {
   const {db,stages,getScan,isPerf,scanSpec} = h;
@@ -11,8 +12,9 @@ function create(h) {
   function scanStatus(scan) {
     return {scanId:scan.id,type:isPerf(scan)?'perf':'bugs',commit:scan.commit_sha,status:scan.status,
       profile:scan.profile_name,files:db().prepare('SELECT state,COUNT(*) count FROM files WHERE scan_id=? GROUP BY state').all(scan.id),
+      ...(isPerf(scan) ? {performance:h.perf.areas(scan)} : {}),
       findings:db().prepare('SELECT COUNT(*) count FROM seen WHERE scan_id=?').get(scan.id).count,jobs:stages.list(scan),
-      nextActions:scan.status === 'done' ? [{command:'findings',args:['list','--scan',String(scan.id)]}] : [{command:'resume',args:['--scan',String(scan.id)]}]};
+      nextActions:isPerf(scan) && h.perf.areas(scan).selection_required ? h.perf.areas(scan).nextActions : scan.status === 'done' ? [{command:'findings',args:['list','--scan',String(scan.id)]}] : [{command:'resume',args:['--scan',String(scan.id)]}]};
   }
   async function scan(a) {
     h.rejectSpecFlags(a.f,'scan');
@@ -67,12 +69,13 @@ function create(h) {
       const j=command==='status'?stages.status(a.f.job):command==='stop'?stages.stop(a.f.job,!!a.f.now):await stages.run(a.f.job,a.f);
       return {scanId:j.scanId,jobs:[j],nextActions:j.nextActions};
     }
-    const s=scanOf(a.f);
+    let s=scanOf(a.f);
+    if (command==='resume' && isPerf(s) && a.f['hot-paths']) { h.perf.selectAreas(s,a.f['hot-paths']); s=getScan(s.id); }
     if (command==='stop') {
       await h.legacy('stop',{...a,pos:[]});
     } else if (command==='resume') {
       if (s.status!=='done' && !h.pidAlive(s.workflow_task)) {
-        await h.legacy('continue',{pos:[],f:{scan:String(s.id)}});
+        await h.legacy('continue',{pos:[],f:{scan:String(s.id),'hot-paths':a.f['hot-paths']}});
         await h.runScan(getScan(s.id),a.f);
       }
       for (const j of stages.list(s)) if (j.status!=='completed' && j.status!=='running') await stages.run(j.jobId,a.f);
@@ -93,12 +96,13 @@ function create(h) {
     const s=scanOf(a.f);
     let rows=stages.load(s,{...a.f,...(sub==='show'?{ids:id}:{})});
     if (sub==='show' && !rows.length) fail('not_found',`finding ${id} not observed in scan ${s.id}`);
+    if (isPerf(s)) rows=VIEW.select(rows.map((r)=>h.perf.findingView({...stages.observe(s,r.id),...r},h.perf.details(r.id,s.id))),a.f);
     if (a.f.limit !== undefined) {
       const limit=Number(a.f.limit); if (!Number.isInteger(limit)||limit<1) fail('invalid_selection','--limit must be positive'); rows=rows.slice(0,limit);
     }
-    const results=rows.map((r) => ({...stages.observe(s,r.id),triage:({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[stages.state(s,r.id).triage?.result?.verdict] || r.triage,annotations:{triage:r.triage,confirmation:r.confirmation,type:r.type},reported_as:r.reported_as,stages:stages.state(s,r.id),
+    const results=rows.map((r) => ({...stages.observe(s,r.id),...r,triage:({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[stages.state(s,r.id).triage?.result?.verdict] || r.triage,annotations:{triage:r.triage,confirmation:r.confirmation,type:r.type},reported_as:r.reported_as,stages:stages.state(s,r.id),
       ...(sub==='show'?{history:stages.history(s,r.id)}:{})}));
-    return {scanId:s.id,results,count:results.length};
+    return {scanId:s.id,type:isPerf(s)?'perf':'bugs',results,count:results.length};
   }
   function config(a) {
     const [sub='show',key,value]=a.pos;
@@ -192,7 +196,10 @@ function create(h) {
   function print(result,f) {
     const format=f.format || (f.json?'json':null);
     let content;
-    if (format==='csv' && Array.isArray(result.results)) {
+    if (result.type==='perf' && Array.isArray(result.results) && format!=='json' && !(!format && f.out)) {
+      content=VIEW.list(result.results,format || 'table');
+      if (result.results.length===1 && result.results[0].history && !['csv','md'].includes(format)) content+='\n\n'+VIEW.observation(result.results[0],'Assessment');
+    } else if (format==='csv' && Array.isArray(result.results)) {
       const fields=['id','scanId','commit_sha','severity','type','path','line','title','detail','evidence','triage','stages','history']; const cell=(v)=>`"${(typeof v==='object' && v!==null?JSON.stringify(v):String(v??'')).replace(/"/g,'""')}"`;
       content=[fields.join(','),...result.results.map((r)=>fields.map((k)=>cell(r[k])).join(','))].join('\n');
     } else if (format==='md' && Array.isArray(result.results)) content=['| ID | Severity | Path | Title |','| --- | --- | --- | --- |',...result.results.map((r)=>`| ${r.id} | ${r.severity} | ${r.path}:${r.line} | ${String(r.title).replace(/\|/g,'\\|')} |`)].join('\n');

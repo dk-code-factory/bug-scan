@@ -7,15 +7,17 @@ const location = (r) => `${r.path}:${r.line || '?'}${r.end_line && r.end_line !=
 const locRange = (r) => r ? `${r.min}–${r.max} production LOC` : 'production LOC unknown';
 function recommendation(p) {
   const a = p?.assessment;
-  if (p?.state !== 'done' || !a) return { status: 'pending', action: 'await independent assessment; suggestions remain provisional', alternative_id: null };
+  if (!a || !['done','reviewed'].includes(p?.state)) return { status: 'pending', action: 'await independent assessment; suggestions remain provisional', alternative_id: null };
   if (p.confirmation === 'rejected') return { status: 'rejected', action: 'no fix recommended: finding rejected', alternative_id: null };
+  if (p.confirmation === 'inconclusive') return {status:'investigate',action:a.rationale,alternative_id:null};
   const alt = p.alternatives.find((x) => x.id === a.preferred && x.status === 'assessed' && !x.questions.length);
   if (p.confirmation === 'confirmed' && alt) return { status: 'assessed', action: alt.change, alternative_id: alt.id };
-  return { status: 'investigate', action: a.measurement || 'further source investigation required', alternative_id: null };
+  return { status: 'investigate', action: a.retained_current ? `Retain current (${a.retained_current.decision}): ${a.retained_current.reason}` : a.measurement || 'further source investigation required', alternative_id: null };
 }
 function status(r) {
   if (r.recommendation.status === 'pending') return r.performance?.state === 'failed' ? 'Assessment failed; confirmation pending' : 'Assessment pending';
   if (r.confirmation === 'rejected') return 'Rejected';
+  if (r.confirmation === 'inconclusive') return 'Inconclusive; further investigation needed';
   return r.recommendation.status === 'assessed' ? 'Source-confirmed; proposal assessed (not runtime-tested)' : 'Source-confirmed; further investigation needed';
 }
 function action(r) {
@@ -25,29 +27,31 @@ function describe(r) {
   return r.confirmation === 'rejected' ? `Rejection: ${inline(r.performance?.assessment?.rationale)}`
     : inline(r.impact_description) || 'Impact description unavailable for this assessment';
 }
-function card(r) {
-  return `#${r.id}  ${inline(r.title)}  (${location(r)}; scan ${r.scan_id}, commit ${r.commit_sha?.slice(0, 12) || 'unknown'})\n${describe(r)}\n${status(r)} · ${action(r)}${r.stale ? ' · Source changed since observation' : ''}`;
-}
 function csv(rows) {
-  const cols = ['id', 'title', 'path', 'line', 'end_line', 'scan_id', 'commit_sha', 'triage', 'confirmation', 'impact_description', 'recommendation_status', 'proposal_id', 'proposed_change', 'next_action', 'loc_min', 'loc_max', 'benefit_evidence', 'source_evidence', 'alternatives', 'stale'];
+  const cols = ['score','baseline_score','score_status','scoring_type','area_ids','areas','components','trigger','hot_path_relationship','production_loc','scoring','performance','id', 'title', 'path', 'line', 'end_line', 'scan_id', 'commit_sha', 'triage', 'confirmation', 'impact_description', 'recommendation_status', 'proposal_id', 'proposed_change', 'next_action', 'loc_min', 'loc_max', 'benefit_evidence', 'source_evidence', 'alternatives', 'stale'];
   const quote = (v) => v == null ? '' : `"${String(v).replace(/"/g, '""')}"`;
   return [cols.join(','), ...rows.map((r) => {
     const flat = { ...r, recommendation_status: r.recommendation.status, proposal_id: r.recommendation.alternative_id,
       proposed_change: r.recommendation.status === 'assessed' ? r.recommendation.action : null,
       loc_min: r.estimated_loc?.min, loc_max: r.estimated_loc?.max, benefit_evidence: r.benefit.evidence,
       source_evidence: JSON.stringify(r.performance?.assessment?.evidence || []), alternatives: JSON.stringify(r.performance?.alternatives || []) };
-    return cols.map((c) => quote(flat[c])).join(',');
+    return cols.map((c) => quote(flat[c] !== null && typeof flat[c] === 'object' ? JSON.stringify(flat[c]) : flat[c])).join(',');
   })].join('\n');
 }
 function list(rows, format) {
-  if (format === 'json') return JSON.stringify(rows, null, 2);
+  if (format === 'json') return JSON.stringify(rows,null,2);
   if (format === 'csv') return csv(rows);
-  if (format === 'md') return rows.map((r) => `### #${r.id} ${inline(r.title)}\n\nTriage: ${r.triage}\n\n${observation(r, 'Assessment').replace(/\n/g, '\n\n')}`).join('\n\n');
-  return rows.map(card).join('\n\n');
+  const escape=(v)=>inline(v).replace(/\|/g,'\\|');
+  if (format === 'md') return [`| ${columns.join(' | ')} |`,`| ${columns.map(()=> '---').join(' | ')} |`,...rows.map((r)=>`| ${cells(r).map(escape).join(' | ')} |`)].join('\n');
+  return [columns.join(' | '),...rows.map((r)=>cells(r).join(' | '))].join('\n');
 }
 function observation(r, label) {
   const p = r.performance, a = p.assessment;
   const lines = [`${label}: scan ${r.scan_id}, commit ${r.commit_sha}`, `Location: ${location(r)}`, describe(r), status(r)];
+  if (r.trigger) lines.push(`Area: ${r.areas.map((a)=>a.name).join('; ')}; scoring type: ${r.scoring_type}`, `Trigger: ${r.trigger}; ${r.hot_path_relationship}`);
+  lines.push(`Existing code baseline: 0; best evaluated fix score: ${r.score ?? 'unavailable'} (${r.score_status})`);
+  if (r.scoring) lines.push(`Scoring inputs, assumptions and breakdown: ${JSON.stringify(r.scoring)}`);
+  if (a?.current) lines.push(`Current implementation: ${JSON.stringify(a.current)}`);
   if (a) {
     if (r.confirmation !== 'rejected') lines.push(`Evidence: ${a.rationale}`);
     for (const e of a.evidence) lines.push(`  ${location(e)}: ${e.quote}`);
@@ -71,4 +75,33 @@ function observation(r, label) {
   if (!a && p.provisional.length) lines.push(`Provisional suggestions (unassessed): ${p.provisional.map(inline).join('; ')}`);
   return lines.join('\n');
 }
-module.exports = { recommendation, list, observation };
+module.exports = { recommendation, list, observation, select };
+
+// Both public command families use these projection filters, ordering and table columns.
+function select(rows, f = {}) {
+  const values=(v)=>v == null ? [] : [].concat(v).flatMap((x)=>String(x).split(','));
+  const types=values(f['scoring-type']);
+  if (types.some((t)=>!['Hot','Warm','Cold'].includes(t))) throw Error('scoring-type must be Hot|Warm|Cold');
+  if (f['group-by'] && f['group-by']!=='component') throw Error('group-by must be component');
+  const sorts=values(f.sort), scoreSort=!sorts.length || sorts.length===1 && /^score(?::(?:asc|desc))?$/.test(sorts[0]);
+  if (sorts.some((s)=>s.startsWith('score')) && !scoreSort) throw Error('sort must be score:asc|desc');
+  let data=rows.filter((r)=>(!types.length || types.includes(r.scoring_type))
+    && (!f.area || values(f.area).some((a)=>r.area_ids?.includes(a) || r.areas?.some((x)=>x.name===a)))
+    && (!f.component || values(f.component).some((c)=>r.components?.includes(c))));
+  if (scoreSort) data.sort((x,z)=>x.score==null ? z.score==null ? x.id-z.id : 1 : z.score==null ? -1
+    : (x.score-z.score)*(sorts[0]==='score:asc'?1:-1) || x.id-z.id);
+  if (f['group-by']==='component') data.sort((x,z)=>(x.components?.join(', ') || 'unavailable').localeCompare(z.components?.join(', ') || 'unavailable'));
+  return data;
+}
+const columns=['Score','Finding','Scoring type','Area','Trigger relative to hot path','Total production LOC current→fix','Changed LOC'];
+function cells(r) {
+  const loc=r.production_loc;
+  const evaluated=r.scoring?.alternatives.find((a)=>a.alternative_id===r.scoring.selected_fix);
+  const retained=r.scoring?.retained_current;
+  const decision=retained ? `; retain current 0 (${retained.decision}: ${inline(retained.reason)})` : '';
+  return [(r.score==null ? `unavailable (${r.score_status || 'unavailable'})` : `${r.score.toFixed(2)}${evaluated?.estimated?' (estimated)':''}; current 0`)+decision,
+    `#${r.id} ${inline(r.title)} [${r.confirmation || 'pending'}; ${r.recommendation?.status || 'pending'}; ${location(r)}]${r.impact_description ? ' '+inline(r.impact_description) : ''}`,r.scoring_type || 'unavailable',
+    r.areas?.map((a)=>`${a.component}: ${a.name}`).join('; ') || 'unavailable',
+    r.trigger ? `${r.trigger}; ${r.hot_path_relationship}` : 'unavailable',
+    loc ? `${loc.current ?? '?'}→${loc.proposed ?? '?'} (${loc.basis})` : 'unavailable',loc?.changed ?? 'unavailable'];
+}

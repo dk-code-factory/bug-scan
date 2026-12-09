@@ -108,11 +108,15 @@ Rejected findings must have alternatives:[] and preferred:null; omit impact_desc
 asserting unsupported impact. Provisional suggestions are not assessed recommendations.
 Do not generate a separate next_action: the preferred proposal or measurement defines the action.`;
 function profileSnapshot(strategy) {
-  return { ...snapshot(strategy), assessmentVersion: 2, assessment: ASSESSMENT_V2 };
+  const base = snapshot(strategy);
+  const catalog = `\nAREA CATALOG v1: Also return areas:[{id,name,description,component,paths:[path IDs],related_paths:[{path_id,relationship,evidence:{path,line,end_line,quote}}]}]. Use stable repository-specific IDs and human names (for example Happy path query execution). Cover every discovered operation. Group by runtime component, preserving auxiliary/proxy components. Retain preparation, maintenance, recovery and shared-resource contention connected to each area, with source-backed related_paths. This is the COMPLETE catalog before user selection; do not prune it.`;
+  return { ...base, areaVersion: 1, instructions: base.instructions + catalog,
+    ...(base.components ? {components:base.components.map((c)=>({...c,instructions:c.instructions+catalog}))} : {}),
+    assessmentVersion: 2, assessment: ASSESSMENT_V2 };
 }
 function mergeDiscoveries(parts) {
   if (!Array.isArray(parts) || !parts.length) throw new Error('ensemble requires component discoveries');
-  const targets = [], paths = [], regions = new Map(), names = new Set();
+  const targets = [], paths = [], areas = [], regions = new Map(), names = new Set();
   for (const { strategy, plan } of parts) {
     requireText(strategy, 'component strategy');
     if (names.has(strategy)) throw new Error('duplicate ensemble component');
@@ -133,7 +137,9 @@ function mergeDiscoveries(parts) {
       nodes: [...new Set(p.nodes.map((id) => ids.get(id)))],
       edges: p.edges.map((e) => ({ ...JSON.parse(JSON.stringify(e)), from: ids.get(e.from), to: e.to === null ? null : ids.get(e.to) })) });
   }
-  return { targets, paths, reason: 'Union of independently validated discovery passes; no majority vote or dropping exclusive targets.',
+
+  for (const {strategy,plan} of parts) for (const a of plan.areas || []) areas.push({...a,id:`${strategy}:${a.id}`,paths:a.paths.map((id)=>`${strategy}:${id}`),related_paths:(a.related_paths || []).map((r)=>({...r,path_id:`${strategy}:${r.path_id}`}))});
+  return { targets, paths, ...(areas.length ? {areas} : {}), reason: 'Union of independently validated discovery passes; no majority vote or dropping exclusive targets.',
     components: parts.map(({ strategy, plan }) => ({ strategy, reason: plan.reason, targets: plan.targets.length, paths: plan.paths.length,
       ...(plan.discovery_reuse ? { reused_from: plan.discovery_reuse } : {}) })) };
 }
@@ -191,6 +197,11 @@ function validateEnsemble(plan) {
     if (c.targets !== plan.targets.reduce((n, t) => n + t.origins.filter((o) => o.strategy === c.strategy).length, 0)
       || c.paths !== plan.paths.filter((p) => p.discovery_source === c.strategy).length) throw new Error('ensemble component counts do not match preserved union');
   }
+}
+function catalogPlan(plan) {
+  if (plan.areas) return plan;
+  return {...plan,areas:plan.paths.map((p)=>({id:p.id,name:p.operation,description:p.frequency,
+    component:plan.targets.find((t)=>t.id===p.nodes[0])?.path.split('/')[0] || 'unavailable',paths:[p.id],related_paths:[]}))};
 }
 function isPerformance(spec) { return !!spec?.performance; }
 function createLaneBudget(lanes, parent = null) {
@@ -304,6 +315,19 @@ function validateDiscovery(plan, read, eligible) {
   }
   if (plan.targets.some((t) => !covered.has(t.id))) throw new Error('every target needs a call path');
   if (!plan.targets.length && plan.paths.length) throw new Error('empty discovery cannot have paths');
+  if (plan.areas !== undefined) {
+    if (!Array.isArray(plan.areas) || (plan.paths.length && !plan.areas.length)) throw Error('discovery requires an area catalog');
+    const areaIds = new Set(), coveredPaths = new Set();
+    for (const a of plan.areas) {
+      for (const key of ['id','name','description','component']) requireText(a[key],`area ${key}`);
+      if (areaIds.has(a.id)) throw Error('duplicate area id'); areaIds.add(a.id);
+      if (!Array.isArray(a.paths) || !a.paths.length || new Set(a.paths).size !== a.paths.length || a.paths.some((id)=>!ids.has(id))) throw Error('area requires unique known paths');
+      a.paths.forEach((id)=>coveredPaths.add(id));
+      if (!Array.isArray(a.related_paths)) throw Error('area requires related_paths array');
+      for (const r of a.related_paths) { if (!ids.has(r.path_id)) throw Error('unknown related path'); requireText(r.relationship,'related path relationship'); sourceEvidence(r.evidence,read); }
+    }
+    if (plan.paths.some((p)=>!coveredPaths.has(p.id))) throw Error('area catalog must cover every discovered operation');
+  }
   return plan;
 }
 
@@ -358,11 +382,15 @@ function validateAssessment(a, read, version = 1) {
     const preferred = a.alternatives.find((x) => x.id === a.preferred);
     if (!preferred || preferred.status !== 'assessed' || preferred.questions.length) throw new Error('preferred alternative must be assessed without unresolved correctness questions');
     requireText(a.selection_rationale, 'preferred selection rationale');
-  } else requireText(a.measurement, 'concrete measurement');
+  } else if (!a.retained_current || a.retained_current.decision==='unresolved') requireText(a.measurement, 'concrete measurement');
   return a;
 }
 
 function migrate(d) {
+  d.exec(`CREATE TABLE IF NOT EXISTS perf_scores (
+    scan_id INTEGER NOT NULL, finding_id INTEGER NOT NULL, review_task_id INTEGER NOT NULL,
+    alternatives_task_id INTEGER PRIMARY KEY, commit_sha TEXT NOT NULL, policy_version TEXT NOT NULL,
+    payload_json TEXT NOT NULL, created TEXT NOT NULL);`);
   d.exec(`CREATE TABLE IF NOT EXISTS perf_discoveries (
     context_key TEXT PRIMARY KEY, commit_sha TEXT NOT NULL, snapshot_json TEXT NOT NULL,
     plan_json TEXT NOT NULL, plan_hash TEXT NOT NULL, source_scan INTEGER NOT NULL, created TEXT NOT NULL);
@@ -406,11 +434,17 @@ function migrate(d) {
   if (!d.prepare('PRAGMA table_info(perf_details)').all().some((c) => c.name === 'candidate_json')) {
     try { d.exec('ALTER TABLE perf_details ADD COLUMN candidate_json TEXT'); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
   }
+  for (const [name,type] of [['catalog_json','TEXT'],['selected_json','TEXT'],['candidate_started','INTEGER NOT NULL DEFAULT 0']]) {
+    if (!d.prepare('PRAGMA table_info(perf_scans)').all().some((c)=>c.name===name)) {
+      try { d.exec(`ALTER TABLE perf_scans ADD COLUMN ${name} ${type}`); } catch(e) { if (!/duplicate column/i.test(e.message)) throw e; }
+    }
+  }
 }
 
 function create(h) {
   const { db, tx, now, specHash, getScan, scanSpec, out, git, catBlob, pack, setScanStatus, agentCall, RN } = h;
   const sourceTrees = new Map();
+  let headViewBlobs;
   const state = (id) => db().prepare('SELECT * FROM perf_scans WHERE scan_id=?').get(id);
   function sourceMirror(scan) {
     if (scanSpec(scan).runner !== 'opencode') return '';
@@ -461,23 +495,71 @@ function create(h) {
     const key = contextKey(scan);
     db().prepare('INSERT INTO perf_scans(scan_id,context_key) VALUES(?,?)').run(scan.id, key);
     const cached = db().prepare('SELECT * FROM perf_discoveries WHERE context_key=?').get(key);
-    if (planJson) applyDiscovery(scan, JSON.parse(planJson));
+    if (planJson) saveDiscovery(scan, JSON.parse(planJson));
     else if (cached && !JSON.parse(scan.options_json).benchmarkId) {
-      applyDiscovery(scan, JSON.parse(cached.plan_json));
+      saveDiscovery(scan, JSON.parse(cached.plan_json));
       db().prepare('UPDATE perf_scans SET reused_from=? WHERE scan_id=?').run(cached.source_scan, scan.id);
     }
     return state(scan.id);
   }
+  function saveDiscovery(scan, plan) {
+    const old=state(scan.id);
+    if (old?.candidate_started || h.hasClaimedChunks(scan.id) || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw Error('cannot replace discovery after review begins (including reused reviews)');
+    const eligible = new Set(db().prepare("SELECT path FROM files WHERE scan_id=? AND (state!='excluded' OR reason='performance: not selected')").all(scan.id).map((f)=>f.path));
+    validateDiscovery(plan,readAt(scan),eligible);
+    if (scanSpec(scan).performance.areaVersion && !Array.isArray(plan.areas)) throw Error('discovery requires areas');
+    if (scanSpec(scan).performance.strategy === 'ensemble') validateEnsemble(plan);
+    // Save the entire validated discovery before applying any selection or reuse.
+    tx((d)=>{
+      if (state(scan.id).candidate_started || h.hasClaimedChunks(scan.id) || d.prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw Error('cannot replace discovery after review begins');
+      d.prepare("UPDATE perf_scans SET catalog_json=?,discovery_state='awaiting_selection',error=NULL WHERE scan_id=?").run(JSON.stringify(plan),scan.id);
+      d.prepare(`INSERT OR IGNORE INTO perf_discoveries(context_key,commit_sha,snapshot_json,plan_json,plan_hash,source_scan,created) VALUES(?,?,?,?,?,?,?)`)
+        .run(old.context_key,scan.commit_sha,JSON.stringify(scanSpec(scan).performance),JSON.stringify(plan),specHash(plan),scan.id,now());
+    });
+    const opts=JSON.parse(getScan(scan.id).options_json);
+    if (!scanSpec(scan).performance.areaVersion) { applyDiscovery(scan,plan); return; }
+    if (opts.hotPaths || !plan.areas.length) selectAreas(scan,opts.hotPaths || 'all');
+  }
+  function selectAreas(scan, selection) {
+    const s=state(scan.id);
+    if (!s?.catalog_json) {
+      if (s?.candidate_started || h.hasClaimedChunks(scan.id) || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw Error('area selection is frozen after candidate detection begins; start a new run');
+      const opts=JSON.parse(scan.options_json); opts.hotPaths=selection;
+      db().prepare('UPDATE scans SET options_json=? WHERE id=?').run(JSON.stringify(opts),scan.id); return;
+    }
+    const plan=JSON.parse(s.catalog_json), catalog=plan.areas || [];
+    const ids=selection === 'all' ? catalog.map((a)=>a.id).sort() : [...new Set(h.listFlag(selection))].sort();
+    if ((!ids.length && catalog.length) || ids.some((id)=>!catalog.some((a)=>a.id===id))) throw Error('select catalog IDs with --hot-paths ID,ID|all');
+    if (JSON.stringify(ids)===s.selected_json && s.discovery_state==='done') return;
+    if (s.candidate_started || h.hasClaimedChunks(scan.id) || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw Error('area selection is frozen after candidate detection begins; start a new run');
+    const chosen=catalog.filter((a)=>ids.includes(a.id));
+    const pathIds=new Set(chosen.flatMap((a)=>[...a.paths,...a.related_paths.map((r)=>r.path_id)]));
+    const nodes=new Set(plan.paths.filter((p)=>pathIds.has(p.id)).flatMap((p)=>p.nodes));
+    const selected={...plan,selected_area_ids:ids,targets:plan.targets.map((t)=>({...t,selected:t.selected !== false && (!catalog.length || nodes.has(t.id))}))};
+    tx(()=>{
+      db().prepare('UPDATE perf_scans SET selected_json=? WHERE scan_id=?').run(JSON.stringify(ids),scan.id);
+      const opts=JSON.parse(getScan(scan.id).options_json); opts.hotPaths=ids.join(',') || 'all';
+      db().prepare('UPDATE scans SET options_json=? WHERE id=?').run(JSON.stringify(opts),scan.id);
+      applyDiscovery(scan,selected);
+    });
+  }
+  function areas(scan) {
+    const s=state(scan.id);
+    if (!s) throw Error('not a performance scan');
+    const catalog=s.catalog_json ? JSON.parse(s.catalog_json) : scan.plan_json ? catalogPlan(JSON.parse(scan.plan_json)) : null;
+    return {scan:scan.id,commit:scan.commit_sha,areas:catalog?.areas || [],selected_area_ids:s.selected_json ? JSON.parse(s.selected_json) : null,
+      status:s.discovery_state,selection_required:s.discovery_state==='awaiting_selection',
+      nextActions:s.discovery_state==='awaiting_selection' ? [{command:'resume',args:['--scan',String(scan.id),'--hot-paths','ID,ID|all']}] : []};
+  }
   function applyDiscovery(scan, plan) {
     const s = state(scan.id);
     if (!s) throw new Error('not a performance scan');
-    if (h.hasClaimedChunks(scan.id) || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw new Error('cannot replace discovery after review begins (including reused reviews)');
+    if (s.candidate_started || h.hasClaimedChunks(scan.id) || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw new Error('cannot replace discovery after review begins (including reused reviews)');
     const eligible = new Set(db().prepare("SELECT path FROM files WHERE scan_id=? AND (state!='excluded' OR reason='performance: not selected')").all(scan.id).map((f) => f.path));
     validateDiscovery(plan, readAt(scan), eligible);
-    if (scanSpec(scan).performance.strategy === 'ensemble') validateEnsemble(plan);
     const hash = specHash(plan);
     tx((d) => {
-      if (h.hasClaimedChunks(scan.id) || d.prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw new Error('cannot replace discovery after review begins (including reused reviews)');
+      if (state(scan.id).candidate_started || h.hasClaimedChunks(scan.id) || d.prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw new Error('cannot replace discovery after review begins (including reused reviews)');
       const selected = new Set(plan.targets.filter((t) => t.selected !== false).map((t) => t.path));
       const files = d.prepare('SELECT * FROM files WHERE scan_id=?').all(scan.id);
       const prior = d.prepare(`SELECT f.* FROM files f JOIN scans s ON s.id=f.scan_id JOIN perf_scans p ON p.scan_id=s.id
@@ -538,7 +620,7 @@ function create(h) {
     return `PERFORMANCE DISCOVERY\n${SOURCE_ONLY}\nPinned commit: ${scan.commit_sha}\nRepository: ${h.repoRoot()}\n${sourceMirror(scan)}\nStrategy: ${performance.strategy}\nEligible files (only these may be selected; other tracked files may provide context):\n${JSON.stringify(files)}\n${performance.instructions}`;
   }
   function reviewContext(scan, items, component = null) {
-    const plan = JSON.parse(scan.plan_json);
+    const plan = catalogPlan(JSON.parse(scan.plan_json));
     const selected = plan.targets.filter((t) => t.selected !== false && items.some((it) => it.path === t.path)
       && (!component || t.origins?.some((o) => o.strategy === component && o.selected !== false)));
     const paths = plan.paths.filter((p) => (!component || p.discovery_source === component) && p.nodes.some((n) => selected.some((t) => t.id === n)));
@@ -547,7 +629,7 @@ function create(h) {
       const origin = component && t.origins?.find((o) => o.strategy === component);
       return origin ? { ...t, ...origin, id: t.id } : t;
     });
-    return `== PERFORMANCE STARTING POINTS AND COMPLETE CALL PATHS ==\n${JSON.stringify({ targets, paths })}\n${sourceMirror(scan)}\n${SOURCE_ONLY}\nInspect complete owned files and other relevant code, always at pinned commit ${scan.commit_sha} (git show or pinned-source mirror). Submit only findings in files owned by this chunk. One finding per bottleneck. type=performance; severity=high|medium|low is potential impact, confidence is separate. Any fix suggestions go in provisional (an array); these have NOT been independently assessed.`;
+    return `== PERFORMANCE STARTING POINTS AND COMPLETE CALL PATHS ==\n${JSON.stringify({ targets, paths, areas:plan.areas || [], selected_area_ids:plan.selected_area_ids || null })}\n${sourceMirror(scan)}\n${SOURCE_ONLY}\nInspect complete owned files and other relevant code, always at pinned commit ${scan.commit_sha} (git show or pinned-source mirror). Submit only findings in files owned by this chunk. One finding per bottleneck. type=performance; severity=high|medium|low is potential impact, confidence is separate. Any fix suggestions go in provisional (an array); these have NOT been independently assessed.`;
   }
   function recover(id) {
     if (!state(id)) initialize(getScan(id));
@@ -646,7 +728,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const artifact = path.join(h.stateDir(), 'scans', String(scan.id), component ? `performance-discovery-${component}-reply.json` : 'performance-discovery-reply.json');
     const key = contextKey(scan);
     const eligible = new Set(db().prepare("SELECT path FROM files WHERE scan_id=? AND (state!='excluded' OR reason='performance: not selected')").all(scan.id).map((f) => f.path));
-    const parse = (text) => validateDiscovery(RN.extractJson(text), readAt(scan), eligible);
+    const parse = (text) => { const plan=validateDiscovery(RN.extractJson(text),readAt(scan),eligible); if (scanSpec(scan).performance.areaVersion && !Array.isArray(plan.areas)) throw Error('discovery requires areas'); return plan; };
     if (component && !JSON.parse(scan.options_json).force) {
       const cached = db().prepare('SELECT * FROM perf_discoveries WHERE context_key=?').get(contextKey(scan, performance));
       if (cached) {
@@ -683,14 +765,14 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
   }
   async function discover(scan, ctx) {
     const performance = scanSpec(scan).performance;
-    if (performance.strategy !== 'ensemble') { applyDiscovery(scan, await discoverPart(scan, ctx)); return; }
+    if (performance.strategy !== 'ensemble') { saveDiscovery(scan, await discoverPart(scan, ctx)); return; }
     const components = performance.components;
     if (!Array.isArray(components) || components.length !== STRATEGIES.length || STRATEGIES.some((s) => components.filter((c) => c.strategy === s && typeof c.instructions === 'string' && c.instructions.trim()).length !== 1)) throw new Error('ensemble requires all three frozen component procedures');
     const results = await Promise.allSettled(components.map(async (c) => ({ strategy: c.strategy,
       plan: await discoverPart(scan, ctx, c, c.strategy) })));
     const failed = results.find((r) => r.status === 'rejected');
     if (failed) throw failed.reason;
-    applyDiscovery(scan, mergeDiscoveries(results.map((r) => r.value)));
+    saveDiscovery(scan, mergeDiscoveries(results.map((r) => r.value)));
   }
   function reviewPasses(scan, items, prompt) {
     const performance=scanSpec(scan).performance, components=performance.components;
@@ -719,7 +801,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     return path.join(h.stateDir(), 'scans', String(scan.id), 'ensemble-reviews', specHash(row.items_json));
   }
   function reviewKey(scan, chunk, strategy) {
-    return specHash({ profile: scan.profile_hash, discovery: state(scan.id).plan_hash,
+    return specHash({ profile: scan.profile_hash, discovery: state(scan.id).plan_hash, selection:state(scan.id).selected_json,
       items: chunk.items_json, context: chunk.context_json, strategy });
   }
   function validateReviewCandidates(scan, reply, keys, read = readAt(scan)) {
@@ -823,7 +905,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     // Discovery, review and assessment all obey this invocation's lane override.
     ctx = { ...ctx, acquire: createLaneBudget(lanes, ctx.acquire) };
     recover(scan.id);
-    if (state(scan.id).discovery_state !== 'done') {
+    if (!['done','awaiting_selection'].includes(state(scan.id).discovery_state)) {
       const why = h.limitReason(scan);
       if (why) { setScanStatus(scan.id, 'stopped'); h.cfgSet(`stop_reason:${scan.id}`, why); return; }
       db().prepare("UPDATE perf_scans SET discovery_state='running',error=NULL WHERE scan_id=?").run(scan.id);
@@ -841,11 +923,13 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         return;
       }
     }
+    if (state(scan.id).discovery_state === 'awaiting_selection') { out(JSON.stringify(areas(getScan(scan.id)),null,2)); return; }
     if (ctx.discoveryOnly) {
       h.log(`scan ${scan.id}: discovery complete; review remains pending`);
       return;
     }
     if (getScan(scan.id).status === 'done') return;
+    db().prepare('UPDATE perf_scans SET candidate_started=1 WHERE scan_id=?').run(scan.id);
     h.costStage?.(getScan(scan.id), 'review');
     // Only the explicitly invoked comparative benchmark retains its frozen combined procedure.
     // An ordinary scan ends with candidates; follow-up stages require advance.
@@ -919,11 +1003,12 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     if (!['table','md','json','csv'].includes(format)) throw new Error('format must be table|md|json|csv');
     const sorts = h.listFlag(a.f.sort);
     const locSort = sorts?.length === 1 && /^loc(?::(?:asc|desc))?$/.test(sorts[0]);
+    const scoreSort = !sorts?.length || sorts.length===1 && /^score(?::(?:asc|desc))?$/.test(sorts[0]);
     const latest = a.f.latest && !a.f.scan ? db().prepare("SELECT MAX(s.id) id FROM scans s JOIN perf_scans p ON p.scan_id=s.id WHERE s.kind='scan' AND s.status!='deleted'").get().id : null;
     const scanRefs = a.f.scan || (latest ? String(latest) : undefined);
     const rows = a.f.latest && !a.f.scan && !latest ? [] : h.loadFindings({ ...a.f, scan: scanRefs,
       latest: undefined, stale: undefined, 'no-stale': undefined, type: 'performance', confirmation: undefined, text: undefined,
-      sort: locSort ? 'id' : a.f.sort || 'id' });
+      sort: locSort || scoreSort ? 'id' : a.f.sort || 'id' });
     const scanIds = scanRefs ? h.listFlag(scanRefs).map((ref) => h.scanByRef(ref).id) : null;
     const profileIds = a.f.profile ? h.listFlag(a.f.profile).flatMap((ref) => !/[@#]/.test(ref) && db().prepare('SELECT 1 FROM review_profiles WHERE name=?').get(ref)
       ? db().prepare('SELECT id FROM review_profiles WHERE name=?').all(ref).map((x) => x.id) : [h.getProfile(ref).id]) : null;
@@ -947,15 +1032,30 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       && (a.f['min-loc'] === undefined || r.estimated_loc && r.estimated_loc.min >= Number(a.f['min-loc'])));
     if (locSort) data.sort((x,z) => !x.estimated_loc ? !z.estimated_loc ? x.id-z.id : 1 : !z.estimated_loc ? -1
       : (x.estimated_loc.max-z.estimated_loc.max) * (sorts[0].endsWith(':desc') ? -1 : 1) || x.id-z.id);
+    data=VIEW.select(data,a.f);
     const matched = data.length;
     if (a.f.limit) data = data.slice(0, Number(a.f.limit));
     if (format === 'table' && !a.f.out) {
       out(`${matched} performance finding(s) match${data.length !== matched ? `; showing ${data.length}` : ''}${unknownLoc && (a.f['max-loc'] !== undefined || a.f['min-loc'] !== undefined) ? `; ${unknownLoc} excluded because recommended-proposal LOC is unknown` : ''}`);
       if (!data.length) { out('no performance findings match'); return; }
     }
-    h.emit(VIEW.list(data, format), a.f, data.length, format === 'table' ? undefined : 1e9);
+    h.emit(VIEW.list(data, format), a.f, data.length, 1e9);
   }
   function findingView(r, p, currentBlobs = null) {
+    if (!currentBlobs) { if (headViewBlobs===undefined) { try { headViewBlobs=new Map(h.lsTree('HEAD').map((x)=>[x.path,x.sha])); } catch { headViewBlobs=null; } } currentBlobs=headViewBlobs; }
+    const review=p && db().prepare("SELECT t.*,r.payload_json FROM stage_tasks t LEFT JOIN stage_results r ON r.task_id=t.id WHERE t.scan_id=? AND t.finding_id=? AND t.stage='review' ORDER BY t.id DESC LIMIT 1").get(p.scan_id,r.id);
+    const alternative=review && db().prepare("SELECT t.*,r.payload_json FROM stage_tasks t LEFT JOIN stage_results r ON r.task_id=t.id WHERE t.scan_id=? AND t.finding_id=? AND t.stage='alternatives' AND t.parent_id=? ORDER BY t.id DESC LIMIT 1").get(p.scan_id,r.id,review.id);
+    const reviewed=review?.state==='completed' && review.payload_json ? JSON.parse(review.payload_json) : null;
+    const proposed=reviewed && alternative?.state==='completed' && alternative.payload_json ? JSON.parse(alternative.payload_json) : null;
+    if (review) p={...p,state:reviewed ? proposed || reviewed.confirmation==='rejected' ? 'done' : 'reviewed' : 'pending',
+      confirmation:reviewed?.confirmation || 'pending',assessment:reviewed ? {...reviewed,...(proposed || {})} : null,alternatives:proposed?.alternatives || []};
+    if (review && p.assessment) { delete p.assessment.alternatives; delete p.assessment.scoring; }
+    const score=proposed && db().prepare('SELECT * FROM perf_scores WHERE alternatives_task_id=? AND review_task_id=? AND scan_id=? AND finding_id=? AND commit_sha=?').get(alternative.id,review.id,p.scan_id,r.id,p.commit_sha);
+    const scoring=score ? {...JSON.parse(score.payload_json),scan_id:p.scan_id,commit_sha:p.commit_sha,review_task_id:review.id,alternatives_task_id:alternative.id} : null;
+    const context=p?.assessment?.context || null;
+    const plan=p && getScan(p.scan_id).plan_json ? catalogPlan(JSON.parse(getScan(p.scan_id).plan_json)) : null;
+    const areas=plan?.areas.filter((a)=>context?.area_ids.includes(a.id)) || [];
+    const evaluated=scoring?.alternatives.find((a)=>a.alternative_id===scoring.selected_fix);
     const o = p && db().prepare('SELECT severity,title,line,end_line,category,confidence FROM seen WHERE finding_id=? AND scan_id=?').get(r.id, p.scan_id);
     const recommendation = VIEW.recommendation(p);
     const alt = p?.alternatives.find((x) => x.id === recommendation.alternative_id);
@@ -968,7 +1068,11 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       impact: p?.assessment?.impact || o?.severity || r.severity,
       impact_description: p?.confirmation === 'confirmed' ? p.assessment?.impact_description || null : null,
       confirmation: p?.confirmation || 'pending', recommendation, next_action: recommendation.action,
-      benefit: alt?.benefit || { evidence: 'unknown' }, estimated_loc: alt?.loc || null };
+      benefit: alt?.benefit || { evidence: 'unknown' }, estimated_loc: alt?.loc || null,
+      score:scoring?.score ?? null,baseline_score:0,scoring,scoring_type:context?.scoring_type || null,areas,
+      area_ids:context?.area_ids || [],components:[...new Set(areas.map((a)=>a.component))],
+      trigger:context?.trigger || null,hot_path_relationship:context?.relationship || null,
+      production_loc:evaluated?.inputs.production_loc || alt?.production_loc || null,score_status:scoring?.status || (reviewed?.confirmation==='inconclusive'?'unresolved':'unavailable') };
   }
   function show(a) {
     const id = Number(a.pos[0]);
@@ -978,7 +1082,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       .filter((r) => !a.f.scan || r.scan_id === h.scanByRef(a.f.scan).id).map((r) => details(id, r.scan_id));
     if (a.f.scan && !observations.length) throw new Error('finding has no observation in the selected scan');
     const format = a.f.json || a.f.format === 'json' ? 'json' : 'table';
-    if (format === 'json') { h.emit(JSON.stringify({ finding, observations }, null, 2), a.f, observations.length, 1e9); return; }
+    if (format === 'json') { h.emit(JSON.stringify({ finding, observations, views:observations.map((p)=>findingView(finding,p)) }, null, 2), a.f, observations.length, 1e9); return; }
     const lines = [`#${finding.id} ${finding.title}`, `Triage: ${finding.triage}`];
     if (finding.note) lines.push(`Note: ${finding.note}`);
     for (const f of db().prepare('SELECT kind,tracker,key,url FROM filings WHERE finding_id=?').all(id)) lines.push(`${f.kind}: ${f.tracker}:${f.key} ${f.url || ''}`);
@@ -1029,6 +1133,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       return latest ? { scan: latest, resume: true } : h.createScan(a.f, h.optsFromProfile(p, a.f), p, { commit, label: h.listFlag(a.f.label)?.[0] || null });
     });
     let s = selection.scan;
+    if (a.f['hot-paths']) selectAreas(s,a.f['hot-paths']);
     if (selection.resume) {
       out(`resuming performance scan ${s.id}`);
       if (!h.pidAlive(s.workflow_task)) h.cmdContinue({ pos: [], f: { ...a.f, profile: undefined, scan: String(s.id) } });
@@ -1047,10 +1152,11 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     if (sub === 'findings') return findings(a);
     if (sub === 'show') return show(a);
     if (sub === 'paths') return paths(a);
+    if (sub === 'areas') { if (!a.f.scan) throw Error('perf areas requires --scan N'); out(JSON.stringify(areas(h.scanByRef(a.f.scan)),null,2)); return; }
     if (sub === 'benchmark') return benchmark(a);
     // These commands also let Workflow agents use the same validation and ownership gates.
     if (sub === 'discovery-context') { out(discoveryPrompt(getScan(a.pos[0]))); return; }
-    if (sub === 'discovery-submit') { applyDiscovery(getScan(a.pos[0]), JSON.parse(h.readInput(a))); return; }
+    if (sub === 'discovery-submit') { saveDiscovery(getScan(a.pos[0]), JSON.parse(h.readInput(a))); return; }
     if (sub === 'assessment-claim') {
       if (!a.f.owner) throw new Error('--owner required');
       const scan = getScan(a.pos[0]), d = claimAssessment(scan.id, a.f.owner);
@@ -1180,7 +1286,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       }
       const p = h.registerSpec(`perf-benchmark-${strategy}`, spec, { promptSource: 'performance' }).p;
       const opts = h.optsFromProfile(p, { force: true });
-      opts.benchmarkId = b.id;
+      opts.benchmarkId = b.id; opts.hotPaths='all';
       const r = h.createScan({}, opts, p, { commit: b.commit_sha, label: `perf-bench-${b.id}-${strategy}-r${round}` });
       db().prepare('INSERT INTO perf_trials(benchmark_id,strategy,round,scan_id,revision_json) VALUES(?,?,?,?,?)').run(b.id, strategy, round, r.scan.id, revision ? JSON.stringify(revision) : null);
     }
@@ -1387,7 +1493,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     }
   }
   return { initialize, applyDiscovery, state, contextKey, discoveryPrompt, reviewContext, enqueue, finalize, recover, execute,
-    details, summary, findings, show, paths, command, reviewChunk, invalidateReviews, validateSubmission };
+    details, summary, findings, findingView, selectAreas, areas, saveDiscovery, show, paths, command, reviewChunk, invalidateReviews, validateSubmission };
 }
 
-module.exports = { STRATEGIES, SCAN_STRATEGIES, SOURCE_ONLY, mergeDiscoveries, mergeCandidates, coverageUnits, validateCoverage, RUST_COMMIT, snapshot, profileSnapshot, isPerformance, createLaneBudget, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };
+module.exports = { catalogPlan, STRATEGIES, SCAN_STRATEGIES, SOURCE_ONLY, mergeDiscoveries, mergeCandidates, coverageUnits, validateCoverage, RUST_COMMIT, snapshot, profileSnapshot, isPerformance, createLaneBudget, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };

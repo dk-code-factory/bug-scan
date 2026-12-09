@@ -752,6 +752,7 @@ function optsFromProfile(p, f, base = {}) {
   const o = {};
   for (const k of ['lanes', 'maxUsd', 'max5hPct']) if (base[k] !== undefined) o[k] = base[k];
   if (f['threshold-usd'] !== undefined && COST.threshold(f['threshold-usd'], true) !== undefined) o.costThresholdUsd = COST.threshold(f['threshold-usd']);
+  if (PERF.isPerformance(s)) o.hotPaths = f['hot-paths'] || base.hotPaths || null;
   o.model = s.model || null;
   o.runner = s.runner || null;
   o.runnerWhy = `review profile ${profileLabel(p)}`;
@@ -1495,6 +1496,10 @@ function cmdContinue(a) {
   rejectSpecFlags(a.f, 'continue');
   const scan = pickScan(a.f);
   if (!scan) die('no active or stopped scan — use `start` or `restart`');
+  if (isPerf(scan) && a.f['hot-paths']) {
+    perf.selectAreas(scan,a.f['hot-paths']);
+    if (getScan(scan.id).status==='done') { perf.summary(getScan(scan.id)).forEach(out); return; }
+  }
   if (!['active', 'stopped'].includes(scan.status)) die(`scan ${scan.id} is ${scan.status}`);
   // A live PID runner or a stopped scan can still have in-flight reviewers (including limit stops).
   // Preserve their fresh claims; --reclaim, a dead PID runner, or an expired claim releases them.
@@ -1583,6 +1588,12 @@ function cmdRepeat(a) {
   const src = scanByRef(a.pos[0], { done: true });
   if (src.kind !== 'scan') die(`scan ${src.id} is a calibration round`);
   if (isPerf(src) && perf.state(src.id)?.discovery_state !== 'done') die('repeat requires successful performance discovery; continue the original scan first');
+  if (isPerf(src) && a.f['hot-paths']) {
+    const catalog=perf.areas(src);
+    const selected=catalog.selected_area_ids || catalog.areas.map((a)=>a.id);
+    const requested=a.f['hot-paths']==='all' ? catalog.areas.map((a)=>a.id) : [...new Set(listFlag(a.f['hot-paths']))];
+    if (JSON.stringify(selected.sort())!==JSON.stringify(requested.sort())) die('repeat preserves area selection; start a new run to change areas');
+  }
   const prof = runnableProfile(`#${src.profile_id}`);
   const so = JSON.parse(src.options_json);
   const opts = optsFromProfile(prof, a.f, so);
@@ -1629,8 +1640,8 @@ function cmdRepeat(a) {
       const ins = d.prepare("INSERT INTO chunks(scan_id,ord,unit,items_json,bytes,state,context_json) VALUES(?,?,?,?,?,'pending',?)");
       chunks.forEach((c, i) => ins.run(id, i, c.unit, c.items_json, c.bytes, c.context_json));
       if (isPerf(src)) {
-        d.prepare(`INSERT INTO perf_scans(scan_id,context_key,discovery_state,plan_hash,reused_from)
-          SELECT ?,context_key,discovery_state,plan_hash,scan_id FROM perf_scans WHERE scan_id=?`).run(id, src.id);
+        d.prepare(`INSERT INTO perf_scans(scan_id,context_key,discovery_state,plan_hash,reused_from,catalog_json,selected_json,candidate_started)
+          SELECT ?,context_key,discovery_state,plan_hash,scan_id,catalog_json,selected_json,0 FROM perf_scans WHERE scan_id=?`).run(id, src.id);
         d.prepare(`INSERT OR IGNORE INTO seen(finding_id,scan_id,profile_id,severity,type,category,line,end_line,title,confidence)
           SELECT x.finding_id,?,x.profile_id,x.severity,x.type,x.category,x.line,x.end_line,x.title,x.confidence FROM seen x
           JOIN findings f ON f.id=x.finding_id JOIN files reused ON reused.scan_id=? AND reused.path=f.path AND reused.state='unchanged'
@@ -1835,6 +1846,7 @@ function cmdClaim(a) {
     if (!scan || scan.status !== 'active') return null;
     const c = d.prepare("SELECT * FROM chunks WHERE scan_id=? AND state='pending' ORDER BY ord LIMIT 1").get(scanId);
     if (!c) return null;
+    if (isPerf(scan)) d.prepare('UPDATE perf_scans SET candidate_started=1 WHERE scan_id=?').run(scanId);
     d.prepare("UPDATE chunks SET state='claimed', claimed_at=?, owner=? WHERE id=?").run(now(), a.f.owner ? String(a.f.owner) : null, c.id);
     const items = JSON.parse(c.items_json);
     const st = d.prepare("UPDATE files SET state='in_progress' WHERE scan_id=? AND path=? AND state IN ('pending','partial')");
@@ -6395,9 +6407,9 @@ function nativeStageRows(j,stage) {
 
 const stages = STAGES.create({db,tx,getScan,scanSpec,isPerf,now,listFlag,loadFindings,runnableProfile,parseConcurrency,
   forecast:(d) => costs.forecast(d),costConfig:(op,flag) => costs.config(op,flag),notice:(s) => process.stderr.write(s+'\n'),
-  lsTree,catBlob,repoRoot,stateDir,agentCall,perfContext:(s,items) => perf.reviewContext(s,items),
+  lsTree,catBlob,repoRoot,stateDir,agentCall,perfContext:(s,items) => perf.reviewContext(s,items),perfView:(s,r)=>perf.findingView(r,perf.details(r.id,s.id)),
   severities:SEVERITIES,types:TYPES,nativeRows:nativeStageRows,runnerTask,pidAlive,killRunner,detachSelf,onStopSignals,stopping:() => STOPPING});
-const api = API.create({db,tx,stages,getScan,isPerf,scanSpec,scanByRef,runnableProfile,defaultProfileRef,specFromFlags,registerSpec,
+const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runnableProfile,defaultProfileRef,specFromFlags,registerSpec,
   hostModel:() => { const runner=preferredRunner(), choice=defaultModelChoice(runner); return { model:choice.model || (runner && RN.defaultModel(runner) ? RN.joinModel(runner,RN.defaultModel(runner)) : null),effort:choice.effort }; },
   git,optsFromProfile,listFlag,createScan,loadFindings,now,pidAlive,rejectSpecFlags,
   repeatScan:(s,f) => { const previous=CAPTURE; CAPTURE=[]; try { return cmdRepeat({pos:[String(s.id)],f:{...f,commit:'same'}}); } finally { CAPTURE=previous; } },
