@@ -42,12 +42,12 @@ function fixture(t, runner = 'codex') {
   const git = (...args) => { const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
   git('init', '-q', '-b', 'main'); git('config', 'user.email', 'test@example.com'); git('config', 'user.name', 'Test');
   const commit = () => { git('add', '.'); git('commit', '-qm', 'fixture'); return git('rev-parse', 'HEAD'); }; commit();
-  const cmd = (args, input, extra = {}) => RN.spawnSyncIn(process.execPath, [CLI, ...args.map(String)], { cwd: repo, env: { ...env, ...extra }, input: input == null ? '' : JSON.stringify(input), encoding: 'utf8', maxBuffer: 8 << 20 });
+  const cmd = (args, input, extra = {}) => RN.spawnSyncIn(process.execPath, [CLI, ...args.map(String),...((args[0]==='scan' && args.includes('perf') || args[0]==='perf' && args[1]==='scan') && !args.includes('--hot-paths') ? ['--hot-paths','all'] : [])], { cwd: repo, env: { ...env, ...extra }, input: input == null ? '' : JSON.stringify(input), encoding: 'utf8', maxBuffer: 8 << 20 });
   const run = (args, input, extra) => { const r = cmd(args, input, extra); assert.equal(r.status, 0, r.stderr || r.stdout); return r.stdout; };
   const sql = (q, ...args) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { d.exec('PRAGMA busy_timeout=5000'); return d.prepare(q).all(...args); } finally { d.close(); } };
   const exec = (q) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { d.exec(q); } finally { d.close(); } };
   const profile = (name = 'perf', strategy = 'bidirectional', extra = []) => run(['profile', 'register', name, '--prompt', 'performance', '--model', runner === 'claude' ? 'opus' : `${runner}:m1`, '--chunk-kb', '40', '--strategy', strategy, ...extra]);
-  const start = (name = 'perf', extra = []) => Number(run(['perf', 'scan', '--profile', name, '--prepare', ...extra]).match(/(?:starting|resuming) performance scan (\d+)/)[1]);
+  const start = (name = 'perf', extra = []) => Number(run(['perf', 'scan', '--profile', name, '--prepare', '--hot-paths','all', ...extra]).match(/(?:starting|resuming) performance scan (\d+)/)[1]);
   const apply = (id, p = plan()) => run(['perf', 'discovery-submit', id], p);
   const claim = (id, owner = 'reviewer') => Number(run(['claim', id, '--inline', '--reply', '--owner', owner]).match(/^CHUNK (\d+)/m)?.[1]);
   const submit = (id, chunk, findings = [candidate], owner = 'reviewer') => run(['submit', id, chunk, '--owner', owner], { 'src/a.js': findings });
@@ -112,7 +112,7 @@ test('native claims require ownership and validated pinned evidence; duplicate j
   assert.equal(a.results[0].taskId,b.results[0].taskId);
   const claim=api(f,['job','claim',a.jobId,'--owner','native']).task;
   assert.equal(api(f,['job','claim',b.jobId,'--owner','other']).task,null);
-  const review={confirmation:'confirmed',rationale:'source checked',evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],impact:'high',impact_description:'per item'};
+  const review={context:assessment().context,confirmation:'confirmed',rationale:'source checked',evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],impact:'high',impact_description:'per item'};
   let bad=f.cmd(['job','submit',a.jobId,claim.taskId,'--owner','other','--json'],review); assert.equal(JSON.parse(bad.stdout).error.code,'ownership_lost');
   bad=f.cmd(['job','submit',a.jobId,claim.taskId,'--owner','native','--json'],{...review,evidence:[{path:'src/a.js',line:2,quote:'invented'}]}); assert.equal(JSON.parse(bad.stdout).error.code,'invalid_evidence');
   api(f,['job','submit',a.jobId,claim.taskId,'--owner','native'],review);
@@ -250,7 +250,7 @@ test('manual annotations use the canonical namespace without manufacturing stage
 });
 test('repeated scan keeps the original snapshot and repeats initial detection only',t=>{
   const {f,id}=ready(t);api(f,['advance','--scan',id,'--all-ready','--to','end']);
-  const repeated=api(f,['repeat','--scan',id]);
+  const repeated=api(f,['repeat','--scan',id,'--hot-paths','request,request']);
   assert.notEqual(repeated.scanId,id);assert.equal(repeated.jobs.length,0);
   assert.equal(repeated.status,'done');
   assert.deepEqual(f.sql('SELECT kind FROM agent_runs WHERE scan_id=?',repeated.scanId).map(r=>r.kind),['review']);
@@ -315,4 +315,68 @@ test('invalid approval settings create no job, and detached gates return action 
   const waiting=f.cmd(['advance','--scan',id,'--all-ready','--detach','--approval-threshold-usd','0','--json']);
   const result=JSON.parse(waiting.stdout);assert.equal(result.error.code,'approval_required');
   assert.equal(result.nextActions[0].command,'cost');assert.deepEqual(result.nextActions[0].args.slice(0,1),['approve']);
+});
+
+test('area catalog is persisted before selection, reused across resume/repeat, and selections isolate review reuse',t=>{
+  const f=fixture(t);f.profile();
+  const p=plan();
+  p.targets.push({id:'background',path:'src/b.js',function:'background',start:1,end:1,hotness:'periodic maintenance',confidence:.7});
+  p.paths.push({id:'maintenance',operation:'refresh',frequency:'periodic',kind:'background',nodes:['background'],edges:[]});
+  p.areas.push({id:'maintenance',name:'Metadata maintenance',description:'Periodic refresh',component:'proxy',paths:['maintenance'],related_paths:[]});
+  const file=path.join(f.dir,'areas.json');fs.writeFileSync(file,JSON.stringify(p));
+  const initial=api(f,['scan','--type','perf','--profile','perf','--hot-paths',''],null,{FAKE_PERF_DISCOVERY:file});
+  const id=initial.scanId;
+  assert.equal(initial.performance.selection_required,true);assert.equal(initial.performance.areas.length,2);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM chunks')[0].n,0);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_details')[0].n,0);
+  assert.equal(JSON.parse(f.run(['perf','areas','--scan',id,'--json'])).areas.length,2);
+  api(f,['resume','--scan',id]);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n,1);
+  api(f,['resume','--scan',id,'--hot-paths','request']);
+  const firstHash=f.sql('SELECT plan_hash FROM perf_scans WHERE scan_id=?',id)[0].plan_hash;
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=? AND path=?',id,'src/b.js')[0].state,'excluded');
+  const frozen=JSON.parse(f.cmd(['resume','--scan',id,'--hot-paths','maintenance','--json']).stdout);
+  assert.match(frozen.error.message,/frozen/);
+  const other=api(f,['scan','--type','perf','--profile','perf','--hot-paths','maintenance','--prepare']);
+  const secondHash=f.sql('SELECT plan_hash FROM perf_scans WHERE scan_id=?',other.scanId)[0].plan_hash;
+  assert.notEqual(firstHash,secondHash);
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=? AND path=?',other.scanId,'src/b.js')[0].state,'pending');
+  api(f,['resume','--scan',other.scanId]);
+  const repeated=api(f,['repeat','--scan',id,'--hot-paths','request,request']);
+  assert.deepEqual(repeated.performance.selected_area_ids,['request']);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n,1);
+  assert.equal(repeated.performance.areas.length,2);
+  const cached=api(f,['scan','--type','perf','--profile','perf','--hot-paths','','--prepare']);
+  assert.equal(cached.performance.selection_required,true);
+  const reused=api(f,['resume','--scan',cached.scanId,'--hot-paths','request']);
+  assert.equal(reused.status,'done');
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=? AND path=?',cached.scanId,'src/a.js')[0].state,'unchanged');
+});
+
+test('scoring persists with stage identities; both command families read one view and stale parents hide old scores',t=>{
+  const {f,id}=ready(t);api(f,['advance','--scan',id,'--all-ready','--to','end']);
+  const modern=api(f,['findings','list','--scan',id]).results[0];
+  const legacy=JSON.parse(f.run(['perf','findings','--scan',id,'--json']))[0];
+  assert.ok(modern.score>0);assert.equal(modern.score,legacy.score);
+  for(const key of ['scoring','area_ids','production_loc','trigger','hot_path_relationship','scoring_type']) assert.deepEqual(modern[key],legacy[key]);
+  assert.equal(modern.scoring.commit_sha,modern.commit_sha);
+  assert.equal(modern.scoring.review_task_id,modern.stages.review.taskId);
+  assert.equal(modern.scoring.alternatives_task_id,modern.stages.alternatives.taskId);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_scores')[0].n,1);
+  for(const format of ['table','md','csv']) {
+    const a=f.run(['findings','list','--scan',id,'--format',format]);
+    const b=f.run(['perf','findings','--scan',id,'--format',format]);
+    assert.equal((format==='table'?b.split('\n').slice(1).join('\n'):b).trimEnd(),a.trimEnd());
+    assert.match(a,/Scoring type|scoring_type/);
+  }
+  assert.equal(api(f,['findings','list','--scan',id,'--area','request','--scoring-type','Hot']).count,1);
+  assert.equal(api(f,['findings','list','--scan',id,'--component','proxy']).count,0);
+  const saved=f.sql('SELECT payload_json FROM perf_scores')[0].payload_json;
+  api(f,['findings','show',modern.id,'--scan',id]);
+  assert.equal(f.sql('SELECT payload_json FROM perf_scores')[0].payload_json,saved);
+  api(f,['advance','--scan',id,'--ids',modern.id,'--to','review','--rerun','--prepare']);
+  const pending=api(f,['findings','show',modern.id,'--scan',id]).results[0];
+  assert.equal(pending.score,null);assert.equal(pending.scoring,null);assert.equal(pending.scoring_type,null);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_scores')[0].n,1);
+  assert.equal(pending.history.length,2); // completed results stay in history while the new task is pending
 });

@@ -5,8 +5,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const P = require('./performance');
 const C = require('./cost');
+const SCORE = require('./performance-scoring');
 const RN = require('./runners');
-const VERSION = 1;
+const VIEW = require('./performance-findings');
+const VERSION = 2;
 const REVIEW = `Independently check this performance candidate against the pinned source and complete call path.
 Decide confirmed, rejected or inconclusive. Do not propose or assess solutions.
 Return JSON {confirmation,rationale,evidence:[{path,line,end_line,quote}],impact,impact_description}.
@@ -98,8 +100,8 @@ function create(h) {
     const type = isPerf(scan) ? 'perf' : 'bugs';
     if (f.profile && (base.type !== type || base.stage !== stage)) fail('configuration_required', `profile must have --type ${type} --stage ${stage}`);
     return { runner:base.runner,model:base.model,effort:base.effort,runnerArgs:base.runnerArgs || [],
-      prompt: `${f.profile ? base.prompt+'\n\n== STAGE CONTRACT ==\n' : ''}${stage === 'triage' ? TRIAGE : stage === 'review' ? REVIEW : ALTERNATIVES}`,
-      protocolVersion:VERSION,trackers:h.listFlag(f.trackers) || [] };
+      prompt: `${f.profile ? base.prompt+'\n\n== STAGE CONTRACT ==\n' : ''}${stage === 'triage' ? TRIAGE : stage === 'review' ? REVIEW : ALTERNATIVES}${type==='perf' ? '\n'+SCORE.CONTRACT : ''}`,
+      protocolVersion:type==='perf'?VERSION:1,...(type==='perf'?{scoringPolicy:SCORE.POLICY_VERSION}:{}),trackers:h.listFlag(f.trackers) || [] };
   }
   const hash = (x) => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
   function plans(scan, rows, f) {
@@ -128,16 +130,17 @@ function create(h) {
     for (const k of ['min-loc','max-loc']) if (f[k]!==undefined && (!Number.isFinite(Number(f[k])) || Number(f[k])<0)) fail('invalid_filter',`--${k} must be nonnegative`);
     if (f['min-loc']!==undefined && f['max-loc']!==undefined && Number(f['min-loc'])>Number(f['max-loc'])) fail('invalid_filter','min-loc exceeds max-loc');
     const locSort=h.listFlag(f.sort)?.find((s) => s.startsWith('loc'));
-    const rows=h.loadFindings({...f,scan:String(scan.id),triage:['all'],confirmation:undefined,severity:undefined,text:undefined,sort:locSort?undefined:f.sort,'include-gone':true});
+    const scoreSort=isPerf(scan) && (!f.sort || h.listFlag(f.sort).some((s)=>s.startsWith('score')));
+    const rows=h.loadFindings({...f,scan:String(scan.id),triage:['all'],confirmation:undefined,severity:undefined,text:undefined,sort:locSort || scoreSort?'id':f.sort,'include-gone':true});
     const selected=filter(scan,rows,f);
     if (locSort) {
       const size=(r) => {const a=state(scan,r.id).alternatives?.result;return a?.alternatives.find((x) => x.id===a.preferred)?.loc.max ?? null;};
       selected.sort((a,b) => size(a)===null?size(b)===null?a.id-b.id:1:size(b)===null?-1:(size(a)-size(b))*(locSort.endsWith(':desc')?-1:1));
     }
-    return selected;
+    return isPerf(scan) && (f.area || f.component || f['scoring-type'] || f['group-by'] || h.listFlag(f.sort)?.some((s)=>s.startsWith('score'))) ? VIEW.select(selected.map((r)=>h.perfView(scan,r)),f) : selected;
   }
   function selection(scan, f) {
-    const selectors = ['ids','severity','category','path','text','triage','confirmation','ready-for','reported','unreported','type','min-confidence','recommendation','min-loc','max-loc','benefit-evidence'];
+    const selectors = ['ids','severity','category','path','text','triage','confirmation','ready-for','reported','unreported','type','min-confidence','recommendation','min-loc','max-loc','benefit-evidence','area','component','scoring-type'];
     if (!f['all-ready'] && !selectors.some((k) => f[k] !== undefined)) fail('selection_required','select findings with --ids, filters, or --all-ready');
     // Here --profile configures the destination stage, not the candidate scan's profile.
     let rows = load(scan,{...f,profile:undefined});
@@ -309,12 +312,18 @@ function create(h) {
       if (!['confirmed','rejected','inconclusive'].includes(a.confirmation) || !a.rationale?.trim()) fail('invalid_result','review requires confirmation and rationale');
       if (a.alternatives !== undefined || a.preferred !== undefined) fail('invalid_result','review cannot include alternatives');
       evidence(a.confirmation !== 'inconclusive');
+      if (JSON.parse(t.config_json).protocolVersion >= 2 && a.confirmation === 'confirmed') SCORE.validateContext(a.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),a.evidence);
       if (a.confirmation === 'confirmed' && (!['high','medium','low'].includes(a.impact) || !a.impact_description?.trim())) fail('invalid_result','confirmed review needs impact and description');
     } else if (t.stage === 'alternatives') {
       const parent = task(t.parent_id), review = JSON.parse(parent.payload_json);
       if (review.confirmation !== 'confirmed') fail('prerequisite_missing','alternatives require confirmed review');
-      if (['confirmation','evidence','impact','impact_description','rationale'].some((k) => a[k] !== undefined)) fail('invalid_result','alternatives cannot change the review result');
+      if (['confirmation','evidence','impact','impact_description','rationale','context'].some((k) => a[k] !== undefined)) fail('invalid_result','alternatives cannot change the review result');
       P.validateAssessment({...review,...a,confirmation:'confirmed',evidence:review.evidence},read,2);
+      delete a.scoring;
+      if (JSON.parse(t.config_json).protocolVersion >= 2) {
+        SCORE.validateContext(review.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),review.evidence);
+        a.scoring=SCORE.evaluate({...a,context:review.context},read,(e)=>P.validateAssessment({confirmation:'rejected',rationale:'measurement evidence',evidence:[e],alternatives:[],preferred:null},read,2));
+      }
     } else {
       if (!['real','false_positive','wontfix','unsure'].includes(a.verdict) || !a.note?.trim()) fail('invalid_result','triage requires verdict and note');
       if (!h.severities.includes(a.severity) || !h.types.includes(a.type) || a.type === 'performance') fail('invalid_result','triage requires valid bug severity/type');
@@ -405,6 +414,7 @@ function create(h) {
     tx(() => {
       const leased = task(t.id);
       if (leased.owner !== owner || leased.state !== 'running') fail('ownership_lost','task is not owned by this worker');
+      if (t.stage === 'alternatives' && a.scoring) db().prepare('INSERT INTO perf_scores VALUES(?,?,?,?,?,?,?,?)').run(t.scan_id,t.finding_id,t.parent_id,t.id,j.commit_sha,SCORE.POLICY_VERSION,JSON.stringify(a.scoring),now());
       db().prepare('INSERT INTO stage_results VALUES(?,?,?)').run(t.id,JSON.stringify(a),now());
       db().prepare("UPDATE stage_tasks SET state='completed',owner=NULL,error=NULL,updated=? WHERE id=?").run(now(),t.id);
       const newest = latest(j.scan_id,t.finding_id,t.stage);

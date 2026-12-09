@@ -6,6 +6,7 @@ module.exports = (prompt) => {
   if (process.env.FAKE_PERF_PROMPTS) fs.appendFileSync(process.env.FAKE_PERF_PROMPTS, JSON.stringify(prompt) + '\n');
   const discovery = {
     reason: 'Repeated request serialization',
+    areas:[{id:'request',name:'Happy path query execution',description:'Request serialization',component:'driver',paths:['request'],related_paths:[]}],
     targets: [
       { id: 'entry', path: 'src/a.js', function: 'request', start: 1, end: 1, hotness: 'per request', confidence: 0.8 },
       { id: 'cost', path: 'src/a.js', function: 'cost', start: 2, end: 2, hotness: 'per item per request', confidence: 0.8 },
@@ -23,6 +24,10 @@ module.exports = (prompt) => {
       benefit: { evidence: 'static-work-reduction', metric: 'serialization passes', unit: 'passes/item', scope: 'one item', workload: 'plain values',
         before: 2, after: 0, support: 'JSON.parse and stringify in cost', artifact: null } }],
   };
+  assessment.context={area_ids:['request'],trigger:'each request item',relationship:'foreground request serialization',scoring_type:'Hot'};
+  assessment.current={assessment:'serialization creates intermediate text',scope:{id:'request-copy',description:'complete request and cost functions',functions:[{path:'src/a.js',function:'request',start:1,end:1},{path:'src/a.js',function:'cost',start:2,end:2}]},production_loc:2,basis:'counted',support:'two complete one-line functions'};
+  assessment.alternatives[0].production_loc={scope_id:'request-copy',current:2,proposed:4,changed:4,basis:'estimated',support:'synthetic fixture estimate'};
+  assessment.alternatives[0].resources={evidence:'modeled',scope:'one fixture request',cpu_unit:'ns',model:'synthetic fixture CPU units and bytes',assumptions:['test model only; plain values'],changes:[{type:'Hot',relationship:'query work',frequency:1,hit_probability:1,cpu:{before:100,after:50},allocated_bytes:{before:100,after:20}}],loc_mix:[{type:'Hot',share:1}]};
   if (prompt.startsWith('PERFORMANCE DISCOVERY')) {
     if (process.env.FAKE_PERF_COMPONENTS) {
       const components = JSON.parse(fs.readFileSync(process.env.FAKE_PERF_COMPONENTS, 'utf8'));
@@ -35,16 +40,18 @@ module.exports = (prompt) => {
       return JSON.stringify(discovery);
     }
     if (process.env.FAKE_PERF_DISCOVERY) return fs.readFileSync(process.env.FAKE_PERF_DISCOVERY, 'utf8');
-    if (process.env.FAKE_PERF_EMPTY) return JSON.stringify({ targets: [], paths: [], reason: 'No repeated candidates' });
+    if (process.env.FAKE_PERF_EMPTY) return JSON.stringify({ targets: [], paths: [], areas:[], reason: 'No repeated candidates' });
     return JSON.stringify(discovery);
   }
   if (prompt.startsWith('PERFORMANCE REVIEW')) {
-    const {alternatives,preferred,selection_rationale,measurement,...review} = assessment;
+    const {alternatives,preferred,selection_rationale,measurement,current,...review} = assessment;
+    const contextLine=prompt.split('\n').find((l)=>l.startsWith('{"targets"'));
+    if (contextLine) review.context.area_ids=JSON.parse(contextLine).areas.map((a)=>a.id);
     return JSON.stringify({...review,confirmation:process.env.FAKE_PERF_INCONCLUSIVE ? 'inconclusive' : process.env.FAKE_PERF_REJECT ? 'rejected' : 'confirmed'});
   }
   if (prompt.startsWith('PERFORMANCE ALTERNATIVES')) {
-    const {alternatives,preferred,selection_rationale,measurement} = assessment;
-    return JSON.stringify({alternatives,preferred,selection_rationale,measurement});
+    const {alternatives,preferred,selection_rationale,measurement,current} = assessment;
+    return JSON.stringify({alternatives,preferred,selection_rationale,measurement,current});
   }
   if (prompt.startsWith('BUG TRIAGE GROUP')) return JSON.stringify([...prompt.matchAll(/== TASK (\d+) ==/g)].map((m) => ({taskId:Number(m[1]),result:{verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'source checked',evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]}})));
   if (prompt.startsWith('BUG TRIAGE')) return JSON.stringify({verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'source checked',

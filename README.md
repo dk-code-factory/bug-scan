@@ -1,7 +1,7 @@
 # bug-scan
 
 Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI, Gemini CLI,
-Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.5.1.
+Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.6.0.
 
 Almost all coordination is done by a deterministic CLI (`bin/bug-scan.js`, Node 22.5+, no
 dependencies, SQLite via `node:sqlite`), so tokens go to reviewing code rather than orchestrating it.
@@ -557,3 +557,41 @@ Measured on the same 109–118KB of gocql (4–5 agents): 988k → 379k raw toke
 price-weighted units per KB reviewed, 6.8 → 5.0 turns per reviewer, preamble share 18–40% → 7%,
 with the same bugs found. Files are never split: a file larger than the chunk size is reviewed
 alone by one agent.
+
+### Performance areas and tradeoff scores
+
+New performance profiles save the complete discovery catalog before selecting files or reusing candidate results:
+
+```sh
+bug-scan.js scan --type perf --profile perf --json
+bug-scan.js perf areas --scan 12 --json
+bug-scan.js resume --scan 12 --hot-paths query,metadata --json
+# Or explicitly choose every catalog area with --hot-paths all.
+bug-scan.js advance --scan 12 --ids 101,117 --to end --json
+bug-scan.js findings list --scan 12 --sort score:desc --group-by component --format md
+bug-scan.js perf findings --scan 12 --area query --scoring-type Hot --format csv
+```
+
+Without a selection, scanning returns `performance.selection_required`, the catalog and a resume action. Candidate detection waits for that choice. IDs, names, descriptions, component groups and operation/path references come from discovery. Related preparation, recovery, maintenance and shared-resource contention remain in scope when supported by source evidence. The catalog cache is independent of selection; candidate reuse includes the selection. Once detection starts, selections are frozen. Resume and repeat reuse both the catalog and selection. A different selection needs a new run. Old profiles and benchmark protocols remain frozen; the explicit comparative benchmark selects all areas.
+
+Review records area references, execution trigger, relationship to the chosen path and Hot/Warm/Cold scoring type. Alternatives assess the existing implementation and all fixes in one declared scope of complete production functions, including retained implementations and new/deleted helpers. Tests and non-production code are excluded. Current and proposed total LOC differ from changed LOC: replacement lines count once. Counted values and estimates are labeled separately.
+
+Policy `perf-tradeoffs-v1` computes and persists:
+
+```text
+100 × (weighted CPU reduction + weighted allocated-byte reduction
+       − wLOC × log2((100 + LOCfix) / (100 + LOCcurrent))
+       − wΔ × log2(1 + changedLOC / 100))
+```
+
+| Type | CPU | Allocated bytes | Total LOC | Changed LOC |
+| --- | ---: | ---: | ---: | ---: |
+| Hot | 45% | 30% | 15% | 10% |
+| Warm | 25% | 17.5% | 32.5% | 25% |
+| Cold | 5% | 5% | 50% | 40% |
+
+Resource reduction is `(before − after) / max(before, after)`; zero→zero contributes zero. Inputs describe a common workload/time interval and declared CPU unit. The scanner multiplies each per-execution input by frequency × hit probability exactly once. Mixed cases weight each maintenance/query-path delta separately against the common CPU or byte total; explicit `loc_mix` shares determine LOC weights. Include unchanged work in the totals and any added foreground work from background optimizations. Models require an explicit model and assumptions. Measured inputs require an existing pinned measurement artifact. Workers remain source-only. Unsupported inputs remain unknown.
+
+Both findings command families share these columns: **Score, Finding, Scoring type, Area, Trigger relative to hot path, Total production LOC current→fix, Changed LOC**. Scores default to descending order, with stable finding-ID ties and unavailable scores last; `--sort score:asc|desc`, `--area`, `--scoring-type`, `--component` and `--group-by component` control the view. JSON and CSV retain inputs, scope, assumptions and breakdown; text/Markdown retain the complete table. Detail views show the selected evaluated fix, policy and stage identities.
+
+The best correctness-assessed fix may have a negative score. Current code always has a baseline of zero. Modeled scores and estimated LOC are labeled estimated. Missing inputs or unresolved correctness leave fix scores unavailable. Explicitly retaining current code records whether the fix lost or remains unresolved and why; it never turns an unavailable fix into zero. Scores are saved with scan, commit, review, alternatives and policy identities; browsing never performs analysis or writes scores. Historical missing fields display as unavailable. Enrich existing findings with explicit `advance --scan N --ids ... --to review --rerun`, then alternatives (or `--to end --rerun`), using saved discovery and pinned source without restarting scanning.
