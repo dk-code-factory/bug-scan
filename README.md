@@ -1,7 +1,7 @@
 # bug-scan
 
 Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI, Gemini CLI,
-Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.6.0.
+Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.6.1.
 
 Almost all coordination is done by a deterministic CLI (`bin/bug-scan.js`, Node 22.5+, no
 dependencies, SQLite via `node:sqlite`), so tokens go to reviewing code rather than orchestrating it.
@@ -592,6 +592,10 @@ Policy `perf-tradeoffs-v1` computes and persists:
 
 Resource reduction is `(before − after) / max(before, after)`; zero→zero contributes zero. Inputs describe a common workload/time interval and declared CPU unit. The scanner multiplies each per-execution input by frequency × hit probability exactly once. Mixed cases weight each maintenance/query-path delta separately against the common CPU or byte total; explicit `loc_mix` shares determine LOC weights. Include unchanged work in the totals and any added foreground work from background optimizations. Models require an explicit model and assumptions. Measured inputs require an existing pinned measurement artifact. Workers remain source-only. Unsupported inputs remain unknown.
 
-Both findings command families share these columns: **Score, Finding, Scoring type, Area, Trigger relative to hot path, Total production LOC current→fix, Changed LOC**. Scores default to descending order, with stable finding-ID ties and unavailable scores last; `--sort score:asc|desc`, `--area`, `--scoring-type`, `--component` and `--group-by component` control the view. JSON and CSV retain inputs, scope, assumptions and breakdown; text/Markdown retain the complete table. Detail views show the selected evaluated fix, policy and stage identities.
+New stage jobs use protocol v3. Every alternative marked `assessed` must have complete numerical resource and LOC inputs and a finite calculated score. Submission rejects missing inputs before storing any result or marking the task complete. Each option's computed score and breakdown are returned and stored atomically with its stage result in `perf_scores`. Existing jobs keep their frozen protocol; historical results are not rewritten.
+
+Source-only workers can use explicit source-operation work units as a CPU proxy, with a declared workload, operation weights and allocation-layout assumptions. Include unchanged work and added coordination in the common resource totals. Such scores are estimates. If a defensible complete model cannot be supported, mark the option `unresolved` with its missing inputs and an investigation plan; do not fabricate time/byte measurements or substitute zero for unknown costs.
+
+Both findings command families share these default columns: **Score, Score state, Finding, Hot-path type, Area, Trigger relative to hot path, Total production LOC current→fix, Changed LOC**. The performance skill retains score, hot-path type and all assigned areas in its default response. Scores default to descending order, with stable finding-ID ties and unavailable scores last; `--sort score:asc|desc`, `--area`, `--scoring-type`, `--component` and `--group-by component` control the view. JSON and CSV retain inputs, scope, assumptions and breakdown; text/Markdown retain the complete table. Detail views show the selected evaluated fix, policy and stage identities.
 
 The best correctness-assessed fix may have a negative score. Current code always has a baseline of zero. Modeled scores and estimated LOC are labeled estimated. Missing inputs or unresolved correctness leave fix scores unavailable. Explicitly retaining current code records whether the fix lost or remains unresolved and why; it never turns an unavailable fix into zero. Scores are saved with scan, commit, review, alternatives and policy identities; browsing never performs analysis or writes scores. Historical missing fields display as unavailable. Enrich existing findings with explicit `advance --scan N --ids ... --to review --rerun`, then alternatives (or `--to end --rerun`), using saved discovery and pinned source without restarting scanning.

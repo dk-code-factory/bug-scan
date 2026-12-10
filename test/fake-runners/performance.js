@@ -51,6 +51,7 @@ module.exports = (prompt) => {
   }
   if (prompt.startsWith('PERFORMANCE ALTERNATIVES')) {
     const {alternatives,preferred,selection_rationale,measurement,current} = assessment;
+    if (process.env.FAKE_PERF_NO_RESOURCES) alternatives[0].resources=null;
     return JSON.stringify({alternatives,preferred,selection_rationale,measurement,current});
   }
   if (prompt.startsWith('BUG TRIAGE GROUP')) return JSON.stringify([...prompt.matchAll(/== TASK (\d+) ==/g)].map((m) => ({taskId:Number(m[1]),result:{verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'source checked',evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]}})));

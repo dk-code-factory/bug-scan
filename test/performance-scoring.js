@@ -8,6 +8,7 @@ const RN=require('../bin/lib/runners');
 const assessment=()=>RN.extractJson(fake('PERFORMANCE ASSESSMENT'));
 const read=()=>['function request(items) { return items.map(cost); }','function cost(value) { return JSON.parse(JSON.stringify(value)); }'];
 const evaluate=(a)=>S.evaluate(a,read,()=>{throw Error('measurement artifact required');});
+const legacyEvaluate=(a)=>S.evaluate(a,read,()=>{throw Error('measurement artifact required');},{requireAssessedScores:false});
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-10,`${a} != ${b}`);
 test('approved policy weights, zero baselines and signed reductions',()=>{
   assert.equal(S.POLICY_VERSION,'perf-tradeoffs-v1');
@@ -50,12 +51,50 @@ test('mixed Hot/Warm costs use common totals and apply frequency/hits once',()=>
   // A corrected recurrence changes the comparison, rather than reusing a stale numeric score.
   alt.resources.changes[0].frequency=8;assert.notEqual(evaluate(a).score,r.score);
 });
-test('unknown and correctness-unresolved fixes remain distinct from retained-current zero',()=>{
+test('legacy unknown and correctness-unresolved fixes remain distinct from retained-current zero',()=>{
   const a=assessment();a.alternatives[0].resources=null;
   a.retained_current={decision:'unresolved',reason:'resource evidence missing'};
-  let r=evaluate(a);assert.equal(r.score,null);assert.equal(r.baseline,0);assert.equal(r.status,'unavailable');
+  let r=legacyEvaluate(a);assert.equal(r.score,null);assert.equal(r.baseline,0);assert.equal(r.status,'unavailable');
   a.alternatives[0].status='unresolved';a.alternatives[0].questions=['ownership contract unknown'];
   r=evaluate(a);assert.equal(r.score,null);assert.equal(r.status,'unresolved');
+});
+test('assessed alternatives require complete scores instead of silently returning null',()=>{
+  for (const mutate of [
+    a=>a.alternatives[0].resources=null,
+    a=>a.alternatives[0].resources.changes[0].cpu.after=null,
+    a=>a.alternatives[0].resources.changes[0].allocated_bytes.before=null,
+    a=>a.alternatives[0].resources.changes[0].frequency=null,
+    a=>a.alternatives[0].resources.changes[0].hit_probability=null,
+    a=>a.alternatives[0].production_loc.proposed=null,
+    a=>a.alternatives[0].production_loc.changed=null,
+    a=>a.alternatives[0].questions=['ownership unresolved'],
+  ]) {
+    const a=assessment();mutate(a);
+    assert.throws(()=>evaluate(a),/assessed alternative copy requires a calculated score/);
+  }
+  const a=assessment();a.alternatives[0].resources=null;
+  a.alternatives[0].status='unresolved';a.alternatives[0].questions=['allocation model unknown'];a.preferred=null;
+  assert.equal(evaluate(a).status,'unresolved');assert.equal(evaluate(a).score,null);
+});
+test('explicit source-operation models yield estimated scores without runtime measurements',()=>{
+  const a=assessment(),r=a.alternatives[0].resources;
+  r.cpu_unit='source-operation units';r.model='Declared fixture scenario: traversal/serialization operation weights, including retained request work';
+  r.assumptions=['Synthetic modeled workload, not runtime measurements'];
+  const result=evaluate(a);
+  assert.ok(Number.isFinite(result.score));assert.equal(result.alternatives[0].estimated,true);
+  assert.equal(result.alternatives[0].inputs.resources.cpu_unit,'source-operation units');
+  const missing=structuredClone(a.alternatives[0]);missing.id='missing';missing.resources=null;a.alternatives.push(missing);
+  assert.throws(()=>evaluate(a),/assessed alternative missing requires a calculated score/);
+});
+test('deployed browser source can be scored under docs while documentation and test scopes are rejected',()=>{
+  for (const path of ['docs/app.js','docs/runtime.mjs','docs/view.ts']) {
+    const a=assessment();for (const f of a.current.scope.functions) f.path=path;
+    assert.ok(Number.isFinite(evaluate(a).score));
+  }
+  for (const path of ['docs/README.md','docs/app.test.js','docs/examples/app.js','fixtures/app.js']) {
+    const a=assessment();a.current.scope.functions[0].path=path;
+    assert.throws(()=>evaluate(a),/non-production/);
+  }
 });
 test('reject inconsistent scopes, unsupported models, LOC and resource inputs',()=>{
   for(const mutate of [
@@ -87,7 +126,7 @@ test('partial resource and frequency evidence stays unknown without discarding s
     const a=assessment(),r=a.alternatives[0].resources;
     if (['frequency','hit_probability'].includes(field)) r.changes[0][field]=null;
     else r.changes[0][field].after=null;
-    const result=evaluate(a);assert.equal(result.score,null);assert.equal(result.status,'unavailable');
+    const result=legacyEvaluate(a);assert.equal(result.score,null);assert.equal(result.status,'unavailable');
     assert.deepEqual(result.alternatives[0].inputs.resources,r);
   }
 });

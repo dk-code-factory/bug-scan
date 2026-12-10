@@ -93,14 +93,14 @@ function select(rows, f = {}) {
   if (f['group-by']==='component') data.sort((x,z)=>(x.components?.join(', ') || 'unavailable').localeCompare(z.components?.join(', ') || 'unavailable'));
   return data;
 }
-const columns=['Score','Finding','Scoring type','Area','Trigger relative to hot path','Total production LOC current→fix','Changed LOC'];
+const columns=['Score','Score state','Finding','Hot-path type','Area','Trigger relative to hot path','Total production LOC current→fix','Changed LOC'];
 function cells(r) {
   const loc=r.production_loc;
   const evaluated=r.scoring?.alternatives.find((a)=>a.alternative_id===r.scoring.selected_fix);
   const retained=r.scoring?.retained_current;
   const decision=retained ? `; retain current 0 (${retained.decision}: ${inline(retained.reason)})` : '';
   return [(r.score==null ? `unavailable (${r.score_status || 'unavailable'})` : `${r.score.toFixed(2)}${evaluated?.estimated?' (estimated)':''}; current 0`)+decision,
-    `#${r.id} ${inline(r.title)} [${r.confirmation || 'pending'}; ${r.recommendation?.status || 'pending'}; ${location(r)}]${r.impact_description ? ' '+inline(r.impact_description) : ''}`,r.scoring_type || 'unavailable',
+    r.score_status || 'unavailable',`#${r.id} ${inline(r.title)} [${r.confirmation || 'pending'}; ${r.recommendation?.status || 'pending'}; ${location(r)}]${r.impact_description ? ' '+inline(r.impact_description) : ''}`,r.scoring_type || 'unavailable',
     r.areas?.map((a)=>`${a.component}: ${a.name}`).join('; ') || 'unavailable',
     r.trigger ? `${r.trigger}; ${r.hot_path_relationship}` : 'unavailable',
     loc ? `${loc.current ?? '?'}→${loc.proposed ?? '?'} (${loc.basis})` : 'unavailable',loc?.changed ?? 'unavailable'];

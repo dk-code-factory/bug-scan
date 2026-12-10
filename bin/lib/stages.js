@@ -8,7 +8,7 @@ const C = require('./cost');
 const SCORE = require('./performance-scoring');
 const RN = require('./runners');
 const VIEW = require('./performance-findings');
-const VERSION = 2;
+const VERSION = 3;
 const REVIEW = `Independently check this performance candidate against the pinned source and complete call path.
 Decide confirmed, rejected or inconclusive. Do not propose or assess solutions.
 Return JSON {confirmation,rationale,evidence:[{path,line,end_line,quote}],impact,impact_description}.
@@ -100,7 +100,7 @@ function create(h) {
     const type = isPerf(scan) ? 'perf' : 'bugs';
     if (f.profile && (base.type !== type || base.stage !== stage)) fail('configuration_required', `profile must have --type ${type} --stage ${stage}`);
     return { runner:base.runner,model:base.model,effort:base.effort,runnerArgs:base.runnerArgs || [],
-      prompt: `${f.profile ? base.prompt+'\n\n== STAGE CONTRACT ==\n' : ''}${stage === 'triage' ? TRIAGE : stage === 'review' ? REVIEW : ALTERNATIVES}${type==='perf' ? '\n'+SCORE.CONTRACT : ''}`,
+      prompt: `${f.profile ? base.prompt+'\n\n== STAGE CONTRACT ==\n' : ''}${stage === 'triage' ? TRIAGE : stage === 'review' ? REVIEW : ALTERNATIVES}${type==='perf' ? '\n'+SCORE.CONTRACT : ''}${stage==='alternatives' ? '\n'+SCORE.ASSESSED_CONTRACT : ''}`,
       protocolVersion:type==='perf'?VERSION:1,...(type==='perf'?{scoringPolicy:SCORE.POLICY_VERSION}:{}),trackers:h.listFlag(f.trackers) || [] };
   }
   const hash = (x) => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -320,9 +320,12 @@ function create(h) {
       if (['confirmation','evidence','impact','impact_description','rationale','context'].some((k) => a[k] !== undefined)) fail('invalid_result','alternatives cannot change the review result');
       P.validateAssessment({...review,...a,confirmation:'confirmed',evidence:review.evidence},read,2);
       delete a.scoring;
-      if (JSON.parse(t.config_json).protocolVersion >= 2) {
+      const version = JSON.parse(t.config_json).protocolVersion;
+      if (version >= 2) {
         SCORE.validateContext(review.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),review.evidence);
-        a.scoring=SCORE.evaluate({...a,context:review.context},read,(e)=>P.validateAssessment({confirmation:'rejected',rationale:'measurement evidence',evidence:[e],alternatives:[],preferred:null},read,2));
+        try {
+          a.scoring=SCORE.evaluate({...a,context:review.context},read,(e)=>P.validateAssessment({confirmation:'rejected',rationale:'measurement evidence',evidence:[e],alternatives:[],preferred:null},read,2),{requireAssessedScores:version>=3});
+        } catch (e) { fail('invalid_result',e.message); }
       }
     } else {
       if (!['real','false_positive','wontfix','unsure'].includes(a.verdict) || !a.note?.trim()) fail('invalid_result','triage requires verdict and note');
