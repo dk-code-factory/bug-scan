@@ -243,7 +243,7 @@ test('performance bulk selection searches scenarios, binds LOC to assessed propo
     assert.match(exported, /Transient representation/);
     if (format === 'json') assert.equal(JSON.parse(exported).length, 2);
     if (format === 'csv') { assert.match(exported, /id,title,path,line/); assert.match(exported, /impact_description,recommendation_status,proposal_id/); }
-    if (format === 'md') { assert.match(exported, /^\| Score \| Finding/); assert.match(exported, /Changed LOC/); }
+    if (format === 'md') { assert.match(exported, /^\| Score \| Score state \| Finding \| Hot-path type \| Area/); assert.match(exported, /Changed LOC/); }
   }
   const empty = path.join(f.dir, 'empty.json');
   f.run(['perf', 'findings', '--text', 'absent', '--json', '--out', empty]);

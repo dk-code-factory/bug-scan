@@ -68,6 +68,15 @@ Task states: queued, running, completed, failed. A missing stage is `not_request
 Completed means the requested work has finished; inspect outcomes and blocked counts to distinguish
 confirmed, rejected and inconclusive results.
 
+New perf jobs use stage protocol v3. Every `assessed` alternative requires complete finite numerical
+resource and production-LOC inputs and a computed score. Invalid submissions cannot complete the
+task or write partial stage/score records. Successful submission returns `result.scoring` with each
+alternative's score and breakdown and atomically persists it in `perf_scores` with the stage result.
+Source-operation models are allowed with explicit workloads, weights and allocation assumptions;
+unsupported models must remain `unresolved`. Earlier jobs retain their frozen protocol and may have
+historical null scores. Default tables and skill responses include score/state, hot-path type and
+all assigned areas, including for unresolved or historical results.
+
 ## Findings and selection
 
 ```text

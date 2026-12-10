@@ -367,7 +367,7 @@ test('scoring persists with stage identities; both command families read one vie
     const a=f.run(['findings','list','--scan',id,'--format',format]);
     const b=f.run(['perf','findings','--scan',id,'--format',format]);
     assert.equal((format==='table'?b.split('\n').slice(1).join('\n'):b).trimEnd(),a.trimEnd());
-    assert.match(a,/Scoring type|scoring_type/);
+    assert.match(a,/Hot-path type|scoring_type/);
   }
   assert.equal(api(f,['findings','list','--scan',id,'--area','request','--scoring-type','Hot']).count,1);
   assert.equal(api(f,['findings','list','--scan',id,'--component','proxy']).count,0);
@@ -379,4 +379,95 @@ test('scoring persists with stage identities; both command families read one vie
   assert.equal(pending.score,null);assert.equal(pending.scoring,null);assert.equal(pending.scoring_type,null);
   assert.equal(f.sql('SELECT COUNT(*) n FROM perf_scores')[0].n,1);
   assert.equal(pending.history.length,2); // completed results stay in history while the new task is pending
+});
+
+test('assessed alternatives cannot complete without scores; valid computed scores persist atomically',t=>{
+  const {f,id}=ready(t);
+  const job=api(f,['advance','--scan',id,'--all-ready','--to','end','--prepare']).jobs[0];
+  assert.equal(job.execution.stages.alternatives.protocolVersion,3);
+  assert.match(job.execution.stages.alternatives.prompt,/Assessed alternatives MUST be scoreable/);
+  assert.match(job.execution.stages.alternatives.prompt,/source-operation work units/);
+  const owner='score-regression';
+  let claim=api(f,['job','claim',job.jobId,'--owner',owner]).task;
+  const {current,alternatives,preferred,selection_rationale,measurement,next_action,...review}=assessment();
+  api(f,['job','submit',job.jobId,claim.taskId,'--owner',owner],review);
+  claim=api(f,['job','claim',job.jobId,'--owner',owner]).task;
+  const payload={current,alternatives,preferred,selection_rationale,measurement};
+  for (const mutate of [
+    a=>a.alternatives[0].resources=null,
+    a=>a.alternatives[0].resources.changes[0].cpu.after=null,
+    a=>a.alternatives[0].resources.changes[0].allocated_bytes.before=null,
+    a=>a.alternatives[0].resources.changes[0].frequency=null,
+    a=>a.alternatives[0].production_loc.proposed=null,
+  ]) {
+    const invalid=clone(payload);mutate(invalid);
+    const result=JSON.parse(f.cmd(['job','submit',job.jobId,claim.taskId,'--owner',owner,'--json'],invalid).stdout);
+    assert.equal(result.error.code,'invalid_result');assert.match(result.error.message,/requires a calculated score/);
+    assert.equal(f.sql('SELECT COUNT(*) n FROM perf_scores')[0].n,0);
+    assert.equal(f.sql('SELECT COUNT(*) n FROM stage_results')[0].n,1); // review only
+    assert.equal(f.sql('SELECT state FROM stage_tasks WHERE id=?',claim.taskId)[0].state,'running');
+  }
+  const worse=clone(payload.alternatives[0]);worse.id='more-work';
+  worse.resources.changes[0].cpu.after=110;worse.resources.changes[0].allocated_bytes.after=110;
+  payload.alternatives.push(worse);payload.scoring={score:999999};
+  const completed=api(f,['job','submit',job.jobId,claim.taskId,'--owner',owner],payload).result;
+  assert.equal(completed.status,'completed');
+  const scores=completed.result.scoring;
+  assert.equal(scores.alternatives.length,2);
+  assert.ok(scores.alternatives.every(a=>Number.isFinite(a.score)));
+  assert.ok(scores.alternatives.find(a=>a.alternative_id==='more-work').score<0);
+  assert.ok(scores.score>0 && scores.score!==999999);
+  const stored=f.sql('SELECT * FROM perf_scores')[0];
+  assert.deepEqual(JSON.parse(stored.payload_json),scores);
+  assert.equal(stored.review_task_id,completed.parentTaskId);assert.equal(stored.alternatives_task_id,completed.taskId);
+  assert.equal(api(f,['status','--job',job.jobId]).jobs[0].status,'completed');
+  const finding=api(f,['findings','list','--scan',id]).results[0];
+  assert.equal(finding.score,scores.score);assert.equal(finding.scoring_type,'Hot');
+  assert.deepEqual(finding.area_ids,['request']);
+  const table=f.run(['findings','list','--scan',id]);
+  assert.match(table,/Score \| Score state \| Finding \| Hot-path type \| Area/);
+  assert.ok(table.includes(scores.score.toFixed(2)));assert.match(table,/Hot/);assert.match(table,/Happy path query execution/);
+  assert.equal(f.sql('SELECT payload_json FROM perf_scores')[0].payload_json,stored.payload_json);
+});
+
+test('unresolved resource models stay explicit and do not become assessed zero-score fixes',t=>{
+  const {f,id}=ready(t);
+  api(f,['advance','--scan',id,'--all-ready']);
+  const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+  const claim=api(f,['job','claim',job.jobId,'--owner','unresolved']).task;
+  const {current,alternatives}=assessment();
+  alternatives[0].status='unresolved';alternatives[0].questions=['allocation cost unknown'];alternatives[0].resources=null;
+  api(f,['job','submit',job.jobId,claim.taskId,'--owner','unresolved'],{current,alternatives,preferred:null,selection_rationale:'requires allocation investigation',measurement:'Trace allocation ownership and sizes in the pinned source.'});
+  const finding=api(f,['findings','list','--scan',id]).results[0];
+  assert.equal(finding.recommendation.status,'investigate');assert.equal(finding.score,null);assert.equal(finding.score_status,'unresolved');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_scores')[0].n,1);
+  assert.equal(JSON.parse(f.sql('SELECT payload_json FROM perf_scores')[0].payload_json).baseline,0);
+});
+
+test('headless end jobs fail unscored assessments and resume with computed persisted scores',t=>{
+  const {f,id}=ready(t);
+  const failed=api(f,['advance','--scan',id,'--all-ready','--to','end'],null,{FAKE_PERF_NO_RESOURCES:'1'}).jobs[0];
+  assert.equal(failed.status,'failed');assert.equal(failed.counts.failed,1);
+  assert.match(failed.results.find(r=>r.stage==='alternatives').error,/requires a calculated score/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_scores')[0].n,0);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM stage_results')[0].n,1);
+  const resumed=api(f,['resume','--job',failed.jobId]).jobs[0];
+  assert.equal(resumed.status,'completed');assert.equal(resumed.counts.completed,1);
+  assert.ok(Number.isFinite(resumed.results.find(r=>r.stage==='alternatives').result.scoring.score));
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review' AND cost_operation=?",failed.jobId)[0].n,1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='alternatives' AND cost_operation=?",failed.jobId)[0].n,2);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_scores')[0].n,1);
+});
+
+test('frozen protocol v2 jobs retain their historical unknown-score contract',t=>{
+  const {f,id}=ready(t);api(f,['advance','--scan',id,'--all-ready']);
+  const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+  f.exec("UPDATE stage_tasks SET config_json=json_set(config_json,'$.protocolVersion',2) WHERE stage='alternatives'");
+  const claim=api(f,['job','claim',job.jobId,'--owner','legacy']).task;
+  assert.equal(claim.configuration.protocolVersion,2);
+  const {current,alternatives,preferred,selection_rationale,measurement}=assessment();alternatives[0].resources=null;
+  api(f,['job','submit',job.jobId,claim.taskId,'--owner','legacy'],{current,alternatives,preferred,selection_rationale,measurement});
+  const finding=api(f,['findings','list','--scan',id]).results[0];
+  assert.equal(finding.score,null);assert.equal(finding.score_status,'unavailable');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM perf_scores')[0].n,1);
 });

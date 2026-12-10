@@ -7,6 +7,8 @@ Resolve `${CLAUDE_PLUGIN_ROOT}` to the plugin directory (two levels above this f
 
 Use `--json` and read `apiVersion`, `error`, `jobs` and `nextActions`. Do not scrape RUN/NEXT text. The full CLI and Workflow contract is in `${CLAUDE_PLUGIN_ROOT}/skills/bugs/references/api.md`; read the relevant section when needed.
 
+Read and apply [next-steps.md](references/next-steps.md) at every stopping point, including discovery, candidates, follow-up results, approval waits and interruptions. Explain completed and remaining analysis, preview remaining costs locally and provide copyable prompts bound to the saved scan, findings or job.
+
 Run `scan --type bugs --json` (add the user's profile, scope selection through a profile, concurrency, commit or detach options). Without a saved profile the CLI can use the host's available model; model benchmarking and chunk calibration are optional, separately requested work.
 
 The bug pipeline is `scan → triage`. A normal scan stops after detection. To triage selected findings use `advance --scan N --ids 12,15 --json`, filters, or `--all-ready` when the user explicitly selects all ready findings. `--to end` also finishes bug triage in one request. `--dry-run` previews destinations and cost without creating a job.
