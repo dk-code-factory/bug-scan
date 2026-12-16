@@ -7,6 +7,8 @@ W=${1:-$(mktemp -d)}
 rm -rf "$W"; mkdir -p "$W/repo" "$W/bin"
 export XDG_CONFIG_HOME=$W/config BUGSCAN_HOME=$W/state PATH=$W/bin:$PATH FAKEGH_LOG=$W/gh.log FAKEGH_ISSUES=$W/issues.json
 export BUGSCAN_DETECT=env
+# Keep binary-drift checks independent of any locally installed Claude CLI.
+export BUGSCAN_CLAUDE_BIN=/bin/false
 unset BUGSCAN_RUNNER CLAUDECODE CLAUDE_CODE_ENTRYPOINT CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID
 unset GEMINI_CLI ANTIGRAVITY_CLI ANTIGRAVITY_AGENT COPILOT_CLI COPILOT_AGENT CURSOR_AGENT CURSOR_CLI OPENCODE
 B() { node "$HERE/bin/bug-scan.js" "$@"; }

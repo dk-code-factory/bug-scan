@@ -42,6 +42,8 @@ async function run(prompt, opts) {
 
 const groups = args.groups || 0
 if (!groups) return { groups: 0, findings: 0, failed_agents: 0 }
+// Generate uniqueness in the CLI, outside this deterministic sandbox; replay keeps the same owners.
+if (!/^[a-f0-9]{32}$/.test(args.ownerPrefix || '')) throw Error(`Refresh NEXT with ${CLI} auto-triage continue ${args.runId} before launching this workflow`)
 const LANES = Math.max(1, Math.min(groups, args.lanes || 10, 16))
 phase('Triage')
 log(`triaging ${groups} group(s) in ${LANES} lane(s)`)
@@ -51,7 +53,7 @@ await parallel(Array.from({ length: LANES }, () => async () => {
   let failures = 0
   while (started < groups + LANES * 2) {
     const n = ++started
-    const owner = `workflow-${args.runId}-${Date.now()}-${n}`
+    const owner = `workflow-${args.runId}-${args.ownerPrefix}-${n}`
     let r = null
     try {
       r = await run(PROMPT.replace(`claim ${args.runId}`, `claim ${args.runId} --owner ${owner}`), { label: `triage ${n}`, phase: 'Triage', schema: SCHEMA, ...(args.model ? { model: args.model } : {}), ...(args.effort ? { effort: args.effort } : {}) })
