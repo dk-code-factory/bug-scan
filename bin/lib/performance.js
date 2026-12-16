@@ -345,6 +345,10 @@ function validateAssessment(a, read, version = 1, { locate = false } = {}) {
   if (!['confirmed', 'rejected'].includes(a.confirmation)) errors.push('confirmation must be confirmed|rejected');
   const required = [['assessment rationale', a.rationale]];
   if (version < 2) required.push(['next action', a.next_action]);
+  if (a.confirmation === 'confirmed') {
+    if (!['high', 'medium', 'low'].includes(a.impact)) errors.push('impact must be high|medium|low');
+    if (version >= 2 || a.impact_description !== undefined) required.push(['impact description', a.impact_description]);
+  }
   for (const [label, value] of required) {
     try { requireText(value, label); } catch (e) { errors.push(e.message); }
   }
@@ -356,8 +360,6 @@ function validateAssessment(a, read, version = 1, { locate = false } = {}) {
   else if (a.confirmation === 'rejected' && (a.alternatives.length || a.preferred != null)) errors.push('rejected findings must skip solution analysis');
   if (errors.length) throw new Error(errors.join('\n'));
   if (a.confirmation === 'rejected') return a;
-  if (!['high', 'medium', 'low'].includes(a.impact)) throw new Error('impact must be high|medium|low');
-  if (version >= 2 || a.impact_description !== undefined) requireText(a.impact_description, 'impact description');
   const ids = new Set();
   for (const alt of a.alternatives) {
     requireText(alt?.id, 'alternative id'); requireText(alt.change, 'proposed change');

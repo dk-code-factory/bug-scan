@@ -1502,14 +1502,9 @@ function cmdContinue(a) {
     if (getScan(scan.id).status==='done') { perf.summary(getScan(scan.id)).forEach(out); return; }
   }
   if (!['active', 'stopped'].includes(scan.status)) die(`scan ${scan.id} is ${scan.status}`);
-  // A live PID runner or a stopped scan can still have in-flight reviewers (including limit stops).
-  // Preserve their fresh claims; --reclaim, a dead PID runner, or an expired claim releases them.
-  const pidRun = /^pid:/.test(scan.workflow_task || '');
-  const mayBeRunning = !a.f.reclaim && (pidRun ? pidAlive(scan.workflow_task) : scan.status === 'stopped');
-  const keepClaimedSince = mayBeRunning ? new Date(Date.now() - CLAIM_LIVE_MS).toISOString() : null;
   costs.config(costs.parent({ scanId:scan.id },'review').operation,a.f['threshold-usd']);
   const head = git(['rev-parse', 'HEAD']).trim();
-  const why0 = tx((d) => {
+  const { why: why0, keepClaimedSince } = tx((d) => {
     const current = getScan(scan.id);
     if (!['active', 'stopped'].includes(current.status)) throw new Error(`scan ${current.id} is ${current.status}`);
     if (a.f['max-usd'] !== undefined || a.f['max-5h-pct'] !== undefined || a.f.concurrency !== undefined) {
@@ -1521,10 +1516,15 @@ function cmdContinue(a) {
     }
     scan.options_json = current.options_json;
     const why = limitReason(current);
-    setScanStatus(scan.id, why ? 'stopped' : 'active');
-    if (why) cfgSet(`stop_reason:${scan.id}`, why);
-    else d.prepare('DELETE FROM config WHERE key=?').run(`stop_reason:${scan.id}`);
-    return why;
+    // A live runner or a stopped scan can still have in-flight claims.
+    const pidRun = /^pid:/.test(current.workflow_task || '');
+    const mayBeRunning = !a.f.reclaim && (pidRun ? pidAlive(current.workflow_task) : current.status === 'stopped');
+    const keepClaimedSince = mayBeRunning ? new Date(Date.now() - CLAIM_LIVE_MS).toISOString() : null;
+    if (!why && isPerf(current) && !mayBeRunning) perf.recover(current.id);
+    setScanStatus(current.id, why ? 'stopped' : 'active');
+    if (why) cfgSet(`stop_reason:${current.id}`, why);
+    else d.prepare('DELETE FROM config WHERE key=?').run(`stop_reason:${current.id}`);
+    return { why, keepClaimedSince };
   });
   if (why0) {
     out(`limit still crossed: ${why0} — not resuming`);
@@ -1541,7 +1541,6 @@ function cmdContinue(a) {
     }
     adoptPlan(scan.id);
   }
-  if (isPerf(scan) && !mayBeRunning) perf.recover(scan.id);
   const s1 = getScan(scan.id);
   const pk = JSON.parse(s1.options_json).replay ? reviveReplay(scan.id, keepClaimedSince) : tx(() => pack(s1, { keepClaimedSince }));
   const unplanned = !s1.plan_json && !so.noPlan && !so.planFrom && !so.replay;

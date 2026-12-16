@@ -609,6 +609,10 @@ test('performance assessment ownership survives stop and rejects reclaimed worke
   const finding = f.sql('SELECT id FROM findings')[0].id;
   f.run(['perf', 'assessment-claim', id, '--owner', 'old']); f.run(['stop', '--scan', id]);
   assert.equal(f.run(['perf', 'assessment-claim', id, '--owner', 'stopped']).trim(), 'NONE');
+  f.exec(`CREATE TRIGGER require_reclaim_before_resume BEFORE UPDATE OF status ON scans
+    WHEN NEW.id=${id} AND NEW.status='active' AND EXISTS
+      (SELECT 1 FROM perf_details WHERE scan_id=NEW.id AND owner='old')
+    BEGIN SELECT RAISE(ABORT, 'old assessment claim must be released before resuming'); END`);
   f.run(['continue', '--scan', id, '--reclaim']);
   assert.match(f.run(['perf', 'assessment-claim', id, '--owner', 'new']), /ASSESSMENT/);
   assert.notEqual(f.cmd(['perf', 'assessment-submit', id, finding, '--owner', 'old'], assessment()).status, 0);
@@ -885,7 +889,7 @@ for (const corrected of [true, false]) test(`assessment validation correction is
   const f = fixture(t); f.profile(); const id = f.start(); f.trial(id); f.apply(id); f.submit(id, f.claim(id));
   if (!corrected) f.exec("UPDATE perf_details SET error='earlier schema error'");
   const bad = assessment(); bad.evidence[0].quote = 'invented source';
-  delete bad.rationale;
+  delete bad.rationale; bad.impact = 'critical';
   bad.evidence.push({ path: 'src/untracked.js', line: 1, quote: 'another invented quote' });
   Object.assign(bad.alternatives[0].benefit, { evidence: 'measured', artifact: { path: 'src/a.js', line: 2, quote: 'invented measurement' } });
   const invalid = path.join(f.dir, 'invalid.json'), valid = path.join(f.dir, 'valid.json'), prompts = path.join(f.dir, 'prompts.jsonl');
@@ -900,6 +904,7 @@ for (const corrected of [true, false]) test(`assessment validation correction is
     assert.match(attempts[0], /Previous attempt failed validation: earlier schema error/);
     assert.match(attempts[1], /Previous attempt failed validation: earlier schema error/);
   }
+  assert.match(attempts[1], /impact must be high\|medium\|low/);
   assert.match(attempts[1], /assessment rationale is required/);
   assert.match(attempts[1], /evidence\[0\]: evidence quote does not match src\/a.js:2/);
   assert.match(attempts[1], /evidence\[1\]: source not tracked at pinned commit: src\/untracked.js/);

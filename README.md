@@ -459,8 +459,9 @@ all selected files without a spending cap, independently assesses every candidat
 discovery path. `--prepare` prepares trials without execution. `--commit` allows a separate fixture
 experiment. No target repository changes, optimization implementation, or profiling workloads occur.
 
-A combined assessment reply that fails parsing, schema validation, or source validation gets one
-fresh attempt with validator feedback, subject to the trial's concurrency and spending limits.
+If a combined assessment reply fails parsing, schema validation, or source validation, the worker
+can make one fresh attempt with validator feedback. The scan must remain active, and its concurrency
+and spending limits still apply.
 Replies from runs that complete without runner errors are retained privately. Runner failures and
 invalid second replies leave the assessment pending for continuation.
 
