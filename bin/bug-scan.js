@@ -6309,7 +6309,7 @@ verify:    verify-prompt <id> --repo owner/name --base <sha> --worktree <dir>   
 auto-triage: auto-triage plan|start [ids|filters] [--group-size 5] [--recheck] [--repo owner/name] [--jira PROJ] [--concurrency N] [--model m] [--effort e]
            auto-triage claim <run> [--rules] [--owner token] | release <run> --owner token | submit <run> <group> < results.json
            auto-triage status [run|--all] | stop|continue [run] [--effort e] [--reclaim] | set-run <run> <task>
-effort:    --effort: claude low|medium|high|xhigh|max; codex minimal|low|medium|high|xhigh|max|ultra (as the model lists them); opencode any --variant; others unsupported
+effort:    --effort: claude low|medium|high|xhigh|max; codex minimal|low|medium|high|xhigh|max|ultra (as the model lists them); OpenCode v2 -m provider/model#effort (requires --model); others unsupported
 report:    report-config show|set <k> <v>|unset <k> | render [filters] [--target t] [--group-by g] [--max n] [--allow-unsearched]
            drafts | file-gh [--drafts d1,d2] [--dry-run] | record-filing <draft> <tracker> <key> [url]`;
 

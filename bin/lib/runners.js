@@ -82,7 +82,7 @@ const num = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
 const EFFORT = {
   claude: { levels: ['low', 'medium', 'high', 'xhigh', 'max'], args: (e) => ['--effort', e] },
   codex: { levels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'], args: (e) => ['-c', `model_reasoning_effort="${e}"`] },
-  opencode: { levels: null, args: (e) => ['--variant', e] },
+  opencode: { levels: null, args: (e, o) => ['-m', `${o.model.split('#')[0]}#${e}`] },
 };
 /** Effort levels a codex model supports, from the CLI's own model catalog; null when it is not listed. */
 function codexModelLevels(model) {
@@ -108,11 +108,12 @@ function effortError(runner, effort, model) {
   const e = EFFORT[runner];
   if (!e) return `the ${runner} runner has no reasoning-effort setting (supported: ${Object.keys(EFFORT).join(', ')})`;
   if (!/^[\w-]+$/.test(String(effort))) return `--effort ${effort}: not a level name`;
+  if (runner === 'opencode' && !splitModel(model).model) return 'OpenCode --effort requires an explicit --model provider/model';
   const lv = effortLevels(runner, model);
   if (lv && !lv.includes(String(effort))) return `--effort ${effort}: ${model ? splitModel(model).model || runner : runner} accepts ${lv.join(', ')}`;
   return null;
 }
-const effortArgs = (runner, o) => (o.effort && EFFORT[runner] ? EFFORT[runner].args(String(o.effort)) : []);
+const effortArgs = (runner, o) => (o.effort && EFFORT[runner] ? EFFORT[runner].args(String(o.effort), o) : []);
 const reportedTokens = (...values) => values.every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0);
 
 const RUNNERS = {
@@ -266,8 +267,9 @@ const RUNNERS = {
   opencode: {
     bins: ['opencode'], vendor: null, stdin: false,
     // Explicit titles avoid an auxiliary title-generation model request.
-    argv: (o) => ['run', '--format', 'json', '--title', 'bug-scan', '--dir', o.cwd, ...(o.model ? ['-m', o.model] : []), ...effortArgs('opencode', o), ...extraArgs('opencode', o),
-      ...(!o.full ? ['--agent', 'bug-scan-review'] : []), o.prompt],
+    argv: (o) => ['run', '--format', 'json', '--title', 'bug-scan',
+      ...(o.effort ? effortArgs('opencode', o) : o.model ? ['-m', o.model] : []), ...extraArgs('opencode', o),
+      ...(!o.full ? ['--standalone', '--agent', 'bug-scan-review'] : []), o.prompt],
     env: (o) => {
       if (o.full) return {};
       // Shell prefix permissions also allow redirections and command substitution.
