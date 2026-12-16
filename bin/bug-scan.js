@@ -5630,8 +5630,13 @@ async function agentCall({ ctx, prompt, kind, unit, full = false }) {
     const workerScan = sourceOnly && ctx.scanId ? getScan(ctx.scanId) : null;
     const why = workerScan && ((!ctx.stageJob && limitReason(workerScan)) || (!ctx.stageJob && kind !== 'path-audit' && workerScan.status !== 'active' ? `scan ${workerScan.id} is ${workerScan.status}` : null));
     if (why || STOPPING) return { ok: false, error: why || 'worker stopped before admission' };
-    r = await RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
-    tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput }); } finally { release(); }
+    const launch = () => RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
+      tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput });
+    // The lane wait can outlast a claim. Hold the write lock from the ownership check through spawn.
+    const pending = ctx.ownsWork ? tx(() => ctx.ownsWork() ? launch() : null) : launch();
+    if (!pending) return { ok: false, error: 'worker no longer owns the task' };
+    r = await pending;
+  } finally { release(); }
   if (!r.model) r.model = RN.defaultModel(ctx.runner);
   const priced = typeof r.costUsd === 'number' ? { usd: r.costUsd, estimated: false } : usageUsd(r.model || ctx.model, ctx.runner, r.usage);
   const u = r.usage || {};

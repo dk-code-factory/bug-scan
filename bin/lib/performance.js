@@ -254,28 +254,36 @@ function confidence(v) { if (!Number.isFinite(v) || v < 0 || v > 1) throw new Er
 function range(start, end, lines, name) {
   if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > lines.length) throw new Error(`invalid range for ${name}`);
 }
-function sourceEvidence(e, read) {
+function sourceEvidence(e, read, locate = false) {
   if (!e || typeof e !== 'object') throw new Error('source evidence required');
   const lines = read(e.path);
+  if (locate) locateEvidence(e, lines);
   range(e.line, e.end_line ?? e.line, lines, e.path);
   requireText(e.quote, 'evidence.quote');
   if (!lines.slice(e.line - 1, e.end_line ?? e.line).join('\n').includes(e.quote)) throw new Error(`evidence quote does not match ${e.path}:${e.line}`);
 }
-function locateAssessmentEvidence(a, read) {
+function assessmentEvidence(a) {
+  const evidence = (Array.isArray(a?.evidence) ? a.evidence : []).map((item, index) => [`evidence[${index}]`, item]);
+  if (Array.isArray(a?.alternatives)) a.alternatives.forEach((alt, index) => {
+    if (alt?.benefit?.evidence === 'measured') evidence.push([`alternatives[${index}].benefit.artifact`, alt.benefit.artifact]);
+  });
+  return evidence;
+}
+function locateEvidence(e, lines) {
   // Correct only an unambiguous source location, never the quote or its meaning. Retain submitted
   // offsets for review. Discovery stays strict because its edge locations also establish callers.
-  const evidence = [...(Array.isArray(a?.evidence) ? a.evidence : []),
-    ...(Array.isArray(a?.alternatives) ? a.alternatives.filter((x) => x.benefit?.evidence === 'measured').map((x) => x.benefit.artifact) : [])];
-  for (const e of evidence) {
-    if (!e || typeof e.quote !== 'string' || !e.quote.trim()) continue;
-    const lines = read(e.path), source = lines.join('\n');
-    if (Number.isInteger(e.line) && e.line > 0 && lines.slice(e.line - 1, e.end_line ?? e.line).join('\n').includes(e.quote)) continue;
-    const offset = source.indexOf(e.quote);
-    if (offset < 0 || source.indexOf(e.quote, offset + 1) >= 0) continue;
-    e.submitted_line = e.line ?? null; e.submitted_end_line = e.end_line ?? null;
-    e.line = source.slice(0, offset).split('\n').length;
-    e.end_line = e.line + e.quote.split('\n').length - 1;
-    e.location_basis = 'unique literal quote in pinned source';
+  if (typeof e.quote !== 'string' || !e.quote.trim()) return;
+  if (Number.isInteger(e.line) && e.line > 0 && lines.slice(e.line - 1, e.end_line ?? e.line).join('\n').includes(e.quote)) return;
+  const source = lines.join('\n'), offset = source.indexOf(e.quote);
+  if (offset < 0 || source.indexOf(e.quote, offset + 1) >= 0) return;
+  e.submitted_line = e.line ?? null; e.submitted_end_line = e.end_line ?? null;
+  e.line = source.slice(0, offset).split('\n').length;
+  e.end_line = e.line + e.quote.split('\n').length - 1;
+  e.location_basis = 'unique literal quote in pinned source';
+}
+function locateAssessmentEvidence(a, read) {
+  for (const [, e] of assessmentEvidence(a)) {
+    if (e && typeof e.quote === 'string' && e.quote.trim()) locateEvidence(e, read(e.path));
   }
   return a;
 }
@@ -331,18 +339,16 @@ function validateDiscovery(plan, read, eligible) {
   return plan;
 }
 
-function validateAssessment(a, read, version = 1) {
+function validateAssessment(a, read, version = 1, { locate = false } = {}) {
   if (!a || !['confirmed', 'rejected'].includes(a.confirmation)) throw new Error('confirmation must be confirmed|rejected');
   requireText(a.rationale, 'assessment rationale');
   if (version < 2) requireText(a.next_action, 'next action');
-  if (!Array.isArray(a.evidence) || !a.evidence.length) throw new Error('assessment needs source evidence');
-  const evidence = [...a.evidence, ...(Array.isArray(a.alternatives)
-    ? a.alternatives.filter((alt) => alt?.benefit?.evidence === 'measured').map((alt) => alt.benefit.artifact) : [])];
   const errors = [];
-  for (const item of evidence) {
-    try { sourceEvidence(item, read); } catch (e) { errors.push(e.message); }
+  if (!Array.isArray(a.evidence) || !a.evidence.length) errors.push('assessment needs source evidence');
+  for (const [field, item] of assessmentEvidence(a)) {
+    try { sourceEvidence(item, read, locate); } catch (e) { errors.push(`${field}: ${e.message}`); }
   }
-  if (errors.length) throw new Error([...new Set(errors)].join('\n'));
+  if (errors.length) throw new Error(errors.join('\n'));
   if (!Array.isArray(a.alternatives)) throw new Error('alternatives must be an array');
   if (a.confirmation === 'rejected') {
     if (a.alternatives.length || a.preferred != null) throw new Error('rejected findings must skip solution analysis');
@@ -352,7 +358,7 @@ function validateAssessment(a, read, version = 1) {
   if (version >= 2 || a.impact_description !== undefined) requireText(a.impact_description, 'impact description');
   const ids = new Set();
   for (const alt of a.alternatives) {
-    requireText(alt.id, 'alternative id'); requireText(alt.change, 'proposed change');
+    requireText(alt?.id, 'alternative id'); requireText(alt.change, 'proposed change');
     if (ids.has(alt.id)) throw new Error('duplicate alternative id');
     ids.add(alt.id);
     if (!['assessed', 'unresolved'].includes(alt.status)) throw new Error('alternative status must be assessed|unresolved');
@@ -702,8 +708,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           try {
             const previous = JSON.parse(fs.readFileSync(file, 'utf8'));
             if (previous.context_key !== contextKey(scan)) continue;
-            const a = locateAssessmentEvidence(extractAssessment(previous.text, RN.extractJson), read);
-            validateAssessment(a, read, scanSpec(scan).performance.assessmentVersion);
+            const a = extractAssessment(previous.text, RN.extractJson);
+            validateAssessment(a, read, scanSpec(scan).performance.assessmentVersion, { locate: true });
             recovered = a;
           } catch (e) { /* invalid saved result: obtain a fresh independent combined assessment */ }
           if (recovered) {
@@ -716,10 +722,18 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       // Each attempt independently confirms the finding and assesses solutions. One bounded fresh
       // attempt can correct a rejected reply; never use a JSON-only repair agent or relax validation.
       for (let attempt = 0; attempt < 2; attempt++) {
-        const r = await agentCall({ ctx: { ...ctx, scanId: scan.id, onOutput: (text) => {
-          if (text.includes('ASSESSING_ALTERNATIVES')) db().prepare("UPDATE perf_details SET state='alternatives' WHERE scan_id=? AND finding_id=? AND owner=? AND state='confirming'").run(scan.id, detail.finding_id, owner);
-        } }, prompt: assessmentPrompt(scan, detail), kind: 'assessment', unit: detail.finding_id });
-        if (!r.ok) throw new Error(r.error || 'assessment runner failed');
+        let r;
+        try {
+          r = await agentCall({ ctx: { ...ctx, scanId: scan.id, ownsWork: () => !!db().prepare(
+            "SELECT 1 FROM perf_details WHERE scan_id=? AND finding_id=? AND owner=? AND state IN ('confirming','alternatives')"
+          ).get(scan.id, detail.finding_id, owner), onOutput: (text) => {
+            if (text.includes('ASSESSING_ALTERNATIVES')) db().prepare("UPDATE perf_details SET state='alternatives' WHERE scan_id=? AND finding_id=? AND owner=? AND state='confirming'").run(scan.id, detail.finding_id, owner);
+          } }, prompt: assessmentPrompt(scan, detail), kind: 'assessment', unit: detail.finding_id });
+          if (!r.ok) throw new Error(r.error || 'assessment runner failed');
+        } catch (e) {
+          if (attempt) throw new Error(`${detail.error}\nCorrection runner did not complete: ${e.message}`);
+          throw e;
+        }
         const artifact = path.join(artifacts, `${detail.finding_id}-${specHash(owner)}${attempt ? '-correction' : ''}.json`);
         fs.mkdirSync(artifacts, { recursive: true });
         const temporary = `${artifact}.${process.pid}.tmp`;
@@ -727,13 +741,15 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         fs.renameSync(temporary, artifact);
         let assessment;
         try {
-          assessment = locateAssessmentEvidence(extractAssessment(r.text, RN.extractJson), read);
-          validateAssessment(assessment, read, scanSpec(scan).performance.assessmentVersion);
+          assessment = extractAssessment(r.text, RN.extractJson);
+          validateAssessment(assessment, read, scanSpec(scan).performance.assessmentVersion, { locate: true });
         } catch (e) {
           const feedback = [...new Set([detail.error, e.message].filter(Boolean).flatMap((message) => message.split('\n')))].join('\n');
-          const retry = !attempt && !h.stopping() && tx((d) => {
-            if (getScan(scan.id).status !== 'active') return false;
-            const why = h.limitReason(getScan(scan.id));
+          if (attempt || h.stopping()) throw new Error(feedback);
+          const retry = tx((d) => {
+            const current = getScan(scan.id);
+            if (current.status !== 'active') return false;
+            const why = h.limitReason(current);
             if (why) { setScanStatus(scan.id, 'stopped'); h.cfgSet(`stop_reason:${scan.id}`, why); return false; }
             return d.prepare("UPDATE perf_details SET state='confirming',error=?,updated=? WHERE scan_id=? AND finding_id=? AND owner=? AND state IN ('confirming','alternatives')")
               .run(feedback, now(), scan.id, detail.finding_id, owner).changes > 0;

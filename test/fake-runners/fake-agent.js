@@ -100,7 +100,7 @@ if (barrier) {
     if (fs.readdirSync(barrier).filter((name) => name.startsWith(`${kind}-`)).length < parties) return;
     clearInterval(poll); clearTimeout(deadline); emit();
   }, 10);
-} else if (gate) {
+} else if (gate && (!process.env.FAKE_WORKER_GATE_MATCH || prompt.includes(process.env.FAKE_WORKER_GATE_MATCH))) {
   fs.appendFileSync(`${gate}.started`, `${process.pid}\n`);
   const deadline = setTimeout(() => { console.error('fake worker gate timed out'); process.exit(1); }, 10000);
   const poll = setInterval(() => {
