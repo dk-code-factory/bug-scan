@@ -1,6 +1,6 @@
 # Explain the stopping point and how to continue
 
-Apply this guidance whenever bugs, perf or scan returns control to the user. Use the saved JSON results and the [API contract](api.md); reporting and previews do not authorize execution, a new stage, a rerun or cost approval.
+Apply this guidance whenever bugs or perf returns control to the user. Use the saved JSON results and the [API contract](api.md); reporting and previews do not authorize execution, a new stage, a rerun or cost approval.
 
 ## Explain the pipeline and saved progress
 

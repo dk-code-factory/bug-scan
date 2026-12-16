@@ -1,7 +1,7 @@
 export const meta = {
   name: 'bug-scan-calibrate',
   description: 'Find the chunk size where review quality starts to drop: review the same code sample at several chunk sizes',
-  whenToUse: 'Started by the bug-scan:scan skill (calibration step) with the NEXT args printed by `bug-scan.js calibrate start`',
+  whenToUse: 'Started by the bug-scan:calibrate skill with the NEXT args printed by `bug-scan.js calibrate start`',
   phases: [
     { title: 'Round', detail: 'review the sample at one chunk size (reuses workflows/scan.js)' },
     { title: 'Decide', detail: 'bug-scan.js scores rounds and picks the next size or finishes' },

@@ -1,6 +1,6 @@
 ---
 name: findings
-description: Browse, select and export bug or performance findings with scan-bound stage results, evidence and alternatives.
+description: Browse, select and export bug or performance findings, or manually update their disposition, confirmation and type. Independent analysis uses bugs or perf.
 ---
 
 Resolve `${CLAUDE_PLUGIN_ROOT}` to the plugin directory (two levels above this file) if the host has not expanded it. Use `node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js`, optionally with `-C <repo>` before the command. All hosts share the same repository store.
@@ -11,7 +11,7 @@ Use `findings list --scan N --json` with filters, and `findings show ID --scan N
 
 Do not treat `not_requested` as unfinished execution. A completed scan may contain candidates whose expensive stages were never requested. Read the complete matching set before making a semantic selection, and preserve each finding's scan/commit and review/alternative identity. Browsing does not authorize paid advancement or issue publication.
 
-Manual state commands are `findings update --triage <state> --ids ...`, `findings confirm <status> --ids ...`, and `findings retype <type> --ids ...`. They annotate findings, not independent stage results. Legacy `query`, `show`, `triage`, `confirm` and `retype` remain supported.
+For requested manual updates, read [manual-updates.md](references/manual-updates.md). Commands are `findings update --triage <state> --ids ... --json`, `findings confirm <status> --ids ... --json`, and `findings retype <type> --ids ... --json`. They annotate findings, not independent stage results. An independent check of whether findings are real belongs to the bugs or perf skill; do not replace it with a manual confirmation.
 
 Performance findings use the same view as legacy `perf findings`. Default ordering is descending score, stable finding ID for ties, unavailable scores last. Use `--sort score:asc|desc`, `--area ID`, `--scoring-type Hot|Warm|Cold`, `--component NAME`, and `--group-by component`. Text and Markdown show Score, Score state, Finding, Hot-path type, Area, Trigger relative to hot path, Total production LOC current→fix, and Changed LOC. Keep score, hot-path type and every assigned area in the default user-facing results, including concise summaries; do not replace these fields with component names, totals or a report link. Show N/A with its saved state/reason for unresolved or historical missing scores. JSON/CSV include context, inputs, comparison scope, assumptions, score breakdown, policy version and bound stage identities. Detail views retain the selected evaluated fix and current-code baseline of zero.
 

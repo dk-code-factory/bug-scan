@@ -111,7 +111,7 @@ Haiku found 2 of 7 and scored 0.22–0.32; its C++ run failed with no result. It
 <div class="rec"><strong>For critical code, run two models side by side.</strong>
 <p>Different models find mostly different issues. On the Go codebase, 25 issues were found by both Codex and Fable, while 74 were found only by Codex and 47 only by Fable.
 On the Rust codebase: 12 by both, 35 only by Codex, 51 only by Fable. Fable found more there, but Codex's were more severe (22 critical or high vs Fable's 7), so its severity-weighted share is higher (0.59 vs 0.55). In the study above, Codex <code>xhigh</code> alone reached recall 0.40, and 0.66 together with Opus <code>max</code>.
-That pair cost $6.64/100KB in total. To do this, ask <code>/bug-scan:scan</code> for "the default review on Codex at xhigh effort and on Opus at max effort": it registers a profile per model and runs both on the same commit and plan. The default efforts (Codex <code>high</code>, Opus unset) are cheaper but were not measured as a pair. Then <code>/bug-scan:compare</code> shows what only one of them found.</p></div>
+That pair cost $6.64/100KB in total. To do this, ask <code>/bug-scan:bugs</code> for "the default review on Codex at xhigh effort and on Opus at max effort": it registers a profile per model and runs both on the same commit and plan. The default efforts (Codex <code>high</code>, Opus unset) are cheaper but were not measured as a pair. Then <code>/bug-scan:compare</code> shows what only one of them found.</p></div>
 </section>
 <section id="by-lang">
 <h2>By language</h2>
