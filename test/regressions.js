@@ -2087,7 +2087,45 @@ test('OpenCode uses explicit headless titles and configured provider/model IDs',
     assert.equal(args[args.indexOf('--title') + 1], 'bug-scan');
     assert.equal(args[args.indexOf('-m') + 1], 'provider/model');
     assert.equal(args.includes('--agent'), !full);
+    assert.equal(args.includes('--standalone'), !full);
+    assert.equal(args.includes('--dir'), false);
   }
+});
+
+test('OpenCode v2 encodes explicit effort in the model selector (#55)', () => {
+  for (const full of [false, true]) for (const model of ['provider/model', 'provider/model#low']) {
+    const args = RN.RUNNERS.opencode.argv({ cwd: '/repo', model, effort: 'high', prompt: 'review', full, extra: [] });
+    assert.equal(args[args.indexOf('-m') + 1], 'provider/model#high');
+    assert.equal(args.filter((a) => a === '-m').length, 1);
+    assert.equal(args.includes('--variant'), false);
+  }
+  const args = RN.RUNNERS.opencode.argv({ model: 'provider/model#low', prompt: 'review', extra: [] });
+  assert.equal(args[args.indexOf('-m') + 1], 'provider/model#low');
+  assert.match(RN.effortError('opencode', 'high'), /requires an explicit --model/);
+  assert.match(RN.effortError('opencode', 'high', 'opencode:'), /requires an explicit --model/);
+  assert.equal(RN.effortError('opencode', 'high', 'opencode:provider/model'), null);
+  assert.equal(RN.effortError('opencode', undefined), null);
+});
+
+test('OpenCode v2 reviewer invocation loads isolated config in the repository cwd (#55)', async (t) => {
+  const f = fixture(t);
+  t.after(installRunner(f, 'opencode', `const assert = require('node:assert/strict');
+    const args = process.argv.slice(2);
+    assert.equal(process.cwd(), ${JSON.stringify(f.repo)});
+    assert.equal(args[0], 'run');
+    assert.ok(!args.includes('--dir') && !args.includes('--variant'));
+    assert.equal(args[args.indexOf('-m') + 1], 'provider/model#high');
+    assert.ok(args.includes('--standalone'));
+    assert.equal(args[args.indexOf('--agent') + 1], 'bug-scan-review');
+    const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT);
+    assert.equal(config.agent['bug-scan-review'].permission['*'], 'deny');
+    assert.equal(JSON.parse(process.env.OPENCODE_PERMISSION).bash, 'deny');
+    assert.equal(process.env.OPENCODE_DISABLE_PROJECT_CONFIG, 'true');
+    console.log(JSON.stringify({ type: 'text', part: { text: 'reviewed' } }));`));
+  const result = await RN.runAgent({ runner: 'opencode', cwd: f.repo, model: 'provider/model', effort: 'high',
+    prompt: 'review', extra: [], timeoutMs: 5000 });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.text, 'reviewed');
 });
 
 test('OpenCode preserves provider configuration while disabling read-only language servers', (t) => {

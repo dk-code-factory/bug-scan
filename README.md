@@ -216,13 +216,16 @@ so triage agents can run `gh`); another binary: `BUGSCAN_<RUNNER>_BIN`.
 Reasoning effort: `profile register --effort <level>` (frozen into the profile) and `auto-triage start|continue
 --effort <level>`, `run-prompt --effort <level>`: claude `--effort low|medium|high|xhigh|max`, codex
 `-c model_reasoning_effort=minimal|low|medium|high|xhigh|max|ultra` (narrowed to what the model lists in Codex's
-`models_cache.json`, e.g. gpt-6.1-sol: low … ultra), opencode `--variant <any>`; Workflow agents get it as
+`models_cache.json`, e.g. gpt-6.1-sol: low … ultra), OpenCode v2 `-m provider/model#<effort>` (requires an
+explicit model and replaces any variant already in its ID); Workflow agents get it as
 their `effort`. Other runners have no effort setting.
 
 OpenCode reviewers use native read tools with shell access disabled, since command-prefix permissions
 cannot block shell redirection. OpenCode auto-triage agents must report unavailable GitHub searches as
 failed; findings remain held until another runner completes those searches.
-Read-only OpenCode workers disable language servers to prevent background compiler checks.
+Read-only OpenCode v2 workers use `--standalone` to load their isolated agent and permission configuration,
+and disable language servers to prevent background compiler checks. All OpenCode workers run in the
+repository through the process working directory.
 Headless sessions use an explicit title to avoid auxiliary title-generation requests.
 
 Configure providers and authentication in OpenCode's user configuration, then select a model using
