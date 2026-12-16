@@ -874,6 +874,7 @@ for (const corrected of [true, false]) test(`assessment validation correction is
   const f = fixture(t); f.profile(); const id = f.start(); f.trial(id); f.apply(id); f.submit(id, f.claim(id));
   if (!corrected) f.exec("UPDATE perf_details SET error='earlier schema error'");
   const bad = assessment(); bad.evidence[0].quote = 'invented source';
+  delete bad.rationale;
   bad.evidence.push({ path: 'src/untracked.js', line: 1, quote: 'another invented quote' });
   Object.assign(bad.alternatives[0].benefit, { evidence: 'measured', artifact: { path: 'src/a.js', line: 2, quote: 'invented measurement' } });
   const invalid = path.join(f.dir, 'invalid.json'), valid = path.join(f.dir, 'valid.json'), prompts = path.join(f.dir, 'prompts.jsonl');
@@ -888,6 +889,7 @@ for (const corrected of [true, false]) test(`assessment validation correction is
     assert.match(attempts[0], /Previous attempt failed validation: earlier schema error/);
     assert.match(attempts[1], /Previous attempt failed validation: earlier schema error/);
   }
+  assert.match(attempts[1], /assessment rationale is required/);
   assert.match(attempts[1], /evidence\[0\]: evidence quote does not match src\/a.js:2/);
   assert.match(attempts[1], /evidence\[1\]: source not tracked at pinned commit: src\/untracked.js/);
   assert.match(attempts[1], /alternatives\[0\].benefit.artifact: evidence quote does not match src\/a.js:2/);
@@ -910,6 +912,26 @@ test('assessment feedback reports invalid finding and measurement evidence toget
   const a = assessment(); a.evidence[0].quote = 'invented finding evidence';
   Object.assign(a.alternatives[0].benefit, { evidence: 'measured', artifact: { path: 'src/a.js', line: 1, quote: 'invented measurement' } });
   assert.throws(() => P.validateAssessment(a, read), (e) => /quote does not match src\/a.js:2/.test(e.message) && /quote does not match src\/a.js:1/.test(e.message));
+});
+
+test('rejected assessments report forbidden solutions with any finding evidence errors', () => {
+  const a = assessment(); a.confirmation = 'rejected'; a.evidence[0].quote = 'invented source';
+  Object.assign(a.alternatives[0].benefit, { evidence: 'measured', artifact: { path: 'src/a.js', line: 1, quote: 'invented measurement' } });
+  assert.throws(() => P.validateAssessment(a, read), (e) => {
+    assert.match(e.message, /evidence\[0\]: evidence quote does not match/);
+    assert.match(e.message, /rejected findings must skip solution analysis/);
+    assert.doesNotMatch(e.message, /benefit.artifact/);
+    return true;
+  });
+});
+
+test('an empty reply from a successful runner receives an assessment correction', (t) => {
+  const f = fixture(t, 'claude'); f.profile(); const id = f.start(); f.trial(id); f.apply(id); f.submit(id, f.claim(id));
+  const empty = path.join(f.dir, 'empty.json'), valid = path.join(f.dir, 'valid.json'), prompts = path.join(f.dir, 'prompts.jsonl');
+  fs.writeFileSync(empty, ''); fs.writeFileSync(valid, JSON.stringify(assessment()));
+  f.run(['run', id], null, { FAKE_PERF_ASSESSMENT: empty, FAKE_PERF_ASSESSMENT_CORRECTED: valid, FAKE_PERF_PROMPTS: prompts });
+  assert.match(fs.readFileSync(prompts, 'utf8'), /Previous attempt failed validation: assessment reply is empty/);
+  assert.equal(f.sql('SELECT state FROM perf_details WHERE scan_id=?', id)[0].state, 'done');
 });
 
 test('assessment runner failures do not launch a validation correction', (t) => {
@@ -965,7 +987,7 @@ test('stopping an assessment prevents its validation correction from launching',
   }
 });
 
-test('a queued assessment correction cannot start after its claim is reclaimed', async (t) => {
+for (const reclaim of [true, false]) test(`a queued assessment correction cannot start ${reclaim ? 'after its claim is reclaimed' : 'once the spending limit applies'}`, async (t) => {
   const f = fixture(t);
   f.run(['profile', 'register', 'base', '--prompt', 'default', '--model', 'codex:m1']);
   f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
@@ -988,14 +1010,24 @@ test('a queued assessment correction cannot start after its claim is reclaimed',
   try {
     await waitFor(() => fs.existsSync(`${gate}.started`), 'second trial must hold the shared lane');
     await waitFor(() => f.sql('SELECT error FROM perf_details WHERE scan_id=?', first)[0]?.error?.includes('quote does not match'), 'first trial must queue its correction');
-    f.run(['continue', '--scan', first, '--reclaim']);
-    assert.match(f.run(['perf', 'assessment-claim', first, '--owner', 'new']), /^ASSESSMENT /);
+    if (reclaim) {
+      f.run(['continue', '--scan', first, '--reclaim']);
+      assert.match(f.run(['perf', 'assessment-claim', first, '--owner', 'new']), /^ASSESSMENT /);
+    } else {
+      const { usd } = f.sql('SELECT SUM(usd) usd FROM agent_runs WHERE scan_id=?', first)[0];
+      assert.ok(usd > 0);
+      f.exec(`UPDATE scans SET options_json=json_set(options_json,'$.maxUsd',${usd}) WHERE id=${first}`);
+    }
     fs.writeFileSync(`${gate}.release`, '');
-    assert.deepEqual(await done, [0, null]);
+    assert.deepEqual(await done, [reclaim ? 0 : 1, null]);
     assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='assessment'", first)[0].n, 1);
     const detail = f.sql('SELECT owner,assessment_json FROM perf_details WHERE scan_id=?', first)[0];
-    assert.equal(detail.owner, 'new');
+    assert.equal(detail.owner, reclaim ? 'new' : null);
     assert.equal(detail.assessment_json, null);
+    if (!reclaim) {
+      assert.equal(f.sql('SELECT status FROM scans WHERE id=?', first)[0].status, 'stopped');
+      assert.match(f.sql('SELECT value FROM config WHERE key=?', `stop_reason:${first}`)[0].value, /reached the .* limit/);
+    }
   } finally {
     fs.writeFileSync(`${gate}.release`, '');
     if (child.exitCode === null && child.signalCode === null) {

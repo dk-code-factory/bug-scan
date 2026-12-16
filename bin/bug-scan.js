@@ -5627,15 +5627,29 @@ async function agentCall({ ctx, prompt, kind, unit, full = false }) {
   const started = now();
   let r;
   try {
-    const workerScan = sourceOnly && ctx.scanId ? getScan(ctx.scanId) : null;
-    const why = workerScan && ((!ctx.stageJob && limitReason(workerScan)) || (!ctx.stageJob && kind !== 'path-audit' && workerScan.status !== 'active' ? `scan ${workerScan.id} is ${workerScan.status}` : null));
-    if (why || STOPPING) return { ok: false, error: why || 'worker stopped before admission' };
-    const launch = () => RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
-      tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput });
-    // The lane wait can outlast a claim. Hold the write lock from the ownership check through spawn.
-    const pending = ctx.ownsWork ? tx(() => ctx.ownsWork() ? launch() : null) : launch();
-    if (!pending) return { ok: false, error: 'worker no longer owns the task' };
-    r = await pending;
+    const admit = () => {
+      const workerScan = sourceOnly && ctx.scanId ? getScan(ctx.scanId) : null;
+      if (ctx.ownsWork && !ctx.ownsWork()) return { error: 'worker no longer owns the task' };
+      if (workerScan && !ctx.stageJob) {
+        const why = limitReason(workerScan);
+        if (why) {
+          if (ctx.ownsWork && workerScan.status === 'active') {
+            setScanStatus(workerScan.id, 'stopped');
+            cfgSet(`stop_reason:${workerScan.id}`, why);
+          }
+          return { error: why };
+        }
+        if (kind !== 'path-audit' && workerScan.status !== 'active') return { error: `scan ${workerScan.id} is ${workerScan.status}` };
+      }
+      if (STOPPING) return { error: 'worker stopped before admission' };
+      const pending = RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
+        tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput });
+      return { pending };
+    };
+    // Serialize scan and claim checks with worker launch for owned assessments.
+    const admission = ctx.ownsWork ? tx(admit) : admit();
+    if (admission.error) return { ok: false, error: admission.error };
+    r = await admission.pending;
   } finally { release(); }
   if (!r.model) r.model = RN.defaultModel(ctx.runner);
   const priced = typeof r.costUsd === 'number' ? { usd: r.costUsd, estimated: false } : usageUsd(r.model || ctx.model, ctx.runner, r.usage);

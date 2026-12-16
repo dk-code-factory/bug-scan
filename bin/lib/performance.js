@@ -264,7 +264,7 @@ function sourceEvidence(e, read, locate = false) {
 }
 function assessmentEvidence(a) {
   const evidence = (Array.isArray(a?.evidence) ? a.evidence : []).map((item, index) => [`evidence[${index}]`, item]);
-  if (Array.isArray(a?.alternatives)) a.alternatives.forEach((alt, index) => {
+  if (a?.confirmation !== 'rejected' && Array.isArray(a?.alternatives)) a.alternatives.forEach((alt, index) => {
     if (alt?.benefit?.evidence === 'measured') evidence.push([`alternatives[${index}].benefit.artifact`, alt.benefit.artifact]);
   });
   return evidence;
@@ -340,20 +340,22 @@ function validateDiscovery(plan, read, eligible) {
 }
 
 function validateAssessment(a, read, version = 1, { locate = false } = {}) {
-  if (!a || !['confirmed', 'rejected'].includes(a.confirmation)) throw new Error('confirmation must be confirmed|rejected');
-  requireText(a.rationale, 'assessment rationale');
-  if (version < 2) requireText(a.next_action, 'next action');
+  if (!a) throw new Error('confirmation must be confirmed|rejected');
   const errors = [];
+  if (!['confirmed', 'rejected'].includes(a.confirmation)) errors.push('confirmation must be confirmed|rejected');
+  const required = [['assessment rationale', a.rationale]];
+  if (version < 2) required.push(['next action', a.next_action]);
+  for (const [label, value] of required) {
+    try { requireText(value, label); } catch (e) { errors.push(e.message); }
+  }
   if (!Array.isArray(a.evidence) || !a.evidence.length) errors.push('assessment needs source evidence');
   for (const [field, item] of assessmentEvidence(a)) {
     try { sourceEvidence(item, read, locate); } catch (e) { errors.push(`${field}: ${e.message}`); }
   }
+  if (!Array.isArray(a.alternatives)) errors.push('alternatives must be an array');
+  else if (a.confirmation === 'rejected' && (a.alternatives.length || a.preferred != null)) errors.push('rejected findings must skip solution analysis');
   if (errors.length) throw new Error(errors.join('\n'));
-  if (!Array.isArray(a.alternatives)) throw new Error('alternatives must be an array');
-  if (a.confirmation === 'rejected') {
-    if (a.alternatives.length || a.preferred != null) throw new Error('rejected findings must skip solution analysis');
-    return a;
-  }
+  if (a.confirmation === 'rejected') return a;
   if (!['high', 'medium', 'low'].includes(a.impact)) throw new Error('impact must be high|medium|low');
   if (version >= 2 || a.impact_description !== undefined) requireText(a.impact_description, 'impact description');
   const ids = new Set();
@@ -729,7 +731,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           ).get(scan.id, detail.finding_id, owner), onOutput: (text) => {
             if (text.includes('ASSESSING_ALTERNATIVES')) db().prepare("UPDATE perf_details SET state='alternatives' WHERE scan_id=? AND finding_id=? AND owner=? AND state='confirming'").run(scan.id, detail.finding_id, owner);
           } }, prompt: assessmentPrompt(scan, detail), kind: 'assessment', unit: detail.finding_id });
-          if (!r.ok) throw new Error(r.error || 'assessment runner failed');
+          const emptyReply = r.exit === 0 && r.text === '' && !r.error;
+          if (!r.ok && !emptyReply) throw new Error(r.error || 'assessment runner failed');
         } catch (e) {
           if (attempt) throw new Error(`${detail.error}\nCorrection runner did not complete: ${e.message}`);
           throw e;
@@ -741,6 +744,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         fs.renameSync(temporary, artifact);
         let assessment;
         try {
+          if (r.text === '') throw new Error('assessment reply is empty');
           assessment = extractAssessment(r.text, RN.extractJson);
           validateAssessment(assessment, read, scanSpec(scan).performance.assessmentVersion, { locate: true });
         } catch (e) {

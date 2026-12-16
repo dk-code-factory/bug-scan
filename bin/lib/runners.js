@@ -549,6 +549,7 @@ function killTree(child, sig) {
 
 /**
  * Run one agent. Resolves (never rejects) with {ok, text, usage, costUsd, model, exit, error, ms, pid}.
+ * Starts the child synchronously before returning the promise. Assessment admission relies on this ordering.
  */
 function runAgent({ runner, model, effort, prompt, cwd, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput }) {
   const r = RUNNERS[runner];
