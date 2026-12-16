@@ -616,6 +616,17 @@ test('performance assessment ownership survives stop and rejects reclaimed worke
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
 });
 
+test('an invalid continue limit leaves the stopped assessment and its claim intact', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  assert.match(f.run(['perf', 'assessment-claim', id, '--owner', 'waiting']), /^ASSESSMENT /);
+  f.run(['stop', '--scan', id]);
+  const result = f.cmd(['continue', '--scan', id, '--max-usd', 'invalid']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /max-usd needs a number/);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'stopped');
+  assert.equal(f.sql('SELECT owner FROM perf_details WHERE scan_id=?', id)[0].owner, 'waiting');
+});
+
 test('closed scans reject owned assessments without changing shared finding state', (t) => {
   const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
   const finding = f.sql('SELECT id FROM findings')[0].id;

@@ -1509,20 +1509,24 @@ function cmdContinue(a) {
   const keepClaimedSince = mayBeRunning ? new Date(Date.now() - CLAIM_LIVE_MS).toISOString() : null;
   costs.config(costs.parent({ scanId:scan.id },'review').operation,a.f['threshold-usd']);
   const head = git(['rev-parse', 'HEAD']).trim();
-  setScanStatus(scan.id, 'active');
-  db().prepare('DELETE FROM config WHERE key=?').run(`stop_reason:${scan.id}`);
-  if (a.f['max-usd'] !== undefined || a.f['max-5h-pct'] !== undefined || a.f.concurrency !== undefined) {
-    const o = applyLimitFlags(JSON.parse(scan.options_json), a.f);
-    if (a.f.concurrency !== undefined) o.lanes = parseConcurrency(a.f.concurrency);
-    checkRunnerLimits(o);
-    db().prepare('UPDATE scans SET options_json=? WHERE id=?').run(JSON.stringify(o), scan.id);
-    scan.options_json = JSON.stringify(o);
-  }
-  const why0 = limitReason(getScan(scan.id));
+  const why0 = tx((d) => {
+    const current = getScan(scan.id);
+    if (!['active', 'stopped'].includes(current.status)) throw new Error(`scan ${current.id} is ${current.status}`);
+    if (a.f['max-usd'] !== undefined || a.f['max-5h-pct'] !== undefined || a.f.concurrency !== undefined) {
+      const o = applyLimitFlags(JSON.parse(current.options_json), a.f);
+      if (a.f.concurrency !== undefined) o.lanes = parseConcurrency(a.f.concurrency);
+      checkRunnerLimits(o);
+      current.options_json = JSON.stringify(o);
+      d.prepare('UPDATE scans SET options_json=? WHERE id=?').run(current.options_json, scan.id);
+    }
+    scan.options_json = current.options_json;
+    const why = limitReason(current);
+    setScanStatus(scan.id, why ? 'stopped' : 'active');
+    if (why) cfgSet(`stop_reason:${scan.id}`, why);
+    else d.prepare('DELETE FROM config WHERE key=?').run(`stop_reason:${scan.id}`);
+    return why;
+  });
   if (why0) {
-    // nothing to launch while a limit is crossed: the scan stays stopped, NEXT carries no workers
-    setScanStatus(scan.id, 'stopped');
-    cfgSet(`stop_reason:${scan.id}`, why0);
     out(`limit still crossed: ${why0} — not resuming`);
     out('NEXT ' + JSON.stringify({ cli: CLI, root: repoRoot(), scanId: scan.id, plan: false, workers: 0 }));
     return;
