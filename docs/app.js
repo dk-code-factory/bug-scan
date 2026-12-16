@@ -360,7 +360,7 @@
     const chunks = g.runs.map(([, m]) => {
       if (m.startsWith('codex:')) return `${sw(m)}: 40KB, set by <code>--chunk-kb 40</code> below. Every Codex scan here used it; other sizes are untested`;
       const c = chunkFor(L, m) || chunkFor('any', m);
-      return `${sw(m)}: <code>/bug-scan:scan</code> calibrates it on the first scan of a repository; the bare CLI uses 40KB${c ? ` (calibrated before: ${esc(c)})` : ''}`;
+      return `${sw(m)}: 40KB by default; request <code>/bug-scan:calibrate</code> separately to calibrate it${c ? ` (calibrated before: ${esc(c)})` : ''}`;
     });
     const cmds = g.runs.map(([n, m, e]) => `bug-scan.js profile register ${n} --prompt default --model ${m} --effort ${e}${m.startsWith('codex:') ? ' --chunk-kb 40' : ''}`).join('\n') +
       `\nbug-scan.js start --profile ${g.runs.map(([n]) => n).join(',')}\n# start only plans the scan; run the RUN line it prints to launch the reviewers`;
@@ -371,7 +371,7 @@
       ${src}
       <details class="config-details"><summary>Use this configuration</summary>
       <p class="muted" style="margin:4px 0">Chunk size</p><ul>${chunks.map((c) => `<li>${c}</li>`).join('')}</ul>
-      <p class="muted" style="margin:4px 0">Commands: run in the repository you scan; <code>bug-scan.js</code> is <code>node &lt;bug-scan dir&gt;/bin/bug-scan.js</code> (the plugin's or your clone's). Or ask <code>/bug-scan:scan</code> in Claude Code to run this setup for you.</p>
+      <p class="muted" style="margin:4px 0">Commands: run in the repository you scan; <code>bug-scan.js</code> is <code>node &lt;bug-scan dir&gt;/bin/bug-scan.js</code> (the plugin's or your clone's). Or ask <code>/bug-scan:bugs</code> in Claude Code to run this setup for you.</p>
       <pre><code>${esc(cmds)}</code></pre></details>
       <details class="evidence-details"><summary>Inspect the comparisons and calibration evidence</summary>
       <h4>Codex vs Claude, full scans compared on the code both covered — ${L === 'any' ? 'all languages' : esc(L)}</h4>

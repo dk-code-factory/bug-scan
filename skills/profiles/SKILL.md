@@ -58,7 +58,7 @@ application code or reproduction scripts.
 3. Relay the printed `name@N #id hash` line and the spec summary.
 
 "Same review on another model" = register a second profile with the same `--prompt` and another
-`--model`, then start both (`/bug-scan:scan`) and compare (`/bug-scan:compare`).
+`--model`, then start both through `/bug-scan:bugs` or `/bug-scan:perf` and compare (`/bug-scan:compare`).
 
 ## Other
 

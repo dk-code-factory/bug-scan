@@ -628,15 +628,23 @@ test('bug-scan migrates owned standalone skills while preserving unrelated skill
   const f = fixture(t), dir = path.join(f.dir, 'skills');
   fs.mkdirSync(path.join(dir, 'code-scan-scan'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'code-scan-scan/SKILL.md'), 'legacy');
+  const removed = ['scan', 'auto-triage', 'configure', 'triage'].map((n) => `bug-scan-${n}`);
+  for (const name of removed) {
+    fs.mkdirSync(path.join(dir, name)); fs.writeFileSync(path.join(dir, name, 'SKILL.md'), 'retired');
+  }
+  fs.writeFileSync(path.join(dir, '.bug-scan-installed.json'), JSON.stringify({ skills: removed }));
   fs.mkdirSync(path.join(dir, 'my-skill')); fs.writeFileSync(path.join(dir, 'my-skill/SKILL.md'), 'keep');
   fs.writeFileSync(path.join(dir, '.code-scan-installed.json'), JSON.stringify({ skills: ['code-scan-scan', '../my-skill'] }));
   f.run(['install', '--dir', dir]);
   assert.equal(fs.existsSync(path.join(dir, 'code-scan-scan')), false);
   assert.equal(fs.existsSync(path.join(dir, '.code-scan-installed.json')), false);
-  assert.match(fs.readFileSync(path.join(dir, 'bug-scan-scan/SKILL.md'), 'utf8'), /^name: bug-scan-scan$/m);
+  assert.match(fs.readFileSync(path.join(dir, 'bug-scan-bugs/SKILL.md'), 'utf8'), /^name: bug-scan-bugs$/m);
+  for (const name of removed) assert.equal(fs.existsSync(path.join(dir, name)), false);
+  const installed = JSON.parse(fs.readFileSync(path.join(dir, '.bug-scan-installed.json'), 'utf8')).skills;
+  for (const name of removed) assert.equal(installed.includes(name), false);
   assert.equal(fs.readFileSync(path.join(dir, 'my-skill/SKILL.md'), 'utf8'), 'keep');
   f.run(['install', '--dir', dir, '--uninstall']);
-  assert.equal(fs.existsSync(path.join(dir, 'bug-scan-scan')), false);
+  assert.equal(fs.existsSync(path.join(dir, 'bug-scan-bugs')), false);
   assert.equal(fs.readFileSync(path.join(dir, 'my-skill/SKILL.md'), 'utf8'), 'keep');
 });
 
@@ -656,14 +664,39 @@ test('standalone installation preserves internal skill policy through reinstall 
   assert.equal(fs.existsSync(internal), false);
 });
 
+test('standalone skills retain linked pipeline, scoring and manual-update references', (t) => {
+  const f = fixture(t), dir = path.join(f.dir, 'skills');
+  const references = ['bugs/references/api.md', 'bugs/references/next-steps.md',
+    'perf/references/assessment.md', 'findings/references/manual-updates.md'];
+  f.run(['install', '--dir', dir]);
+  const installed = JSON.parse(fs.readFileSync(path.join(dir, '.bug-scan-installed.json'), 'utf8')).skills;
+  for (const name of installed) {
+    const skill = path.join(dir, name, 'SKILL.md');
+    for (const [, link] of fs.readFileSync(skill, 'utf8').matchAll(/\]\(([^)]+)\)/g)) {
+      if (/^https?:/.test(link)) continue;
+      assert.ok(fs.existsSync(path.resolve(path.dirname(skill), link)), `${name}: missing ${link}`);
+    }
+  }
+  for (const name of references) {
+    const file = path.join(dir, `bug-scan-${name}`);
+    assert.equal(fs.readFileSync(file, 'utf8'), fs.readFileSync(path.join(ROOT, 'skills', name), 'utf8'));
+    fs.writeFileSync(file, 'stale reference\n');
+  }
+  f.run(['install', '--dir', dir]);
+  for (const name of references) assert.equal(fs.readFileSync(path.join(dir, `bug-scan-${name}`), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'skills', name), 'utf8'));
+  f.run(['install', '--dir', dir, '--uninstall']);
+  for (const name of references) assert.equal(fs.existsSync(path.join(dir, `bug-scan-${name}`)), false);
+});
+
 test('bug-scan skill migration preserves the old installation on a destination collision', (t) => {
   const f = fixture(t), dir = path.join(f.dir, 'skills');
-  for (const name of ['code-scan-scan', 'bug-scan-scan']) {
+  for (const name of ['code-scan-bugs', 'bug-scan-bugs']) {
     fs.mkdirSync(path.join(dir, name), { recursive: true }); fs.writeFileSync(path.join(dir, name, 'SKILL.md'), name);
   }
-  fs.writeFileSync(path.join(dir, '.code-scan-installed.json'), JSON.stringify({ skills: ['code-scan-scan'] }));
+  fs.writeFileSync(path.join(dir, '.code-scan-installed.json'), JSON.stringify({ skills: ['code-scan-bugs'] }));
   const result = f.cmd(['install', '--dir', dir]); assert.notEqual(result.status, 0);
-  for (const name of ['code-scan-scan', 'bug-scan-scan']) assert.equal(fs.readFileSync(path.join(dir, name, 'SKILL.md'), 'utf8'), name);
+  for (const name of ['code-scan-bugs', 'bug-scan-bugs']) assert.equal(fs.readFileSync(path.join(dir, name, 'SKILL.md'), 'utf8'), name);
   assert.ok(fs.existsSync(path.join(dir, '.code-scan-installed.json')));
 });
 

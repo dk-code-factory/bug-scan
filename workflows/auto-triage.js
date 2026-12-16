@@ -1,7 +1,7 @@
 export const meta = {
   name: 'bug-scan-auto-triage',
   description: 'Triage bug-scan findings in groups: one agent per group checks each finding, corrects severity, estimates fix size, links existing GitHub or Jira issues',
-  whenToUse: 'Started by the bug-scan:auto-triage skill with the NEXT args printed by `bug-scan.js auto-triage start`',
+  whenToUse: 'Supervises a retained CLI auto-triage run with the NEXT args printed by `bug-scan.js auto-triage start`',
   phases: [
     { title: 'Triage', detail: 'one agent per group of findings; each claims, checks, searches issues and submits' },
   ],

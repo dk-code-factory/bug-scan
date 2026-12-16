@@ -59,7 +59,7 @@ codex plugin add bug-scan@bug-scan
 
 # Any Agent Skills host
 git clone https://github.com/dk-code-factory/bug-scan &amp;&amp; node bug-scan/bin/bug-scan.js install</code></pre>
-<p>Then either use the setup from the card above, or run <code>/bug-scan:benchmark</code> in your repository to benchmark Claude models on a sample of your own code and pick one there. The card's CLI commands need no <code>init</code> and use a fixed 40KB chunk; only <code>/bug-scan:scan</code> or <code>/bug-scan:benchmark</code> calibrates the chunk size for a Claude model.</p>
+<p>Then either use the setup from the card above, or run <code>/bug-scan:benchmark</code> in your repository to benchmark Claude models on a sample of your own code and pick one there. The card's CLI commands need no <code>init</code> and use a fixed 40KB chunk; chunk calibration is optional through <code>/bug-scan:calibrate</code> or the separately requested model benchmark. Scanning does not run either automatically.</p>
 </section>
 
 <footer><div><span class="footer-brand">[b] bug-scan</span><span>Independent model evaluations · MIT</span></div><div><a href="data.json">Anonymous dataset ↓</a><a href="https://github.com/dk-code-factory/bug-scan">Source ↗</a><a href="method.html">Method & limits ↗</a></div></footer>

@@ -18,7 +18,7 @@ bug-scan advance --scan 15 --ids 80,81 --to end --json
 A scan stops at candidates. Bug triage, performance review and performance alternatives require an
 explicit selection. Use `/bug-scan:bugs` or `/bug-scan:perf`; both use the same persisted-job API.
 See the complete [CLI and skill contract](skills/bugs/references/api.md), including preparation,
-resume, cost approval and compatibility aliases.
+resume and cost approval.
 
 ## Install
 
@@ -36,7 +36,8 @@ codex plugin marketplace add dk-code-factory/bug-scan
 codex plugin add bug-scan@bug-scan
 ```
 
-In Codex the skills are `bug-scan:scan`, `bug-scan:findings`, …. bug-scan keeps its store in
+In Codex invoke `$bug-scan:bugs`, `$bug-scan:perf`, `$bug-scan:findings`, and the other namespaced skills.
+bug-scan keeps its store in
 `~/.cache/bug-scan` and starts `codex exec` reviewers that need the network, which the Codex sandbox
 blocks, so the skills run `bug-scan.js` outside the sandbox through an escalation request (approve the
 `node …/bin/bug-scan.js` prefix once). With approvals off (`codex exec`, approval policy `never`) start
@@ -62,8 +63,10 @@ you): clone the repo and render its skills into `~/.agents/skills` (`--project` 
 git clone https://github.com/dk-code-factory/bug-scan && node bug-scan/bin/bug-scan.js install
 ```
 
-Outside Claude Code the skills are named `bug-scan-scan`, `bug-scan-findings`, … instead of
-`/bug-scan:scan`, `/bug-scan:findings`, ….
+The standalone installer names skills `bug-scan-bugs`, `bug-scan-perf`, `bug-scan-findings`, and so on.
+In Codex, invoke those as `$bug-scan-bugs` or `$bug-scan-perf`. Native Codex plugin installations
+use `$bug-scan:bugs` and `$bug-scan:perf`; Claude Code plugin installations use `/bug-scan:bugs`
+and `/bug-scan:perf`. The plugin exposes no compatibility skill aliases.
 
 ### Upgrading from code-scan
 
@@ -266,17 +269,18 @@ projects are anonymous. `npm run site:check` checks the public data schema and f
 - `/bug-scan:benchmark` — benchmark reviewer models and reasoning efforts on two batches of the repo's code
   (its biggest files, and small files of one area) — quality, all-in $/100KB and $/1k lines, best chunk
   size per model and effort — and pick what scans use. Optional; starts only when requested.
-- `/bug-scan:scan` — start, continue (same commit), restart (new HEAD; unchanged files skipped by
-  content hash), repeat, stop. Runs one or several registered review profiles side by side.
-- `/bug-scan:status` — progress, per-file state.
-- `/bug-scan:findings` — filter/sort/export findings (severity, type, category, path, triage, reported, …), read-only SQL.
-- `/bug-scan:triage` — confirmed / false_positive / fixed / wontfix / duplicate, with notes; set or classify finding types.
-- `/bug-scan:configure` — confirmation status (confirmed / not_confirmed / unchecked), separate from triage.
+- `/bug-scan:bugs` — find bug candidates, then independently triage explicitly selected findings.
+  Resume saved scans/jobs without starting another scan. Triage records verdict, corrected severity/type,
+  estimated fix LOC and tracker-search outcomes; it does not file issues.
+- `/bug-scan:perf` — discover named execution areas, find performance candidates in selected areas,
+  independently review selected findings, then explicitly compare alternatives and their saved scores.
+- `/bug-scan:status` — inspect, resume or stop a saved scan or selected-findings job.
+- `/bug-scan:findings` — filter, select, export and inspect findings and stage history; manually update
+  disposition, confirmation and type. Manual annotations do not replace independent analysis.
+- `/bug-scan:config` — inspect or change user/repository settings and stage-cost approval thresholds.
+- `/bug-scan:cost` — preview selected-stage costs and approve an exact pending stage when requested.
+- `/bug-scan:calibrate` — optionally calibrate review chunk size when explicitly requested.
 - `/bug-scan:dupes` — duplicate groups and matching against existing GitHub/Jira issues.
-- `/bug-scan:auto-triage` — agent-driven triage of chosen findings (ids or filters) in groups of N
-  (default 5): each agent checks its findings against the checkout, sets real / false positive / wontfix /
-  unsure, corrects severity and type, estimates the production LOC of a fix (`fix_loc`) and links an existing GitHub
-  issue or PR. Never files anything.
 - `/bug-scan:verify` — double-check one finding (or each of several) in a fresh agent against the upstream
   default branch: reproduce, search for existing reports, file only if real and new, record the outcome.
 - `/bug-scan:report` — file findings to GitHub (or Jira via the Atlassian MCP), persisting what was filed.
@@ -285,6 +289,21 @@ projects are anonymous. `npm run site:check` checks the public data schema and f
   `security`, `memory`, `concurrency`, or your own.
 - `/bug-scan:compare` — compare scans (profiles/models on one commit, or one profile across commits);
   list, label, repeat and remove stored scans.
+
+Codex examples (natural-language requests after the skill mention):
+
+```text
+$bug-scan:bugs scan this repository
+$bug-scan:bugs triage findings 12 and 15 from scan 8
+$bug-scan:perf scan request handling for bottlenecks
+$bug-scan:perf review only findings 20 and 21 from scan 9
+$bug-scan:perf finish all remaining analysis for findings 20 and 21 from scan 9
+$bug-scan:findings mark findings 12 and 15 false positive with note "guarded by caller"
+$bug-scan:status resume job-4
+```
+
+Use actual saved scan, job and finding IDs. A plain scan ends at candidates; follow-up stages require
+an explicit selection. Settings requests use `config`; manual marking uses `findings`.
 
 After successfully filing an issue for a bug finding or completing a verified fix, the supervising
 AI can offer to star [bug-scan](https://github.com/dk-code-factory/bug-scan), at most once per

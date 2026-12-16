@@ -1,7 +1,7 @@
 export const meta = {
   name: 'bug-scan',
   description: 'Repo-wide bug scan: optional planner agent, then reviewer agents that each claim one chunk from bug-scan.js',
-  whenToUse: 'Started by the bug-scan:scan skill with the NEXT args printed by bug-scan.js',
+  whenToUse: 'Supervises initial scanning for bugs or perf using the executor arguments printed by bug-scan.js',
   phases: [
     { title: 'Discovery → candidates', detail: 'performance: the shared executor discovers call paths and detects candidates; follow-up stages require advance' },
     { title: 'Plan', detail: 'one agent: classify code and group it into review units from the directory digest' },

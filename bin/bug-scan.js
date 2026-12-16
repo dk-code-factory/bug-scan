@@ -6156,6 +6156,8 @@ function renderSkill(text, name) {
     .replace(/^If the plugin root above was not filled in.*\n\n?/m, '')
     .replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, PLUGIN_ROOT)
     .replace(/^name:\s*.*$/m, `name: bug-scan-${name}`)
+    .replace(/\]\(\.\.\/([a-z-]+)\//g, (link, sibling) =>
+      fs.existsSync(path.join(PLUGIN_ROOT, 'skills', sibling, 'SKILL.md')) ? `](../bug-scan-${sibling}/` : link)
     .replace(/\/bug-scan:([a-z-]+)/g, 'the bug-scan-$1 skill');
 }
 
@@ -6194,6 +6196,8 @@ function cmdInstall(a) {
     if (fs.existsSync(to) && !prev.includes(`bug-scan-${n}`)) die(`${to} exists and was not installed by bug-scan; remove it or use --dir`);
     fs.mkdirSync(to, { recursive: true });
     fs.writeFileSync(path.join(to, 'SKILL.md'), renderSkill(fs.readFileSync(path.join(src, n, 'SKILL.md'), 'utf8'), n));
+    const references = path.join(src, n, 'references');
+    if (fs.existsSync(references)) fs.cpSync(references, path.join(to, 'references'), { recursive: true });
     const policy = path.join(src, n, 'agents', 'openai.yaml');
     if (fs.existsSync(policy)) {
       fs.mkdirSync(path.join(to, 'agents'), { recursive: true });

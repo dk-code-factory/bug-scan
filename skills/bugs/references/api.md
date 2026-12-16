@@ -191,8 +191,9 @@ privately for recovery; validated completed results cannot be replaced.
 
 `bugs` and `perf` own their respective pipelines. `findings`, `status`, `compare`, `profiles`,
 `benchmark`, `calibrate`, `config`, `cost`, `verify` and `report` cover supporting operations.
-`scan` routes to the matching pipeline; `auto-triage` routes explicit bug triage to `bugs`;
-`configure` remains the manual-confirmation compatibility entry. `triage` and `dupes` retain
-manual bookkeeping compatibility. No skill automatically requests the expensive follow-up stages.
+`findings` owns manual disposition, confirmation and type updates; `dupes` manages duplicate groups
+and tracker matching. Independent bug triage belongs to `bugs`; performance review and alternatives
+belong to `perf`. Settings belong to `config`. There are no compatibility skill entries. No skill
+automatically requests the expensive follow-up stages.
 
 Performance area selection: `scan --type perf` returns a saved catalog and `performance.selection_required` until `resume --scan N --hot-paths ID,ID|all`. Inspect it with `perf areas --scan N --json`. Selection freezes at candidate detection; repeat preserves it. Performance list filters include `--area`, `--scoring-type Hot|Warm|Cold`, `--component`, `--group-by component`, and `--sort score:asc|desc`. The default is score descending with unavailable values last. Detail JSON exposes `scoring` (policy version, baseline, selected fix, alternatives, resource totals/assumptions/breakdown and stage identities). Estimated and negative scores remain explicit; unresolved results are unavailable. Reading findings never computes scores. Explicit review/alternatives reruns enrich old observations without a repository rescan.

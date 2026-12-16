@@ -42,14 +42,14 @@ knobs, run record (plugin version/commit, node, runner binary + version + exact 
   (on re-reviewed changed files), still there (found again, or on unchanged files that were skipped).
 
 Show the summary and table as printed; for long lists use `--limit` or `--json --out`-style redirection
-and give the user counts. Precision needs triage — suggest `/bug-scan:auto-triage` on the
+and give the user counts. Precision needs independent triage — suggest `/bug-scan:bugs` on the
 `only X` findings (`$CS query --scan A --not-seen-by B`) when the user wants to know who is right.
 
 ## Store
 
-- `$CS scans label <ref> <label>` · `$CS repeat <ref> [--commit same|<rev>] [--label l]` — same profile,
-  commit, plan, chunks and dismissed-findings context; prints any drift in runner/plugin versions, then
-  `RUN`/`NEXT`: launch as in `/bug-scan:scan` §3.
+- `$CS scans label <ref> <label>` · `$CS repeat --scan <ref> [--label l] --json` — same profile,
+  commit, plan, chunks and dismissed-findings context. Follow the bugs or perf skill for the saved
+  scan type; use the versioned JSON response and resume the returned scan if interrupted.
 - `$CS scans rm <ref> [--dry-run]` — ask first. Deletes findings only that scan reported unless they were
   triaged, confirmed or filed (those stay).
 

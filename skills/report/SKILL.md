@@ -34,14 +34,14 @@ One-off overrides on render: `--target`, `--group-by`, `--min-severity`, `--tria
 `--label`, plus any query filter (`--path`, `--severity`, `--ids`, ...).
 
 ## File
-1. Avoid refiling: findings are checked for an existing report by the auto-triage agent that validates
-   them (`/bug-scan:auto-triage --repo … [--jira …]`). `render` files only findings whose triager reported a
+1. Avoid refiling: selected bug findings are independently triaged through `/bug-scan:bugs`
+   with the requested trackers (`advance --scan N --ids ID,ID --trackers gh:owner/repo,jira:PROJ --json`). `render` files only findings whose triager reported a
    successful (`done`) search of every tracker in `dedupe_trackers` (default: the target); the rest are listed
    as HELD. Run `$CS dupes` if `group_by` is dupe-group.
 2. `$CS render [overrides]` → prints draft count, HELD findings, warnings (e.g. commit not pushed — tell the
    user; permalinks need it on the remote) and a manifest path. HELD findings: re-triage them with the command
    it prints; never pass `--allow-unsearched` unless the user explicitly says to file without a duplicate check.
-   0 drafts → say why (no confirmed findings? use `/bug-scan:triage`, or `--triage any`).
+   0 drafts → say why (no confirmed findings? request independent triage through `/bug-scan:bugs`; manual annotations belong to `/bug-scan:findings`).
 3. `$CS drafts` and show the user: target, the draft list (titles), and the full body of the first
    draft (read that one body file only). Ask for confirmation — every time, even if the user asked earlier
    to "publish" or "file": filing is public and hard to undo, and the drafts are what they approve.
