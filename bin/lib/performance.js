@@ -353,12 +353,18 @@ function validateAssessment(a, read, version = 1, { locate = false } = {}) {
     try { requireText(value, label); } catch (e) { errors.push(e.message); }
   }
   if (!Array.isArray(a.evidence) || !a.evidence.length) errors.push('assessment needs source evidence');
+  let evidenceError;
   for (const [field, item] of assessmentEvidence(a)) {
-    try { sourceEvidence(item, read, locate); } catch (e) { errors.push(`${field}: ${e.message}`); }
+    try {
+      sourceEvidence(item, read, locate);
+    } catch (e) {
+      errors.push(`${field}: ${e.message}`);
+      if (e.code) evidenceError ??= { code: e.code, details: e.details };
+    }
   }
   if (!Array.isArray(a.alternatives)) errors.push('alternatives must be an array');
   else if (a.confirmation === 'rejected' && (a.alternatives.length || a.preferred != null)) errors.push('rejected findings must skip solution analysis');
-  if (errors.length) throw new Error(errors.join('\n'));
+  if (errors.length) throw Object.assign(new Error(errors.join('\n')), evidenceError);
   if (a.confirmation === 'rejected') return a;
   const ids = new Set();
   for (const alt of a.alternatives) {
@@ -748,6 +754,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         try {
           if (r.text === '') throw new Error('assessment reply is empty');
           assessment = extractAssessment(r.text, RN.extractJson);
+          if (assessment == null) throw new Error('assessment reply must contain a complete JSON object');
           validateAssessment(assessment, read, scanSpec(scan).performance.assessmentVersion, { locate: true });
         } catch (e) {
           const feedback = [...new Set([detail.error, e.message].filter(Boolean).flatMap((message) => message.split('\n')))].join('\n');

@@ -941,12 +941,12 @@ test('rejected assessments report forbidden solutions with any finding evidence 
   });
 });
 
-test('an empty reply from a successful runner receives an assessment correction', (t) => {
+for (const [reply,reason] of [['', 'assessment reply is empty'], ['{"confirmation":"confirmed",', 'assessment reply must contain a complete JSON object']]) test(`an ${reply ? 'incomplete' : 'empty'} reply from a successful runner receives an assessment correction`, (t) => {
   const f = fixture(t, 'claude'); f.profile(); const id = f.start(); f.trial(id); f.apply(id); f.submit(id, f.claim(id));
-  const empty = path.join(f.dir, 'empty.json'), valid = path.join(f.dir, 'valid.json'), prompts = path.join(f.dir, 'prompts.jsonl');
-  fs.writeFileSync(empty, ''); fs.writeFileSync(valid, JSON.stringify(assessment()));
-  f.run(['run', id], null, { FAKE_PERF_ASSESSMENT: empty, FAKE_PERF_ASSESSMENT_CORRECTED: valid, FAKE_PERF_PROMPTS: prompts });
-  assert.match(fs.readFileSync(prompts, 'utf8'), /Previous attempt failed validation: assessment reply is empty/);
+  const invalid = path.join(f.dir, 'invalid.json'), valid = path.join(f.dir, 'valid.json'), prompts = path.join(f.dir, 'prompts.jsonl');
+  fs.writeFileSync(invalid, reply); fs.writeFileSync(valid, JSON.stringify(assessment()));
+  f.run(['run', id], null, { FAKE_PERF_ASSESSMENT: invalid, FAKE_PERF_ASSESSMENT_CORRECTED: valid, FAKE_PERF_PROMPTS: prompts });
+  assert.ok(fs.readFileSync(prompts, 'utf8').includes(`Previous attempt failed validation: ${reason}`));
   assert.equal(f.sql('SELECT state FROM perf_details WHERE scan_id=?', id)[0].state, 'done');
 });
 
