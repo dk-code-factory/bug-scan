@@ -254,28 +254,36 @@ function confidence(v) { if (!Number.isFinite(v) || v < 0 || v > 1) throw new Er
 function range(start, end, lines, name) {
   if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > lines.length) throw new Error(`invalid range for ${name}`);
 }
-function sourceEvidence(e, read) {
+function sourceEvidence(e, read, locate = false) {
   if (!e || typeof e !== 'object') throw new Error('source evidence required');
   const lines = read(e.path);
+  if (locate) locateEvidence(e, lines);
   range(e.line, e.end_line ?? e.line, lines, e.path);
   requireText(e.quote, 'evidence.quote');
   if (!lines.slice(e.line - 1, e.end_line ?? e.line).join('\n').includes(e.quote)) throw new Error(`evidence quote does not match ${e.path}:${e.line}`);
 }
-function locateAssessmentEvidence(a, read) {
+function assessmentEvidence(a) {
+  const evidence = (Array.isArray(a?.evidence) ? a.evidence : []).map((item, index) => [`evidence[${index}]`, item]);
+  if (a?.confirmation !== 'rejected' && Array.isArray(a?.alternatives)) a.alternatives.forEach((alt, index) => {
+    if (alt?.benefit?.evidence === 'measured') evidence.push([`alternatives[${index}].benefit.artifact`, alt.benefit.artifact]);
+  });
+  return evidence;
+}
+function locateEvidence(e, lines) {
   // Correct only an unambiguous source location, never the quote or its meaning. Retain submitted
   // offsets for review. Discovery stays strict because its edge locations also establish callers.
-  const evidence = [...(Array.isArray(a?.evidence) ? a.evidence : []),
-    ...(Array.isArray(a?.alternatives) ? a.alternatives.filter((x) => x.benefit?.evidence === 'measured').map((x) => x.benefit.artifact) : [])];
-  for (const e of evidence) {
-    if (!e || typeof e.quote !== 'string' || !e.quote.trim()) continue;
-    const lines = read(e.path), source = lines.join('\n');
-    if (Number.isInteger(e.line) && e.line > 0 && lines.slice(e.line - 1, e.end_line ?? e.line).join('\n').includes(e.quote)) continue;
-    const offset = source.indexOf(e.quote);
-    if (offset < 0 || source.indexOf(e.quote, offset + 1) >= 0) continue;
-    e.submitted_line = e.line ?? null; e.submitted_end_line = e.end_line ?? null;
-    e.line = source.slice(0, offset).split('\n').length;
-    e.end_line = e.line + e.quote.split('\n').length - 1;
-    e.location_basis = 'unique literal quote in pinned source';
+  if (typeof e.quote !== 'string' || !e.quote.trim()) return;
+  if (Number.isInteger(e.line) && e.line > 0 && lines.slice(e.line - 1, e.end_line ?? e.line).join('\n').includes(e.quote)) return;
+  const source = lines.join('\n'), offset = source.indexOf(e.quote);
+  if (offset < 0 || source.indexOf(e.quote, offset + 1) >= 0) return;
+  e.submitted_line = e.line ?? null; e.submitted_end_line = e.end_line ?? null;
+  e.line = source.slice(0, offset).split('\n').length;
+  e.end_line = e.line + e.quote.split('\n').length - 1;
+  e.location_basis = 'unique literal quote in pinned source';
+}
+function locateAssessmentEvidence(a, read) {
+  for (const [, e] of assessmentEvidence(a)) {
+    if (e && typeof e.quote === 'string' && e.quote.trim()) locateEvidence(e, read(e.path));
   }
   return a;
 }
@@ -331,22 +339,36 @@ function validateDiscovery(plan, read, eligible) {
   return plan;
 }
 
-function validateAssessment(a, read, version = 1) {
-  if (!a || !['confirmed', 'rejected'].includes(a.confirmation)) throw new Error('confirmation must be confirmed|rejected');
-  requireText(a.rationale, 'assessment rationale');
-  if (version < 2) requireText(a.next_action, 'next action');
-  if (!Array.isArray(a.evidence) || !a.evidence.length) throw new Error('assessment needs source evidence');
-  a.evidence.forEach((e) => sourceEvidence(e, read));
-  if (!Array.isArray(a.alternatives)) throw new Error('alternatives must be an array');
-  if (a.confirmation === 'rejected') {
-    if (a.alternatives.length || a.preferred != null) throw new Error('rejected findings must skip solution analysis');
-    return a;
+function validateAssessment(a, read, version = 1, { locate = false } = {}) {
+  if (!a) throw new Error('confirmation must be confirmed|rejected');
+  const errors = [];
+  if (!['confirmed', 'rejected'].includes(a.confirmation)) errors.push('confirmation must be confirmed|rejected');
+  const required = [['assessment rationale', a.rationale]];
+  if (version < 2) required.push(['next action', a.next_action]);
+  if (a.confirmation === 'confirmed') {
+    if (!['high', 'medium', 'low'].includes(a.impact)) errors.push('impact must be high|medium|low');
+    if (version >= 2 || a.impact_description !== undefined) required.push(['impact description', a.impact_description]);
   }
-  if (!['high', 'medium', 'low'].includes(a.impact)) throw new Error('impact must be high|medium|low');
-  if (version >= 2 || a.impact_description !== undefined) requireText(a.impact_description, 'impact description');
+  for (const [label, value] of required) {
+    try { requireText(value, label); } catch (e) { errors.push(e.message); }
+  }
+  if (!Array.isArray(a.evidence) || !a.evidence.length) errors.push('assessment needs source evidence');
+  let evidenceError;
+  for (const [field, item] of assessmentEvidence(a)) {
+    try {
+      sourceEvidence(item, read, locate);
+    } catch (e) {
+      errors.push(`${field}: ${e.message}`);
+      if (e.code) evidenceError ??= { code: e.code, details: e.details };
+    }
+  }
+  if (!Array.isArray(a.alternatives)) errors.push('alternatives must be an array');
+  else if (a.confirmation === 'rejected' && (a.alternatives.length || a.preferred != null)) errors.push('rejected findings must skip solution analysis');
+  if (errors.length) throw Object.assign(new Error(errors.join('\n')), evidenceError);
+  if (a.confirmation === 'rejected') return a;
   const ids = new Set();
   for (const alt of a.alternatives) {
-    requireText(alt.id, 'alternative id'); requireText(alt.change, 'proposed change');
+    requireText(alt?.id, 'alternative id'); requireText(alt.change, 'proposed change');
     if (ids.has(alt.id)) throw new Error('duplicate alternative id');
     ids.add(alt.id);
     if (!['assessed', 'unresolved'].includes(alt.status)) throw new Error('alternative status must be assessed|unresolved');
@@ -367,7 +389,6 @@ function validateAssessment(a, read, version = 1) {
         throw new Error('benefit estimates must be paired nonnegative numbers; static/modelled symbolic estimates must be paired strings; unquantified static reduction uses null/null');
       }
     }
-    if (b.evidence === 'measured') sourceEvidence(b.artifact, read);
     // Only divide a single alternative's reduction in identical units/scope/workload. Never rank
     // incomparable metrics or turn static operations into a runtime speedup.
     delete alt.benefit_per_loc;
@@ -656,6 +677,8 @@ function create(h) {
     return `PERFORMANCE ASSESSMENT\nPinned commit: ${scan.commit_sha}\nRepository: ${h.repoRoot()}\nCandidate: ${detail.candidate_json || JSON.stringify(finding)}\nProvisional suggestions (unassessed): ${detail.provisional_json}\n${reviewContext(scan, [{ path: finding.path }])}\n${scanSpec(scan).performance.assessment}
 == VALIDATOR CONTRACT ==
 Evidence quotes must be literal substrings of the pinned source within line..end_line (inclusive).
+Prefer a minimal sufficient evidence set of short single-line literal snippets. Recheck every
+reported evidence error; do not recreate approximate quotations or copy line-number prefixes.
 For multi-line quotes set end_line, preserve whitespace, and omit line-number prefixes. Read with
 git show COMMIT:path | nl -ba to check line numbers; do not cite current HEAD or guess offsets.
 Unknown benefit: evidence=unknown, before=null, after=null. Supported static reduction with unknown
@@ -695,8 +718,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           try {
             const previous = JSON.parse(fs.readFileSync(file, 'utf8'));
             if (previous.context_key !== contextKey(scan)) continue;
-            const a = locateAssessmentEvidence(extractAssessment(previous.text, RN.extractJson), read);
-            validateAssessment(a, read, scanSpec(scan).performance.assessmentVersion);
+            const a = extractAssessment(previous.text, RN.extractJson);
+            validateAssessment(a, read, scanSpec(scan).performance.assessmentVersion, { locate: true });
             recovered = a;
           } catch (e) { /* invalid saved result: obtain a fresh independent combined assessment */ }
           if (recovered) {
@@ -706,18 +729,52 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           }
         }
       }
-      // A single independent run performs confirmation and solution assessment. No separate verifier,
-      // no JSON-repair agent that could accidentally convert a provisional suggestion into a result.
-      const r = await agentCall({ ctx: { ...ctx, scanId: scan.id, onOutput: (text) => {
-        if (text.includes('ASSESSING_ALTERNATIVES')) db().prepare("UPDATE perf_details SET state='alternatives' WHERE scan_id=? AND finding_id=? AND owner=? AND state='confirming'").run(scan.id, detail.finding_id, owner);
-      } }, prompt: assessmentPrompt(scan, detail), kind: 'assessment', unit: detail.finding_id });
-      if (!r.ok) throw new Error(r.error || 'assessment runner failed');
-      const artifact = path.join(h.stateDir(), 'scans', String(scan.id), 'assessments', `${detail.finding_id}-${specHash(owner)}.json`);
-      fs.mkdirSync(path.dirname(artifact), { recursive: true });
-      const temporary = `${artifact}.${process.pid}.tmp`;
-      fs.writeFileSync(temporary, JSON.stringify({ context_key: contextKey(scan), finding: detail.finding_id, text: r.text, saved: now() }), { mode: 0o600 });
-      fs.renameSync(temporary, artifact);
-      submitAssessment(scan, detail.finding_id, owner, locateAssessmentEvidence(extractAssessment(r.text, RN.extractJson), read), read);
+      // Each attempt independently confirms the finding and assesses solutions. One bounded fresh
+      // attempt can correct a rejected reply; never use a JSON-only repair agent or relax validation.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let r;
+        try {
+          r = await agentCall({ ctx: { ...ctx, scanId: scan.id, ownsWork: () => !!db().prepare(
+            "SELECT 1 FROM perf_details WHERE scan_id=? AND finding_id=? AND owner=? AND state IN ('confirming','alternatives')"
+          ).get(scan.id, detail.finding_id, owner), onOutput: (text) => {
+            if (text.includes('ASSESSING_ALTERNATIVES')) db().prepare("UPDATE perf_details SET state='alternatives' WHERE scan_id=? AND finding_id=? AND owner=? AND state='confirming'").run(scan.id, detail.finding_id, owner);
+          } }, prompt: assessmentPrompt(scan, detail), kind: 'assessment', unit: detail.finding_id });
+          const emptyReply = r.exit === 0 && r.text === '' && !r.error;
+          if (!r.ok && !emptyReply) throw new Error(r.error || 'assessment runner failed');
+        } catch (e) {
+          if (attempt) throw new Error(`${detail.error}\nCorrection runner did not complete: ${e.message}`);
+          throw e;
+        }
+        const artifact = path.join(artifacts, `${detail.finding_id}-${specHash(owner)}${attempt ? '-correction' : ''}.json`);
+        fs.mkdirSync(artifacts, { recursive: true });
+        const temporary = `${artifact}.${process.pid}.tmp`;
+        fs.writeFileSync(temporary, JSON.stringify({ context_key: contextKey(scan), finding: detail.finding_id, text: r.text, saved: now() }), { mode: 0o600 });
+        fs.renameSync(temporary, artifact);
+        let assessment;
+        try {
+          if (r.text === '') throw new Error('assessment reply is empty');
+          assessment = extractAssessment(r.text, RN.extractJson);
+          if (assessment == null) throw new Error('assessment reply must contain a complete JSON object');
+          validateAssessment(assessment, read, scanSpec(scan).performance.assessmentVersion, { locate: true });
+        } catch (e) {
+          const feedback = [...new Set([detail.error, e.message].filter(Boolean).flatMap((message) => message.split('\n')))].join('\n');
+          if (attempt || h.stopping()) throw new Error(feedback);
+          const retry = tx((d) => {
+            const current = getScan(scan.id);
+            if (current.status !== 'active') return false;
+            const why = h.limitReason(current);
+            if (why) { setScanStatus(scan.id, 'stopped'); h.cfgSet(`stop_reason:${scan.id}`, why); return false; }
+            return d.prepare("UPDATE perf_details SET state='confirming',error=?,updated=? WHERE scan_id=? AND finding_id=? AND owner=? AND state IN ('confirming','alternatives')")
+              .run(feedback, now(), scan.id, detail.finding_id, owner).changes > 0;
+          });
+          if (!retry) throw new Error(feedback);
+          detail = { ...detail, error: feedback };
+          h.log(`assessment #${detail.finding_id}: validation failed; retrying once with feedback: ${e.message}`);
+          continue;
+        }
+        submitAssessment(scan, detail.finding_id, owner, assessment, read);
+        return;
+      }
     } catch (e) {
       db().prepare("UPDATE perf_details SET state='failed',error=?,owner=NULL,updated=? WHERE scan_id=? AND finding_id=? AND owner=?")
         .run(e.message, now(), scan.id, detail.finding_id, owner);

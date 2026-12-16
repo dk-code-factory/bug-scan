@@ -118,6 +118,19 @@ test('native claims require ownership and validated pinned evidence; duplicate j
   api(f,['job','submit',a.jobId,claim.taskId,'--owner','native'],review);
   assert.equal(api(f,['status','--job',b.jobId]).jobs[0].status,'completed');
 });
+test('untracked measurement evidence retains its stage API error code', t => {
+  const {f,id}=ready(t);
+  api(f,['advance','--scan',id,'--all-ready']);
+  const job=api(f,['advance','--scan',id,'--all-ready','--to','end','--prepare']).jobs[0];
+  const claim=api(f,['job','claim',job.jobId,'--owner','native']).task;
+  assert.equal(claim.stage,'alternatives');
+  const {alternatives,preferred,selection_rationale,measurement,current}=assessment();
+  Object.assign(alternatives[0].benefit,{evidence:'measured',artifact:{path:'src/untracked.txt',line:1,quote:'a measurement'}});
+  const result=f.cmd(['job','submit',job.jobId,claim.taskId,'--owner','native','--json'],{alternatives,preferred,selection_rationale,measurement,current});
+  const {error}=JSON.parse(result.stdout);
+  assert.equal(error.code,'invalid_evidence');
+  assert.match(error.message,/alternatives\[0\].benefit.artifact: source not tracked/);
+});
 function candidates(t, type='perf', runner='codex') {
   const f=fixture(t,runner);
   f.run(['profile','register','chosen','--type',type,'--stage','scan','--prompt',type==='perf'?'performance':'default','--model',runner==='claude'?'opus':`${runner}:m1`,'--no-plan']);

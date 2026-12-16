@@ -650,7 +650,8 @@ function pluginText(rel) {
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').replace(/^---[\s\S]*?---\n/, '').trim() : null;
 }
 /** Reviewer instructions as the plugin ships them now (agent definition and the reply-variant for runners). */
-function reviewerSnapshot() { return { agent: pluginText('agents/reviewer.md'), reply: pluginText('prompts/reviewer.md') }; }
+function reviewerReplyPath(performance = false) { return performance ? 'prompts/performance-reviewer.md' : 'prompts/reviewer.md'; }
+function reviewerSnapshot(performance = false) { return { agent: pluginText('agents/reviewer.md'), reply: pluginText(reviewerReplyPath(performance)) }; }
 function profileRow(r) { return r ? { ...r, spec: JSON.parse(r.spec_json) } : null; }
 function profileLabel(p) { return `${p.name}@${p.version}`; }
 function profileById(id) { return id ? profileRow(db().prepare('SELECT * FROM review_profiles WHERE id=?').get(Number(id))) : null; }
@@ -718,7 +719,6 @@ function specFromFlags(f) {
   const spec = {
     v: 1,
     prompt: pr.text.trim(),
-    reviewer: reviewerSnapshot(),
     runner: r.runner,
     model: modelId(r.model),
     // absent unless set, so profiles registered without it keep their hash
@@ -737,8 +737,8 @@ function specFromFlags(f) {
   if (f.type === 'perf' && (!f.stage || f.stage === 'scan') || f.type === undefined && pr.name === 'performance') {
     spec.performance = PERF.profileSnapshot(f.strategy);
     spec.planner = true;
-    spec.reviewer.reply = pluginText('prompts/performance-reviewer.md');
   } else if (f.strategy) die('--strategy requires a performance scan profile');
+  spec.reviewer = reviewerSnapshot(PERF.isPerformance(spec));
   const chunkSource = f['chunk-kb'] !== undefined ? '--chunk-kb' : cal ? 'calibrated' : 'default (not calibrated)';
   return { spec, chunkSource, promptSource: f['prompt-file'] ? `file ${path.basename(f['prompt-file'])} → prompt ${pr.name} (${pr.hash})` : `prompt ${pr.name} (${pr.hash})` };
 }
@@ -803,11 +803,12 @@ function runRecord(p, extra = {}) {
   const argv = runner ? RN.RUNNERS[runner].argv({ prompt: '<prompt>', model: s.model ? RN.splitModel(s.model).model : null, effort: s.effort, cwd: '<repo>', full: false,
     extra: Array.isArray(s.runnerArgs) ? s.runnerArgs : undefined }) : null;
   const host = RN.detectHost();
-  const cur = reviewerSnapshot();
+  const performance = PERF.isPerformance(s);
+  const cur = reviewerSnapshot(performance);
   const drift = [];
   if (s.reviewer) {
     if ((cur.agent || '') !== (s.reviewer.agent || '')) drift.push('agents/reviewer.md (Workflow reviewers use the installed agent definition; runner and --rules reviewers get the profile\'s copy)');
-    if ((cur.reply || '') !== (s.reviewer.reply || '')) drift.push('prompts/reviewer.md (runner reviewers get the profile\'s copy)');
+    if ((cur.reply || '') !== (s.reviewer.reply || '')) drift.push(`${reviewerReplyPath(performance)} (runner reviewers get the profile's copy)`);
   }
   return { at: now(), profile: { id: p.id, ref: profileLabel(p), hash: p.hash }, plugin: pluginInfo(), node: process.version,
     runner: runner ? { name: runner, bin, version: bin ? RN.version(runner) : null, argv } : null,
@@ -1501,27 +1502,31 @@ function cmdContinue(a) {
     if (getScan(scan.id).status==='done') { perf.summary(getScan(scan.id)).forEach(out); return; }
   }
   if (!['active', 'stopped'].includes(scan.status)) die(`scan ${scan.id} is ${scan.status}`);
-  // A live PID runner or a stopped scan can still have in-flight reviewers (including limit stops).
-  // Preserve their fresh claims; --reclaim, a dead PID runner, or an expired claim releases them.
-  const pidRun = /^pid:/.test(scan.workflow_task || '');
-  const mayBeRunning = !a.f.reclaim && (pidRun ? pidAlive(scan.workflow_task) : scan.status === 'stopped');
-  const keepClaimedSince = mayBeRunning ? new Date(Date.now() - CLAIM_LIVE_MS).toISOString() : null;
   costs.config(costs.parent({ scanId:scan.id },'review').operation,a.f['threshold-usd']);
   const head = git(['rev-parse', 'HEAD']).trim();
-  setScanStatus(scan.id, 'active');
-  db().prepare('DELETE FROM config WHERE key=?').run(`stop_reason:${scan.id}`);
-  if (a.f['max-usd'] !== undefined || a.f['max-5h-pct'] !== undefined || a.f.concurrency !== undefined) {
-    const o = applyLimitFlags(JSON.parse(scan.options_json), a.f);
-    if (a.f.concurrency !== undefined) o.lanes = parseConcurrency(a.f.concurrency);
-    checkRunnerLimits(o);
-    db().prepare('UPDATE scans SET options_json=? WHERE id=?').run(JSON.stringify(o), scan.id);
-    scan.options_json = JSON.stringify(o);
-  }
-  const why0 = limitReason(getScan(scan.id));
+  const { why: why0, keepClaimedSince } = tx((d) => {
+    const current = getScan(scan.id);
+    if (!['active', 'stopped'].includes(current.status)) throw new Error(`scan ${current.id} is ${current.status}`);
+    if (a.f['max-usd'] !== undefined || a.f['max-5h-pct'] !== undefined || a.f.concurrency !== undefined) {
+      const o = applyLimitFlags(JSON.parse(current.options_json), a.f);
+      if (a.f.concurrency !== undefined) o.lanes = parseConcurrency(a.f.concurrency);
+      checkRunnerLimits(o);
+      current.options_json = JSON.stringify(o);
+      d.prepare('UPDATE scans SET options_json=? WHERE id=?').run(current.options_json, scan.id);
+    }
+    scan.options_json = current.options_json;
+    const why = limitReason(current);
+    // A live runner or a stopped scan can still have in-flight claims.
+    const pidRun = /^pid:/.test(current.workflow_task || '');
+    const mayBeRunning = !a.f.reclaim && (pidRun ? pidAlive(current.workflow_task) : current.status === 'stopped');
+    const keepClaimedSince = mayBeRunning ? new Date(Date.now() - CLAIM_LIVE_MS).toISOString() : null;
+    if (!why && isPerf(current) && !mayBeRunning) perf.recover(current.id);
+    setScanStatus(current.id, why ? 'stopped' : 'active');
+    if (why) cfgSet(`stop_reason:${current.id}`, why);
+    else d.prepare('DELETE FROM config WHERE key=?').run(`stop_reason:${current.id}`);
+    return { why, keepClaimedSince };
+  });
   if (why0) {
-    // nothing to launch while a limit is crossed: the scan stays stopped, NEXT carries no workers
-    setScanStatus(scan.id, 'stopped');
-    cfgSet(`stop_reason:${scan.id}`, why0);
     out(`limit still crossed: ${why0} — not resuming`);
     out('NEXT ' + JSON.stringify({ cli: CLI, root: repoRoot(), scanId: scan.id, plan: false, workers: 0 }));
     return;
@@ -1536,7 +1541,6 @@ function cmdContinue(a) {
     }
     adoptPlan(scan.id);
   }
-  if (isPerf(scan) && !mayBeRunning) perf.recover(scan.id);
   const s1 = getScan(scan.id);
   const pk = JSON.parse(s1.options_json).replay ? reviveReplay(scan.id, keepClaimedSince) : tx(() => pack(s1, { keepClaimedSince }));
   const unplanned = !s1.plan_json && !so.noPlan && !so.planFrom && !so.replay;
@@ -5627,11 +5631,30 @@ async function agentCall({ ctx, prompt, kind, unit, full = false }) {
   const started = now();
   let r;
   try {
-    const workerScan = sourceOnly && ctx.scanId ? getScan(ctx.scanId) : null;
-    const why = workerScan && ((!ctx.stageJob && limitReason(workerScan)) || (!ctx.stageJob && kind !== 'path-audit' && workerScan.status !== 'active' ? `scan ${workerScan.id} is ${workerScan.status}` : null));
-    if (why || STOPPING) return { ok: false, error: why || 'worker stopped before admission' };
-    r = await RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
-    tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput }); } finally { release(); }
+    const admit = () => {
+      const workerScan = sourceOnly && ctx.scanId ? getScan(ctx.scanId) : null;
+      if (ctx.ownsWork && !ctx.ownsWork()) return { error: 'worker no longer owns the task' };
+      if (workerScan && !ctx.stageJob) {
+        const why = limitReason(workerScan);
+        if (why) {
+          if (ctx.ownsWork && workerScan.status === 'active') {
+            setScanStatus(workerScan.id, 'stopped');
+            cfgSet(`stop_reason:${workerScan.id}`, why);
+          }
+          return { error: why };
+        }
+        if (kind !== 'path-audit' && workerScan.status !== 'active') return { error: `scan ${workerScan.id} is ${workerScan.status}` };
+      }
+      if (STOPPING) return { error: 'worker stopped before admission' };
+      const pending = RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
+        tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput });
+      return { pending };
+    };
+    // Serialize scan and claim checks with worker launch for owned assessments.
+    const admission = ctx.ownsWork ? tx(admit) : admit();
+    if (admission.error) return { ok: false, error: admission.error };
+    r = await admission.pending;
+  } finally { release(); }
   if (!r.model) r.model = RN.defaultModel(ctx.runner);
   const priced = typeof r.costUsd === 'number' ? { usd: r.costUsd, estimated: false } : usageUsd(r.model || ctx.model, ctx.runner, r.usage);
   const u = r.usage || {};

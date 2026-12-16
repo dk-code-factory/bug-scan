@@ -58,6 +58,13 @@ module.exports = (prompt) => {
   if (prompt.startsWith('BUG TRIAGE')) return JSON.stringify({verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'source checked',
     evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]});
   if (prompt.startsWith('PERFORMANCE ASSESSMENT')) {
+    if (prompt.includes('Previous attempt failed validation:')) {
+      if (process.env.FAKE_PERF_ASSESSMENT_CORRECTION_FAIL) {
+        process.stderr.write(`${process.env.FAKE_PERF_ASSESSMENT_CORRECTION_FAIL}\n`);
+        process.exit(1);
+      }
+      if (process.env.FAKE_PERF_ASSESSMENT_CORRECTED) return fs.readFileSync(process.env.FAKE_PERF_ASSESSMENT_CORRECTED, 'utf8');
+    }
     if (process.env.FAKE_PERF_ASSESSMENT) return fs.readFileSync(process.env.FAKE_PERF_ASSESSMENT, 'utf8');
     if (process.env.FAKE_PERF_REJECT) return JSON.stringify({ ...assessment, confirmation: 'rejected', alternatives: [], preferred: null });
     return `ASSESSING_ALTERNATIVES\n${JSON.stringify(assessment)}`;
