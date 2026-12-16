@@ -65,9 +65,13 @@ other models or a runner. Do not select a foreign model merely because an old be
 3. Run `$CS cost check init-<initId> benchmark` for the **whole job**, including all candidates,
    effort refinement and size-search rounds; handle any approval request before launching.
    If you have the `Workflow` tool and every entry of NEXT `rounds` has `"runner":"claude"`:
-   `Workflow({ scriptPath: "${CLAUDE_PLUGIN_ROOT}/workflows/init.js", args: <the NEXT object> })` and wait
+   read `${CLAUDE_PLUGIN_ROOT}/workflows/init.js`, then call
+   `Workflow({ script: <the exact file contents>, args: <the NEXT object> })` and wait
    for the completion notification. Otherwise run the printed `RUN` command (`init run <id> --detach`)
    and tell the user it runs in the background; `$CS init status` shows when every candidate is done. Do not poll.
+   Use inline `script` for the first launch: a plugin-cache `scriptPath` may be outside the host's
+   readable project paths. For same-session resume, retain the returned `scriptPath` and run ID,
+   and pass the original args with `resumeFromRunId`; do not start a second benchmark job.
 4. `$CS init report` and show its table to the user as is (it is short): per candidate (model, effort)
    the chosen chunk size, qA / qB (share of all distinct issues found by any candidate in the biggest-files
    / small-files batch), the combined quality (weighted by how much of this repo's code is in big files),

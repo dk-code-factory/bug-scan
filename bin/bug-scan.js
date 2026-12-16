@@ -5240,7 +5240,8 @@ function atRun(id) {
 function atNext(run) {
   const pending = db().prepare("SELECT COUNT(*) n FROM triage_groups WHERE run_id=? AND state!='done'").get(run.id).n;
   if (pending) costs.ensure(`triage-${run.id}`, 'triage', { start:false });
-  const o = { cli: CLI, root: repoRoot(), costApproved:true, runId: run.id, groups: pending, lanes: Math.min(run.lanes || 10, Math.max(1, pending)) };
+  const o = { cli: CLI, root: repoRoot(), costApproved:true, runId: run.id, groups: pending, lanes: Math.min(run.lanes || 10, Math.max(1, pending)),
+    ownerPrefix: crypto.randomBytes(16).toString('hex') };
   const alias = modelAlias(run.model);
   if (alias) o.model = alias;
   if (run.effort) o.effort = run.effort;

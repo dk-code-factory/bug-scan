@@ -150,6 +150,22 @@ Legacy text commands retain their output format. New canonical commands return t
 
 ## JSON and Workflow scripts
 
+For a first native launch, read the installed `workflows/<entry>.js` and pass its exact contents as
+`Workflow({script: <file contents>, args: <prepared args object>})`. This applies to `scan`, `init`,
+`calibrate`, legacy `auto-triage`, `bugs` and `perf`. Do not pass a plugin-cache path as `scriptPath`:
+the host may reject paths outside its readable project directories. Inline scripts avoid copying
+files into the scanned repository or expanding the session's allowed directories. If the host
+cannot read the installed script or lacks Workflow, use the CLI runner for the persisted job.
+For same-session resume, retain the host-returned `scriptPath`, run ID and original args and pass
+`resumeFromRunId`; do not substitute an installed script path or regenerate args during replay.
+
+Legacy auto-triage NEXT objects include a CLI-generated `ownerPrefix`. The script uses this prefix
+and its attempt counter so replay repeats the same claim and release commands without clock or
+random calls. Each independent launch needs a fresh NEXT from `auto-triage start` or
+`auto-triage continue <runId>`; never launch the same saved NEXT concurrently. Old saved NEXT without
+the prefix must be refreshed before launch. After interruption, stop live workers before using
+`auto-triage continue <runId> --reclaim`; a normal continue does not release live claims.
+
 ```json
 {"apiVersion":1,"scanId":15,"jobs":[{"jobId":"job-3","status":"completed","counts":{"selected":2,"completed":2,"failed":0,"blocked":0},"results":[]}],"nextActions":[]}
 ```

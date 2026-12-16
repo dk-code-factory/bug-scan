@@ -193,7 +193,10 @@ test('deleted historical calibration prompts do not block fresh stage forecasts'
 });
 
 test('first legacy triage admission prices the selected model before direct or detached launch', (t) => {
-  const f=fixture(t); f.profile(); f.drain(f.start(),[bug]);
+  const f=fixture(t);
+  t.after(installRunner(f,'claude',`if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
+    throw Error('cost admission must stop before launching a worker');`));
+  f.profile(); f.drain(f.start(),[bug]);
   f.exec(`WITH RECURSIVE n(x) AS (SELECT 2 UNION ALL SELECT x+1 FROM n WHERE x<500)
     INSERT INTO findings(fingerprint,first_scan,last_scan,commit_sha,path,severity,category,title,created,updated)
     SELECT 'legacy-'||x,first_scan,last_scan,commit_sha,path,severity,category,title||x,created,updated FROM findings,n WHERE id=1;`);
@@ -1063,7 +1066,14 @@ test('OpenCode terminal errors invalidate earlier assistant text (#37)', () => {
 async function workflow(name, args, agent, extra = {}) {
   const source = fs.readFileSync(path.join(ROOT, 'workflows', name + '.js'), 'utf8').replace(/^export const meta =/, 'const meta =');
   const context = { args, agent, log() {}, phase() {}, parallel: (tasks) => Promise.all(tasks.map((fn) => fn())), ...extra };
-  return vm.runInNewContext(`(async () => { ${source}\n})()`, context);
+  // Match the host's deterministic sandbox, including on retry and replay paths.
+  return vm.runInNewContext(`
+    Date.now = Math.random = function () { throw Error('Workflow scripts must be deterministic'); };
+    const NativeDate = Date;
+    Date = class extends NativeDate {
+      constructor(...values) { if (!values.length) throw Error('Workflow scripts must be deterministic'); super(...values); }
+    };
+    (async () => { ${source}\n})()`, context);
 }
 
 for (const [name,args,command] of [
@@ -1078,13 +1088,48 @@ for (const [name,args,command] of [
 
 test('Workflow triage releases a failed owner before starting a replacement (#29)', async () => {
   let calls = 0, released = false;
-  const r = await workflow('auto-triage', { cli: CLI, root: ROOT, runId: 1, groups: 1, lanes: 1, costApproved:true }, async (prompt, opts) => {
+  const r = await workflow('auto-triage', { cli: CLI, root: ROOT, runId: 1, groups: 1, lanes: 1, costApproved:true, ownerPrefix:'a'.repeat(32) }, async (prompt, opts) => {
     if (opts.label.startsWith('release')) { assert.match(prompt, /release 1 --owner workflow-1-/); released = true; return { released: true }; }
     calls++;
     if (calls === 1) { assert.match(prompt, /claim 1 --owner workflow-1-/); return null; }
     assert.ok(released); return calls === 2 ? { group: 1, findings: 1 } : { group: null, findings: 0 };
   });
   assert.equal(r.groups, 1); assert.equal(r.failed_agents, 1);
+});
+
+test('Workflow triage owner prefixes are fresh on continue and stable on replay (#43)', async (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]);
+  const next = (text) => JSON.parse(text.match(/^NEXT (.+)$/m)[1]);
+  const first = next(f.run(['auto-triage', 'start', '--runner', 'claude']));
+  const second = next(f.run(['auto-triage', 'continue', first.runId]));
+  assert.match(first.ownerPrefix, /^[a-f0-9]{32}$/);
+  assert.match(second.ownerPrefix, /^[a-f0-9]{32}$/);
+  assert.notEqual(first.ownerPrefix, second.ownerPrefix);
+  async function replay(args) {
+    const prompts = [];
+    await workflow('auto-triage', args, async (prompt, opts) => {
+      prompts.push(prompt);
+      if (opts.label.startsWith('release')) return { released:true };
+      return prompts.length === 1 ? null : { group:null, findings:0 };
+    });
+    return prompts;
+  }
+  const prompts = await replay(first);
+  assert.deepEqual(await replay(first), prompts);
+  assert.equal(prompts.length, 3);
+  assert.ok(prompts[0].includes(`--owner workflow-${first.runId}-${first.ownerPrefix}-1`));
+  assert.ok(prompts[1].includes(`--owner workflow-${first.runId}-${first.ownerPrefix}-1`));
+  assert.ok(prompts[2].includes(`--owner workflow-${first.runId}-${first.ownerPrefix}-2`));
+  assert.notDeepEqual(await replay(second), prompts);
+});
+
+test('Workflow triage rejects old or malformed owner prefixes before claiming (#43)', async () => {
+  for (const ownerPrefix of [undefined, '', 'bad;token']) {
+    let calls = 0;
+    await assert.rejects(workflow('auto-triage', { cli:CLI, root:ROOT, runId:1, groups:1, costApproved:true, ownerPrefix },
+      async () => { calls++; }), /auto-triage continue 1/);
+    assert.equal(calls, 0);
+  }
 });
 
 for (const storeName of ['acme-private-project', 'abcdef012345']) test(`exports preserve ${storeName} costs and anonymize all identifiers (#23–#27)`, (t) => {
