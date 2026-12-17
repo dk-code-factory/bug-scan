@@ -119,7 +119,7 @@ test('disabled cost notices include the estimation progress message', () => {
     assert.deepEqual(notices,[]);
     const next={...desc,operation:'scan-2'};
     assert.throws(()=>context.ensure(next.operation,next.stage,{flag:'0',desc:next}),{code:'COST_APPROVAL'});
-    assert.match(notices[0],/estimating cost/);
+    assert.match(notices[0],/^Estimating cost/);
     assert.match(notices[1],/APPROVAL run cost approve/);
   } finally { d.close(); }
 });

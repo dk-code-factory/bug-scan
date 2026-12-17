@@ -246,7 +246,7 @@ function create(h) {
     const conf = config(operation);
     // Do not recompute forecasts after admission or on retries/resume.
     let row=db().prepare('SELECT * FROM cost_stages WHERE operation=? AND stage=?').get(operation,stage);
-    if (!row && conf.thresholdUsd !== null) emit(`COST ${operation} / ${stage}: estimating cost`);
+    if (!row && conf.thresholdUsd !== null) emit(`Estimating cost for ${operation} / ${stage}`);
     const e = row ? JSON.parse(row.estimate_json) : forecast(desc || descriptor(operation,stage));
     if (e.operation !== operation || e.stage !== stage) throw Error(`cost stage for ${operation} is ${e.stage}, not ${stage}`);
     const allowed = tx((d) => C.admit(d,e,conf,emit,start));

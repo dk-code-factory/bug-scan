@@ -215,7 +215,7 @@ test('foreign historical blobs never fetch or announce review before cost approv
     console.log(JSON.stringify({result:JSON.stringify({'src/a.js':[]}),total_cost_usd:0,usage:{input_tokens:0,output_tokens:0}}));`));
   const blocked=f.cmd(['run',scan],undefined,{GIT_TRACE:trace,GIT_NO_LAZY_FETCH:'0'});
   assert.equal(blocked.status,2,blocked.stderr);
-  assert.match(blocked.stderr,/estimating cost[\s\S]*APPROVAL run cost approve/);
+  assert.match(blocked.stderr,/Estimating cost[\s\S]*APPROVAL run cost approve/);
   assert.doesNotMatch(blocked.stdout+blocked.stderr,/reviewing \d+ chunk\(s\) in/);
   assert.doesNotMatch(fs.readFileSync(trace,'utf8'),/\bfetch\b/);
   assert.equal(f.sql('SELECT COUNT(*) n FROM cost_observations WHERE operation=?',`scan-${previous}`)[0].n,0);
