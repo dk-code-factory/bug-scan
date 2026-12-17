@@ -192,6 +192,46 @@ test('deleted historical calibration prompts do not block fresh stage forecasts'
   assert.equal(JSON.parse(job.payload_json).candidates[0].protocol,frozen);
 });
 
+test('foreign historical blobs never fetch or announce review before cost approval (#57)', (t) => {
+  const old=fixture(t,{'src/old.js':'historical source from another repository\n'});
+  const foreign=old.git('rev-parse','HEAD:src/old.js');
+  const f=fixture(t); f.profile(); const previous=f.start(); f.drain(previous);
+  const d=f.db();
+  try {
+    d.prepare('UPDATE files SET blob_sha=? WHERE scan_id=?').run(foreign,previous);
+    d.prepare(`INSERT INTO agent_runs(scan_id,kind,runner,started,ended,ok,input_tokens,output_tokens,cache_read,cache_write,usd)
+      VALUES(?,'review','claude','2026-12-01','2026-12-02',1,10,2,0,0,1)`).run(previous);
+  } finally { d.close(); }
+  f.write('src/a.js','function changed() { return 2; }\n'); f.commit();
+  const scan=f.start('p',['--threshold-usd','0']);
+  // A local promisor remote makes any accidental fetch observable without network access.
+  const remote=path.join(f.dir,'origin.git'); f.git('clone','--bare',f.repo,remote);
+  f.git('--git-dir='+remote,'config','uploadpack.allowFilter','true');
+  f.git('remote','set-url','origin',`file://${remote}`);
+  f.git('config','remote.origin.promisor','true');
+  f.git('config','remote.origin.partialclonefilter','blob:none');
+  const trace=path.join(f.dir,'git.trace');
+  t.after(installRunner(f,'claude',`if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
+    console.log(JSON.stringify({result:JSON.stringify({'src/a.js':[]}),total_cost_usd:0,usage:{input_tokens:0,output_tokens:0}}));`));
+  const blocked=f.cmd(['run',scan],undefined,{GIT_TRACE:trace,GIT_NO_LAZY_FETCH:'0'});
+  assert.equal(blocked.status,2,blocked.stderr);
+  assert.match(blocked.stderr,/estimating cost[\s\S]*APPROVAL run cost approve/);
+  assert.doesNotMatch(blocked.stdout+blocked.stderr,/reviewing \d+ chunk\(s\) in/);
+  assert.doesNotMatch(fs.readFileSync(trace,'utf8'),/\bfetch\b/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM cost_observations WHERE operation=?',`scan-${previous}`)[0].n,0);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM cost_loc WHERE blob=?',foreign)[0].n,0);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs WHERE scan_id=?',scan)[0].n,0);
+  assert.ok(f.sql('SELECT state FROM chunks WHERE scan_id=?',scan).every((r)=>r.state === 'pending'));
+  assert.equal(f.sql('SELECT workflow_task FROM scans WHERE id=?',scan)[0].workflow_task,null);
+  f.run(['cost','approve',`scan-${scan}`,'review']);
+  const admitted=f.cmd(['run',scan],undefined,{GIT_TRACE:trace});
+  assert.equal(admitted.status,0,admitted.stderr);
+  assert.match(admitted.stdout+admitted.stderr,/reviewing 1 chunk\(s\) in 1 lane\(s\)/);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?',scan)[0].status,'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='review'",scan)[0].n,1);
+  assert.doesNotMatch(fs.readFileSync(trace,'utf8'),/\bfetch\b/);
+});
+
 test('first legacy triage admission prices the selected model before direct or detached launch', (t) => {
   const f=fixture(t);
   t.after(installRunner(f,'claude',`if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}

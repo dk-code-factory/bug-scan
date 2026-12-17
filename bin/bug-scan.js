@@ -5743,6 +5743,7 @@ async function reviewLanes(scanId, ctx, lanes) {
   const res = { chunks: 0, findings: 0, failed: 0 };
   const at = costs.parent({ ...ctx, scanId }, 'review');
   costs.ensure(at.operation, at.stage);
+  log(`reviewing ${pendingChunks(scanId)} chunk(s) in ${lanes} lane(s)`);
   const attempts = new Map();
   let started = 0;
   const c0 = { ...ctx, scanId };
@@ -5916,13 +5917,12 @@ async function cmdRun(a, acquire = null) {
     if (!plan) {
       const fallback = self(['apply-plan', String(scan.id), '--fallback']);
       if (!fallback.ok) { log(`cannot settle heuristic planning: ${fallback.err}`); process.exitCode = 1; return; }
-      log('no plan; reviewing with the heuristic chunking');
+      log('no plan; using heuristic chunking');
     }
     scan = getScan(scan.id);
   }
   const workers = pendingChunks(scan.id);
   const lanes = Math.min(lanesMax, Math.max(1, workers));
-  log(`reviewing ${workers} chunk(s) in ${lanes} lane(s)`);
   const r = workers ? await reviewLanes(scan.id, ctx, lanes) : { chunks: 0, findings: 0, failed: 0 };
   const cur = getScan(scan.id);
   if (cur.workflow_task === runnerTask()) db().prepare('UPDATE scans SET workflow_task=NULL WHERE id=?').run(scan.id);
@@ -6328,8 +6328,11 @@ const perf = PERF.create({
 });
 
 // One Git process per bounded group, rather than per file. Count physical lines in pinned blobs.
-function costBlobLines(shas) {
-  const buffer=git(['cat-file','--batch'],{buffer:true,input:shas.join('\n')+'\n'}), counts=new Map();
+function costBlobLines(shas, { historical = false } = {}) {
+  // Old scans may belong to another repository. Never fetch their missing objects
+  // from this checkout's promisor remote just to improve a cost estimate.
+  const buffer=git(['cat-file','--batch'],{buffer:true,input:shas.join('\n')+'\n',
+    env:historical ? { GIT_NO_LAZY_FETCH:'1' } : undefined}), counts=new Map();
   let offset=0;
   for (const sha of shas) {
     const end=buffer.indexOf(10,offset);

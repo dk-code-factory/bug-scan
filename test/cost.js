@@ -166,6 +166,30 @@ test('cold LOC priming batches at most 64 blobs, reuses cache, and never caches 
   assert.equal(d.prepare("SELECT COUNT(*) n FROM cost_loc WHERE blob='absent'").get().n,0); d.close();
 });
 
+test('historical scan and calibration LOC reads are local-only, current source reads can fetch', () => {
+  const {d,h}=contextFixture(), reads=[];
+  try {
+    d.exec(`INSERT INTO files VALUES(1,'src/a','a','reviewed',NULL,NULL,'[]'),
+      (1,'src/b','b','excluded','performance: not selected',NULL,'[]');
+      ALTER TABLE scans ADD COLUMN options_json TEXT;
+      ALTER TABLE scans ADD COLUMN profile_hash TEXT;`);
+    h.countBlobs=(shas,{historical})=>{
+      reads.push({shas,historical}); return new Map(shas.map((sha)=>[sha,2]));
+    };
+    const context=require('../bin/lib/cost-context').create(h);
+    assert.equal(context.descriptor('scan-1','review',true).units,2);
+    assert.deepEqual(reads,[{shas:['a'],historical:true},{shas:['b'],historical:true}]);
+    d.exec('DELETE FROM cost_loc'); reads.length=0;
+    assert.equal(context.descriptor('scan-1','review').units,0);
+    assert.ok(reads.length > 0); assert.ok(reads.every((r)=>r.historical === false));
+    d.prepare(`INSERT INTO calibrations(id,model,sample_json,init_opts,status) VALUES(1,'codex:m',?,'{"fixed":true,"sizes":[8]}','done')`)
+      .run(JSON.stringify([{path:'src/old',sha:'old'}]));
+    reads.length=0;
+    context.descriptor('calibration-1','calibration',true);
+    assert.deepEqual(reads,[{shas:['old'],historical:true}]);
+  } finally { d.close(); }
+});
+
 test('runner accounting distinguishes missing or partial usage from reported zero', () => {
   const {RUNNERS}=require('../bin/lib/runners');
   const shapes=[
@@ -236,7 +260,10 @@ test('assessment ignores unavailable historical source while requiring its curre
       INSERT INTO perf_details VALUES(2,'done');`);
     h.getScan=(id)=>d.prepare('SELECT * FROM scans WHERE id=?').get(id);
     h.scanSpec=()=>({model:'m',runner:'codex',performance:{strategy:'bidirectional'}});
-    h.countBlobs=(shas)=>new Map(shas.map((sha)=>[sha,sha === 'a' ? 2 : null]));
+    h.countBlobs=(shas,{historical})=>new Map(shas.map((sha)=>{
+      assert.equal(historical,sha === 'unavailable');
+      return [sha,sha === 'a' ? 2 : null];
+    }));
     const context=require('../bin/lib/cost-context').create(h);
     const estimate=context.descriptor('scan-1','assessment');
     assert.match(estimate.workload,/bundled.*candidate density/);

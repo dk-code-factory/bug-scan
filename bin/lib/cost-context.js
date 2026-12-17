@@ -15,12 +15,12 @@ function create(h) {
     const stored = cfgGet(key), repo = cfgGet('cost_threshold_usd');
     return C.effective(stored === null ? undefined : JSON.parse(stored), repo === null ? undefined : JSON.parse(repo), C.readUser());
   }
-  function loc(sha) {
+  function loc(sha, historical = false) {
     const row = db().prepare('SELECT loc FROM cost_loc WHERE blob=?').get(sha);
     if (row) return row.loc;
     let n;
     if (h.countBlobs) {
-      n=h.countBlobs([sha]).get(sha);
+      n=h.countBlobs([sha], { historical }).get(sha);
       if (n == null) {
         const error=Error(`source Git blob unavailable: ${sha}`); error.code='COST_BLOB_UNAVAILABLE'; throw error;
       }
@@ -29,7 +29,7 @@ function create(h) {
     }
     db().prepare('INSERT OR IGNORE INTO cost_loc(blob,loc) VALUES(?,?)').run(sha,n); return n;
   }
-  function scanLoc(id, pending = false, discovery = false) {
+  function scanLoc(id, pending = false, discovery = false, historical = false) {
     const files=db().prepare('SELECT * FROM files WHERE scan_id=?').all(id).filter((f) =>
       f.state !== 'unchanged' && (f.state !== 'excluded' || discovery && f.reason === 'performance: not selected') && (!pending || f.state !== 'reviewed'));
     if (h.countBlobs) {
@@ -38,7 +38,7 @@ function create(h) {
       let batch=[],bytes=0;
       const flush=() => {
         if (!batch.length) return;
-        const counts=h.countBlobs(batch.map((f) => f.blob_sha));
+        const counts=h.countBlobs(batch.map((f) => f.blob_sha), { historical });
         tx((d) => { const put=d.prepare('INSERT OR IGNORE INTO cost_loc(blob,loc) VALUES(?,?)'); for (const [sha,n] of counts) if (n != null) put.run(sha,n); });
         batch=[];bytes=0;
       };
@@ -48,7 +48,7 @@ function create(h) {
     return files.reduce((n,f) => {
       if (f.state === 'unchanged' || (f.state === 'excluded' && !(discovery && f.reason === 'performance: not selected'))) return n;
       if (pending && f.state === 'reviewed') return n;
-      let lines = loc(f.blob_sha);
+      let lines = loc(f.blob_sha, historical);
       if (pending && f.slices_json) {
         const slices = JSON.parse(f.slices_json), done = JSON.parse(f.slices_done || '[]');
         if (slices.length) lines *= (slices.length - done.length) / slices.length;
@@ -84,7 +84,7 @@ function create(h) {
     if (operation.startsWith('scan-')) {
       const s = getScan(id), meta = scanMeta(s,stage), p = scanSpec(s)?.performance;
       const passes = stage === 'review' && p?.strategy === 'ensemble' ? 3 + +!!p.review : 1;
-      let units = scanLoc(id, !historical && stage === 'review', stage === 'discovery');
+      let units = scanLoc(id, !historical && stage === 'review', stage === 'discovery', historical);
       if (!historical && stage === 'discovery' && db().prepare('SELECT discovery_state FROM perf_scans WHERE scan_id=?').get(id)?.discovery_state === 'done') units=0;
       if (!historical && stage === 'path-audit' && db().prepare('SELECT path_audit_json FROM perf_trials WHERE scan_id=?').get(id)?.path_audit_json) units=0;
       let workload = `${Math.round(units)} scoped source LOC × ${passes} pass(es)`;
@@ -95,14 +95,14 @@ function create(h) {
           WHERE s.status='done' AND s.kind='scan' AND s.id!=? AND s.id IN (SELECT scan_id FROM perf_scans)`).all(id)
           .filter((old) => C.signature(scanMeta(old,'assessment')) === C.signature(meta))
           .flatMap((old) => {
-            try { return [{ n:old.candidates, loc:scanLoc(old.id) }]; }
+            try { return [{ n:old.candidates, loc:scanLoc(old.id,false,false,true) }]; }
             catch (e) { if (e.code !== 'COST_BLOB_UNAVAILABLE') throw e; return []; }
           }).filter((x) => x.loc > 0);
         const rate = density.length ? density.reduce((n,x) => n+x.n,0)/density.reduce((n,x) => n+x.loc,0) : C.EMPIRICAL.assessmentCandidatesPerLoc;
         units = historical ? counts : counts + scanLoc(id,true) * rate;
         workload = `${units.toFixed(1)} forecast candidates (${counts} queued; ${density.length ? 'historical' : 'bundled'} candidate density)`;
       } else units *= passes;
-      return { operation, ...meta, units, workload, productionLoc:scanLoc(id,false,stage === 'discovery'), scopeLoc:scanLoc(id,false,true), passes };
+      return { operation, ...meta, units, workload, productionLoc:scanLoc(id,false,stage === 'discovery',historical), scopeLoc:scanLoc(id,false,true,historical), passes };
     }
     if (operation.startsWith('triage-')) {
       const r = db().prepare('SELECT * FROM triage_runs WHERE id=?').get(id);
@@ -117,7 +117,7 @@ function create(h) {
       const candidates = [];
       for (const c of cals) {
         const sample = JSON.parse(c.sample_json), files = Array.isArray(sample) ? sample : [...sample.a, ...sample.b];
-        const lines = files.filter((f) => !h.isTest(f.path)).reduce((n,f) => n+loc(f.sha),0);
+        const lines = files.filter((f) => !h.isTest(f.path)).reduce((n,f) => n+loc(f.sha,historical),0);
         const io = JSON.parse(c.init_opts || '{}');
         // Cover all size-search rounds and possible effort refinement in one forecast.
         const rounds = io.fixed ? io.sizes.length : c.single ? 1 : Math.max(3, Math.ceil(Math.log(Math.max(c.sample_bytes/1024, c.medium_kb)/8)/Math.log(1.5)) + 2);
@@ -246,6 +246,7 @@ function create(h) {
     const conf = config(operation);
     // Do not recompute forecasts after admission or on retries/resume.
     let row=db().prepare('SELECT * FROM cost_stages WHERE operation=? AND stage=?').get(operation,stage);
+    if (!row) emit(`COST ${operation} / ${stage}: estimating cost`);
     const e = row ? JSON.parse(row.estimate_json) : forecast(desc || descriptor(operation,stage));
     if (e.operation !== operation || e.stage !== stage) throw Error(`cost stage for ${operation} is ${e.stage}, not ${stage}`);
     const allowed = tx((d) => C.admit(d,e,conf,emit,start));
