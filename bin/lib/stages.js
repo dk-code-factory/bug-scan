@@ -237,7 +237,7 @@ function create(h) {
       const blocked = j.selection.filter((p) => p.blocked || tasks.some((t) => t.finding_id === p.findingId && t.stage === 'review' && t.payload_json && JSON.parse(t.payload_json).confirmation === 'inconclusive')).length;
       let current = j.status;
       if (tasks.every((t) => t.state === 'completed')) current = 'completed';
-      else if (tasks.some((t) => t.state === 'failed')) current = 'failed';
+      else if (tasks.some((t) => t.state === 'failed') && !tasks.some((t) => ['queued','running'].includes(t.state)) && !h.pidAlive(j.runner_task)) current = 'failed';
       else if (current === 'running' && j.runner_task && !h.pidAlive(j.runner_task)) current = 'stopped';
       if (current !== j.status) db().prepare('UPDATE stage_jobs SET status=?,updated=? WHERE id=?').run(current,now(),j.id);
       const done = j.selection.filter((p) => !p.stage || tasks.filter((t) => t.finding_id === p.findingId).every((t) => t.state === 'completed')).length;
@@ -384,15 +384,38 @@ function create(h) {
   }
   function groupPrompt(tasks) {
     if (tasks.length===1) return prompt(tasks[0]);
-    return `BUG TRIAGE GROUP\n${P.SOURCE_ONLY}\nCheck each candidate independently. Return a JSON array with exactly one {taskId,result} per candidate.\n`+
+    return `BUG TRIAGE GROUP\n${P.SOURCE_ONLY}\nCheck each candidate independently. Return a JSON array with exactly one {taskId,result} per task.\n`+
+      `taskId must be the integer N from the == TASK N == heading, never the candidate's id (finding id). Expected taskIds: ${JSON.stringify(tasks.map((t) => t.id))}.\n`+
       tasks.map((t) => `== TASK ${t.id} ==\n${prompt(t)}`).join('\n');
   }
+  function groupResults(tasks,results) {
+    const expectedTaskIds=tasks.map((t) => t.id);
+    if (!Array.isArray(results)) fail('invalid_result','group result must be an array',{expectedTaskIds});
+    const normalized=results.map((r,itemIndex) => {
+      const id=r?.taskId, taskId=typeof id==='string' && /^\d+$/.test(id) ? Number(id) : id;
+      if (!r || typeof r!=='object' || Array.isArray(r) || !Number.isSafeInteger(taskId) || !expectedTaskIds.includes(taskId))
+        fail('invalid_result',`item ${itemIndex}: taskId must be an integer from the TASK heading, not the candidate id`,{itemIndex,taskId:id ?? null,expectedTaskIds});
+      return {...r,taskId};
+    });
+    if (normalized.length!==tasks.length || new Set(normalized.map((r) => r.taskId)).size!==tasks.length)
+      fail('invalid_result','group must contain exactly one result for each expected taskId',{expectedTaskIds,receivedTaskIds:normalized.map((r) => r.taskId)});
+    return normalized;
+  }
   function submitGroup(ref,owner,results) {
-    if (!Array.isArray(results)) fail('invalid_result','group result must be an array');
+    if (!owner || typeof owner!=='string') fail('owner_required','--owner required');
     const j=job(ref), owned=db().prepare("SELECT * FROM stage_tasks WHERE job_id=? AND owner=? AND state='running' ORDER BY id").all(j.id,owner);
-    if (!owned.length || results.length!==owned.length || new Set(results.map((r) => r.taskId)).size!==owned.length || owned.some((t) => !results.some((r) => r.taskId===t.id))) fail('ownership_lost','submit exactly the tasks owned by this worker');
-    for (const t of owned) validate(t,results.find((r) => r.taskId===t.id).result);
-    return tx(() => results.map((r) => submit(ref,r.taskId,owner,r.result)));
+    if (!owned.length) fail('ownership_lost','no running tasks are owned by this worker');
+    const normalized=groupResults(owned,results);
+    return tx(() => normalized.map((r) => {
+      try { return submit(ref,r.taskId,owner,r.result); }
+      catch (e) {
+        if (!['invalid_result','invalid_evidence'].includes(e.code)) throw e;
+        const error=`${e.code}: task ${r.taskId}: ${e.message}`;
+        const changed=db().prepare("UPDATE stage_tasks SET state='failed',owner=NULL,error=?,updated=? WHERE id=? AND job_id=? AND owner=? AND state='running'").run(error,now(),r.taskId,j.id,owner);
+        if (!changed.changes) fail('ownership_lost','task is not owned by this worker');
+        return publicTask(task(r.taskId));
+      }
+    }));
   }
   function work(ref) {
     const j=job(ref); if (['stopped','failed','completed'].includes(status(ref).status)) return {work:[],...status(ref)};
@@ -501,13 +524,9 @@ function create(h) {
                 const candidate=P.extractAssessment(attempt.text,RN.extractJson);
                 if (batch.length===1) saved=validate(t,candidate);
                 else {
-                  if (!Array.isArray(candidate) || candidate.length!==batch.length || new Set(candidate.map((r) => r.taskId)).size!==batch.length) continue;
-                  for (const item of batch) {
-                    const result=candidate.find((r) => r.taskId===item.id);
-                    if (!result) throw Error('saved group does not match its current lease');
-                    validate(item,result.result);
-                  }
-                  saved=candidate;
+                  const normalized=groupResults(batch,candidate);
+                  for (const item of batch) validate(item,normalized.find((r) => r.taskId===item.id).result);
+                  saved=normalized;
                 }
                 break;
               } catch { /* retry an invalid or differently grouped response independently */ }
