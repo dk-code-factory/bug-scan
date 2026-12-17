@@ -110,6 +110,19 @@ function contextFixture() {
     price,emit:()=>{},isTest:(p)=>p.startsWith('test/'),runnerOf:()=> 'codex',hash:JSON.stringify,calProtocol:()=> 'p',stateDir:()=>'/unused',cacheRoots:()=>[]};
   return {d,h,c:require('../bin/lib/cost-context').create(h),reads:()=>reads};
 }
+test('disabled cost notices include the estimation progress message', () => {
+  const {d,h}=contextFixture(), notices=[];
+  try {
+    h.emit=(s)=>notices.push(s);
+    const context=require('../bin/lib/cost-context').create(h);
+    context.ensure(desc.operation,desc.stage,{flag:'off',desc});
+    assert.deepEqual(notices,[]);
+    const next={...desc,operation:'scan-2'};
+    assert.throws(()=>context.ensure(next.operation,next.stage,{flag:'0',desc:next}),{code:'COST_APPROVAL'});
+    assert.match(notices[0],/estimating cost/);
+    assert.match(notices[1],/APPROVAL run cost approve/);
+  } finally { d.close(); }
+});
 test('performance compatibility includes frozen reviewer and prompt instructions', () => {
   const {d,h}=contextFixture();
   try {
