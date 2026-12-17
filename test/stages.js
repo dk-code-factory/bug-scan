@@ -161,19 +161,85 @@ test('mixed finding states resolve separately; an end job never adds unselected 
   assert.equal(rows.find(r=>r.id===ids[2]).stages.review.status,'not_requested');
   assert.equal(f.sql('SELECT COUNT(*) n FROM stage_tasks WHERE finding_id=?',ids[2])[0].n,0);
 });
-test('native grouped submission is atomic and a live claim cannot be reclaimed implicitly', t=>{
+test('native grouped submission preserves valid siblings and a live claim cannot be reclaimed implicitly', t=>{
   const {f,id,ids}=candidates(t,'bugs');
   const j=api(f,['advance','--scan',id,'--ids',ids.join(','),'--prepare']).jobs[0];
   const c=api(f,['job','claim',j.jobId,'--owner','native','--group']).task;
   assert.equal(c.tasks.length,3);
   assert.equal(JSON.parse(f.cmd(['resume','--job',j.jobId,'--json']).stdout).error.code,'already_running');
   const result={verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'checked',evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]};
-  const payload=c.tasks.map(t=>({taskId:t.taskId,result:{...result}})); payload[1].result={...result,evidence:[]};
-  assert.equal(JSON.parse(f.cmd(['job','submit',j.jobId,'group','--owner','native','--json'],payload).stdout).error.code,'invalid_result');
-  assert.equal(f.sql('SELECT COUNT(*) n FROM stage_results')[0].n,0);
-  payload[1].result=result;
-  api(f,['job','submit',j.jobId,'group','--owner','native'],payload);
+  assert.match(c.prompt,/taskId must be the integer N from the == TASK N == heading, never the candidate's id/);
+  const payload=c.tasks.map(t=>({taskId:String(t.taskId),result:{...result}}));
+  payload[1].result={...result,evidence:[{path:'src/a.js',line:2,quote:source.trimEnd()}]};
+  const submitted=api(f,['job','submit',j.jobId,'group','--owner','native'],payload).result;
+  assert.deepEqual(submitted.map(r=>r.status),['completed','failed','completed']);
+  assert.match(submitted[1].error,new RegExp(`invalid_evidence: task ${c.tasks[1].taskId}:`));
+  assert.equal(f.sql('SELECT COUNT(*) n FROM stage_results')[0].n,2);
+  const retry=api(f,['resume','--job',j.jobId,'--prepare']).jobs[0];
+  assert.equal(retry.counts.completed,2);
+  const claim=api(f,['job','claim',j.jobId,'--owner','retry','--group']).task;
+  assert.equal(claim.tasks.length,1);
+  assert.equal(claim.taskId,c.tasks[1].taskId);
+  api(f,['job','submit',j.jobId,claim.taskId,'--owner','retry'],result);
   assert.equal(api(f,['status','--job',j.jobId]).jobs[0].status,'completed');
+});
+test('group taskId errors identify malformed items and expected internal IDs without losing leases',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  // Make finding IDs differ from internal task IDs, as in a scan with older findings.
+  f.exec('UPDATE findings SET id=id+100; UPDATE seen SET finding_id=finding_id+100');
+  const j=api(f,['advance','--scan',id,'--ids',ids.map(id=>id+100).join(','),'--prepare']).jobs[0];
+  const c=api(f,['job','claim',j.jobId,'--owner','native','--group']).task;
+  const payload=c.tasks.map(t=>({taskId:t.taskId,result:{}}));
+  for (const bad of [null,{},true,'1.0',c.tasks[0].findingId]) {
+    const invalid=clone(payload); invalid[0]=bad===null ? null : {...invalid[0],taskId:bad};
+    const error=JSON.parse(f.cmd(['job','submit',j.jobId,'group','--owner','native','--json'],invalid).stdout).error;
+    assert.equal(error.code,'invalid_result');
+    assert.equal(error.details.itemIndex,0);
+    assert.deepEqual(error.details.expectedTaskIds,c.tasks.map(t=>t.taskId));
+  }
+  for (const invalid of [{},payload.slice(1),[payload[0],{...payload[1],taskId:String(payload[0].taskId)},payload[2]]]) {
+    const error=JSON.parse(f.cmd(['job','submit',j.jobId,'group','--owner','native','--json'],invalid).stdout).error;
+    assert.equal(error.code,'invalid_result');
+    assert.deepEqual(error.details.expectedTaskIds,c.tasks.map(t=>t.taskId));
+  }
+  assert.equal(f.sql("SELECT COUNT(*) n FROM stage_tasks WHERE state='running' AND owner='native'")[0].n,3);
+  const lost=JSON.parse(f.cmd(['job','submit',j.jobId,'group','--owner','other','--json'],payload).stdout).error;
+  assert.equal(lost.code,'ownership_lost');
+});
+test('status keeps queued native tasks claimable after a group failure',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const j=api(f,['advance','--scan',id,'--ids',ids.join(','),'--group-size','2','--prepare']).jobs[0];
+  const c=api(f,['job','claim',j.jobId,'--owner','native','--group']).task;
+  const result=JSON.parse(fake('BUG TRIAGE'));
+  api(f,['job','submit',j.jobId,'group','--owner','native'],c.tasks.map((t,i)=>({taskId:t.taskId,result:i?result:{...result,evidence:[]}})));
+  assert.equal(api(f,['status','--job',j.jobId]).jobs[0].status,'prepared');
+  const last=api(f,['job','claim',j.jobId,'--owner','last','--group']).task;
+  assert.equal(last.tasks.length,1);
+  assert.equal(api(f,['status','--job',j.jobId]).jobs[0].status,'prepared');
+  api(f,['job','submit',j.jobId,last.taskId,'--owner','last'],result);
+  assert.equal(api(f,['status','--job',j.jobId]).jobs[0].status,'failed');
+});
+test('polling detached status cannot stop subsequent batches after a task validation failure',async t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const gate=path.join(f.dir,'triage-gate');
+  const j=api(f,['advance','--scan',id,'--ids',ids.join(','),'--group-size','2','--detach'],null,
+    {FAKE_TRIAGE_BAD_TASK:'1',FAKE_WORKER_GATE:gate,FAKE_WORKER_GATE_MATCH:'Buffer ownership validation is missing'}).jobs[0];
+  const pid=Number(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task?.split(':')[1]);
+  const identity=RN.processIdentity(pid);
+  try {
+    await waitFor(()=>fs.existsSync(`${gate}.started`),'last batch did not start');
+    const active=api(f,['status','--job',j.jobId]).jobs[0];
+    assert.equal(active.status,'running'); assert.equal(active.counts.failed,1);
+    fs.writeFileSync(`${gate}.release`,'');
+    await waitFor(()=>api(f,['status','--job',j.jobId]).jobs[0].status==='failed','detached runner did not finish queued batches');
+    const s=api(f,['status','--job',j.jobId]).jobs[0];
+    assert.equal(s.counts.completed,2); assert.equal(s.counts.failed,1);
+    assert.deepEqual(s.results.map(r=>r.status),['failed','completed','completed']);
+  } finally {
+    fs.writeFileSync(`${gate}.release`,'');
+    api(f,['stop','--job',j.jobId,'--now']);
+    await waitFor(()=>!identity || RN.processIdentity(pid)!==identity,'detached runner survived cleanup');
+  }
 });
 test('stop and prepared recovery retain an end destination; detached resume launches only saved stages', async t=>{
   const {f,id}=ready(t);

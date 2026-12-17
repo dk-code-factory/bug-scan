@@ -177,6 +177,18 @@ is assumed. Responses may also contain `selection`, `results`, `estimates`, `typ
 `configuration_required`, `ownership_lost`, `invalid_evidence`, `budget_exhausted`, `not_found`.
 `nextActions` use `{command,args:[...]}`; callers do not parse shell snippets.
 
+Grouped `job submit job-N group --owner TOKEN` accepts one `{taskId,result}` per claimed
+task. Use the internal integer from the `== TASK N ==` heading, never the finding ID;
+numeric strings are also accepted. Missing, duplicate, malformed or unexpected IDs return
+`invalid_result` with the expected IDs and leave the lease intact. With valid task mapping,
+`invalid_result` and `invalid_evidence` validation failures produce per-task outcomes:
+valid tasks complete, while rejected tasks fail independently with a diagnostic naming
+the task and validation code. Unexpected errors abort the submission. Check each returned
+task's `status` and `error`; a successful submission can contain failed tasks. Resume
+retries failed tasks without discarding completed siblings. An individual task failure
+does not make an otherwise active job terminal while queued or running tasks remain,
+so polling cannot stop later batches. Explicit stops and runner errors can still end a job.
+
 Both `workflows/bugs.js` and `workflows/perf.js` accept exactly:
 
 ```json
