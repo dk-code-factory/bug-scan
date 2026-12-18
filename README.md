@@ -481,11 +481,12 @@ all selected files without a spending cap, independently assesses every candidat
 discovery path. `--prepare` prepares trials without execution. `--commit` allows a separate fixture
 experiment. No target repository changes, optimization implementation, or profiling workloads occur.
 
-If a combined assessment reply fails parsing, schema validation, or source validation, the worker
-can make one fresh attempt with validator feedback. The scan must remain active, and its concurrency
-and spending limits still apply.
-Replies from runs that complete without runner errors are retained privately. Runner failures and
-invalid second replies leave the assessment pending for continuation.
+If a combined assessment submission fails parsing, schema validation, or source validation, the worker
+can correct it with validator feedback, up to three submission attempts per unresolved task in the
+same session. The scan must remain active, and its concurrency and spending limits still apply.
+Accepted receipts remain valid even if the worker fails afterward. Work without an accepted receipt
+after a runner failure or exhausted submission attempts remains pending for continuation; private
+submission diagnostics and receipts are retained for recovery.
 
 The initial planning allowance is **$30–90 and 1–3 hours**, based on ordinary historical scans. The
 report replaces it with actual phase usage, durations and a range for the next experiment based on
@@ -634,3 +635,5 @@ Source-only workers can use explicit source-operation work units as a CPU proxy,
 Both findings command families share these default columns: **Score, Score state, Finding, Hot-path type, Area, Trigger relative to hot path, Total production LOC current→fix, Changed LOC**. The performance skill retains score, hot-path type and all assigned areas in its default response. Scores default to descending order, with stable finding-ID ties and unavailable scores last; `--sort score:asc|desc`, `--area`, `--scoring-type`, `--component` and `--group-by component` control the view. JSON and CSV retain inputs, scope, assumptions and breakdown; text/Markdown retain the complete table. Detail views show the selected evaluated fix, policy and stage identities.
 
 The best correctness-assessed fix may have a negative score. Current code always has a baseline of zero. Modeled scores and estimated LOC are labeled estimated. Missing inputs or unresolved correctness leave fix scores unavailable. Explicitly retaining current code records whether the fix lost or remains unresolved and why; it never turns an unavailable fix into zero. Scores are saved with scan, commit, review, alternatives and policy identities; browsing never performs analysis or writes scores. Historical missing fields display as unavailable. Enrich existing findings with explicit `advance --scan N --ids ... --to review --rerun`, then alternatives (or `--to end --rerun`), using saved discovery and pinned source without restarting scanning.
+
+Worker results now use validated MCP submissions and atomic receipts. Native Workflows use separately versioned prepared batches (version 2); refresh saved launch arguments. See [submission transport and recovery](documentation/submissions.md).

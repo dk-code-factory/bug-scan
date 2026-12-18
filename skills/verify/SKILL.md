@@ -61,7 +61,7 @@ For each finding id the user gives (one agent per finding, never batched into on
      Use `--runner` to select another installed CLI. Tell the user it runs unattended with full
      access before starting. Handle the CLI's stage approval request before launching a worker.
 6. When each agent finishes: relay its verdict and issue URL in one line; check `$CS show <id>` shows the triage
-   state and link it was told to record (record it yourself from its report if it did not); then
+   state and link it was told to record (never reconstruct store updates from its report); then
    `git worktree remove --force <dir>` (and its `-target` build dir if one was created).
 7. After several filings, list the new issues (`gh issue list --repo <upstream> --search "created:>=<today>"`)
    and make sure none duplicates another one or an older issue.
@@ -92,3 +92,5 @@ provide the repository link for manual starring; do not change accounts or crede
 - `$CS issues-sync` — refresh the state of every linked GitHub issue or PR: closed as completed (or PR merged) →
   finding `fixed`, closed as not planned → `wontfix`, closed as a duplicate → `duplicate`, reopened → back to `confirmed`; closes
   without a reason are recorded but leave the finding alone. `$CS show <id>` prints the state.
+
+Verification workers must record a validated outcome through the submission tool. Read receipts and stored outcomes after the worker ends. If recording is incomplete, resume the worker to correct its submission; never infer an update from final prose or repeat issue creation during correction.
