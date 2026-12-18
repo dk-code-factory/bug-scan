@@ -401,6 +401,35 @@ function create(h) {
       fail('invalid_result','group must contain exactly one result for each expected taskId',{expectedTaskIds,receivedTaskIds:normalized.map((r) => r.taskId)});
     return normalized;
   }
+  function replay(ref,owner,batch) {
+    const j=job(ref), ids=batch.map((t) => t.id);
+    // A saved group is stored under its first task; historical claims keep it reachable
+    // after that task completes and the remaining members form a smaller batch.
+    const attempts=db().prepare(`SELECT a.* FROM stage_attempts a JOIN stage_tasks t ON t.id=a.task_id
+      WHERE t.job_id=? AND EXISTS (SELECT 1 FROM stage_claims c WHERE c.owner=a.owner AND c.task_id IN (${ids.map(() => '?').join(',')}))
+      ORDER BY a.id DESC`).all(j.id,...ids);
+    for (const attempt of attempts) {
+      const claimed=db().prepare('SELECT t.* FROM stage_tasks t JOIN stage_claims c ON c.task_id=t.id WHERE t.job_id=? AND c.owner=? ORDER BY t.id').all(j.id,attempt.owner);
+      let results;
+      try {
+        const candidate=P.extractAssessment(attempt.text,RN.extractJson);
+        // Replay may have completed siblings before this worker wrote a reduced response.
+        results=Array.isArray(candidate) ? groupResults(claimed.filter((t) => candidate.some((r) => Number(r?.taskId)===t.id)),candidate)
+          : [{taskId:attempt.task_id,result:candidate}];
+        if (!results.some((r) => r.taskId===attempt.task_id)) continue;
+      } catch { continue; } // Unparseable or differently grouped responses cannot be replayed.
+      const completed=new Set();
+      for (const t of batch) {
+        const saved=results.find((r) => r.taskId===t.id);
+        if (!saved) continue;
+        try { submit(ref,t.id,owner,saved.result); completed.add(t.id); }
+        catch (e) { if (!['invalid_result','invalid_evidence'].includes(e.code)) throw e; }
+      }
+      batch=batch.filter((t) => !completed.has(t.id));
+      if (!batch.length) break;
+    }
+    return batch;
+  }
   function submitGroup(ref,owner,results) {
     if (!owner || typeof owner!=='string') fail('owner_required','--owner required');
     const j=job(ref), owned=db().prepare("SELECT * FROM stage_tasks WHERE job_id=? AND owner=? AND state='running' ORDER BY id").all(j.id,owner);
@@ -515,29 +544,15 @@ function create(h) {
             if (e.code === 'approval_required') { approval = true; break; } throw e;
           }
           if (!batch.length) break;
-          const t=batch[0];
-          const cfg = JSON.parse(t.config_json);
           try {
-            let saved;
-            for (const attempt of db().prepare('SELECT text FROM stage_attempts WHERE task_id=? ORDER BY id DESC').all(t.id)) {
-              try {
-                const candidate=P.extractAssessment(attempt.text,RN.extractJson);
-                if (batch.length===1) saved=validate(t,candidate);
-                else {
-                  const normalized=groupResults(batch,candidate);
-                  for (const item of batch) validate(item,normalized.find((r) => r.taskId===item.id).result);
-                  saved=normalized;
-                }
-                break;
-              } catch { /* retry an invalid or differently grouped response independently */ }
-            }
-            if (!saved) {
-              const result = await h.agentCall({ctx:{ runner:cfg.runner,model:cfg.model,effort:cfg.effort,extra:cfg.runnerArgs,
-                scanId:j.scan_id,stageJob:j.id,sourceOnly:true,costOperation:`job-${j.id}`,costStage:t.stage,network:cfg.trackers.length>0 },prompt:groupPrompt(batch),kind:t.stage,unit:batch.map((t) => t.finding_id).join(',')});
-              if (!result.ok) throw Error(result.error || 'stage runner failed');
-              db().prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(t.id,owner,result.text,now());
-              saved=P.extractAssessment(result.text,RN.extractJson);
-            }
+            batch=replay(ref,owner,batch);
+            if (!batch.length) continue;
+            const t=batch[0], cfg=JSON.parse(t.config_json);
+            const result = await h.agentCall({ctx:{ runner:cfg.runner,model:cfg.model,effort:cfg.effort,extra:cfg.runnerArgs,
+              scanId:j.scan_id,stageJob:j.id,sourceOnly:true,costOperation:`job-${j.id}`,costStage:t.stage,network:cfg.trackers.length>0 },prompt:groupPrompt(batch),kind:t.stage,unit:batch.map((t) => t.finding_id).join(',')});
+            if (!result.ok) throw Error(result.error || 'stage runner failed');
+            db().prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(t.id,owner,result.text,now());
+            const saved=P.extractAssessment(result.text,RN.extractJson);
             if (batch.length===1) submit(ref,t.id,owner,saved);
             else submitGroup(ref,owner,saved);
           } catch (e) { release(ref,owner,e.message); }
