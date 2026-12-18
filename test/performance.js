@@ -1755,3 +1755,35 @@ for(const runner of RN.ORDER) test(`${runner}: ensemble and combined assessments
   const kinds=f.sql('SELECT DISTINCT stage FROM submission_sessions').map(r=>r.stage);
   for(const kind of ['discovery','review','assessment'])assert.ok(kinds.includes(kind),kind);
 });
+test('reclaiming an assessment while it waits for a shared lane prevents obsolete admission',async t=>{
+  const f=fixture(t);f.profile();const id=f.start();f.trial(id);f.apply(id);f.submit(id,f.claim(id));
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));t.after(()=>d.close());
+  let stopped=false,queued=false,unblock,launched=0,ownedBeforeWait=false;
+  const gate=new Promise(resolve=>{unblock=resolve;});
+  const getScan=(scan)=>d.prepare('SELECT * FROM scans WHERE id=?').get(scan);
+  const logs=[];
+  const p=P.create({db:()=>d,tx:fn=>fn(d),getScan,
+    scanSpec:scan=>JSON.parse(d.prepare('SELECT spec_json FROM review_profiles WHERE id=?').get(scan.profile_id).spec_json),
+    now:()=>new Date().toISOString(),stateDir:()=>f.env.BUGSCAN_HOME,repoRoot:()=>f.repo,log:message=>logs.push(message),out:()=>{},
+    runnerTask:()=>`pid:${process.pid}`,stopping:()=>stopped,limitReason:()=>null,costStage:()=>{},
+    setScanStatus:(scan,status)=>d.prepare('UPDATE scans SET status=? WHERE id=?').run(status,scan),
+    catBlob:sha=>f.git('cat-file','blob',sha),
+    lsTree:sha=>f.git('ls-tree','-r',sha).split('\n').map(line=>{const [,blob,name]=line.match(/^\d+ blob ([a-f0-9]+)\t(.+)$/);return {path:name,sha:blob};}),
+    agentCall:async({ctx})=>{
+      ownedBeforeWait=!!ctx.ownsWork?.();
+      const release=await ctx.acquire();
+      try {if(!ctx.ownsWork || ctx.ownsWork())launched++;return {ok:false,error:'worker no longer owns the task'};}finally{release();}
+    },
+  });
+  const execution=p.execute(getScan(id),{acquire:async()=>{queued=true;await gate;return ()=>{};}},1,async()=>{});
+  try {
+    await waitFor(()=>queued,`assessment did not wait for lane: ${logs.join('; ')}`);
+    assert.equal(ownedBeforeWait,true);
+    assert.equal(f.sql("SELECT COUNT(*) n FROM perf_details WHERE state='confirming'")[0].n,1);
+    f.run(['continue','--scan',id,'--reclaim']);
+    assert.equal(f.sql('SELECT owner FROM perf_details')[0].owner,null);
+    stopped=true;unblock();await execution;
+    assert.equal(launched,0);
+    assert.equal(f.sql('SELECT assessment_json FROM perf_details')[0].assessment_json,null);
+  } finally {stopped=true;unblock();await execution;}
+});

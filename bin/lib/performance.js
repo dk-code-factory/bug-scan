@@ -730,11 +730,12 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           }
         }
       }
-      const r=await agentCall({ctx:{...ctx,scanId:scan.id},prompt:assessmentPrompt(scan,detail),kind:'assessment',unit:detail.finding_id,
+      const ownsAssessment=()=>(!ctx.ownsWork || ctx.ownsWork()) && !!db().prepare("SELECT 1 FROM perf_details WHERE scan_id=? AND finding_id=? AND owner=? AND state IN ('confirming','alternatives')").get(scan.id,detail.finding_id,owner);
+      const r=await agentCall({ctx:{...ctx,scanId:scan.id,ownsWork:ownsAssessment},prompt:assessmentPrompt(scan,detail),kind:'assessment',unit:detail.finding_id,
         submission:{owner,progress:(phase)=>{
           if(phase==='alternatives') db().prepare("UPDATE perf_details SET state='alternatives' WHERE scan_id=? AND finding_id=? AND owner=? AND state='confirming'").run(scan.id,detail.finding_id,owner);
         },tasks:[{id:detail.finding_id,schema:SCHEMAS.assessment,
-          owns:()=>!!db().prepare("SELECT 1 FROM perf_details WHERE scan_id=? AND finding_id=? AND owner=? AND state IN ('confirming','alternatives')").get(scan.id,detail.finding_id,owner),
+          owns:ownsAssessment,
           submit:(assessment)=>{
             validateAssessment(assessment,read,scanSpec(scan).performance.assessmentVersion,{locate:true});
             submitAssessment(scan,detail.finding_id,owner,assessment,read); return assessment;

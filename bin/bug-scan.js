@@ -1835,6 +1835,14 @@ function worktreeMatches(p, blob) {
   return r.status === 0 && r.stdout.trim() === blob;
 }
 
+function unresolvedChunkItems(scanId,items,d=db()) {
+  const file=d.prepare('SELECT state,slices_done FROM files WHERE scan_id=? AND path=?');
+  return items.filter((item)=>{
+    const row=file.get(scanId,item.path);
+    return row && row.state!=='reviewed' && (item.slice===undefined || !JSON.parse(row.slices_done || '[]').includes(item.slice));
+  });
+}
+
 function cmdClaim(a) {
   const scanId = Number(a.pos[0] || (pickScan(a.f) || {}).id);
   if (!scanId) { out('NONE'); return; }
@@ -1858,11 +1866,16 @@ function cmdClaim(a) {
   const got = tx((d) => {
     const scan = d.prepare('SELECT * FROM scans WHERE id=?').get(scanId);
     if (!scan || scan.status !== 'active') return null;
-    const c = d.prepare("SELECT * FROM chunks WHERE scan_id=? AND state='pending' ORDER BY ord LIMIT 1").get(scanId);
-    if (!c) return null;
+    let c,items;
+    for(;;) {
+      c=d.prepare("SELECT * FROM chunks WHERE scan_id=? AND state='pending' ORDER BY ord LIMIT 1").get(scanId);
+      if(!c) return null;
+      items=unresolvedChunkItems(scanId,JSON.parse(c.items_json),d);
+      if(items.length) break;
+      d.prepare("UPDATE chunks SET state='done',owner=NULL,claimed_at=NULL WHERE id=?").run(c.id);
+    }
     if (isPerf(scan)) d.prepare('UPDATE perf_scans SET candidate_started=1 WHERE scan_id=?').run(scanId);
     d.prepare("UPDATE chunks SET state='claimed', claimed_at=?, owner=? WHERE id=?").run(now(), a.f.owner ? String(a.f.owner) : null, c.id);
-    const items = JSON.parse(c.items_json);
     const st = d.prepare("UPDATE files SET state='in_progress' WHERE scan_id=? AND path=? AND state IN ('pending','partial')");
     for (const it of items) st.run(scanId, it.path);
     return { scan, c, items };
@@ -5719,7 +5732,7 @@ function atStatus(a) {
 //
 // `run` drives a scan (and auto-triage, calibration, init) with headless agent processes of any
 // supported CLI (bin/lib/runners.js) instead of Claude's Workflow tool. The runner claims work and
-// stores results itself, through child invocations of this CLI, so the agents only read code and
+// persists results itself through the shared in-process submission services. Agents read code and
 // submit through a scoped MCP bridge; workers need no database or source-write access.
 
 let STOPPING = false;
@@ -5849,7 +5862,7 @@ async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, check, produc
   if(submitArgs[0]==='submit') {
     format='map';
     const chunk=db().prepare('SELECT items_json FROM chunks WHERE id=?').get(Number(unit));
-    tasks=JSON.parse(chunk.items_json).map((it)=>({id:it.path+(it.slice!==undefined?'#'+it.slice:''),schema:{type:'array',items:{type:'object'}},
+    tasks=unresolvedChunkItems(ctx.scanId,JSON.parse(chunk.items_json)).map((it)=>({id:it.path+(it.slice!==undefined?'#'+it.slice:''),schema:{type:'array',items:{type:'object'}},
       submit:(payload)=>submitCommand([...submitArgs,'--file',it.path,...(it.slice!==undefined?['--slice',String(it.slice)]:[])],payload)}));
   } else {
     format='id-array';
@@ -5925,7 +5938,7 @@ async function reviewLanes(scanId, ctx, lanes) {
       if (/^NONE/.test(c.out.trim())) { const why = c.out.trim().match(/^NONE \((.*)\)/); if (why) log(`no more chunks: ${why[1]}`); break; }
       const chunkId = Number((c.out.match(/^CHUNK (\d+)/m) || [])[1]);
       INFLIGHT.chunks.set(chunkId, { scanId, owner });
-      const keys = JSON.parse(db().prepare('SELECT items_json FROM chunks WHERE id=?').get(chunkId).items_json).map((it)=>it.path+(it.slice!==undefined?'#'+it.slice:''));
+      const keys = unresolvedChunkItems(scanId,JSON.parse(db().prepare('SELECT items_json FROM chunks WHERE id=?').get(chunkId).items_json)).map((it)=>it.path+(it.slice!==undefined?'#'+it.slice:''));
       const scan = getScan(scanId), ensemble = isPerf(scan) && scanSpec(scan).performance.strategy === 'ensemble';
       const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'review', unit: chunkId, submitArgs: ['submit', String(scanId), String(chunkId), '--owner', owner],
         produce: ensemble ? () => perf.reviewChunk(scan, chunkId, c0, c.out, keys) : null,

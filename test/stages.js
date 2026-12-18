@@ -779,3 +779,65 @@ test('a crash after rejection preserves the failure and resumes unfinished disco
   assert.equal(f.sql('SELECT attempts FROM submission_tasks')[0].attempts,1);
   assert.equal(api(f,['resume','--scan',scanId]).status,'done');
 });
+for(const kind of ['scan','cal','slices']) test(`automatic ${kind} chunk retry omits accepted siblings from prompt and tasks`,t=>{
+  const f=fixture(t);f.run(['profile','register','bugs','--prompt','default','--model','codex:m1','--no-plan','--chunk-kb','40']);
+  const scan=api(f,['scan','--type','bugs','--profile','bugs','--prepare']).scanId;
+  if(kind==='cal') f.exec(`UPDATE scans SET kind='cal' WHERE id=${scan}`);
+  const first=kind==='slices'?['src/a.js#0','src/a.js#1']:['src/a.js','src/b.js'],remaining=first[1];
+  if(kind==='slices') f.exec(`UPDATE files SET state='excluded' WHERE scan_id=${scan} AND path='src/b.js';
+    UPDATE files SET slices_json='[{"start":1,"end":1},{"start":2,"end":2}]' WHERE scan_id=${scan} AND path='src/a.js';
+    UPDATE chunks SET items_json='[{"path":"src/a.js","slice":0,"start":1,"end":1},{"path":"src/a.js","slice":1,"start":2,"end":2}]' WHERE scan_id=${scan}`);
+  const marker=path.join(f.dir,'first-submission'),log=path.join(f.dir,'assigned.jsonl'),agent=path.join(f.dir,'partial-agent');
+  fs.writeFileSync(agent,`#!${process.execPath}\nconst fs=require('node:fs'),assert=require('node:assert/strict'),MCP=require(${JSON.stringify(path.resolve(__dirname,'fake-runners/mcp-client.js'))});
+if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
+const prompt=fs.readFileSync(0,'utf8'),keys=JSON.parse(prompt.match(/Assigned taskIds: (\\[.*\\])/)[1]),first=${JSON.stringify(first)},remaining=${JSON.stringify(remaining)};
+fs.appendFileSync(${JSON.stringify(log)},JSON.stringify(keys)+'\\n');
+(async()=>{const c=await MCP.client(MCP.config('codex',process.argv.slice(2)));try{
+if(!fs.existsSync(${JSON.stringify(marker)})){
+  assert.deepEqual(keys,first);fs.writeFileSync(${JSON.stringify(marker)},'started');
+  const result=await c.request('tools/call',{name:'submit_result',arguments:{result:{[first[0]]:[{line:1,severity:'high',type:'logic',category:'fixture',title:'Accepted once',detail:'source checked'}],[first[1]]:null}}});
+  assert.equal(result.structuredContent.outcomes[0].accepted,true);process.exitCode=8;
+}else{
+  assert.deepEqual(keys,[remaining]);assert.deepEqual(Object.keys(JSON.parse(prompt.match(/^Reply with exactly one JSON object[^\\n]*\\n(.+)$/m)[1])),[remaining]);
+  const result=await c.request('tools/call',{name:'submit_result',arguments:{result:{[remaining]:[]}}});assert.equal(result.structuredContent.accepted,true);
+}
+}finally{c.close();}})().catch(e=>{console.error(e);process.exitCode=1});\n`,{mode:0o755});
+  f.run(['run',scan],null,{BUGSCAN_CODEX_BIN:agent});
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?',scan)[0].status,'done');
+  assert.deepEqual(fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse),[first,[remaining]]);
+  assert.equal(f.sql("SELECT findings_n FROM files WHERE scan_id=? AND path='src/a.js'",scan)[0].findings_n,1);
+  assert.equal(f.sql(`SELECT COUNT(*) n FROM ${kind==='cal'?'cal_findings':'seen'} WHERE scan_id=?`,scan)[0].n,1);
+  const assigned=f.sql("SELECT allowed_tasks_json FROM submission_sessions WHERE stage='review' ORDER BY created").map(r=>JSON.parse(r.allowed_tasks_json));
+  assert.deepEqual(assigned,[first,[remaining]]);
+});
+function mixedNativeJob(t,gate) {
+  const f=fixture(t,'claude');f.profile();const id=api(f,['scan','--type','perf','--profile','perf']).scanId;
+  const original=api(f,['findings','list','--scan',id]).results[0].id;
+  f.exec(`INSERT INTO findings(fingerprint,first_scan,last_scan,commit_sha,path,line,severity,category,title,created,updated,type)
+    SELECT fingerprint||'-second',first_scan,last_scan,commit_sha,path,line,severity,'separate','Second candidate',created,updated,type FROM findings WHERE id=${original};
+    INSERT INTO seen(finding_id,scan_id,profile_id,severity,type,category,line,title)
+    SELECT last_insert_rowid(),scan_id,profile_id,severity,type,'separate',line,'Second candidate' FROM seen WHERE finding_id=${original};`);
+  const job=api(f,['advance','--scan',id,'--all-ready','--to','end','--concurrency','2','--prepare',...(gate==='approval'?['--approval-threshold-usd','0']:[])]).jobs[0];
+  if(gate==='approval') {assert.equal(f.cmd(['job','claim',job.jobId,'--owner','blocked','--json']).status,2);api(f,['cost','approve',job.jobId,'review']);}
+  const claim=api(f,['job','claim',job.jobId,'--owner','seed']).task;
+  api(f,['job','submit',job.jobId,claim.taskId,'--owner','seed'],RN.extractJson(fake(claim.prompt)));
+  api(f,['job','release',job.jobId,'--owner','seed']);
+  if(gate==='runner') f.exec(`UPDATE stage_tasks SET config_json=json_set(config_json,'$.runner','codex') WHERE stage='alternatives'`);
+  return {f,job};
+}
+test('native batch persists admitted work when a later stage awaits approval',t=>{
+  const {f,job}=mixedNativeJob(t,'approval'),batch=api(f,['job','batch',job.jobId]);
+  assert.equal(batch.work.length,1);assert.equal(batch.work[0].stage,'review');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM native_batches')[0].n,1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM stage_tasks WHERE state='running'")[0].n,1);
+  const recovered=api(f,['job','batch-status',job.jobId,batch.batchId]);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM stage_tasks WHERE state='running'")[0].n,0);
+  assert.equal(recovered.counts.failed,1);
+});
+test('native batch preparation releases every owner after a later unsupported runner',t=>{
+  const {f,job}=mixedNativeJob(t,'runner'),response=JSON.parse(f.cmd(['job','batch',job.jobId,'--json']).stdout);
+  assert.equal(response.error.code,'capability_missing');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM stage_tasks WHERE state='running'")[0].n,0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM submission_sessions WHERE state='active' AND operation=?",job.jobId)[0].n,0);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM native_batches')[0].n,0);
+});

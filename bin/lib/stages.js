@@ -479,17 +479,24 @@ function create(h) {
       });
       return {batchVersion:2,batchId:recover,operation:`job-${j.id}`,...status(ref)};
     }
-    const work=[];
-    for(let i=0;i<j.config.concurrency;i++) {
-      const owner=`native-${crypto.randomUUID()}`,tasks=claimGroup(ref,owner);
-      if(!tasks.length) break;
-      const cfg=JSON.parse(tasks[0].config_json);
-      if(cfg.runner!=='claude') {release(ref,owner);fail('capability_missing','native Workflow requires Claude; use CLI resume for the frozen runner');}
-      work.push({owner,stage:tasks[0].stage,model:cfg.model,effort:cfg.effort,prompt:groupPrompt(tasks),...nativeSession(ref,owner,tasks)});
+    const work=[],owners=[];
+    try {
+      for(let i=0;i<j.config.concurrency;i++) {
+        const owner=`native-${crypto.randomUUID()}`;owners.push(owner);
+        let tasks;
+        try {tasks=claimGroup(ref,owner);} catch(e) {if(e.code==='approval_required') break;throw e;}
+        if(!tasks.length) break;
+        const cfg=JSON.parse(tasks[0].config_json);
+        if(cfg.runner!=='claude') fail('capability_missing','native Workflow requires Claude; use CLI resume for the frozen runner');
+        work.push({owner,stage:tasks[0].stage,model:cfg.model,effort:cfg.effort,prompt:groupPrompt(tasks),...nativeSession(ref,owner,tasks)});
+      }
+      const batchId=crypto.randomUUID();
+      db().prepare('INSERT INTO native_batches(id,job_id,version,work_json,created) VALUES(?,?,2,?,?)').run(batchId,j.id,JSON.stringify(work),now());
+      return {batchVersion:2,batchId,operation:`job-${j.id}`,cliPath:path.resolve(__dirname,'../bug-scan.js'),repoPath:h.repoRoot(),storePath:h.stateDir(),work,...status(ref)};
+    } catch(e) {
+      tx(()=>{for(const owner of owners) release(ref,owner);});
+      throw e;
     }
-    const batchId=crypto.randomUUID();
-    db().prepare('INSERT INTO native_batches(id,job_id,version,work_json,created) VALUES(?,?,2,?,?)').run(batchId,j.id,JSON.stringify(work),now());
-    return {batchVersion:2,batchId,operation:`job-${j.id}`,cliPath:path.resolve(__dirname,'../bug-scan.js'),repoPath:h.repoRoot(),storePath:h.stateDir(),work,...status(ref)};
   }
   function work(ref) {
     const j=job(ref); if (['stopped','failed','completed'].includes(status(ref).status)) return {work:[],...status(ref)};

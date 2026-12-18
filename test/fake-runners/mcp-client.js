@@ -14,16 +14,53 @@ function config(runner,args) {
   if(file && fs.existsSync(path.resolve(file)))return JSON.parse(fs.readFileSync(file)).mcpServers.bug_scan_submission;
   return null;
 }
-async function client(server) {
+async function client(server,{requestTimeoutMs=10000,closeTimeoutMs=100}={}) {
   const child=spawn(server.command,server.args,{stdio:['pipe','pipe','pipe']});
-  let next=0,data=''; const requests=new Map();
-  child.stdout.on('data',(chunk)=>{data+=chunk;let at;while((at=data.indexOf('\n'))>=0){const line=data.slice(0,at);data=data.slice(at+1);try{const r=JSON.parse(line);const p=requests.get(r.id);if(p){requests.delete(r.id);r.error?p.reject(Error(r.error.message)):p.resolve(r.result);}}catch{}}});
-  child.on('error',(e)=>{for(const p of requests.values())p.reject(e);requests.clear();});
-  child.on('exit',()=>{for(const p of requests.values())p.reject(Error('MCP bridge exited'));requests.clear();});
-  function request(method,params={}) {return new Promise((resolve,reject)=>{const id=++next;requests.set(id,{resolve,reject});child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');});}
-  await request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'fake-agent',version:'1'}});
-  const discovered=await request('tools/list');
-  if(!discovered.tools.some((t)=>t.name==='submit_result'))throw Error('missing submit tool');
-  return {request,close:()=>child.stdin.end()};
+  let next=0,data='',stopped=null,killTimer;
+  const requests=new Map();
+  let resolveClosed;
+  const closed=new Promise((resolve)=>{resolveClosed=resolve;});
+  function finish() {clearTimeout(killTimer);resolveClosed();}
+  function close(error=Error('MCP client closed')) {
+    if(stopped)return closed;
+    stopped=error;
+    for(const p of requests.values()) {clearTimeout(p.timer);p.reject(error);}
+    requests.clear();
+    child.stdin.destroy();child.stdout.destroy();child.stderr.destroy();
+    if(child.pid && child.exitCode===null && child.signalCode===null) {
+      child.kill('SIGTERM');
+      killTimer=setTimeout(()=>child.kill('SIGKILL'),closeTimeoutMs);
+    } else finish();
+    return closed;
+  }
+  child.stdout.on('data',(chunk)=>{
+    data+=chunk;let at;
+    while((at=data.indexOf('\n'))>=0) {
+      const line=data.slice(0,at);data=data.slice(at+1);
+      let r;try{r=JSON.parse(line);}catch{continue;}
+      const p=requests.get(r?.id);
+      if(p) {requests.delete(r.id);clearTimeout(p.timer);r.error?p.reject(Error(r.error.message)):p.resolve(r.result);}
+    }
+  });
+  child.stderr.resume();
+  child.stdin.on('error',(e)=>{close(e);});
+  child.on('error',(e)=>{close(e);});
+  child.on('exit',()=>{close(Error('MCP bridge exited'));finish();});
+  function request(method,params={}) {
+    if(stopped)return Promise.reject(stopped);
+    return new Promise((resolve,reject)=>{
+      const id=++next;
+      const timer=setTimeout(()=>{close(Error(`MCP ${method} timed out after ${requestTimeoutMs}ms`));},requestTimeoutMs);
+      requests.set(id,{resolve,reject,timer});
+      try {child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n',(e)=>{if(e)close(e);});}
+      catch(e) {close(e);}
+    });
+  }
+  try {
+    await request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'fake-agent',version:'1'}});
+    const discovered=await request('tools/list');
+    if(!discovered?.tools?.some((t)=>t.name==='submit_result'))throw Error('missing submit tool');
+    return {request,close};
+  } catch(e) {await close(e);throw e;}
 }
 module.exports={config,client};

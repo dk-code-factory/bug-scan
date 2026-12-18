@@ -12,14 +12,15 @@ const MCP=require('./fake-runners/mcp-client');
 function fixture(t) {
   const d=new DatabaseSync(':memory:');S.migrate(d);d.exec('CREATE TABLE results(id TEXT PRIMARY KEY,value TEXT)');
   let depth=0;
-  const tx=(fn)=>{if(depth)return fn(d);d.exec('BEGIN IMMEDIATE');depth++;try{const r=fn(d);d.exec('COMMIT');return r;}catch(e){d.exec('ROLLBACK');throw e;}finally{depth--;}};
+  let beforeTransaction;
+  const tx=(fn)=>{if(depth)return fn(d);const before=beforeTransaction;beforeTransaction=null;before?.();d.exec('BEGIN IMMEDIATE');depth++;try{const r=fn(d);d.exec('COMMIT');return r;}catch(e){d.exec('ROLLBACK');throw e;}finally{depth--;}};
   const service=S.create({db:()=>d,tx});t.after(()=>{service.close();d.close();});
   const open=(tasks,format,progress)=>service.open({repository:'/repo',commit:'pinned',operation:'scan-1',owner:'worker-1',stage:'review'},tasks,progress,format);
   const task=(id,owns=()=>true)=>({id,owns,schema:{type:'object',required:['value'],properties:{value:{type:'string'}}},submit:(r)=>{
     if(typeof r?.value!=='string')throw new S.SubmissionError('invalid_result','value is required','result.value');
     d.prepare('INSERT INTO results VALUES(?,?)').run(String(id),r.value);return r;
   }});
-  return {d,service,open,task,submit:(s,result)=>service.request(s.id,s.token,'submit_result',{result})};
+  return {d,service,open,task,beforeTransaction:(fn)=>{beforeTransaction=fn;},submit:(s,result)=>service.request(s.id,s.token,'submit_result',{result})};
 }
 test('reject then correct in one session, immutable idempotent receipts and atomic persistence',t=>{
   const f=fixture(t),s=f.open([f.task('a')]);
@@ -27,7 +28,9 @@ test('reject then correct in one session, immutable idempotent receipts and atom
   assert.equal(f.d.prepare('SELECT COUNT(*) n FROM results').get().n,0);
   const accepted=f.submit(s,{value:'correct'});assert.equal(accepted.accepted,true);
   const retry=f.submit(s,{value:'correct'});assert.equal(retry.outcomes[0].idempotent,true);assert.equal(retry.outcomes[0].receiptId,accepted.outcomes[0].receiptId);
-  assert.equal(f.submit(s,{value:'replacement'}).outcomes[0].error.code,'accepted_conflict');
+  const conflict=f.submit(s,{value:'replacement'});
+  assert.equal(conflict.outcomes[0].error.code,'accepted_conflict');assert.equal(conflict.accepted,false);assert.equal(conflict.error.code,'accepted_conflict');
+  assert.equal(f.service.status(s.id).complete,true);
   assert.equal(f.d.prepare('SELECT COUNT(*) n FROM results').get().n,1);
   assert.equal(f.service.status(s.id).tasks[0].attempts,2);
   assert.equal(f.service.finish(s.id,{ok:false,exit:1}).complete,true);
@@ -108,4 +111,23 @@ test('final admission is checked after required MCP startup and before model spa
   const previous=process.env.BUGSCAN_CODEX_BIN;process.env.BUGSCAN_CODEX_BIN=fake;t.after(()=>{if(previous===undefined)delete process.env.BUGSCAN_CODEX_BIN;else process.env.BUGSCAN_CODEX_BIN=previous;});
   const r=await RN.runAgent({runner:'codex',prompt:'test',cwd:dir,submission:s,beforeSpawn:()=>{f.service.revoke('scan-1');return 'worker stopped during initialization';}});
   assert.equal(r.ok,false);assert.match(r.error,/stopped during initialization/);assert.equal(fs.existsSync(started),false);
+});
+test('revocation between request authorization and the result transaction prevents persistence',t=>{
+  const f=fixture(t),s=f.open([f.task('a')]);
+  f.beforeTransaction(()=>f.service.revoke('scan-1'));
+  const response=f.submit(s,{value:'must not persist'});
+  assert.equal(response.accepted,false);assert.equal(response.outcomes[0].error.code,'expired_session');
+  assert.equal(f.d.prepare('SELECT COUNT(*) n FROM results').get().n,0);
+  assert.equal(f.d.prepare('SELECT COUNT(*) n FROM submission_receipts').get().n,0);
+  assert.equal(f.service.status(s.id).state,'revoked');
+});
+test('map tool schema permits correcting only unresolved files and application checks initial coverage',t=>{
+  const f=fixture(t),s=f.open([f.task('a'),f.task('b')],'map');
+  const schema=f.service.request(s.id,s.token,'describe').tools[0].inputSchema.properties.result;
+  assert.deepEqual(Object.keys(schema.properties),['a','b']);assert.equal(schema.additionalProperties,false);
+  assert.ok(!schema.required?.length);
+  const partial=f.submit(s,{a:{value:'accepted'}});assert.equal(partial.accepted,false);assert.deepEqual(partial.unresolved,['b']);
+  assert.equal(partial.outcomes.find(r=>r.taskId==='b').error.code,'missing_task');
+  const corrected=f.submit(s,{b:{value:'corrected'}});assert.equal(corrected.accepted,true);
+  assert.deepEqual(f.service.status(s.id).tasks.map(r=>r.attempts),[1,2]);
 });
