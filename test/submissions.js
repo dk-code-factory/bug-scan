@@ -214,6 +214,20 @@ test('executor ownership validation and actual spawn exclude concurrent reclaim 
   competitor.prepare("UPDATE claims SET owner='reclaimed'").run();
   assert.equal(d.prepare('SELECT owner FROM claims').get().owner,'reclaimed');
 });
+test('denied final admission commits its stop state without spawning a worker',async t=>{
+  const f=fixture(t),s={...f.open([f.task('a')]),endpoint:await f.service.listen()};
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-denied-lock-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const fake=path.join(dir,'agent'),started=path.join(dir,'started');
+  fs.writeFileSync(fake,`#!/bin/sh\ntouch '${started}'\n`,{mode:0o755});
+  const previous=process.env.BUGSCAN_CODEX_BIN;process.env.BUGSCAN_CODEX_BIN=fake;
+  t.after(()=>{if(previous===undefined)delete process.env.BUGSCAN_CODEX_BIN;else process.env.BUGSCAN_CODEX_BIN=previous;});
+  const r=await RN.runAgent({runner:'codex',prompt:'fixture',cwd:dir,submission:s,
+    spawnTransaction:fn=>{f.d.exec('BEGIN IMMEDIATE');try{const r=fn();f.d.exec('COMMIT');return r;}catch(e){f.d.exec('ROLLBACK');throw e;}},
+    beforeSpawn:()=>{f.d.prepare('INSERT INTO results VALUES(?,?)').run('stop-reason','spend limit reached');return 'spend limit reached';}});
+  assert.equal(r.ok,false);assert.match(r.error,/spend limit reached/);
+  assert.equal(fs.existsSync(started),false);
+  assert.equal(f.d.prepare("SELECT value FROM results WHERE id='stop-reason'").get()?.value,'spend limit reached');
+});
 test('queued executor creates submission credentials only after acquiring its lane',async t=>{
   const f=fixture(t),originalNow=Date.now;
   let clock=originalNow(),releaseCount=0,unblock,queued=false;

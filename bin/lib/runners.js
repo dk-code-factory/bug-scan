@@ -620,11 +620,14 @@ async function runAgent({ runner, model, effort, prompt, cwd, full = false, netw
       // Required MCP initialization above must finish before entering that lock.
       const launch = () => {
         const denied=beforeSpawn?.();
-        if(denied) throw Error(denied);
+        if(denied) return denied;
         sin = r.stdin ? stdinFd(prompt) : null;
         child = spawn(bin, args, { cwd, env, detached: true, stdio: [sin ? sin.fd : 'ignore', 'pipe', 'pipe'] });
+        return null;
       };
-      if (spawnTransaction) spawnTransaction(launch); else launch();
+      const denied=spawnTransaction ? spawnTransaction(launch) : launch();
+      // Commit admission-side stop records even when no worker may launch.
+      if(denied) throw Error(denied);
       child.birthIdentity = processIdentity(child.pid);
       if (process.platform === 'linux') {
         child.outputPipes = new Set();
