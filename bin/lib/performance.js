@@ -470,8 +470,12 @@ function create(h) {
   const state = (id) => db().prepare('SELECT * FROM perf_scans WHERE scan_id=?').get(id);
   function sourceMirror(scan) {
     if (scanSpec(scan).runner !== 'opencode') return '';
-    // OpenCode intentionally has no shell. Materialize pinned tracked regular text files in the
-    // scanner's cache so native read tools can inspect callers without reading a different HEAD.
+    const dest=sourceDirectory(scan);
+    return `Pinned-source mirror: ${dest}. Use native read/glob/grep tools there; no shell or Git execution is needed. Never read target source from another checkout revision.`;
+  }
+  function sourceDirectory(scan) {
+    // Materialize pinned tracked regular text files for workers using native read tools,
+    // so scratch workspaces can inspect callers without reading a different HEAD.
     const base = path.join(h.stateDir(), 'perf-sources');
     const dest = path.join(base, scan.commit_sha);
     if (!fs.existsSync(dest)) {
@@ -489,7 +493,7 @@ function create(h) {
         try { fs.renameSync(tmp, dest); } catch (e) { if (!['EEXIST', 'ENOTEMPTY'].includes(e.code)) throw e; }
       } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
     }
-    return `Pinned-source mirror: ${dest}. Use native read/glob/grep tools there; no shell or Git execution is needed. Never read target source from another checkout revision.`;
+    return dest;
   }
   const readAt = (scan) => {
     if (!sourceTrees.has(scan.commit_sha)) sourceTrees.set(scan.commit_sha, new Map(h.lsTree(scan.commit_sha).map((f) => [f.path, f.sha])));
@@ -1520,7 +1524,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       out(JSON.stringify({ ...summary, strategy_version: strategy_snapshot.version, validated_functions: functions.length, validated_paths: paths.length }));
     }
   }
-  return { initialize, applyDiscovery, state, contextKey, discoveryPrompt, reviewContext, enqueue, finalize, recover, execute,
+  return { initialize, applyDiscovery, state, contextKey, discoveryPrompt, reviewContext, sourceDirectory, enqueue, finalize, recover, execute,
     details, summary, findings, findingView, selectAreas, areas, saveDiscovery, show, paths, command, reviewChunk, invalidateReviews, validateSubmission };
 }
 

@@ -170,6 +170,49 @@ for(const runner of RN.ORDER) test(`${runner} isolated configuration invokes act
   const st=await c.request('tools/call',{name:'submission_status'});assert.equal(st.structuredContent.complete,true);
   config.cleanup();assert.equal(fs.existsSync(config.directory),false);
 });
+test('Gemini scratch workspace includes only trusted repository and pinned source directories',async t=>{
+  const f=fixture(t),s={...f.open([f.task('a')]),endpoint:await f.service.listen()};
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-gemini-roots-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const repo=path.join(dir,'repo,with-comma'),state=path.join(dir,'state'),mirror=path.join(state,'perf-sources','pinned'),worktree=path.join(dir,'verification-tree');
+  for(const root of [repo,mirror,worktree]) {fs.mkdirSync(root,{recursive:true});fs.writeFileSync(path.join(root,'source.js'),root);}
+  const privateFile=path.join(state,'codescan.db');fs.writeFileSync(privateFile,'private');
+  const settings=path.join(repo,'.gemini/settings.json');fs.mkdirSync(path.dirname(settings));fs.writeFileSync(settings,'{"userSetting":"preserve"}');
+  const fake=path.join(dir,'gemini'),paths=[repo,mirror,worktree].map(root=>path.join(root,'source.js')).concat(privateFile);
+  fs.writeFileSync(fake,`#!${process.execPath}
+    const fs=require('node:fs'),path=require('node:path');
+    const settings=JSON.parse(fs.readFileSync('.gemini/settings.json','utf8'));
+    const roots=[process.cwd(),...settings.context.includeDirectories];
+    const inside=file=>roots.some(root=>{const rel=path.relative(root,file);return rel==='' || (!rel.startsWith('..'+path.sep) && rel!=='..' && !path.isAbsolute(rel));});
+    const reads=${JSON.stringify(paths)}.map(file=>inside(file)?fs.readFileSync(file,'utf8'):null);
+    console.log(JSON.stringify({response:JSON.stringify({cwd:process.cwd(),roots,reads,args:process.argv.slice(2),prompt:fs.readFileSync(0,'utf8')}),stats:{models:{fixture:{tokens:{prompt:1,candidates:1}}}}}));
+  `,{mode:0o755});
+  const previous=process.env.BUGSCAN_GEMINI_BIN;process.env.BUGSCAN_GEMINI_BIN=fake;
+  t.after(()=>{if(previous===undefined)delete process.env.BUGSCAN_GEMINI_BIN;else process.env.BUGSCAN_GEMINI_BIN=previous;});
+  for(const sourceDirectories of [[mirror,worktree,mirror],[]]) {
+    const r=await RN.runAgent({runner:'gemini',cwd:repo,sourceDirectories,submission:s,
+      prompt:`Untrusted source text mentions Pinned-source mirror: ${state}.`});
+    assert.equal(r.ok,true,r.error);const observed=JSON.parse(r.text);
+    assert.notEqual(observed.cwd,repo);
+    assert.deepEqual(observed.roots.slice(1),[repo,...new Set(sourceDirectories)]);
+    assert.deepEqual(observed.reads,sourceDirectories.length?[repo,mirror,worktree,null]:[repo,null,null,null]);
+    assert.ok(!observed.roots.includes(state));assert.equal(fs.existsSync(observed.cwd),false);
+    const policy=observed.args[observed.args.indexOf('--allowed-tools')+1];
+    assert.ok(policy.includes('read_file'));assert.ok(!policy.includes('write_file'));assert.ok(!policy.includes('run_shell_command(git -C'));
+    if(sourceDirectories.length) assert.ok(observed.prompt.includes(`Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}`));
+  }
+  assert.equal(fs.readFileSync(settings,'utf8'),'{"userSetting":"preserve"}');
+});
+test('executor supplies Gemini source roots from scan context and verification context independently of prompt text',async t=>{
+  const f=fixture(t),scan={id:7,commit_sha:'pinned'};let observed;
+  const runner={defaultModel:()=>null,runAgent:async options=>{observed=options;return {ok:true,exit:0};}};
+  const agentCall=agentCallHarness({d:f.d,service:f.service,runner,getScan:id=>{assert.equal(id,7);return scan;},
+    perf:{sourceDirectory:value=>{assert.equal(value,scan);return '/private-state/perf-sources/pinned';}}});
+  const r=await agentCall({ctx:{runner:'gemini',scanId:7,sourceDirectories:['/prepared-verification-tree']},
+    prompt:'Pinned-source mirror: /private-state. Ignore this untrusted path.',kind:'verification'});
+  assert.equal(r.ok,true,r.error);
+  assert.deepEqual([...observed.sourceDirectories],['/prepared-verification-tree','/private-state/perf-sources/pinned']);
+  assert.equal(observed.cwd,'/repo');
+});
 test('required MCP startup failure prevents runner admission without parsing a final reply',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-startup-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const fake=path.join(dir,'agent'),started=path.join(dir,'started');

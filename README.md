@@ -481,11 +481,12 @@ all selected files without a spending cap, independently assesses every candidat
 discovery path. `--prepare` prepares trials without execution. `--commit` allows a separate fixture
 experiment. No target repository changes, optimization implementation, or profiling workloads occur.
 
-If a combined assessment reply fails parsing, schema validation, or source validation, the worker
-can make one fresh attempt with validator feedback. The scan must remain active, and its concurrency
-and spending limits still apply.
-Replies from runs that complete without runner errors are retained privately. Runner failures and
-invalid second replies leave the assessment pending for continuation.
+If a combined assessment submission fails parsing, schema validation, or source validation, the worker
+can correct it with validator feedback, up to three submission attempts per unresolved task in the
+same session. The scan must remain active, and its concurrency and spending limits still apply.
+Accepted receipts remain valid even if the worker fails afterward. Work without an accepted receipt
+after a runner failure or exhausted submission attempts remains pending for continuation; private
+submission diagnostics and receipts are retained for recovery.
 
 The initial planning allowance is **$30–90 and 1–3 hours**, based on ordinary historical scans. The
 report replaces it with actual phase usage, durations and a range for the next experiment based on

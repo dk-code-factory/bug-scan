@@ -557,15 +557,16 @@ function killTree(child, sig) {
  * Submission workers initialize their required bridge before the final admission check and spawn.
  * Optional spawnTransaction synchronously wraps that check and fork in the executor's lock.
  */
-async function runAgent({ runner, model, effort, prompt, cwd, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput, beforeSpawn, spawnTransaction, submission }) {
+async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories = [], full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput, beforeSpawn, spawnTransaction, submission }) {
   const r = RUNNERS[runner];
   const bin = binOf(runner);
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
   let submissionConfig=null;
-  try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
+  try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission,{repository:cwd,sourceDirectories}); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
   catch(e) { if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);} return {ok:false,error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
   if(submissionConfig?.cwd) {
-    prompt+=`\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
+    prompt+=runner==='gemini' ? `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`
+      : `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
     cwd=submissionConfig.cwd;
   }
   let p = prompt, promptFile = null, ownDir = null;

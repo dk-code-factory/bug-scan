@@ -4,7 +4,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {spawn}=require('node:child_process');
 const NAME='bug_scan_submission';
-function prepare(runner,submission) {
+function prepare(runner,submission,{repository,sourceDirectories=[]}={}) {
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'bug-scan-mcp-')); fs.chmodSync(directory,0o700);
   try {
   const credentialFile=path.join(directory,'session.json');
@@ -24,7 +24,9 @@ function prepare(runner,submission) {
     cwd=path.join(directory,'workspace'); fs.mkdirSync(cwd,{mode:0o700});
     const relative={gemini:'.gemini/settings.json',agy:'.agents/mcp_config.json',cursor:'.cursor/mcp.json'}[runner];
     const file=path.join(cwd,relative);fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
-    fs.writeFileSync(file,JSON.stringify({mcpServers:{[NAME]:{...server,...(runner==='gemini'?{trust:true,includeTools:tools}:{})}}}),{mode:0o600});
+    const included=runner==='gemini' ? [...new Set([repository,...sourceDirectories].filter(Boolean).map((dir)=>fs.realpathSync(dir)))] : [];
+    fs.writeFileSync(file,JSON.stringify({mcpServers:{[NAME]:{...server,...(runner==='gemini'?{trust:true,includeTools:tools}:{})}},
+      ...(runner==='gemini'?{context:{includeDirectories:included}}:{})}),{mode:0o600});
     if(runner==='gemini') args.push('--allowed-tools',...tools.map((t)=>`${NAME}__${t}`));
     if(runner==='cursor') {
       const permissions=path.join(cwd,'.cursor/cli.json');

@@ -1180,6 +1180,35 @@ test('native triage batches retain ownership and host recovers unfinished work i
   assert.equal(f.sql("SELECT COUNT(*) n FROM triage_groups WHERE state='pending'")[0].n,1);
   const second=JSON.parse(f.run(['auto-triage','batch',1,'--json']));assert.notEqual(first.work[0].owner,second.work[0].owner);
 });
+test('native legacy triage pins the prepared HEAD for mixed-origin findings and later source reads',t=>{
+  const f=fixture(t);f.profile();
+  const firstCommit=f.git('rev-parse','HEAD');f.drain(f.start(),[bug]);
+  f.write('src/a.js','function a() { return 2; }\n');const secondCommit=f.commit();
+  f.drain(f.start(),[{...bug,title:'independent missing guard'}]);
+  assert.deepEqual(f.sql('SELECT commit_sha FROM findings ORDER BY id').map(r=>r.commit_sha),[firstCommit,secondCommit]);
+  f.write('src/a.js','// existing report #123\nfunction a() { return 3; }\n');const analysisCommit=f.commit();
+  f.run(['auto-triage','start','1,2','--runner','claude','--model','sonnet','--effort','low','--group-size','5']);
+  const batch=JSON.parse(f.run(['auto-triage','batch',1,'--json']));assert.equal(batch.work.length,1);
+  const work=batch.work[0],session=f.sql("SELECT * FROM submission_sessions WHERE operation='triage-1'")[0];
+  assert.equal(session.commit_sha,analysisCommit);assert.match(session.commit_sha,/^[a-f0-9]{40}$/);
+  assert.deepEqual(JSON.parse(session.allowed_tasks_json),['1','2']);
+  assert.equal(work.model,'sonnet');assert.equal(work.effort,'low');
+  assert.ok(work.prompt.includes(`pinned analysis commit ${analysisCommit}`));
+  assert.ok(work.prompt.includes(`git -C '${f.repo}' show '${analysisCommit}:<path>'`));
+  assert.match(work.prompt,/do not read source from working-tree paths or a later HEAD/);
+  assert.match(work.prompt,/#123 \(src\/a.js:1\)/);
+  assert.ok(!work.prompt.includes('in the current checkout'));
+  f.write('src/a.js','// later report #999\nfunction a() { return 4; }\n');const laterCommit=f.commit();
+  assert.notEqual(laterCommit,analysisCommit);
+  const saved=JSON.parse(f.sql('SELECT work_json FROM native_batches WHERE id=?',batch.batchId)[0].work_json)[0];
+  assert.equal(saved.prompt,work.prompt);assert.ok(!saved.prompt.includes(laterCommit));
+  const resultFile=path.join(f.dir,'triage-result.json');
+  fs.writeFileSync(resultFile,JSON.stringify([1,2].map(id=>({taskId:id,result:{id,verdict:'real',severity:'high',type:'logic',fix_loc:2,issue:null,issue_search:{},note:`Checked src/a.js at ${analysisCommit}.`}}))));
+  assert.equal(JSON.parse(f.run(work.submitArgs.map(arg=>arg==='<result-file>'?resultFile:arg))).accepted,true);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM submission_receipts WHERE session_id=?',session.id)[0].n,2);
+  assert.equal(f.sql('SELECT commit_sha FROM submission_sessions WHERE id=?',session.id)[0].commit_sha,analysisCommit);
+  assert.equal(f.sql('SELECT status FROM triage_runs WHERE id=1')[0].status,'done');
+});
 test('Workflow triage rejects stale batch contract before launching agents',async()=>{
   let calls=0;
   await assert.rejects(workflow('auto-triage',{batchVersion:1,cli:CLI,root:ROOT,runId:1},async()=>{calls++;}),/Refresh preparation/);

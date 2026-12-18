@@ -11,6 +11,10 @@ operation, stage, owner and assigned tasks outside worker payloads. Configuratio
 Claude `--mcp-config`; Codex per-invocation `mcp_servers` overrides; Copilot
 `--additional-mcp-config`; private scratch workspaces for Gemini, Antigravity and Cursor;
 and OpenCode's isolated configuration. Shared settings and scanned repositories are not edited.
+Gemini's scratch settings include the repository and explicit supervisor-supplied pinned-source
+directories as workspace roots for native reads, including prepared verification worktrees. Scan
+workers receive a pinned tracked-source mirror. The parent state directory is not included, and
+source text cannot add workspace roots. Existing tool permissions remain in force.
 The executor probes MCP initialization and discovery before starting a submission worker.
 Failure stops the worker with a resumable diagnostic; there is no final-text fallback.
 
