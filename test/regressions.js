@@ -2091,7 +2091,22 @@ test('canonical detached resume preserves concurrency override instead of reusin
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     assert.match(log, /reviewing .* in 1 lane\(s\)/);
-  } finally { f.run(['stop', '--scan', scan, '--now']); }
+  } finally {
+    const task=f.sql('SELECT workflow_task FROM scans WHERE id=?',scan)[0].workflow_task;
+    const pid=Number(task?.match(/^pid:(\d+):/)?.[1]),identity=RN.processIdentity(pid);
+    try { f.run(['stop', '--scan', scan, '--now']); }
+    finally {
+      // Stop signals the detached executor; its DB/log cleanup must finish before fixture removal.
+      const deadline=Date.now()+5000;
+      while(identity && RN.processIdentity(pid)===identity && Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,25));
+      if(identity && RN.processIdentity(pid)===identity) {
+        try {process.kill(pid,'SIGKILL');}catch(e){/* already exited */}
+        const killDeadline=Date.now()+1000;
+        while(RN.processIdentity(pid)===identity && Date.now()<killDeadline)await new Promise(resolve=>setTimeout(resolve,25));
+        assert.fail('detached executor did not exit after stop');
+      }
+    }
+  }
 });
 
 
