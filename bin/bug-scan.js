@@ -5773,25 +5773,25 @@ async function agentCall({ ctx, prompt, kind, unit, full = false, submission = n
     prompt = firstLine < 0 ? `${prompt}\n${PERF.SOURCE_ONLY}` : `${prompt.slice(0, firstLine)}\n${PERF.SOURCE_ONLY}${prompt.slice(firstLine)}`;
   }
   let submissionSession=null;
-  if(submission) {
-    const scan=ctx.scanId ? getScan(ctx.scanId) : null;
-    const endpoint=await submissions.listen();
-    submissionSession={...submissions.open({repository:repoRoot(),commit:submission.commit || scan?.commit_sha || git(['rev-parse','HEAD']).trim(),operation:attribution.operation,
-      owner:submission.owner || `${runnerTask()}:${kind}:${unit ?? 'task'}:${crypto.randomUUID()}`,stage:submission.stage || kind},submission.tasks,submission.progress,submission.format),endpoint,progress:!!submission.progress};
-    if(submission.cacheKey) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(submissionSession.id,'analysis-cache',JSON.stringify({cacheKey:submission.cacheKey}));
-    if(submission.descriptor) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(submissionSession.id,submission.descriptor.kind,JSON.stringify(submission.descriptor.details));
-    prompt+=`\n== REQUIRED SUBMISSION TRANSPORT (overrides final-answer and text-marker instructions) ==
-Use the bug_scan_submission MCP tools. Submit the result payload with submit_result({result: ...}).
-${submission.format==='map' ? 'Submit an object keyed by assigned file paths, each value an array of findings.' : submission.format==='id-array' ? 'Submit an array of finding results, each with its assigned integer id.' : submission.tasks.length>1 ? 'Submit an array of {taskId,result}.' : 'Submit the task payload directly.'} Assigned taskIds: ${JSON.stringify(submission.tasks.map((t)=>String(t.id)))}.
-If rejected, read the per-task diagnostic, recheck the source as needed and correct only unresolved members in this SAME session. You have three attempts per unresolved task. Accepted siblings must be preserved. submission_status reports authoritative completion.
-${submission.progress ? 'Call report_progress({phase:"alternatives"}) when beginning alternatives. Text markers have no effect.' : ''}
-Do not finish until accepted or attempts are exhausted. If required tools fail to initialize, stop with that error. Your final prose does not submit or complete work.`;
-  }
   let pid = null;
   const release = ctx.acquire ? await ctx.acquire() : () => {};
   const started = now();
   let r;
   try {
+    if(submission) {
+      const scan=ctx.scanId ? getScan(ctx.scanId) : null;
+      const endpoint=await submissions.listen();
+      submissionSession={...submissions.open({repository:repoRoot(),commit:submission.commit || scan?.commit_sha || git(['rev-parse','HEAD']).trim(),operation:attribution.operation,
+        owner:submission.owner || `${runnerTask()}:${kind}:${unit ?? 'task'}:${crypto.randomUUID()}`,stage:submission.stage || kind},submission.tasks,submission.progress,submission.format),endpoint,progress:!!submission.progress};
+      if(submission.cacheKey) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(submissionSession.id,'analysis-cache',JSON.stringify({cacheKey:submission.cacheKey}));
+      if(submission.descriptor) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(submissionSession.id,submission.descriptor.kind,JSON.stringify(submission.descriptor.details));
+      prompt+=`\n== REQUIRED SUBMISSION TRANSPORT (overrides final-answer and text-marker instructions) ==
+Use the bug_scan_submission MCP tools. Submit the result payload with submit_result({result: ...}).
+${submission.format==='map' ? 'Submit an object keyed by assigned file paths, each value an array of findings.' : submission.format==='id-array' ? 'Submit an array of finding results, each with its assigned integer id.' : submission.tasks.length>1 ? 'Submit an array of {taskId,result}.' : 'Submit the task payload directly.'} Assigned taskIds: ${JSON.stringify(submission.tasks.map((t)=>String(t.id)))}.
+If rejected, read the per-task diagnostic, recheck the source as needed and correct only unresolved members in this SAME session. You have three attempts per unresolved task. Accepted siblings must be preserved. submission_status reports authoritative completion.
+${submission.progress ? 'Call report_progress({phase:"alternatives"}) when beginning alternatives. Text markers have no effect.' : ''}
+Do not finish until accepted or attempts are exhausted. If required tools fail to initialize, stop with that error. Your final prose does not submit or complete work.`;
+    }
     const admissionError = () => {
       const workerScan = sourceOnly && ctx.scanId ? getScan(ctx.scanId) : null;
       if (ctx.ownsWork && !ctx.ownsWork()) return 'worker no longer owns the task';
@@ -5814,15 +5814,15 @@ Do not finish until accepted or attempts are exhausted. If required tools fail t
       const error=admissionError(); if(error) return {error};
       const pending = RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
         tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput, submission:submissionSession,
-        beforeSpawn:()=>ctx.ownsWork ? tx(admissionError) : admissionError() });
+        beforeSpawn:admissionError, spawnTransaction:ctx.ownsWork ? tx : undefined });
       return { pending };
     };
     // Serialize scan and claim checks with worker launch for owned assessments.
     const admission = ctx.ownsWork ? tx(admit) : admit();
     if (admission.error) { if(submissionSession) submissions.finish(submissionSession.id,{error:admission.error}); return { ok: false, error: admission.error }; }
-    try { r = await admission.pending; }
-    catch(e) { r={ok:false,error:e.message || String(e),exit:null}; }
-  } finally { release(); }
+    r = await admission.pending;
+  } catch(e) { r={ok:false,error:e.message || String(e),exit:null}; }
+  finally { release(); }
   if(submissionSession) {
     const state=submissions.finish(submissionSession.id,{ok:r.ok,exit:r.exit,error:r.error,usage:r.usage});
     r.processOk=r.ok; r.submission=state; r.submitted=state.tasks.filter((t)=>t.accepted);

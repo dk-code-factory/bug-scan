@@ -4,6 +4,8 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
+const vm=require('node:vm');
+const {EventEmitter}=require('node:events');
 const {spawn}=require('node:child_process');
 const {DatabaseSync}=require('node:sqlite');
 const S=require('../bin/lib/submissions');
@@ -22,6 +24,18 @@ function fixture(t) {
     d.prepare('INSERT INTO results VALUES(?,?)').run(String(id),r.value);return r;
   }});
   return {d,service,open,task,beforeTransaction:(fn)=>{beforeTransaction=fn;},submit:(s,result)=>service.request(s.id,s.token,'submit_result',{result})};
+}
+function agentCallHarness({d,service,runner=RN,tx=fn=>fn(),...overrides}) {
+  const source=fs.readFileSync(path.resolve(__dirname,'../bin/bug-scan.js'),'utf8');
+  const start=source.indexOf('async function agentCall('),end=source.indexOf('/** Callable submission',start);
+  // Exercise the executor function with bounded in-process dependencies.
+  return vm.runInNewContext(`(${source.slice(start,end)})`,{
+    costs:{parent:()=>({operation:'scan-1',stage:'assessment'}),ensure(){}},PERF:{SOURCE_ONLY:'Read source only.'},
+    RN:runner,submissions:service,tx,repoRoot:()=>'/repo',stateDir:()=>os.tmpdir(),path,
+    now:()=>new Date().toISOString(),runnerTask:()=>`pid:${process.pid}`,crypto:require('node:crypto'),
+    usageUsd:()=>({usd:0,estimated:true}),STOPPING:false,
+    db:()=>({prepare:sql=>sql.startsWith('INSERT INTO agent_runs') ? {run(){}} : d.prepare(sql)}),...overrides,
+  });
 }
 test('reject then correct in one session, immutable idempotent receipts and atomic persistence',t=>{
   const f=fixture(t),s=f.open([f.task('a')]);
@@ -172,6 +186,65 @@ test('final admission is checked after required MCP startup and before model spa
   const previous=process.env.BUGSCAN_CODEX_BIN;process.env.BUGSCAN_CODEX_BIN=fake;t.after(()=>{if(previous===undefined)delete process.env.BUGSCAN_CODEX_BIN;else process.env.BUGSCAN_CODEX_BIN=previous;});
   const r=await RN.runAgent({runner:'codex',prompt:'test',cwd:dir,submission:s,beforeSpawn:()=>{f.service.revoke('scan-1');return 'worker stopped during initialization';}});
   assert.equal(r.ok,false);assert.match(r.error,/stopped during initialization/);assert.equal(fs.existsSync(started),false);
+});
+test('executor ownership validation and actual spawn exclude concurrent reclaim after MCP startup',{timeout:10000},async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-launch-lock-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'store.db'),d=new DatabaseSync(file),competitor=new DatabaseSync(file);
+  S.migrate(d);d.exec("CREATE TABLE claims(owner TEXT);INSERT INTO claims VALUES('original')");
+  let depth=0;
+  const tx=fn=>{if(depth)return fn(d);d.exec('BEGIN IMMEDIATE');depth++;try{const r=fn(d);d.exec('COMMIT');return r;}catch(e){d.exec('ROLLBACK');throw e;}finally{depth--;}};
+  const service=S.create({db:()=>d,tx});t.after(()=>{service.close();competitor.close();d.close();});
+  const child=Object.assign(new EventEmitter(),{pid:process.pid,exitCode:null,signalCode:null,stdout:new EventEmitter(),stderr:new EventEmitter()});
+  let checked=false,spawned=false;
+  const runner={exports:{}};
+  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../bin/lib/runners.js'),'utf8'),{
+    module:runner,Buffer,setTimeout,clearTimeout,
+    require:name=>name==='child_process' ? {spawn:()=>{
+      assert.equal(checked,true);assert.equal(depth,1);
+      assert.throws(()=>competitor.prepare("UPDATE claims SET owner='reclaimed'").run(),/locked/);
+      spawned=true;setImmediate(()=>child.emit('close',0));return child;
+    }} : name==='./identity' ? require('../bin/lib/identity') : name==='./submission-config' ? CONFIG : require(name),
+    process:{platform:process.platform,env:{...process.env,BUGSCAN_CODEX_BIN:process.execPath},once(){}},
+  });
+  const agentCall=agentCallHarness({d,service,tx,runner:runner.exports,repoRoot:()=>dir});
+  const r=await agentCall({ctx:{runner:'codex',ownsWork:()=>{checked=true;return d.prepare('SELECT owner FROM claims').get().owner==='original';}},
+    prompt:'fixture',kind:'assessment',submission:{commit:'pinned',tasks:[{id:'a',submit:x=>x}]}});
+  assert.equal(spawned,true,r.error);assert.equal(r.processOk,true,r.error);
+  competitor.prepare("UPDATE claims SET owner='reclaimed'").run();
+  assert.equal(d.prepare('SELECT owner FROM claims').get().owner,'reclaimed');
+});
+test('queued executor creates submission credentials only after acquiring its lane',async t=>{
+  const f=fixture(t),originalNow=Date.now;
+  let clock=originalNow(),releaseCount=0,unblock,queued=false;
+  Date.now=()=>clock;t.after(()=>{Date.now=originalNow;});
+  const gate=new Promise(resolve=>{unblock=resolve;});
+  const service={...f.service,listen:async()=>'/fixture.sock'};
+  const runner={defaultModel:()=>null,runAgent:async({submission})=>{
+    const row=f.d.prepare('SELECT * FROM submission_sessions WHERE id=?').get(submission.id);
+    assert.equal(Date.parse(row.expires)-clock,60*60*1000);
+    assert.equal(f.service.request(submission.id,submission.token,'submit_result',{result:{value:'accepted'}}).accepted,true);
+    return {ok:true,exit:0};
+  }};
+  const agentCall=agentCallHarness({d:f.d,service,runner});
+  const pending=agentCall({ctx:{runner:'codex',acquire:async()=>{queued=true;await gate;return ()=>{releaseCount++;};}},
+    prompt:'fixture',kind:'assessment',submission:{commit:'pinned',tasks:[f.task('a')]}});
+  assert.equal(queued,true);await Promise.resolve();
+  assert.equal(f.d.prepare('SELECT COUNT(*) n FROM submission_sessions').get().n,0);
+  clock+=62*60*1000;unblock();
+  assert.equal((await pending).ok,true);assert.equal(releaseCount,1);
+});
+for(const failure of ['listen','open','descriptor'])test(`executor releases its lane when submission ${failure} setup fails`,async t=>{
+  const f=fixture(t);let released=0;
+  const service={...f.service,listen:async()=>'/fixture.sock'};
+  if(failure==='listen')service.listen=async()=>{throw Error('listen failed');};
+  if(failure==='open')service.open=()=>{throw Error('open failed');};
+  if(failure==='descriptor')f.d.exec("CREATE TRIGGER reject_descriptor BEFORE INSERT ON submission_descriptors BEGIN SELECT RAISE(FAIL,'descriptor failed'); END");
+  const agentCall=agentCallHarness({d:f.d,service,runner:{defaultModel:()=>null,runAgent:()=>assert.fail('must not launch')}});
+  const r=await agentCall({ctx:{runner:'codex',acquire:async()=>()=>{released++;}},prompt:'fixture',kind:'assessment',
+    submission:{commit:'pinned',cacheKey:'fixture',tasks:[f.task('a')]}});
+  assert.equal(r.ok,false);assert.match(r.error,new RegExp(`${failure} failed`));assert.equal(released,1);
+  assert.equal(f.d.prepare("SELECT COUNT(*) n FROM submission_sessions WHERE state='active'").get().n,0);
 });
 test('revocation between request authorization and the result transaction prevents persistence',t=>{
   const f=fixture(t),s=f.open([f.task('a')]);

@@ -555,8 +555,9 @@ function killTree(child, sig) {
 /**
  * Run one agent. Resolves (never rejects) with {ok, text, usage, costUsd, model, exit, error, ms, pid}.
  * Submission workers initialize their required bridge before the final admission check and spawn.
+ * Optional spawnTransaction synchronously wraps that check and fork in the executor's lock.
  */
-async function runAgent({ runner, model, effort, prompt, cwd, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput, beforeSpawn, submission }) {
+async function runAgent({ runner, model, effort, prompt, cwd, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput, beforeSpawn, spawnTransaction, submission }) {
   const r = RUNNERS[runner];
   const bin = binOf(runner);
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
@@ -615,10 +616,15 @@ async function runAgent({ runner, model, effort, prompt, cwd, full = false, netw
   return new Promise((res) => {
     let child, sin = null;
     try {
-      const denied=beforeSpawn?.();
-      if(denied) throw Error(denied);
-      sin = r.stdin ? stdinFd(prompt) : null;
-      child = spawn(bin, args, { cwd, env, detached: true, stdio: [sin ? sin.fd : 'ignore', 'pipe', 'pipe'] });
+      // The executor may hold its ownership lock through the synchronous fork.
+      // Required MCP initialization above must finish before entering that lock.
+      const launch = () => {
+        const denied=beforeSpawn?.();
+        if(denied) throw Error(denied);
+        sin = r.stdin ? stdinFd(prompt) : null;
+        child = spawn(bin, args, { cwd, env, detached: true, stdio: [sin ? sin.fd : 'ignore', 'pipe', 'pipe'] });
+      };
+      if (spawnTransaction) spawnTransaction(launch); else launch();
       child.birthIdentity = processIdentity(child.pid);
       if (process.platform === 'linux') {
         child.outputPipes = new Set();

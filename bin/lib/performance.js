@@ -887,7 +887,9 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       if (fs.existsSync(file)) {
         try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); if (saved.key === key) return parse(saved.result ?? RN.extractJson(saved.text)); } catch (e) { /* fresh independent review */ }
       }
-      const recovered=h.recoverSubmission(key);
+      // Artifact identity is semantic; a paid receipt belongs to this scan.
+      const recoveryKey=specHash({scan:scan.id,review:key});
+      const recovered=h.recoverSubmission(recoveryKey);
       if(recovered) {
         const reply=parse(recovered);
         fs.mkdirSync(directory,{recursive:true});
@@ -895,7 +897,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         return reply;
       }
       const r=await agentCall({ctx,prompt:pass.prompt,kind:'review',unit:`${chunkId}:${pass.strategy}`,
-        submission:{owner:chunk.owner,cacheKey:key,tasks:[{id:`${chunkId}:${pass.strategy}`,schema:pass.units ? {type:'object',required:['findings','coverage'],properties:{findings:SCHEMAS.findings(keys),coverage:{type:'array'}}} : SCHEMAS.findings(keys),
+        submission:{owner:chunk.owner,cacheKey:recoveryKey,tasks:[{id:`${chunkId}:${pass.strategy}`,schema:pass.units ? {type:'object',required:['findings','coverage'],properties:{findings:SCHEMAS.findings(keys),coverage:{type:'array'}}} : SCHEMAS.findings(keys),
           owns:()=>!!db().prepare("SELECT 1 FROM chunks WHERE id=? AND scan_id=? AND state='claimed' AND owner=?").get(chunkId,scan.id,chunk.owner),submit:(payload)=>{parse(payload);return payload;}}]}});
       if(!r.ok) throw Object.assign(Error(r.error || 'component submission failed'),{exhausted:r.submission?.tasks.some((t)=>!t.accepted && t.attempts>=3)});
       const payload=r.submitted[0].result, reply=parse(payload);

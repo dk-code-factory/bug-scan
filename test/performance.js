@@ -1387,6 +1387,37 @@ test('ensemble keeps successful independent review replies across continuation a
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='review' AND ok=1")[0].n, before + 1);
 });
 
+test('ensemble repeats launch fresh perspective and coverage reviewers without reusing older scan receipts',t=>{
+  const f=fixture(t),x=ensembleFixture(f),original=f.start('ensemble');
+  f.run(['run',original],null,x.env);
+  const repeated=Number(f.run(['repeat',original]).match(/^scan (\d+)/m)[1]);
+  f.run(['run',repeated],null,x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?',repeated)[0].status,'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='review'",repeated)[0].n,4);
+  const receipts=f.sql("SELECT s.operation,s.allowed_tasks_json,d.details_json FROM submission_sessions s JOIN submission_descriptors d ON d.session_id=s.id WHERE s.stage='review'");
+  assert.equal(receipts.length,8);
+  const keys=id=>receipts.filter(r=>r.operation===`scan-${id}`).map(r=>JSON.parse(r.details_json).cacheKey);
+  assert.equal(new Set([...keys(original),...keys(repeated)]).size,8);
+  // Discovery's separate semantic cache still applies to a fresh repeat.
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='discovery'",repeated)[0].n,0);
+});
+
+test('ensemble same-scan continuation restores accepted review receipts after artifact loss',t=>{
+  const f=fixture(t),x=ensembleFixture(f),id=f.start('ensemble');
+  x.data['cost-centers'].review_error='review unavailable';x.save();
+  f.cmd(['run',id],null,x.env);
+  const count=f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='review'",id)[0].n;
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='review' AND ok=1",id)[0].n,3);
+  const base=path.join(f.env.BUGSCAN_HOME,'scans',String(id),'ensemble-reviews');
+  fs.rmSync(base,{recursive:true,force:true});
+  delete x.data['cost-centers'].review_error;x.save();
+  f.run(['continue','--scan',id]);f.run(['run',id],null,x.env);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?',id)[0].status,'done');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='review'",id)[0].n,count+1);
+  const dir=path.join(base,fs.readdirSync(base)[0]);
+  for(const strategy of ['entry-points','bidirectional','coverage'])assert.equal(JSON.parse(fs.readFileSync(path.join(dir,`${strategy}.json`))).recovered_receipt,true);
+});
+
 test('ensemble candidate validation retries only the malformed independent review', (t) => {
   const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
   x.data['cost-centers'].reply['src/a.js'][0].line = 99; x.save();
