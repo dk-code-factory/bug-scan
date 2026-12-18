@@ -15,7 +15,7 @@ const source = 'function request(items) { return items.map(cost); }\nfunction co
 const candidate = { line: 2, severity: 'high', type: 'performance', category: 'serialization', title: 'Serialization round trip per item', detail: 'per request', provisional: ['skip serialization'] };
 const fake = require('./fake-runners/performance');
 const plan = () => JSON.parse(fake('PERFORMANCE DISCOVERY'));
-const assessment = () => RN.extractJson(fake('PERFORMANCE ASSESSMENT'));
+const assessment = () => P.extractAssessment(fake('PERFORMANCE ASSESSMENT'));
 const read = (p) => { assert.equal(p, 'src/a.js'); return source.trimEnd().split('\n'); };
 const clone = (o) => JSON.parse(JSON.stringify(o));
 async function waitFor(predicate, message) {
@@ -941,12 +941,14 @@ test('rejected assessments report forbidden solutions with any finding evidence 
   });
 });
 
-for (const [reply,reason] of [['', 'assessment reply is empty'], ['{"confirmation":"confirmed",', 'assessment reply must contain a complete JSON object']]) test(`an ${reply ? 'incomplete' : 'empty'} reply from a successful runner receives an assessment correction`, (t) => {
+for (const reply of ['', '{"confirmation":"confirmed",']) test(`an ${reply ? 'incomplete' : 'empty'} reply from a successful runner receives an assessment correction`, (t) => {
+  let reason = 'assessment reply is empty';
+  if (reply) assert.throws(() => JSON.parse(reply), (error) => { reason = error.message; return error instanceof SyntaxError; });
   const f = fixture(t, 'claude'); f.profile(); const id = f.start(); f.trial(id); f.apply(id); f.submit(id, f.claim(id));
   const invalid = path.join(f.dir, 'invalid.json'), valid = path.join(f.dir, 'valid.json'), prompts = path.join(f.dir, 'prompts.jsonl');
   fs.writeFileSync(invalid, reply); fs.writeFileSync(valid, JSON.stringify(assessment()));
   f.run(['run', id], null, { FAKE_PERF_ASSESSMENT: invalid, FAKE_PERF_ASSESSMENT_CORRECTED: valid, FAKE_PERF_PROMPTS: prompts });
-  assert.ok(fs.readFileSync(prompts, 'utf8').includes(`Previous attempt failed validation: ${reason}`));
+  assert.ok(fs.readFileSync(prompts, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).some((prompt) => prompt.includes(`Previous attempt failed validation: ${reason}`)));
   assert.equal(f.sql('SELECT state FROM perf_details WHERE scan_id=?', id)[0].state, 'done');
 });
 
@@ -1053,20 +1055,20 @@ for (const reclaim of [true, false]) test(`a queued assessment correction cannot
 });
 
 test('assessment parsing encodes literal controls without changing verdicts, evidence or structure', () => {
-  const a = assessment(); a.rationale = 'Quotes " and escaped backslashes \\ remain literal';
+  const a = assessment(); a.rationale = 'Quotes " and escaped backslashes \\ remain literal\nFinal answer:\n```json\n[]\n```';
   Object.assign(a.evidence[0], { line: 1, end_line: 2, quote: source.trimEnd() });
   const raw = JSON.stringify(a).replaceAll('\\n', '\n');
   assert.throws(() => JSON.parse(raw));
-  for (const reply of [raw, `Narrative with "quotes"\n\`\`\`json\n${raw}\n\`\`\``]) {
-    const parsed = P.extractAssessment(reply, RN.extractJson);
+  for (const reply of [raw, `\`\`\`json\n${raw}\n\`\`\``]) {
+    const parsed = P.extractAssessment(reply);
     assert.match(parsed.format_normalization, /literal control/);
     delete parsed.format_normalization; assert.deepEqual(parsed, a);
     P.validateAssessment(parsed, read);
   }
-  assert.deepEqual(P.extractAssessment(JSON.stringify(a), RN.extractJson), a);
-  assert.throws(() => P.validateAssessment(P.extractAssessment(raw.slice(0, -1), RN.extractJson), read));
+  assert.deepEqual(P.extractAssessment(JSON.stringify(a)), a);
+  assert.throws(() => P.validateAssessment(P.extractAssessment(raw.slice(0, -1)), read));
   const unsupported = raw.replace('items.map(cost)', 'invented work');
-  assert.throws(() => P.validateAssessment(P.extractAssessment(unsupported, RN.extractJson), read), /quote does not match/);
+  assert.throws(() => P.validateAssessment(P.extractAssessment(unsupported), read), /quote does not match/);
 });
 
 for (const saved of [false, true]) test(`literal-newline assessment ${saved ? 'recovery reuses the independent saved reply' : 'succeeds in its original independent run'}`, (t) => {

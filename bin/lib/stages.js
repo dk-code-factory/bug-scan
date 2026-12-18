@@ -420,7 +420,7 @@ function create(h) {
       const claimed=db().prepare('SELECT t.* FROM stage_tasks t JOIN stage_claims c ON c.task_id=t.id WHERE t.job_id=? AND c.owner=? ORDER BY t.id').all(j.id,attempt.owner);
       let results;
       try {
-        const candidate=P.extractAssessment(attempt.text,RN.extractJson);
+        const candidate=P.extractAssessment(attempt.text);
         // Replay may have completed siblings before this worker wrote a reduced response.
         results=Array.isArray(candidate) ? groupResults(claimed.filter((t) => candidate.some((r) => Number(r?.taskId)===t.id)),candidate)
           : [{taskId:attempt.task_id,result:candidate}];
@@ -560,7 +560,7 @@ function create(h) {
               scanId:j.scan_id,stageJob:j.id,sourceOnly:true,costOperation:`job-${j.id}`,costStage:t.stage,network:cfg.trackers.length>0 },prompt:groupPrompt(batch),kind:t.stage,unit:batch.map((t) => t.finding_id).join(',')});
             if (!result.ok) throw Error(result.error || 'stage runner failed');
             db().prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(t.id,owner,result.text,now());
-            const saved=P.extractAssessment(result.text,RN.extractJson);
+            const saved=P.extractAssessment(result.text);
             if (batch.length===1) submit(ref,t.id,owner,saved);
             else submitGroup(ref,owner,saved);
           } catch (e) { release(ref,owner,e.message); }

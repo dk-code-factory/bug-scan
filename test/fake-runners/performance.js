@@ -54,7 +54,10 @@ module.exports = (prompt) => {
     if (process.env.FAKE_PERF_NO_RESOURCES) alternatives[0].resources=null;
     return JSON.stringify({alternatives,preferred,selection_rationale,measurement,current});
   }
-  if (prompt.startsWith('BUG TRIAGE GROUP')) return JSON.stringify([...prompt.matchAll(/^== TASK (\d+) ==$/gm)].map((m) => ({taskId:String(m[1]),result:{verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'source checked',evidence:[{path:'src/a.js',line:2,quote:process.env.FAKE_TRIAGE_BAD_TASK===m[1]?'invented':'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]}})));
+  if (prompt.startsWith('BUG TRIAGE GROUP')) {
+    if (process.env.FAKE_TRIAGE_REPLY) return fs.readFileSync(process.env.FAKE_TRIAGE_REPLY, 'utf8');
+    return JSON.stringify([...prompt.matchAll(/^== TASK (\d+) ==$/gm)].map((m) => ({taskId:String(m[1]),result:{verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'source checked',evidence:[{path:'src/a.js',line:2,quote:process.env.FAKE_TRIAGE_BAD_TASK===m[1]?'invented':'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]}})));
+  }
   if (prompt.startsWith('BUG TRIAGE')) return JSON.stringify({verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'source checked',
     evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]});
   if (prompt.startsWith('PERFORMANCE ASSESSMENT')) {
@@ -67,7 +70,7 @@ module.exports = (prompt) => {
     }
     if (process.env.FAKE_PERF_ASSESSMENT) return fs.readFileSync(process.env.FAKE_PERF_ASSESSMENT, 'utf8');
     if (process.env.FAKE_PERF_REJECT) return JSON.stringify({ ...assessment, confirmation: 'rejected', alternatives: [], preferred: null });
-    return `ASSESSING_ALTERNATIVES\n${JSON.stringify(assessment)}`;
+    return JSON.stringify(assessment);
   }
   if (prompt.startsWith('PERFORMANCE PATH AUDIT')) {
     if (process.env.FAKE_PERF_AUDIT) return fs.readFileSync(process.env.FAKE_PERF_AUDIT, 'utf8');

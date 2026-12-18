@@ -222,33 +222,33 @@ function createLaneBudget(lanes, parent = null) {
     };
   };
 }
-function extractAssessment(text, extractJson) {
-  // Encode only literal control characters inside complete JSON strings. Preserve the values
-  // (including evidence whitespace), keep the raw reply on disk, and still validate every field.
-  const s = String(text || '').trim();
-  const candidates = [s, ...[...s.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].reverse().map((m) => m[1].trim())];
-  for (const candidate of candidates) {
-    try { return JSON.parse(candidate); } catch (e) { /* try encoding literal controls */ }
-    let quoted = false, escaped = false, encoded = '';
-    for (const ch of candidate) {
-      if (quoted && !escaped && ch.charCodeAt(0) < 32) {
-        encoded += JSON.stringify(ch).slice(1, -1);
-        continue;
-      }
-      encoded += ch;
-      if (escaped) escaped = false;
-      else if (quoted && ch === '\\') escaped = true;
-      else if (ch === '"') quoted = !quoted;
+function extractAssessment(text) {
+  const source = String(text || '').trim();
+  const fence = source.match(/^```(?:json)?[ \t]*\r?\n([\s\S]*)\r?\n```$/i);
+  const candidate = fence ? fence[1] : source;
+  if (!candidate.trim()) return null;
+  let parseError;
+  try { return JSON.parse(candidate); } catch (e) { parseError = e; }
+  // Escape literal controls inside strings without changing evidence whitespace.
+  let quoted = false, escaped = false, encoded = '';
+  for (const ch of candidate) {
+    if (quoted && !escaped && ch.charCodeAt(0) < 32) {
+      encoded += JSON.stringify(ch).slice(1, -1);
+      continue;
     }
-    if (encoded === candidate) continue;
-    try {
-      const a = JSON.parse(encoded);
-      if (a && typeof a === 'object' && !Array.isArray(a)) a.format_normalization = 'escaped literal control characters in JSON strings';
-      return a;
-    } catch (e) { /* no changes to values, structure or incomplete replies */ }
+    encoded += ch;
+    if (escaped) escaped = false;
+    else if (quoted && ch === '\\') escaped = true;
+    else if (ch === '"') quoted = !quoted;
   }
-  return extractJson(text);
+  if (encoded === candidate) throw parseError;
+  try {
+    const a = JSON.parse(encoded);
+    if (a && typeof a === 'object' && !Array.isArray(a)) a.format_normalization = 'escaped literal control characters in JSON strings';
+    return a;
+  } catch (e) { throw parseError; }
 }
+
 function requireText(v, name) { if (typeof v !== 'string' || !v.trim()) throw new Error(`${name} is required`); }
 function confidence(v) { if (!Number.isFinite(v) || v < 0 || v > 1) throw new Error('confidence must be 0..1'); }
 function range(start, end, lines, name) {
@@ -718,7 +718,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           try {
             const previous = JSON.parse(fs.readFileSync(file, 'utf8'));
             if (previous.context_key !== contextKey(scan)) continue;
-            const a = extractAssessment(previous.text, RN.extractJson);
+            const a = extractAssessment(previous.text);
             validateAssessment(a, read, scanSpec(scan).performance.assessmentVersion, { locate: true });
             recovered = a;
           } catch (e) { /* invalid saved result: obtain a fresh independent combined assessment */ }
@@ -753,7 +753,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         let assessment;
         try {
           if (r.text === '') throw new Error('assessment reply is empty');
-          assessment = extractAssessment(r.text, RN.extractJson);
+          assessment = extractAssessment(r.text);
           if (assessment == null) throw new Error('assessment reply must contain a complete JSON object');
           validateAssessment(assessment, read, scanSpec(scan).performance.assessmentVersion, { locate: true });
         } catch (e) {

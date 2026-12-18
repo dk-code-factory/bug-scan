@@ -21,6 +21,31 @@ test('final unfenced JSON takes precedence over earlier fenced examples (scan 25
   }
 });
 
+test('assessment JSON preserves outer syntax errors instead of extracting nested tasks (issue 66)', () => {
+  const { extractAssessment } = require('../bin/lib/performance');
+  const group = [{ taskId: 1, result: { note: 'alpha ](x) `code`' } }, { taskId: 2, result: { note: 'beta' } }];
+  const valid = JSON.stringify(group);
+  const malformed = [valid.replace('alpha', 'unescaped "word"'), valid.slice(0, -1),
+    valid.replace('},{', '} {'), valid.replace('},{', '}],{'), valid + ']',
+    '[unquoted, {"taskId":2,"result":{}}', '{unquoted:{"taskId":2,"result":{}}}',
+    '[{"taskId":1,"result":{"note":"unterminated\nFinal answer:\n{"taskId":2,"result":{}}'];
+  for (const raw of malformed) {
+    let original;
+    try { JSON.parse(raw); } catch (e) { original = e; }
+    for (const reply of [raw, `\`\`\`json\n${raw}\n\`\`\``]) {
+      assert.throws(() => extractAssessment(reply), (error) => error instanceof SyntaxError && error.message === original.message);
+    }
+  }
+  for (const reply of [valid, `\n${valid}\n`, `\`\`\`json\n${valid}\n\`\`\``]) {
+    assert.deepEqual(extractAssessment(reply), group);
+  }
+  for (const reply of [`Reply: ${valid}`, `Example: {}\nFinal answer:\n${valid}`,
+    `\`\`\`json\n{}\n\`\`\`\nFinal answer:\n${valid}`, `Result: ${malformed.at(-1)}`]) {
+    assert.throws(() => extractAssessment(reply), SyntaxError);
+  }
+  assert.equal(extractAssessment(''), null);
+});
+
 for (const reason of ['output-limit', 'progress-error', 'null-progress-error', 'undefined-progress-error']) test(`runner contains ${reason} failures and terminates its worker (scan 25)`, { timeout: 1000 }, async () => {
   const { EventEmitter } = require('node:events');
   const module = { exports: {} }, signals = [], timers = [];

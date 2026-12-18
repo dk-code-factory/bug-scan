@@ -151,6 +151,25 @@ test('bug triage groups selected findings and never runs on scan completion', t=
   assert.ok(api(f,['findings','list','--scan',id,'--triage','confirmed']).results.every(r=>r.stages.triage.result.verdict==='real'));
   assert.equal(api(f,['findings','list','--scan',id,'--ready-for','triage']).count,0);
 });
+test('malformed grouped replies retain the syntax error and raw response for recovery', t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const prepared=api(f,['advance','--scan',id,'--ids',ids.join(','),'--prepare']).jobs[0];
+  const claimed=api(f,['job','claim',prepared.jobId,'--owner','prepare-reply','--group']).task;
+  const raw=fake(claimed.prompt).replace('source checked','unescaped "word"');
+  const replyFile=path.join(f.dir,'malformed.json');fs.writeFileSync(replyFile,raw);
+  api(f,['job','release',prepared.jobId,'--owner','prepare-reply','--error','prepare reply']);
+  const failed=api(f,['resume','--job',prepared.jobId],null,{FAKE_TRIAGE_REPLY:replyFile}).jobs[0];
+  assert.equal(failed.status,'failed');assert.equal(failed.counts.failed,3);
+  for (const task of failed.results) {
+    assert.match(task.error,/JSON|position/);
+    assert.doesNotMatch(task.error,/group result must be an array/);
+  }
+  assert.equal(f.sql('SELECT text FROM stage_attempts')[0].text,raw);
+  const recovered=api(f,['resume','--job',prepared.jobId]).jobs[0];
+  assert.equal(recovered.status,'completed');assert.equal(recovered.counts.completed,3);
+  assert.ok(recovered.results.every(r=>r.result.note==='source checked'));
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='triage'")[0].n,2);
+});
 test('triage prompt lists accepted types and explains inclusive pinned evidence ranges', t=>{
   const {f,id,ids}=candidates(t,'bugs');
   const j=api(f,['advance','--scan',id,'--ids',ids.slice(0,2).join(','),'--prepare']).jobs[0];
