@@ -411,6 +411,102 @@ test('group recovery reuses a validated paid response without launching another 
   assert.equal(completed.status,'completed');assert.equal(completed.counts.completed,3);
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='triage'")[0].n,0);
 });
+for (const invalid of ['evidence','type','all']) test(`saved group recovery preserves valid siblings after invalid ${invalid}`,t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const j=api(f,['advance','--scan',id,'--ids',ids.join(','),'--prepare']).jobs[0];
+  const c=api(f,['job','claim',j.jobId,'--owner','interrupted','--group']).task;
+  const response=JSON.parse(fake(c.prompt));
+  response.forEach((r,i)=>r.result.note=`saved ${i}`);
+  if (invalid==='all') response.forEach(r=>r.result.evidence=[]);
+  else if (invalid==='evidence') response[1].result.evidence=[];
+  else response[1].result.type='invalid';
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  try {
+    d.prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(c.taskId,'interrupted',JSON.stringify(response),new Date().toISOString());
+    d.exec("UPDATE stage_tasks SET state='failed',owner=NULL;UPDATE stage_jobs SET status='failed'");
+  } finally {d.close();}
+  const completed=api(f,['resume','--job',j.jobId]).jobs[0];
+  assert.equal(completed.status,'completed');assert.equal(completed.counts.completed,3);
+  assert.deepEqual(f.sql("SELECT unit FROM agent_runs WHERE kind='triage'").map(r=>r.unit),[invalid==='all'?ids.join(','):String(ids[1])]);
+  assert.deepEqual(completed.results.map(r=>r.result.note),invalid==='all'?ids.map(()=>'source checked'):['saved 0','source checked','saved 2']);
+});
+test('saved group recovery combines valid members from multiple attempts newest first',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const j=api(f,['advance','--scan',id,'--ids',ids.join(','),'--prepare']).jobs[0];
+  const c=api(f,['job','claim',j.jobId,'--owner','interrupted','--group']).task;
+  const older=JSON.parse(fake(c.prompt)),newer=clone(older);
+  older.forEach((r,i)=>r.result.note=`older ${i}`);
+  newer.forEach((r,i)=>r.result.note=`newer ${i}`);
+  older[0].result.evidence=[];
+  newer[1].result.evidence=[];newer[2].result.type='invalid';
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  try {
+    for(const response of [older,newer]) d.prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(c.taskId,'interrupted',JSON.stringify(response),new Date().toISOString());
+    d.exec("UPDATE stage_tasks SET state='failed',owner=NULL;UPDATE stage_jobs SET status='failed'");
+  } finally {d.close();}
+  const completed=api(f,['resume','--job',j.jobId]).jobs[0];
+  assert.equal(completed.status,'completed');
+  assert.deepEqual(completed.results.map(r=>r.result.note),['newer 0','older 1','older 2']);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='triage'")[0].n,0);
+});
+test('saved group recovery finds valid siblings after the attempt anchor has completed',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const j=api(f,['advance','--scan',id,'--ids',ids.join(','),'--prepare']).jobs[0];
+  const c=api(f,['job','claim',j.jobId,'--owner','interrupted','--group']).task;
+  const response=JSON.parse(fake(c.prompt));
+  response.forEach((r,i)=>r.result.note=`saved ${i}`);
+  response[1].result.evidence=[];
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  try { d.prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(c.taskId,'interrupted',JSON.stringify(response),new Date().toISOString()); }
+  finally {d.close();}
+  api(f,['job','submit',j.jobId,c.taskId,'--owner','interrupted'],response[0].result);
+  f.exec("UPDATE stage_tasks SET state='failed',owner=NULL WHERE state='running';UPDATE stage_jobs SET status='failed'");
+  let recovered=api(f,['resume','--job',j.jobId],null,{FAKE_FAIL:'worker interrupted'}).jobs[0];
+  assert.equal(recovered.status,'failed');
+  assert.deepEqual(recovered.results.map(r=>r.status),['completed','failed','completed']);
+  recovered=api(f,['resume','--job',j.jobId]).jobs[0];
+  assert.equal(recovered.status,'completed');
+  assert.deepEqual(recovered.results.map(r=>r.result.note),['saved 0','source checked','saved 2']);
+  assert.deepEqual(f.sql("SELECT unit FROM agent_runs WHERE kind='triage'").map(r=>r.unit),[String(ids[1]),String(ids[1])]);
+});
+for (const size of [1,2]) test(`saved reduced ${size===1?'singleton':'group'} response survives a second interruption`,t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const j=api(f,['advance','--scan',id,'--ids',ids.join(','),'--prepare']).jobs[0];
+  const c=api(f,['job','claim',j.jobId,'--owner','interrupted','--group']).task;
+  const response=JSON.parse(fake(c.prompt));
+  response.forEach((r,i)=>r.result.note=`saved ${i}`);
+  api(f,['job','submit',j.jobId,c.taskId,'--owner','interrupted'],response[0].result);
+  if (size===1) api(f,['job','submit',j.jobId,c.tasks[2].taskId,'--owner','interrupted'],response[2].result);
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  try {
+    const reduced=size===1?response[1].result:response.slice(1);
+    d.prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(c.tasks[1].taskId,'interrupted',JSON.stringify(reduced),new Date().toISOString());
+    d.exec("UPDATE stage_tasks SET state='failed',owner=NULL WHERE state='running';UPDATE stage_jobs SET status='failed'");
+  } finally {d.close();}
+  const completed=api(f,['resume','--job',j.jobId]).jobs[0];
+  assert.equal(completed.status,'completed');
+  assert.deepEqual(completed.results.map(r=>r.result.note),['saved 0','saved 1','saved 2']);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='triage'")[0].n,0);
+});
+for (const malformed of ['unknown','duplicate','missing anchor']) test(`saved group recovery rejects ${malformed} task IDs`,t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const j=api(f,['advance','--scan',id,'--ids',ids.join(','),'--prepare']).jobs[0];
+  const c=api(f,['job','claim',j.jobId,'--owner','interrupted','--group']).task;
+  const response=JSON.parse(fake(c.prompt));
+  response.forEach((r,i)=>r.result.note=`saved ${i}`);
+  if (malformed==='unknown') response[1].taskId=999;
+  else if (malformed==='duplicate') response[1].taskId=response[0].taskId;
+  else response.shift();
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  try {
+    d.prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(c.taskId,'interrupted',JSON.stringify(response),new Date().toISOString());
+    d.exec("UPDATE stage_tasks SET state='failed',owner=NULL;UPDATE stage_jobs SET status='failed'");
+  } finally {d.close();}
+  const completed=api(f,['resume','--job',j.jobId]).jobs[0];
+  assert.equal(completed.status,'completed');
+  assert.deepEqual(completed.results.map(r=>r.result.note),ids.map(()=>'source checked'));
+  assert.deepEqual(f.sql("SELECT unit FROM agent_runs WHERE kind='triage'").map(r=>r.unit),[ids.join(',')]);
+});
 test('a raised runtime budget resumes unfinished tasks without repeating completed work',t=>{
   const {f,id,ids}=candidates(t,'bugs');
   const response=f.cmd(['advance','--scan',id,'--ids',ids.join(','),'--group-size','1','--max-usd','0.000001','--json']);
