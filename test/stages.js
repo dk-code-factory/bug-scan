@@ -151,6 +151,39 @@ test('bug triage groups selected findings and never runs on scan completion', t=
   assert.ok(api(f,['findings','list','--scan',id,'--triage','confirmed']).results.every(r=>r.stages.triage.result.verdict==='real'));
   assert.equal(api(f,['findings','list','--scan',id,'--ready-for','triage']).count,0);
 });
+test('triage prompt lists accepted types and explains inclusive pinned evidence ranges', t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const j=api(f,['advance','--scan',id,'--ids',ids.slice(0,2).join(','),'--prepare']).jobs[0];
+  const c=api(f,['job','claim',j.jobId,'--owner','native','--group']).task;
+  assert.match(c.prompt,/type is crash\|memory-safety\|leak\|concurrency\|data-integrity\|logic\|error-handling\|integer\|validation\|security\|dos\|other;/);
+  assert.match(c.prompt,/line and end_line are 1-based inclusive bounds; omitted end_line defaults to line/);
+  assert.match(c.prompt,/Copy quote exactly from those pinned source lines, joined with newline characters, without an extra trailing newline/);
+  const result={verdict:'real',severity:'high',type:'memory-safety',fix_loc:2,note:'checked',evidence:[{path:'src/a.js',line:1,end_line:2,quote:source.trimEnd()}],issue_search:{},issues:[]};
+  const bad=f.cmd(['job','submit',j.jobId,c.tasks[0].taskId,'--owner','native','--json'],{...result,type:'use-after-free'});
+  assert.equal(JSON.parse(bad.stdout).error.code,'invalid_result');
+  api(f,['job','submit',j.jobId,c.tasks[0].taskId,'--owner','native'],result);
+  api(f,['job','submit',j.jobId,c.tasks[1].taskId,'--owner','native'],{...result,evidence:[{path:'src/a.js',line:2,quote:source.trimEnd().split('\n')[1]}]});
+  assert.equal(api(f,['status','--job',j.jobId]).jobs[0].status,'completed');
+});
+test('evidence errors identify the offending item, path and effective range', t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const j=api(f,['advance','--scan',id,'--ids',ids[0],'--prepare']).jobs[0];
+  const c=api(f,['job','claim',j.jobId,'--owner','native']).task;
+  const good={path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'};
+  const result={verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'checked',evidence:[good],issue_search:{},issues:[]};
+  for (const entry of [null,[],{}, {...good,path:'src/untracked.js'}, {...good,line:0}, {...good,line:1,end_line:0}, {...good,line:1.5}, {...good,end_line:3}, {...good,quote:''}, {...good,line:1,end_line:1,quote:source.trimEnd()}]) {
+    const submitted=f.cmd(['job','submit',j.jobId,c.taskId,'--owner','native','--json'],{...result,evidence:[good,entry]});
+    const {error}=JSON.parse(submitted.stdout);
+    assert.equal(error.code,'invalid_evidence');
+    const details={evidenceIndex:1,path:entry?.path ?? null,line:entry?.line ?? null,end_line:entry?.end_line ?? entry?.line ?? null};
+    assert.deepEqual(error.details,details);
+    assert.ok(error.message.includes(`evidence[1] (path=${JSON.stringify(details.path)}, line=${JSON.stringify(details.line)}, end_line=${JSON.stringify(details.end_line)}):`),error.message);
+    if (entry?.path==='src/untracked.js') assert.match(error.message,/source not tracked/);
+  }
+  // Existing inline source snippets remain valid as well as full-line quotes.
+  api(f,['job','submit',j.jobId,c.taskId,'--owner','native'],result);
+  assert.equal(api(f,['status','--job',j.jobId]).jobs[0].status,'completed');
+});
 test('mixed finding states resolve separately; an end job never adds unselected findings', t=>{
   const {f,id,ids}=candidates(t);
   api(f,['advance','--scan',id,'--ids',ids[0]]);
@@ -174,6 +207,7 @@ test('native grouped submission preserves valid siblings and a live claim cannot
   const submitted=api(f,['job','submit',j.jobId,'group','--owner','native'],payload).result;
   assert.deepEqual(submitted.map(r=>r.status),['completed','failed','completed']);
   assert.match(submitted[1].error,new RegExp(`invalid_evidence: task ${c.tasks[1].taskId}:`));
+  assert.match(submitted[1].error,/evidence\[0\] \(path="src\/a.js", line=2, end_line=2\)/);
   assert.equal(f.sql('SELECT COUNT(*) n FROM stage_results')[0].n,2);
   const retry=api(f,['resume','--job',j.jobId,'--prepare']).jobs[0];
   assert.equal(retry.counts.completed,2);

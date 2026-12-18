@@ -14,11 +14,13 @@ Decide confirmed, rejected or inconclusive. Do not propose or assess solutions.
 Return JSON {confirmation,rationale,evidence:[{path,line,end_line,quote}],impact,impact_description}.
 Evidence quotes must be literal pinned source. impact is high|medium|low for confirmed findings.
 Explain the triggering workload, repeated work and why it matters, or the reason it cannot be established.`;
-const TRIAGE = `Independently triage this bug against the pinned source. Do not edit or execute target code.
+const TRIAGE = (types) => `Independently triage this bug against the pinned source. Do not edit or execute target code.
 Decide real, false_positive, wontfix or unsure; correct severity/type, estimate production LOC touched by a fix.
 Use available tracker tools to search configured trackers for existing issues/PRs, recording failed searches honestly.
 Return JSON {verdict,severity,type,fix_loc,note,evidence:[{path,line,end_line,quote}],issue_search:{},issues:[]}.
-severity is critical|high|medium|low; type is an established bug type; fix_loc is a nonnegative integer or null.
+severity is critical|high|medium|low; type is ${types.join('|')}; fix_loc is a nonnegative integer or null.
+Evidence line and end_line are 1-based inclusive bounds; omitted end_line defaults to line.
+Copy quote exactly from those pinned source lines, joined with newline characters, without an extra trailing newline. Include every quoted line in the range.
 Each configured tracker requires {status:done|failed,queries:[strings],error?}. issues are {tracker,key,url}.
 Never file issues. A real verdict needs source evidence; unsure means the finding could not be confirmed.`;
 const ALTERNATIVES = `Develop alternatives for the independently confirmed finding below. Its review is fixed input.
@@ -100,7 +102,7 @@ function create(h) {
     const type = isPerf(scan) ? 'perf' : 'bugs';
     if (f.profile && (base.type !== type || base.stage !== stage)) fail('configuration_required', `profile must have --type ${type} --stage ${stage}`);
     return { runner:base.runner,model:base.model,effort:base.effort,runnerArgs:base.runnerArgs || [],
-      prompt: `${f.profile ? base.prompt+'\n\n== STAGE CONTRACT ==\n' : ''}${stage === 'triage' ? TRIAGE : stage === 'review' ? REVIEW : ALTERNATIVES}${type==='perf' ? '\n'+SCORE.CONTRACT : ''}${stage==='alternatives' ? '\n'+SCORE.ASSESSED_CONTRACT : ''}`,
+      prompt: `${f.profile ? base.prompt+'\n\n== STAGE CONTRACT ==\n' : ''}${stage === 'triage' ? TRIAGE(h.types.filter((t) => t !== 'performance')) : stage === 'review' ? REVIEW : ALTERNATIVES}${type==='perf' ? '\n'+SCORE.CONTRACT : ''}${stage==='alternatives' ? '\n'+SCORE.ASSESSED_CONTRACT : ''}`,
       protocolVersion:type==='perf'?VERSION:1,...(type==='perf'?{scoringPolicy:SCORE.POLICY_VERSION}:{}),trackers:h.listFlag(f.trackers) || [] };
   }
   const hash = (x) => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -303,9 +305,15 @@ function create(h) {
     if (!a || typeof a !== 'object' || Array.isArray(a)) fail('invalid_result','expected JSON object');
     const evidence = (required) => {
       if (!Array.isArray(a.evidence) || (required && !a.evidence.length)) fail('invalid_result','source evidence is required');
-      for (const e of a.evidence) {
-        const lines = read(e.path), end = e.end_line ?? e.line;
-        if (!Number.isInteger(e.line) || !Number.isInteger(end) || e.line < 1 || end < e.line || end > lines.length || typeof e.quote !== 'string' || !e.quote.trim() || !lines.slice(e.line-1,end).join('\n').includes(e.quote)) fail('invalid_evidence','quote must match its pinned source range');
+      for (const [index,e] of a.evidence.entries()) {
+        const details = {evidenceIndex:index,path:e?.path ?? null,line:e?.line ?? null,end_line:e?.end_line ?? e?.line ?? null};
+        const invalid = (message) => fail('invalid_evidence',`evidence[${index}] (path=${JSON.stringify(details.path)}, line=${JSON.stringify(details.line)}, end_line=${JSON.stringify(details.end_line)}): ${message}`,details);
+        if (!e || typeof e !== 'object' || Array.isArray(e) || typeof e.path !== 'string' || !e.path.trim()) invalid('expected evidence object with a repository-relative path');
+        let lines;
+        try { lines = read(e.path); }
+        catch (error) { if (error.code === 'invalid_evidence') invalid(error.message); throw error; }
+        const end = e.end_line ?? e.line;
+        if (!Number.isInteger(e.line) || !Number.isInteger(end) || e.line < 1 || end < e.line || end > lines.length || typeof e.quote !== 'string' || !e.quote.trim() || !lines.slice(e.line-1,end).join('\n').includes(e.quote)) invalid('quote must match its pinned source range (1-based inclusive line/end_line bounds)');
       }
     };
     if (t.stage === 'review') {
