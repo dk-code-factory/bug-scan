@@ -163,7 +163,9 @@ test('malformed grouped submissions retain validation diagnostics for recovery',
   for (const task of failed.results) {
     assert.match(task.error,/group result must be \[\{taskId,result\}\]|invalid_request/);
   }
-  assert.equal(f.sql("SELECT COUNT(*) n FROM submission_attempts a JOIN submission_sessions s ON s.id=a.session_id WHERE s.stage='triage' AND json_extract(a.outcome_json,'$.accepted')=0")[0].n,3);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM submission_attempts a JOIN submission_sessions s ON s.id=a.session_id WHERE s.stage='triage' AND a.task_id IS NULL AND json_extract(a.outcome_json,'$.accepted')=0")[0].n,3);
+  const rejected=f.sql("SELECT a.task_id,COUNT(*) n FROM submission_attempts a JOIN submission_sessions s ON s.id=a.session_id WHERE s.stage='triage' AND a.task_id IS NOT NULL AND json_extract(a.outcome_json,'$.accepted')=0 GROUP BY a.task_id");
+  assert.equal(rejected.length,3);assert.ok(rejected.every(r=>r.n===3));
   const recovered=api(f,['resume','--job',prepared.jobId]).jobs[0];
   assert.equal(recovered.status,'completed');assert.equal(recovered.counts.completed,3);
   assert.ok(recovered.results.every(r=>r.result.note==='source checked'));
