@@ -1059,6 +1059,23 @@ test('issue sync excludes skipped filings and preserves later manual decisions (
   assert.equal(f.sql('SELECT triage FROM findings WHERE id=1')[0].triage, 'wontfix');
 });
 
+test('verification disposition survives reopening an issue that sync previously closed', (t) => {
+  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]);
+  const state = path.join(f.dir, 'issue.json');
+  fs.writeFileSync(state, JSON.stringify({ state: 'CLOSED', stateReason: 'COMPLETED' }));
+  fakeGh(f, `process.stdout.write(require('fs').readFileSync(${JSON.stringify(state)}));`);
+  f.run(['link', 1, 'gh:acme/toy', 7]); f.run(['issues-sync']);
+  assert.deepEqual({...f.sql('SELECT triage,sync_triage FROM findings WHERE id=1')[0]}, { triage:'fixed',sync_triage:'gh:acme/toy#7' });
+  const outcome = path.join(f.dir, 'verification.json');
+  fs.writeFileSync(outcome, JSON.stringify({ verdict:'wontfix',note:'Independent recheck found that the supported usage requires this behavior' }));
+  const result = JSON.parse(f.run(['verification-submit', 1, '--repo', 'acme/toy', '--base', f.git('rev-parse', 'HEAD'), '--operation', 'independent-verification', '--file', outcome]));
+  assert.equal(result.accepted, true);
+  assert.deepEqual({...f.sql('SELECT triage,confirmation,sync_triage FROM findings WHERE id=1')[0]}, { triage:'wontfix',confirmation:'not_confirmed',sync_triage:null });
+  fs.writeFileSync(state, JSON.stringify({ state:'OPEN' })); f.run(['issues-sync']);
+  assert.deepEqual({...f.sql('SELECT triage,confirmation,sync_triage FROM findings WHERE id=1')[0]}, { triage:'wontfix',confirmation:'not_confirmed',sync_triage:null });
+  assert.equal(f.sql('SELECT issue_state FROM filings WHERE finding_id=1')[0].issue_state, 'open');
+});
+
 test('issue filing records the original manifest when another render becomes current (#51)', (t) => {
   const f = fixture(t); f.profile(); f.drain(f.start(), [bug]);
   const first = path.join(f.dir, 'first'), second = path.join(f.dir, 'second');

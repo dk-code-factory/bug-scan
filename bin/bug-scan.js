@@ -3164,7 +3164,7 @@ function recordVerification(id,repo,base,result) {
   }
   tx(()=>{
     db().prepare('INSERT INTO verification_outcomes(finding_id,repository,commit_sha,payload_json,created) VALUES(?,?,?,?,?)').run(id,repo,base,JSON.stringify(result),now());
-    db().prepare("UPDATE findings SET triage=?,confirmation=?,note=COALESCE(note || char(10),'') || ?,updated=? WHERE id=?")
+    db().prepare("UPDATE findings SET triage=?,confirmation=?,sync_triage=NULL,note=COALESCE(note || char(10),'') || ?,updated=? WHERE id=?")
       .run(result.verdict,result.verdict==='confirmed'?'confirmed':'not_confirmed',`[verification ${base}] ${result.note}`,now(),id);
     if(issue) linkFinding(db(),id,`gh:${repo}`,String(issue.number),issue.url,issue.kind);
   });

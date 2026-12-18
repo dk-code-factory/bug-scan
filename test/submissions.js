@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
+const {spawn}=require('node:child_process');
 const {DatabaseSync}=require('node:sqlite');
 const S=require('../bin/lib/submissions');
 const CONFIG=require('../bin/lib/submission-config');
@@ -36,11 +37,71 @@ test('reject then correct in one session, immutable idempotent receipts and atom
   assert.equal(f.service.finish(s.id,{ok:false,exit:1}).complete,true);
   assert.equal(f.submit(s,{value:'correct'}).error.code,'expired_session');
 });
+for (const conflict of [false,true]) test(`native retry rechecks receipts after waiting for the transaction (${conflict?'conflicting':'identical'})`,t=>{
+  const f=fixture(t),task=f.task('a',()=>!f.d.prepare('SELECT 1 FROM results').get()),s=f.open([task]);
+  const restore=f.service.restore(s.id,'worker-1',[task]);
+  let first;
+  f.beforeTransaction(()=>{first=restore({result:{value:'accepted'}});});
+  const retry=restore({result:{value:conflict?'replacement':'accepted'}});
+  assert.equal(first.accepted,true);
+  assert.equal(retry.accepted,!conflict);
+  if(conflict) assert.equal(retry.outcomes[0].error.code,'accepted_conflict');
+  else {assert.equal(retry.outcomes[0].idempotent,true);assert.equal(retry.outcomes[0].receiptId,first.outcomes[0].receiptId);}
+  assert.equal(f.d.prepare('SELECT COUNT(*) n FROM results').get().n,1);
+  assert.equal(f.service.status(s.id).tasks[0].attempts,1);
+  assert.equal(f.d.prepare('SELECT COUNT(*) n FROM submission_attempts').get().n,2);
+});
+test('concurrent native processes accept identical retries with one handler execution',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-native-concurrent-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'store.db'),d=new DatabaseSync(file);S.migrate(d);
+  d.exec('CREATE TABLE results(id TEXT PRIMARY KEY,value TEXT)');
+  const service=S.create({db:()=>d,tx:fn=>{d.exec('BEGIN IMMEDIATE');try{const r=fn(d);d.exec('COMMIT');return r;}catch(e){d.exec('ROLLBACK');throw e;}}});
+  const session=service.open({repository:'/repo',commit:'pinned',operation:'native-concurrent',owner:'native-owner',stage:'review'},[{id:'a',submit:()=>{}}]);
+  d.close();
+  const script=path.join(dir,'submit.js');
+  fs.writeFileSync(script,`const fs=require('node:fs'),path=require('node:path'),{DatabaseSync}=require('node:sqlite');
+    const S=require(${JSON.stringify(require.resolve('../bin/lib/submissions'))});
+    const d=new DatabaseSync(${JSON.stringify(file)});d.exec('PRAGMA busy_timeout=5000');
+    const tx=fn=>{
+      fs.writeFileSync(path.join(__dirname,'ready-'+process.pid),'');
+      const deadline=Date.now()+5000;
+      while(fs.readdirSync(__dirname).filter(f=>f.startsWith('ready-')).length<2){if(Date.now()>deadline)throw Error('barrier timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5);}
+      d.exec('BEGIN IMMEDIATE');try{const r=fn(d);d.exec('COMMIT');return r;}catch(e){d.exec('ROLLBACK');throw e;}
+    };
+    const service=S.create({db:()=>d,tx});
+    const submit=service.restore(${JSON.stringify(session.id)},'native-owner',[{id:'a',owns:()=>!d.prepare('SELECT 1 FROM results').get(),submit:r=>{d.prepare('INSERT INTO results VALUES(?,?)').run('a',r.value);return r;}}]);
+    console.log(JSON.stringify(submit({result:{value:'accepted'}})));d.close();`);
+  const run=()=>new Promise((resolve,reject)=>{
+    const child=spawn(process.execPath,[script],{env:{...process.env,NODE_NO_WARNINGS:'1'}});t.after(()=>child.kill('SIGKILL'));
+    let stdout='',stderr='';child.stdout.on('data',c=>stdout+=c);child.stderr.on('data',c=>stderr+=c);
+    child.on('error',reject);child.on('close',code=>{try{assert.equal(code,0,stderr);resolve(JSON.parse(stdout));}catch(e){reject(e);}});
+  });
+  const responses=await Promise.all([run(),run()]);
+  assert.ok(responses.every(r=>r.accepted));
+  assert.equal(new Set(responses.map(r=>r.outcomes[0].receiptId)).size,1);
+  assert.equal(responses.filter(r=>r.outcomes[0].idempotent).length,1);
+  const check=new DatabaseSync(file);t.after(()=>check.close());
+  assert.equal(check.prepare('SELECT COUNT(*) n FROM results').get().n,1);
+  assert.equal(check.prepare('SELECT attempts FROM submission_tasks').get().attempts,1);
+  assert.equal(check.prepare('SELECT COUNT(*) n FROM submission_attempts').get().n,2);
+});
 test('failed persistence rolls back results and does not create a receipt',t=>{
   const f=fixture(t),s=f.open([{id:'a',submit:()=>{f.d.prepare('INSERT INTO results VALUES(?,?)').run('a','uncommitted');throw Error('storage failed');}}]);
   assert.equal(f.submit(s,{}).accepted,false);
   assert.equal(f.d.prepare('SELECT COUNT(*) n FROM results').get().n,0);
   assert.equal(f.d.prepare('SELECT COUNT(*) n FROM submission_receipts').get().n,0);
+});
+test('receipt storage failure rolls back handler writes and retains the rejected attempt',t=>{
+  const f=fixture(t),s=f.open([f.task('a')]);
+  f.d.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON submission_receipts BEGIN SELECT RAISE(FAIL,'receipt storage failed'); END");
+  const response=f.submit(s,{value:'must roll back'});
+  assert.equal(response.accepted,false);assert.match(response.outcomes[0].error.explanation,/receipt storage failed/);
+  assert.equal(f.d.prepare('SELECT COUNT(*) n FROM results').get().n,0);
+  assert.equal(f.d.prepare('SELECT COUNT(*) n FROM submission_receipts').get().n,0);
+  assert.equal(f.service.status(s.id).tasks[0].attempts,1);
+  assert.match(f.service.status(s.id).tasks[0].error.explanation,/receipt storage failed/);
+  assert.equal(f.d.prepare('SELECT COUNT(*) n FROM submission_attempts').get().n,1);
 });
 test('grouped partial success retains siblings, explicit unresolved IDs and bounded attempts',t=>{
   const f=fixture(t),s=f.open([f.task('1'),f.task('2')]);

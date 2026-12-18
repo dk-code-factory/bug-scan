@@ -59,33 +59,39 @@ function create({db, tx, now = () => new Date().toISOString()}) {
     const h=handlers.get(id), task=h.tasks.get(taskId);
     if (!task) return rejection(new SubmissionError('wrong_task','task is outside this session',taskId),taskId);
     const hash=digest(canonical(payload));
-    const previous=db().prepare('SELECT * FROM submission_receipts WHERE session_id=? AND task_id=?').get(id,taskId);
-    if (previous) {
-      try { return tx(() => {
-        authorize();
+    try { return tx(() => {
+      // Receipt lookup and authorization share the write lock with result persistence:
+      // another native process may have accepted this task while this request waited.
+      authorize();
+      const previous=db().prepare('SELECT * FROM submission_receipts WHERE session_id=? AND task_id=?').get(id,taskId);
+      if (previous) {
         const result=previous.payload_hash===hash ? {...receipt(previous),idempotent:true} : rejection(new SubmissionError('accepted_conflict','accepted results cannot be replaced',taskId,false),taskId);
         record(id,taskId,payload,result); return result;
-      }); } catch(e) {const result=rejection(e,taskId);record(id,taskId,payload,result);return result;}
-    }
-    const state=db().prepare('SELECT * FROM submission_tasks WHERE session_id=? AND task_id=?').get(id,taskId);
-    if (state.attempts>=3) return rejection(new SubmissionError('attempts_exhausted','three submission attempts exhausted; resume the unfinished task',taskId,false),taskId);
-    db().prepare('UPDATE submission_tasks SET attempts=attempts+1 WHERE session_id=? AND task_id=?').run(id,taskId);
-    let result;
-    try {
-      result=tx(() => {
-        // Serialize revocation authorization with the corresponding state changes and receipt.
-        authorize();
+      }
+      const state=db().prepare('SELECT * FROM submission_tasks WHERE session_id=? AND task_id=?').get(id,taskId);
+      if (state.attempts>=3) return rejection(new SubmissionError('attempts_exhausted','three submission attempts exhausted; resume the unfinished task',taskId,false),taskId);
+      db().prepare('UPDATE submission_tasks SET attempts=attempts+1 WHERE session_id=? AND task_id=?').run(id,taskId);
+      // Keep the attempt and rejection diagnostics, while rolling back all handler
+      // writes if validation or receipt persistence fails.
+      db().exec('SAVEPOINT submission_result');
+      let result;
+      try {
         if (task.owns && !task.owns()) throw new SubmissionError('ownership_lost','worker no longer owns this task',taskId,false);
         // Validators may normalize their input; idempotency hashes the original submission.
         const value=task.submit(structuredClone(payload));
         if (value && typeof value.then==='function') throw Error('submission handlers must be synchronous');
         const row={id:crypto.randomUUID(),session_id:id,task_id:taskId,result_json:JSON.stringify(value ?? payload)};
         db().prepare('INSERT INTO submission_receipts VALUES(?,?,?,?,?,?,?)').run(row.id,id,taskId,hash,JSON.stringify(payload),row.result_json,now());
-        return receipt(row);
-      });
-    } catch(e) { result=rejection(e,taskId); if(state.attempts>=2) result.error.retryable=false; db().prepare('UPDATE submission_tasks SET last_error_json=? WHERE session_id=? AND task_id=?').run(JSON.stringify(result.error),id,taskId); }
-    record(id,taskId,payload,result);
-    return result;
+        result=receipt(row);
+        db().exec('RELEASE submission_result');
+      } catch(e) {
+        db().exec('ROLLBACK TO submission_result'); db().exec('RELEASE submission_result');
+        result=rejection(e,taskId); if(state.attempts>=2) result.error.retryable=false;
+        db().prepare('UPDATE submission_tasks SET last_error_json=? WHERE session_id=? AND task_id=?').run(JSON.stringify(result.error),id,taskId);
+      }
+      record(id,taskId,payload,result);
+      return result;
+    }); } catch(e) {const result=rejection(e,taskId);record(id,taskId,payload,result);return result;}
   }
   function request(id,token,method,args={},trustedOwner=null) {
     try {

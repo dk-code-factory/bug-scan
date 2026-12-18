@@ -752,6 +752,14 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const key = contextKey(scan);
     const eligible = new Set(db().prepare("SELECT path FROM files WHERE scan_id=? AND (state!='excluded' OR reason='performance: not selected')").all(scan.id).map((f) => f.path));
     const parse = (text) => { const plan=validateDiscovery(RN.extractJson(text),readAt(scan),eligible); if (scanSpec(scan).performance.areaVersion && !Array.isArray(plan.areas)) throw Error('discovery requires areas'); return plan; };
+    // Recovery belongs to this scan, including forced runs. Force only bypasses
+    // discoveries from other scans with the same semantic context.
+    const recoveryKey = specHash({ scan:scan.id, discovery:contextKey(scan,performance), component });
+    const recovered = h.recoverSubmission(recoveryKey);
+    if (recovered) {
+      try { return parse(JSON.stringify(recovered)); }
+      catch (e) { h.log(`saved discovery receipt rejected; restarting discovery: ${e.message}`); }
+    }
     if (component && !JSON.parse(scan.options_json).force) {
       const cached = db().prepare('SELECT * FROM perf_discoveries WHERE context_key=?').get(contextKey(scan, performance));
       if (cached) {
@@ -772,7 +780,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       try { return parse(previous); } catch (e) { error = e.message; }
     }
     const r=await agentCall({ctx:{...ctx,scanId:scan.id},prompt:discoveryPrompt(scan,performance)+(error?`\nHistorical discovery rejected: ${error}`:''),kind:'discovery',unit:component,
-      submission:{tasks:[{id:component || `discovery-${scan.id}`,schema:SCHEMAS.discovery,submit:(payload)=>{
+      submission:{cacheKey:recoveryKey,tasks:[{id:component || `discovery-${scan.id}`,schema:SCHEMAS.discovery,submit:(payload)=>{
         const plan=validateDiscovery(payload,readAt(scan),eligible);
         if(scanSpec(scan).performance.areaVersion && !Array.isArray(plan.areas)) throw Error('discovery requires areas');
         if(!component) saveDiscovery(scan,plan);

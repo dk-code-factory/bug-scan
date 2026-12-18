@@ -1349,6 +1349,24 @@ test('ensemble failed discovery blocks review and resumes only missing component
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
 });
 
+test('forced ensemble continuation recovers accepted discovery receipts from its own scan', (t) => {
+  const f = fixture(t);
+  for (const strategy of P.STRATEGIES) {
+    f.profile(strategy, strategy); const previous = f.start(strategy); f.run(['run', previous, '--discovery-only']);
+  }
+  const x = ensembleFixture(f), id = f.start('ensemble', ['--force']);
+  x.data['cost-centers'].error = 'discovery unavailable'; x.save();
+  assert.notEqual(f.cmd(['run', id], null, x.env).status, 0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='discovery'", id)[0].n, 3);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='review'", id)[0].n, 0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM submission_receipts r JOIN submission_sessions s ON s.id=r.session_id WHERE s.operation=? AND s.stage='discovery'", `scan-${id}`)[0].n, 2);
+  delete x.data['cost-centers'].error; x.save();
+  f.run(['continue', '--scan', id]); f.run(['run', id], null, x.env);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='discovery'", id)[0].n, 4);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
+});
+
 test('ensemble keeps successful independent review replies across continuation and repacking', (t) => {
   const f = fixture(t), x = ensembleFixture(f), id = f.start('ensemble');
   x.data['cost-centers'].review_error = 'review unavailable'; x.save();
