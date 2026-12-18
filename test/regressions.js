@@ -237,7 +237,7 @@ test('foreign historical blobs never fetch or announce review before cost approv
   f.git('config','remote.origin.partialclonefilter','blob:none');
   const trace=path.join(f.dir,'git.trace');
   t.after(installRunner(f,'claude',`if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
-    const args=process.argv.slice(2),MCP=require('/extra/dkropachev/dk-code-factory/bug-scan/test/fake-runners/mcp-client.js');(async()=>{const c=await MCP.client(MCP.config('claude',args));await c.request('tools/call',{name:'submit_result',arguments:{result:{'src/a.js':[]}}});c.close();console.log(JSON.stringify({result:'',total_cost_usd:0,usage:{input_tokens:0,output_tokens:0}}));})();`));
+    const args=process.argv.slice(2),MCP=require(${JSON.stringify(path.join(ROOT, 'test/fake-runners/mcp-client.js'))});(async()=>{const c=await MCP.client(MCP.config('claude',args));await c.request('tools/call',{name:'submit_result',arguments:{result:{'src/a.js':[]}}});c.close();console.log(JSON.stringify({result:'',total_cost_usd:0,usage:{input_tokens:0,output_tokens:0}}));})();`));
   const blocked=f.cmd(['run',scan],undefined,{GIT_TRACE:trace,GIT_NO_LAZY_FETCH:'0'});
   assert.equal(blocked.status,2,blocked.stderr);
   assert.match(blocked.stderr,/Estimating cost[\s\S]*APPROVAL run cost approve/);
@@ -454,7 +454,7 @@ test('Codex response without usage is stored as unpriced rather than a free scan
   const f = fixture(t);
   t.after(installRunner(f, 'codex', `
     if (process.argv.includes('--version')) { console.log('codex-fixture'); process.exit(0); }
-    const MCP=require('/extra/dkropachev/dk-code-factory/bug-scan/test/fake-runners/mcp-client.js');(async()=>{const c=await MCP.client(MCP.config('codex',process.argv.slice(2)));await c.request('tools/call',{name:'submit_result',arguments:{result:{'src/a.js':[]}}});c.close();console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:''}}));})();
+    const MCP=require(${JSON.stringify(path.join(ROOT, 'test/fake-runners/mcp-client.js'))});(async()=>{const c=await MCP.client(MCP.config('codex',process.argv.slice(2)));await c.request('tools/call',{name:'submit_result',arguments:{result:{'src/a.js':[]}}});c.close();console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:''}}));})();
   `));
   f.run(['profile', 'register', 'p', '--prompt', 'default', '--model', 'codex:gpt-6.1-sol', '--chunk-kb', '8', '--no-plan']);
   const scan = f.start('p'); f.run(['run', scan]);
