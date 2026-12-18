@@ -30,9 +30,12 @@ function migrate(d) {
     try { d.exec('ALTER TABLE submission_sessions ADD COLUMN scan_id INTEGER'); }
     catch(e) { if(!/duplicate column/i.test(e.message)) throw e; }
   }
-  d.exec(`CREATE INDEX IF NOT EXISTS submission_sessions_scan ON submission_sessions(scan_id);
-    UPDATE submission_sessions SET scan_id=CAST(substr(operation,6) AS INTEGER)
-    WHERE scan_id IS NULL AND stage IN ('review','plan','discovery','discovery-fix','assessment','path-audit','fix') AND operation GLOB 'scan-[0-9]*' AND operation='scan-' || CAST(substr(operation,6) AS INTEGER);`);
+  d.exec('CREATE INDEX IF NOT EXISTS submission_sessions_scan ON submission_sessions(scan_id)');
+  const legacyScan="scan_id IS NULL AND stage IN ('review','plan','discovery','discovery-fix','assessment','path-audit','fix') AND operation GLOB 'scan-[0-9]*' AND operation='scan-' || CAST(substr(operation,6) AS INTEGER)";
+  // An UPDATE with no matching rows still takes SQLite's write lock. Finished
+  // migrations must not block ordinary startup behind an unrelated transaction.
+  if(d.prepare(`SELECT 1 FROM submission_sessions WHERE ${legacyScan} LIMIT 1`).get())
+    d.exec(`UPDATE submission_sessions SET scan_id=CAST(substr(operation,6) AS INTEGER) WHERE ${legacyScan}`);
 }
 function create({db, tx, now = () => new Date().toISOString()}) {
   const handlers = new Map();

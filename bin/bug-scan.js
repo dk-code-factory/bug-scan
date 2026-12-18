@@ -490,9 +490,11 @@ function db() {
   };
   PERF.migrate(DB);
   STAGES.migrate(DB);
-  DB.exec(`UPDATE submission_sessions SET scan_id=COALESCE(
+  const recoveredScan=`COALESCE(
     (SELECT scan_id FROM agent_runs WHERE submission_session_id=submission_sessions.id AND scan_id IS NOT NULL LIMIT 1),
-    (SELECT scan_id FROM stage_jobs WHERE submission_sessions.operation='job-' || stage_jobs.id AND submission_sessions.stage IN ('triage','review','alternatives'))) WHERE scan_id IS NULL;`);
+    (SELECT scan_id FROM stage_jobs WHERE submission_sessions.operation='job-' || stage_jobs.id AND submission_sessions.stage IN ('triage','review','alternatives')))`;
+  if(DB.prepare(`SELECT 1 FROM submission_sessions WHERE scan_id IS NULL AND ${recoveredScan} IS NOT NULL LIMIT 1`).get())
+    DB.exec(`UPDATE submission_sessions SET scan_id=${recoveredScan} WHERE scan_id IS NULL AND ${recoveredScan} IS NOT NULL`);
   addCols('scans', [['profile_id', 'INTEGER'], ['label', 'TEXT'], ['run_json', 'TEXT']]);
   addCols('findings', [['sync_triage', 'TEXT']]);
   addCols('triage_groups', [['owner', 'TEXT']]);
