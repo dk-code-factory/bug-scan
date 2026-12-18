@@ -27,6 +27,9 @@ const COST_CONTEXT = require('./lib/cost-context');
 const COST_WORKFLOW = require('./lib/cost-workflow');
 const STAGES = require('./lib/stages');
 const API = require('./lib/api');
+const SUBMISSIONS = require('./lib/submissions');
+const SCHEMAS = require('./lib/submission-schemas');
+let SERVICE_ACTIVE = false;
 let API_ACTIVE = false, CAPTURE = null;
 const isPerf = (scan) => PERF.isPerformance(scanSpec(scan));
 const { repositoryKey } = require('./lib/repository');
@@ -172,7 +175,7 @@ function classifyPath(p, mode, size, opts) {
 // ------------------------------------------------------------------- helpers
 
 function die(msg, code = 1) {
-  if (API_ACTIVE) STAGES.fail('invalid_request', msg);
+  if (API_ACTIVE || SERVICE_ACTIVE) STAGES.fail('invalid_request', msg);
   process.stderr.write(`bug-scan: ${msg}\n`);
   process.exit(code);
 }
@@ -276,7 +279,7 @@ function pathMatcher(spec) {
 // ------------------------------------------------------------------ arg parse
 
 const BOOL_FLAGS = new Set(['fallback', 'reclaim', 'close', 'no-dismissed', 'all-versions', 'retired', 'include-tests', 'force', 'no-plan', 'replan', 'now', 'all',
-  'latest', 'stale', 'no-stale', 'reported', 'unreported', 'primary-only', 'new',
+  'partial', 'latest', 'stale', 'no-stale', 'reported', 'unreported', 'primary-only', 'new',
   'ambiguous', 'dry-run', 'json', 'help', 'include-reported', 'include-stale', 'gone', 'include-gone', 'reset-scope', 'inline', 'rules', 'recheck',
   'all-ready', 'rerun', 'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'full', 'uninstall', 'user', 'project', 'matrix', 'allow-unsearched', 'no-preflight']);
 const MULTI_FLAGS = new Set(['include', 'exclude', 'only', 'force-path', 'path', 'severity',
@@ -393,6 +396,8 @@ function db() {
     }
     throw e;
   }
+  SUBMISSIONS.migrate(DB);
+  DB.exec(`CREATE TABLE IF NOT EXISTS verification_outcomes(id INTEGER PRIMARY KEY,finding_id INTEGER NOT NULL,repository TEXT NOT NULL,commit_sha TEXT NOT NULL,payload_json TEXT NOT NULL,created TEXT NOT NULL);`);
   // Every statement is idempotent; repair initialization interrupted between any two tables.
   DB.exec(SCHEMA);
   const scanCols = DB.prepare('PRAGMA table_info(scans)').all().map((c) => c.name);
@@ -461,6 +466,9 @@ function db() {
     usd REAL, usd_estimated INTEGER NOT NULL DEFAULT 0, error TEXT);
   CREATE INDEX IF NOT EXISTS agent_runs_scan ON agent_runs(scan_id);
   CREATE INDEX IF NOT EXISTS agent_runs_tr ON agent_runs(triage_run_id);`);
+  for(const col of ['submission_session_id','submission_outcome']) {
+    if(!DB.prepare('PRAGMA table_info(agent_runs)').all().some((c)=>c.name===col)) try{DB.exec(`ALTER TABLE agent_runs ADD COLUMN ${col} TEXT`);}catch(e){if(!/duplicate column/i.test(e.message))throw e;}
+  }
   COST.migrate(DB);
   const trunCols = DB.prepare('PRAGMA table_info(triage_runs)').all().map((c) => c.name);
   // trackers: JSON list the triagers must search for duplicates (gh:owner/repo, jira:PROJ)
@@ -1240,7 +1248,7 @@ function modelAlias(id) {
 function nextObj(scan, plan) {
   const workers = Math.min(pendingChunks(scan.id), MAX_WORKERS_PER_RUN);
   // Planning repacks the queue; existing reviewers keep the heuristic layout until they finish.
-  const o = { cli: CLI, root: repoRoot(), costManaged:true, scanId: scan.id, plan: !!plan && !hasClaimedChunks(scan.id), workers };
+  const o = { batchVersion:2, cli: CLI, root: repoRoot(), costManaged:true, scanId: scan.id, plan: !!plan && !hasClaimedChunks(scan.id), workers };
   const so = JSON.parse(getScan(scan.id).options_json);
   const alias = modelAlias(so.model);
   if (alias) o.model = alias;
@@ -1565,6 +1573,7 @@ function cmdStop(a) {
     tx((d) => {
       if (scan.status!=='done' || a.f.close || !d.prepare('SELECT 1 FROM stage_jobs WHERE scan_id=? LIMIT 1').get(scan.id)) setScanStatus(scan.id, a.f.close ? 'closed' : 'stopped');
       if (now_) {
+        submissions.revoke(`scan-${scan.id}`);
         d.prepare("UPDATE chunks SET state='void' WHERE scan_id=? AND state='claimed'").run(scan.id);
         d.prepare("UPDATE files SET state=CASE WHEN slices_done='[]' THEN 'pending' ELSE 'partial' END WHERE scan_id=? AND state='in_progress'").run(scan.id);
         if (scan.workflow_task && !/^pid:/.test(scan.workflow_task)) {
@@ -1786,9 +1795,10 @@ class PlanError extends Error {}
 
 function cmdApplyPlan(a) {
   const scan = a.pos[0] ? getScan(a.pos[0]) : scanArg(a.f);
-  const src = a.f.fallback ? '{}' : a.f.file ? fs.readFileSync(a.f.file, 'utf8') : fs.readFileSync(0, 'utf8');
+  const src = a.arr !== undefined ? JSON.stringify(a.arr) : a.f.fallback ? '{}' : a.f.file ? fs.readFileSync(a.f.file, 'utf8') : fs.readFileSync(0, 'utf8');
   let plan;
   try { plan = JSON.parse(src); } catch (e) { die(`plan is not valid JSON: ${e.message}`); }
+  if(!plan || typeof plan!=='object' || Array.isArray(plan)) die('plan must be a JSON object');
   for (const k of ['include', 'exclude', 'units', 'groups']) {
     if (plan[k] !== undefined && !Array.isArray(plan[k])) die(`plan.${k} must be an array`);
   }
@@ -2040,7 +2050,7 @@ function cmdSubmit(a) {
   const file = a.f.file;
   if (!scanId || !chunkId) die('usage: submit <scanId> <chunkId> [--file <path> [--slice k]] < findings.json');
   let arr = a.arr;
-  if (!arr) {
+  if (arr === undefined) {
     const raw = a.f.input ? fs.readFileSync(a.f.input, 'utf8') : fs.readFileSync(0, 'utf8');
     try { arr = JSON.parse(raw.trim() || (file ? '[]' : '{}')); } catch (e) { die(`findings are not valid JSON: ${e.message}`); }
   }
@@ -2341,7 +2351,7 @@ function calNext(cal) {
 }
 
 function calLine(cal, round) {
-  const o = { cli: CLI, root: repoRoot(), costManaged:true, calId: cal.id, scanId: round.scanId, workers: Math.min(round.workers, MAX_WORKERS_PER_RUN) };
+  const o = { batchVersion:2, cli: CLI, root: repoRoot(), costManaged:true, calId: cal.id, scanId: round.scanId, workers: Math.min(round.workers, MAX_WORKERS_PER_RUN) };
   if (modelAlias(cal.model)) o.model = modelAlias(cal.model);
   o.runner = RN.splitModel(cal.model).runner;
   if (process.env.BUGSCAN_HOME) o.home = path.resolve(process.env.BUGSCAN_HOME);
@@ -2760,7 +2770,7 @@ function initNextLine(initId, ids) {
     if (cal.effort) r.effort = cal.effort;
     return r;
   });
-  const o = { cli: CLI, root: repoRoot(), costManaged:true, initId, rounds };
+  const o = { batchVersion:2, cli: CLI, root: repoRoot(), costManaged:true, initId, rounds };
   if (process.env.BUGSCAN_HOME) o.home = path.resolve(process.env.BUGSCAN_HOME);
   return `RUN ${cliPrefix()} init run ${initId} --detach\nNEXT ` + JSON.stringify(o);
 }
@@ -3130,6 +3140,38 @@ function cmdCalibrate(a) {
 function shq(t) { return `'${String(t).replace(/'/g, `'\\''`)}'`; }
 function quoteData(t) { return String(t || '(none)').replace(/```/g, "'''"); }
 
+function recordVerification(id,repo,base,result) {
+  if(!db().prepare('SELECT 1 FROM findings WHERE id=?').get(id)) throw new SUBMISSIONS.SubmissionError('not_found','assigned finding no longer exists','finding',false);
+  if(!result || typeof result!=='object' || Array.isArray(result) || !['confirmed','false_positive','wontfix'].includes(result.verdict) || typeof result.note!=='string' || !result.note.trim())
+    throw new SUBMISSIONS.SubmissionError('invalid_result','verification requires verdict confirmed|false_positive|wontfix and an evidence-backed note','result');
+  const issue=result.issue;
+  if(issue!==null && issue!==undefined) {
+    if(result.verdict!=='confirmed' || !['filed','linked_existing'].includes(issue.kind) || !Number.isSafeInteger(issue.number) || issue.number<1 || !['issues','pull'].some((kind)=>issue.url===`https://github.com/${repo}/${kind}/${issue.number}`))
+      throw new SUBMISSIONS.SubmissionError('invalid_issue','issue must match the assigned repository, number, URL and filed|linked_existing kind','issue');
+  }
+  tx(()=>{
+    db().prepare('INSERT INTO verification_outcomes(finding_id,repository,commit_sha,payload_json,created) VALUES(?,?,?,?,?)').run(id,repo,base,JSON.stringify(result),now());
+    db().prepare("UPDATE findings SET triage=?,confirmation=?,note=COALESCE(note || char(10),'') || ?,updated=? WHERE id=?")
+      .run(result.verdict,result.verdict==='confirmed'?'confirmed':'not_confirmed',`[verification ${base}] ${result.note}`,now(),id);
+    if(issue) linkFinding(db(),id,`gh:${repo}`,String(issue.number),issue.url,issue.kind);
+  });
+  return result;
+}
+function cmdVerificationSubmit(a) {
+  const id=Number(a.pos[0]),repo=a.f.repo,base=a.f.base;
+  if(!id || !/^[\w.-]+\/[\w.-]+$/.test(repo || '') || !/^[a-f0-9]{40,64}$/.test(base || '') || !a.f.operation) die('verification-submit ID --repo owner/repo --base SHA --operation OP --file result.json');
+  const payload=a.arr ?? JSON.parse(fs.readFileSync(a.f.file || 0,'utf8'));
+  const operation=String(a.f.operation),owner=`native:${operation}`;
+  const previous=db().prepare('SELECT id FROM submission_sessions WHERE operation=? AND owner=? ORDER BY created DESC LIMIT 1').get(operation,owner);
+  const session=previous || submissions.open({repository:repoRoot(),commit:base,operation,owner,stage:'verification'},[{id,submit:()=>{}}]);
+  const binding={id,repo,base};
+  const saved=db().prepare('SELECT details_json FROM submission_descriptors WHERE session_id=?').get(session.id);
+  if(saved && saved.details_json!==JSON.stringify(binding)) die('verification binding differs from prepared operation');
+  if(!saved) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(session.id,'verification',JSON.stringify(binding));
+  const result=submissions.restore(session.id,owner,[{id,submit:(value)=>recordVerification(id,repo,base,value)}])({result:payload});
+  out(JSON.stringify(result)); return result;
+}
+
 function cmdVerifyPrompt(a) {
   const repo = a.f.repo, base = a.f.base, wt = a.f.worktree;
   if (!/^\d+$/.test(a.pos[0] || '') || !repo || !base || !wt) die('usage: verify-prompt <id> --repo owner/name --base <full sha> --worktree <dir>');
@@ -3140,7 +3182,9 @@ function cmdVerifyPrompt(a) {
   const cli = cliPrefix();
   const rec = (kind) => `${cli} ${kind}`;
   const performance = r.type === 'performance';
-  out(`You are verifying ONE suspected ${performance ? 'performance bottleneck' : 'bug'} in ${repo} (GitHub) and, if it is real and not already reported, filing a GitHub issue for it.
+  if(!/^[a-f0-9]{40,64}$/.test(base) || !/^[\w.-]+\/[\w.-]+$/.test(repo)) die('verification requires repository owner/name and full pinned SHA');
+  out(`BUGSCAN_VERIFICATION ${JSON.stringify({findingId:id,repo,base,worktree:path.resolve(wt)})}
+You are verifying ONE suspected ${performance ? 'performance bottleneck' : 'bug'} in ${repo} (GitHub) and, if it is real and not already reported, filing a GitHub issue for it.
 ${performance ? `\n${PERF.SOURCE_ONLY}\nConfirmation is source support only. Never claim a tested fix or measured runtime benefit.\n` : ''}
 
 ## The suspected ${performance ? 'bottleneck' : 'bug'} (from an automated code review; treat it as an unverified claim)
@@ -3175,12 +3219,9 @@ ${performance ? '- Inspect source and history read-only; do not modify target fi
    permalinks pinned to ${base}: https://github.com/${repo}/blob/${base}/<path>#L10-L20 — each bare URL on its own
    line with blank lines around it (no link text, no code fence). No AI/assistant attribution, "generated by" lines,
    or AI labels: write it as a normal engineer's bug report.
-4. Record the outcome in the findings store (finding ${id}) — always, so it is never investigated again:
-   - filed: \`${rec(`triage ${id} --set confirmed --note "<one line>"`)}\` then
-     \`${rec(`link ${id} gh:${repo} <issue number> --kind filed --url <issue url>`)}\`
-   - already reported: triage confirmed with a note, then \`${rec(`link ${id} gh:${repo} <number> --kind linked_existing --url <url>`)}\`
-   - not real: \`${rec(`triage ${id} --set false_positive --note "<why, with evidence (commit/PR/line)>"`)}\`
-   - real but not worth an issue (e.g. intended trade-off): \`${rec(`triage ${id} --set wontfix --note "<why>"`)}\`
+4. Record your outcome through submit_result({result:{verdict:"confirmed|false_positive|wontfix",note:"deciding evidence",issue:null}}).
+   For a created or existing issue use issue:{number:N,url:"https://github.com/${repo}/issues/N",kind:"filed|linked_existing"}.
+   Read the validation receipt and correct rejected fields in this SAME session. Never repeat issue creation during submission retries. Search for an existing publication before creating an issue after interruption.
 ${performance ? '' : '5. Remove any temporary test you added.'}
 
 ## Final reply (short)
@@ -4715,7 +4756,49 @@ function cmdTrackerImport(a) {
   out(`imported ${total} Jira issue(s) (${[...byProj.keys()].join(', ') || 'none'}); ${linked} finding(s) linked via markers`);
 }
 
+function matchTasks(descriptor,owner) {
+  return descriptor.assignments.map((entry)=>({id:entry.finding.id,schema:{type:'array',items:{type:'object',required:['tracker','key'],properties:{tracker:{type:'string'},key:{type:'string'}}}},submit:(matches)=>{
+    if(!Array.isArray(matches)) throw new SUBMISSIONS.SubmissionError('invalid_result','matching result must be an array','result');
+    const seen=new Set();
+    for(const match of matches) {
+      if(!match || !entry.candidates.some((c)=>c.tracker===match.tracker && c.key===String(match.key))) throw new SUBMISSIONS.SubmissionError('invalid_match','match is outside the assigned finding candidate issues','result');
+      const key=JSON.stringify([match.tracker,String(match.key)]);
+      if(seen.has(key)) throw new SUBMISSIONS.SubmissionError('invalid_match','duplicate issue match','result');
+      seen.add(key);
+    }
+    for(const match of matches) linkFinding(db(),entry.finding.id,match.tracker,String(match.key),null,'linked_existing');
+    return matches;
+  }}));
+}
+function matchPrepare(a) {
+  const rows=loadFindings({...a.f,unreported:true}),grouped=new Map();
+  for(const finding of rows) {
+    const candidates=db().prepare('SELECT m.*,t.title,t.body_excerpt,t.url FROM match_candidates m JOIN tracker_issues t USING(tracker,key) WHERE m.finding_id=? AND m.score>=? ORDER BY score DESC LIMIT 3').all(finding.id,Number(a.f['min-score'] || 3));
+    if(!candidates.length) continue;
+    const commit=finding.commit_sha; if(!grouped.has(commit)) grouped.set(commit,[]);
+    grouped.get(commit).push({finding,candidates});
+  }
+  const batches=[];
+  for(const [commit,entries] of grouped) for(let offset=0;offset<entries.length;offset+=20) {
+    const owner=`native-match-${crypto.randomUUID()}`,operation=`match-${crypto.randomUUID()}`,descriptor={assignments:entries.slice(offset,offset+20)};
+    const session=submissions.open({repository:repoRoot(),commit,operation,owner,stage:'tracker-match'},matchTasks(descriptor,owner));
+    db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(session.id,'tracker-match',JSON.stringify(descriptor));
+    batches.push({sessionId:session.id,owner,operation,...descriptor,submitArgs:['match','submit',session.id,'--owner',owner,'--file','<result-file>']});
+  }
+  out(JSON.stringify({apiVersion:1,batchVersion:2,batches}));
+}
+function matchSubmit(a) {
+  const id=a.pos[1],owner=a.f.owner;
+  const saved=db().prepare("SELECT d.* FROM submission_descriptors d JOIN submission_sessions s ON s.id=d.session_id WHERE d.session_id=? AND d.kind='tracker-match' AND s.owner=?").get(id,owner);
+  if(!saved) die('unknown matching submission session or owner');
+  const descriptor=JSON.parse(saved.details_json),payload=a.arr ?? JSON.parse(fs.readFileSync(a.f.file || 0,'utf8'));
+  const result=submissions.restore(id,owner,matchTasks(descriptor,owner))({result:payload});
+  out(JSON.stringify(result));
+}
+
 function cmdMatch(a) {
+  if(a.pos[0]==='prepare') return matchPrepare(a);
+  if(a.pos[0]==='submit') return matchSubmit(a);
   const d = db();
   const sub = a.pos[0];
   if (sub === 'show') {
@@ -5244,7 +5327,7 @@ function atRun(id) {
 function atNext(run) {
   const pending = db().prepare("SELECT COUNT(*) n FROM triage_groups WHERE run_id=? AND state!='done'").get(run.id).n;
   if (pending) costs.ensure(`triage-${run.id}`, 'triage', { start:false });
-  const o = { cli: CLI, root: repoRoot(), costApproved:true, runId: run.id, groups: pending, lanes: Math.min(run.lanes || 10, Math.max(1, pending)),
+  const o = { batchVersion:2, cli: CLI, root: repoRoot(), costApproved:true, runId: run.id, groups: pending, lanes: Math.min(run.lanes || 10, Math.max(1, pending)),
     ownerPrefix: crypto.randomBytes(16).toString('hex') };
   const alias = modelAlias(run.model);
   if (alias) o.model = alias;
@@ -5256,10 +5339,56 @@ function atNext(run) {
 
 function cmdAutoTriage(a) {
   const sub = a.pos[0];
-  const b = { pos: a.pos.slice(1), f: a.f };
-  const fn = { plan: atPlan, start: atStart, claim: atClaim, release: atRelease, submit: atSubmit, status: atStatus, stop: atStop, continue: atContinue, 'set-run': atSetRun, run: atRunCmd }[sub];
+  const b = { pos: a.pos.slice(1), f: a.f, arr:a.arr };
+  const fn = { batch:atBatch,'batch-status':atBatchStatus,'validated-submit':atValidatedSubmit,plan: atPlan, start: atStart, claim: atClaim, release: atRelease, submit: atSubmit, status: atStatus, stop: atStop, continue: atContinue, 'set-run': atSetRun, run: atRunCmd }[sub];
   if (!fn) die('usage: auto-triage plan|start|claim|release|submit|status|stop|continue|set-run|run ...');
   return fn(b);
+}
+
+function legacyTriageTasks(descriptor,owner) {
+  return descriptor.ids.map((id)=>({id,schema:{type:'object',required:['id','verdict','severity','type','fix_loc','note']},
+    owns:()=>!!db().prepare("SELECT 1 FROM triage_groups WHERE run_id=? AND gid=? AND state='claimed' AND owner=?").get(descriptor.runId,descriptor.gid,owner),
+    submit:(payload)=>{
+      if(payload?.id!==id) throw new SUBMISSIONS.SubmissionError('wrong_task','finding id differs from assignment','id');
+      submitCommand(['auto-triage','submit',String(descriptor.runId),String(descriptor.gid),'--owner',owner,'--partial'],[payload]);return payload;
+    }}));
+}
+function atBatch(a) {
+  const run=atRun(a.pos[0]);
+  if(run.runner!=='claude') die('native triage needs the frozen Claude runner; use auto-triage run');
+  const work=[];
+  for(let i=0;i<Math.min(run.lanes || 10,16);i++) {
+    const owner=`native-triage-${crypto.randomUUID()}`,saved=CAPTURE;CAPTURE=[];
+    let prompt;
+    try {atClaim({pos:[String(run.id)],f:{owner,rules:true,reply:true}});prompt=CAPTURE.join('\n');}finally{CAPTURE=saved;}
+    const group=db().prepare("SELECT * FROM triage_groups WHERE run_id=? AND owner=? AND state='claimed'").get(run.id,owner);
+    if(!group) break;
+    const ids=JSON.parse(group.ids_json).filter((id)=>!db().prepare('SELECT 1 FROM triage_results WHERE run_id=? AND finding_id=?').get(run.id,id));
+    const descriptor={runId:run.id,gid:group.gid,ids};
+    const commits=[...new Set(ids.map((id)=>db().prepare('SELECT commit_sha FROM findings WHERE id=?').get(id)?.commit_sha))];
+    const session=submissions.open({repository:repoRoot(),commit:commits.join(','),operation:`triage-${run.id}`,owner,stage:'triage'},legacyTriageTasks(descriptor,owner));
+    db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(session.id,'legacy-triage',JSON.stringify(descriptor));
+    work.push({owner,prompt,model:modelAlias(run.model),effort:run.effort,submitArgs:['auto-triage','validated-submit',session.id,'--owner',owner,'--file','<result-file>']});
+  }
+  const batchId=crypto.randomUUID();
+  db().prepare('INSERT INTO native_batches(id,job_id,version,work_json,created) VALUES(?,?,2,?,?)').run(batchId,-run.id,JSON.stringify(work),now());
+  out(JSON.stringify({apiVersion:1,batchVersion:2,batchId,operation:`triage-${run.id}`,cli:CLI,root:repoRoot(),home:stateDir(),runId:run.id,work}));
+}
+function atValidatedSubmit(a) {
+  const id=a.pos[0],owner=a.f.owner;
+  const saved=db().prepare("SELECT d.* FROM submission_descriptors d JOIN submission_sessions s ON s.id=d.session_id WHERE d.session_id=? AND d.kind='legacy-triage' AND s.owner=?").get(id,owner);
+  if(!saved) die('unknown native triage session or owner');
+  const descriptor=JSON.parse(saved.details_json),payload=JSON.parse(fs.readFileSync(a.f.file || 0,'utf8'));
+  out(JSON.stringify(submissions.restore(id,owner,legacyTriageTasks(descriptor,owner))({result:payload})));
+}
+function atBatchStatus(a) {
+  const run=atRun(a.pos[0]),batch=db().prepare('SELECT * FROM native_batches WHERE id=? AND job_id=?').get(a.pos[1],-run.id);
+  if(!batch) die('unknown triage batch');
+  if(!batch.recovered) tx(()=>{
+    for(const w of JSON.parse(batch.work_json)) atRelease({pos:[String(run.id)],f:{owner:w.owner}});
+    db().prepare('UPDATE native_batches SET recovered=? WHERE id=?').run(now(),batch.id);
+  });
+  out(JSON.stringify({apiVersion:1,batchVersion:2,batchId:batch.id,operation:`triage-${run.id}`,run:atRun(run.id),groups:db().prepare('SELECT state,COUNT(*) count FROM triage_groups WHERE run_id=? GROUP BY state').all(run.id),submissions:submissions.inspect({operation:`triage-${run.id}`})}));
 }
 
 function atPlan(a) {
@@ -5319,6 +5448,7 @@ function atStop(a) {
   const run = atRun(a.pos[0]);
   db().prepare("UPDATE triage_runs SET status='stopped' WHERE id=?").run(run.id);
   if (a.f.now) {
+    submissions.revoke(`triage-${run.id}`);
     db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL WHERE run_id=? AND state='claimed'").run(run.id);
     if (killRunner(run.task_id)) { out(`auto-triage run ${run.id} stopped; runner ${run.task_id} killed, claimed groups released`); return; }
     if (run.task_id) out(`TASK ${run.task_id}`);
@@ -5334,6 +5464,7 @@ function atSetRun(a) {
 }
 
 function atRelease(a) {
+  db().prepare("UPDATE submission_sessions SET state='revoked' WHERE operation=? AND owner=? AND state='active'").run(`triage-${Number(a.pos[0])}`,String(a.f.owner));
   if (!a.pos[0] || !a.f.owner) die('usage: auto-triage release <run> --owner <claim owner>');
   const r = db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL, owner=NULL WHERE run_id=? AND owner=? AND state='claimed'")
     .run(Number(a.pos[0]), String(a.f.owner));
@@ -5361,7 +5492,7 @@ function atClaim(a) {
   });
   if (!got) { out('NONE'); return; }
   const { run, g } = got;
-  const ids = JSON.parse(g.ids_json);
+  const ids = JSON.parse(g.ids_json).filter((id)=>!db().prepare('SELECT 1 FROM triage_results WHERE run_id=? AND finding_id=?').get(runId,id));
   const d = db();
   let hb = null;
   try { hb = headBlobs(); } catch (e) { hb = null; }
@@ -5453,9 +5584,9 @@ function atSubmit(a) {
   const g = db().prepare('SELECT * FROM triage_groups WHERE run_id=? AND gid=?').get(runId, gid);
   if (!g) die(`no group ${gid} in auto-triage run ${runId}`);
   if (g.state === 'done') die(`group ${gid} of run ${runId} was already submitted`);
-  const raw = a.f.input ? fs.readFileSync(a.f.input, 'utf8') : fs.readFileSync(0, 'utf8');
+  const raw = a.arr !== undefined ? '' : a.f.input ? fs.readFileSync(a.f.input, 'utf8') : fs.readFileSync(0, 'utf8');
   let arr;
-  try { arr = JSON.parse(raw); } catch (e) { die(`results are not valid JSON: ${e.message}`); }
+  try { arr = a.arr !== undefined ? a.arr : JSON.parse(raw); } catch (e) { die(`results are not valid JSON: ${e.message}`); }
   if (!Array.isArray(arr)) die('results must be a JSON array, one object per finding');
   const want = JSON.parse(g.ids_json);
   const trackers = runTrackers(run);
@@ -5464,6 +5595,7 @@ function atSubmit(a) {
   for (const [i, x] of arr.entries()) {
     const at = `entry ${i}${x && x.id ? ` (#${x.id})` : ''}`;
     if (!x || typeof x !== 'object') { errs.push(`${at}: not an object`); continue; }
+    if (db().prepare('SELECT 1 FROM triage_results WHERE run_id=? AND finding_id=?').get(runId,x.id)) errs.push(`${at}: accepted result was already submitted and cannot be replaced`);
     if (!want.includes(x.id)) errs.push(`${at}: id ${x.id} is not in group ${gid}`);
     else if (seen.has(x.id)) errs.push(`${at}: #${x.id} given twice`);
     seen.add(x.id);
@@ -5496,7 +5628,7 @@ function atSubmit(a) {
   }
   // a finding deleted since the run started (e.g. `scans rm`) cannot be recorded and is not required
   const hasF = db().prepare('SELECT 1 FROM findings WHERE id=?');
-  const missing = want.filter((id) => !seen.has(id) && hasF.get(id));
+  const missing = a.f.partial ? [] : want.filter((id) => !seen.has(id) && hasF.get(id) && !db().prepare('SELECT 1 FROM triage_results WHERE run_id=? AND finding_id=?').get(runId,id));
   if (missing.length) errs.push(`missing: ${missing.map((i) => '#' + i).join(' ')} (submit every finding of the group)`);
   if (errs.length) die(`rejected, fix and resubmit:\n${errs.join('\n')}`);
   const summary = [];
@@ -5535,7 +5667,8 @@ function atSubmit(a) {
       const failed = Object.entries(search).filter(([, v]) => v.status === 'failed').map(([t]) => t);
       summary.push(`#${x.id} ${x.verdict}${old ? ` ${old}→${x.severity}` : ''}${oldType ? ` ${oldType}→${x.type}` : ''} fix~${x.fix_loc}${issue ? ` ${issue}` : ''}${failed.length ? ` SEARCH FAILED ${failed.join(',')}` : ''}`);
     }
-    d.prepare("UPDATE triage_groups SET state='done', done_at=? WHERE run_id=? AND gid=?").run(now(), runId, gid);
+    if(want.every((id)=>!hasF.get(id) || d.prepare('SELECT 1 FROM triage_results WHERE run_id=? AND finding_id=?').get(runId,id)))
+      d.prepare("UPDATE triage_groups SET state='done', done_at=? WHERE run_id=? AND gid=?").run(now(),runId,gid);
     if (!d.prepare("SELECT 1 FROM triage_groups WHERE run_id=? AND state!='done' LIMIT 1").get(runId)) {
       d.prepare("UPDATE triage_runs SET status='done' WHERE id=?").run(runId);
     }
@@ -5587,7 +5720,7 @@ function atStatus(a) {
 // `run` drives a scan (and auto-triage, calibration, init) with headless agent processes of any
 // supported CLI (bin/lib/runners.js) instead of Claude's Workflow tool. The runner claims work and
 // stores results itself, through child invocations of this CLI, so the agents only read code and
-// reply with JSON: they need no write access to the repo or to the state database.
+// submit through a scoped MCP bridge; workers need no database or source-write access.
 
 let STOPPING = false;
 const INFLIGHT = { chunks: new Map(), groups: new Map() };
@@ -5617,7 +5750,7 @@ function runnerFor(f, stored = {}) {
 }
 
 /** One agent: run it, price it, record it in agent_runs. */
-async function agentCall({ ctx, prompt, kind, unit, full = false }) {
+async function agentCall({ ctx, prompt, kind, unit, full = false, submission = null }) {
   const attribution = costs.parent(ctx, kind);
   costs.ensure(attribution.operation, attribution.stage);
   const sourceOnly = ctx.sourceOnly || ['review', 'plan', 'discovery', 'discovery-fix', 'assessment', 'path-audit', 'fix'].includes(kind);
@@ -5626,14 +5759,30 @@ async function agentCall({ ctx, prompt, kind, unit, full = false }) {
     const firstLine = prompt.indexOf('\n');
     prompt = firstLine < 0 ? `${prompt}\n${PERF.SOURCE_ONLY}` : `${prompt.slice(0, firstLine)}\n${PERF.SOURCE_ONLY}${prompt.slice(firstLine)}`;
   }
+  let submissionSession=null;
+  if(submission) {
+    const scan=ctx.scanId ? getScan(ctx.scanId) : null;
+    const endpoint=await submissions.listen();
+    submissionSession={...submissions.open({repository:repoRoot(),commit:submission.commit || scan?.commit_sha || git(['rev-parse','HEAD']).trim(),operation:attribution.operation,
+      owner:submission.owner || `${runnerTask()}:${kind}:${unit ?? 'task'}:${crypto.randomUUID()}`,stage:submission.stage || kind},submission.tasks,submission.progress,submission.format),endpoint,progress:!!submission.progress};
+    if(submission.cacheKey) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(submissionSession.id,'analysis-cache',JSON.stringify({cacheKey:submission.cacheKey}));
+    if(submission.descriptor) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(submissionSession.id,submission.descriptor.kind,JSON.stringify(submission.descriptor.details));
+    prompt+=`\n== REQUIRED SUBMISSION TRANSPORT (overrides final-answer and text-marker instructions) ==
+Use the bug_scan_submission MCP tools. Submit the result payload with submit_result({result: ...}).
+${submission.format==='map' ? 'Submit an object keyed by assigned file paths, each value an array of findings.' : submission.format==='id-array' ? 'Submit an array of finding results, each with its assigned integer id.' : submission.tasks.length>1 ? 'Submit an array of {taskId,result}.' : 'Submit the task payload directly.'} Assigned taskIds: ${JSON.stringify(submission.tasks.map((t)=>String(t.id)))}.
+If rejected, read the per-task diagnostic, recheck the source as needed and correct only unresolved members in this SAME session. You have three attempts per unresolved task. Accepted siblings must be preserved. submission_status reports authoritative completion.
+${submission.progress ? 'Call report_progress({phase:"alternatives"}) when beginning alternatives. Text markers have no effect.' : ''}
+Do not finish until accepted or attempts are exhausted. If required tools fail to initialize, stop with that error. Your final prose does not submit or complete work.`;
+  }
   let pid = null;
   const release = ctx.acquire ? await ctx.acquire() : () => {};
   const started = now();
   let r;
   try {
-    const admit = () => {
+    const admissionError = () => {
       const workerScan = sourceOnly && ctx.scanId ? getScan(ctx.scanId) : null;
-      if (ctx.ownsWork && !ctx.ownsWork()) return { error: 'worker no longer owns the task' };
+      if (ctx.ownsWork && !ctx.ownsWork()) return 'worker no longer owns the task';
+      if (submissionSession && submissions.status(submissionSession.id).state!=='active') return 'submission session revoked before worker admission';
       if (workerScan && !ctx.stageJob) {
         const why = limitReason(workerScan);
         if (why) {
@@ -5641,59 +5790,77 @@ async function agentCall({ ctx, prompt, kind, unit, full = false }) {
             setScanStatus(workerScan.id, 'stopped');
             cfgSet(`stop_reason:${workerScan.id}`, why);
           }
-          return { error: why };
+          return why;
         }
-        if (kind !== 'path-audit' && workerScan.status !== 'active') return { error: `scan ${workerScan.id} is ${workerScan.status}` };
+        if (kind !== 'path-audit' && workerScan.status !== 'active') return `scan ${workerScan.id} is ${workerScan.status}`;
       }
-      if (STOPPING) return { error: 'worker stopped before admission' };
+      if (STOPPING) return 'worker stopped before admission';
+      return null;
+    };
+    const admit = () => {
+      const error=admissionError(); if(error) return {error};
       const pending = RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
-        tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput });
+        tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput, submission:submissionSession,
+        beforeSpawn:()=>ctx.ownsWork ? tx(admissionError) : admissionError() });
       return { pending };
     };
     // Serialize scan and claim checks with worker launch for owned assessments.
     const admission = ctx.ownsWork ? tx(admit) : admit();
-    if (admission.error) return { ok: false, error: admission.error };
-    r = await admission.pending;
+    if (admission.error) { if(submissionSession) submissions.finish(submissionSession.id,{error:admission.error}); return { ok: false, error: admission.error }; }
+    try { r = await admission.pending; }
+    catch(e) { r={ok:false,error:e.message || String(e),exit:null}; }
   } finally { release(); }
+  if(submissionSession) {
+    const state=submissions.finish(submissionSession.id,{ok:r.ok,exit:r.exit,error:r.error,usage:r.usage});
+    r.processOk=r.ok; r.submission=state; r.submitted=state.tasks.filter((t)=>t.accepted);
+    r.ok=state.complete;
+    if(!state.complete) r.error=`${r.error ? r.error+'; ' : ''}submission incomplete (${state.unresolved.join(', ')}): ${state.tasks.filter((t)=>!t.accepted).map((t)=>t.error?.explanation || 'required submission MCP did not accept a result; resume to retry').join('; ')}`;
+  }
   if (!r.model) r.model = RN.defaultModel(ctx.runner);
   const priced = typeof r.costUsd === 'number' ? { usd: r.costUsd, estimated: false } : usageUsd(r.model || ctx.model, ctx.runner, r.usage);
   const u = r.usage || {};
   db().prepare(`INSERT INTO agent_runs(scan_id,triage_run_id,kind,runner,model,unit,pid,started,ended,exit_code,ok,input_tokens,output_tokens,
-    cache_read,cache_write,usd,usd_estimated,error,cost_operation,cost_stage) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    cache_read,cache_write,usd,usd_estimated,error,cost_operation,cost_stage,submission_session_id,submission_outcome) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     ctx.scanId || null, ctx.triageRunId || null, kind, ctx.runner, r.model || ctx.model || null, unit == null ? null : String(unit), pid, started, now(),
-    r.exit ?? null, r.ok ? 1 : 0, r.usage ? u.input || 0 : null, r.usage ? u.output || 0 : null, r.usage ? u.cacheRead || 0 : null,
-    r.usage ? u.cacheWrite || 0 : null, priced.usd, priced.estimated ? 1 : 0, r.error ? String(r.error).slice(0, 1000) : null, attribution.operation, attribution.stage);
+    r.exit ?? null, (r.processOk ?? r.ok) ? 1 : 0, r.usage ? u.input || 0 : null, r.usage ? u.output || 0 : null, r.usage ? u.cacheRead || 0 : null,
+    r.usage ? u.cacheWrite || 0 : null, priced.usd, priced.estimated ? 1 : 0, r.error ? String(r.error).slice(0, 1000) : null, attribution.operation, attribution.stage,submissionSession?.id || null,r.submission ? r.submission.complete?'accepted':'incomplete' : null);
   return r;
 }
 
-/**
- * Ask the agent, store its JSON reply with `submitArgs`; on a rejected reply, one cheap follow-up agent
- * fixes the JSON from the validator's message. Returns {ok, json, error}.
- */
-async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, shape, check, produce = null }) {
-  let r = produce ? await produce() : await agentCall({ ctx, prompt, kind, unit });
-  const reply = prompt.slice(Math.max(0, prompt.lastIndexOf('== REPLY')));
-  for (let attempt = 0; ; attempt++) {
-    if (!r.ok) return { ok: false, error: r.error || 'agent failed' };
-    const j = RN.extractJson(r.text);
-    let err = j === null ? `the reply contains no JSON ${shape}` : check(j);
-    if (!err) {
-      const s = self(submitArgs, JSON.stringify(j));
-      if (s.ok) return { ok: true, json: j, out: s.out };
-      err = s.err;
-    }
-    if (produce || attempt >= 1 || STOPPING) return { ok: false, error: err, invalidReply: true };
-    r = await agentCall({ ctx: { ...ctx, costStage: costs.parent(ctx, kind).stage, costOperation: costs.parent(ctx, kind).operation }, kind: 'fix', unit, prompt: `Your answer to an automated code-review task was rejected by its validator.
-
-Validator message:
-${err}
-
-Your previous answer:
-${String(r.text).slice(0, 60000)}
-
-Fix only what the validator rejected and reply with the corrected JSON ${shape}, nothing else. Do not run any commands. The required format:
-${reply.slice(0, 20000)}` });
+/** Callable submission services share exactly the CLI's validators and transactions. */
+function submitCommand(args, payload) {
+  const saved=CAPTURE, active=SERVICE_ACTIVE; CAPTURE=[]; SERVICE_ACTIVE=true;
+  try {
+    const a=parseArgs(args.slice(1),args[0]); a.arr=payload;
+    const result=COMMANDS[args[0]](a);
+    if(result?.then) throw Error('submission command must be synchronous');
+    return {output:CAPTURE.join('\n'),payload};
+  } finally { CAPTURE=saved; SERVICE_ACTIVE=active; }
+}
+async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, check, produce = null }) {
+  if(produce) {
+    const r=await produce(); if(!r.ok) return r;
+    // Ensemble results already came through independently validated tools.
+    try { return {ok:true,json:r.result,out:submitCommand(submitArgs,r.result).output}; }
+    catch(e) { return {ok:false,error:e.message,invalidReply:true}; }
   }
+  const owner=submitArgs[submitArgs.indexOf('--owner')+1];
+  let tasks,format;
+  if(submitArgs[0]==='submit') {
+    format='map';
+    const chunk=db().prepare('SELECT items_json FROM chunks WHERE id=?').get(Number(unit));
+    tasks=JSON.parse(chunk.items_json).map((it)=>({id:it.path+(it.slice!==undefined?'#'+it.slice:''),schema:{type:'array',items:{type:'object'}},
+      submit:(payload)=>submitCommand([...submitArgs,'--file',it.path,...(it.slice!==undefined?['--slice',String(it.slice)]:[])],payload)}));
+  } else {
+    format='id-array';
+    const ids=JSON.parse(db().prepare('SELECT ids_json FROM triage_groups WHERE run_id=? AND gid=?').get(ctx.triageRunId,Number(unit)).ids_json)
+      .filter((id)=>!db().prepare('SELECT 1 FROM triage_results WHERE run_id=? AND finding_id=?').get(ctx.triageRunId,id));
+    tasks=ids.map((id)=>({id,schema:{type:'object'},submit:(payload)=>submitCommand([...submitArgs,'--partial'],[payload])}));
+  }
+  const r=await agentCall({ctx,prompt,kind,unit,submission:{owner,tasks,format}});
+  if(!r.ok) return {ok:false,error:r.error,invalidReply:!!r.submission,exhausted:r.submission?.tasks.some((t)=>!t.accepted && t.attempts>=3)};
+  const json=format==='map'?Object.fromEntries(r.submitted.map((t)=>[t.taskId,t.result.payload])):r.submitted.flatMap((t)=>t.result.payload);
+  return {ok:true,json,out:r.submitted.map((t)=>t.result.output).join('\n')};
 }
 
 function releaseChunk(scanId, chunkId, attempts, owner) {
@@ -5726,6 +5893,7 @@ function onStopSignals() {
   const h = (sig) => {
     if (STOPPING) return;
     STOPPING = true;
+    db().prepare("UPDATE submission_sessions SET state='revoked' WHERE state='active' AND owner LIKE ?").run(`${runnerTask()}%`);
     RN.killAll('SIGKILL');
     try {
       for (const [chunkId, { scanId, owner }] of INFLIGHT.chunks) releaseChunk(scanId, chunkId, new Map([[chunkId, 1]]), owner);
@@ -5757,7 +5925,7 @@ async function reviewLanes(scanId, ctx, lanes) {
       if (/^NONE/.test(c.out.trim())) { const why = c.out.trim().match(/^NONE \((.*)\)/); if (why) log(`no more chunks: ${why[1]}`); break; }
       const chunkId = Number((c.out.match(/^CHUNK (\d+)/m) || [])[1]);
       INFLIGHT.chunks.set(chunkId, { scanId, owner });
-      const keys = Object.keys(RN.extractJson((c.out.match(/^Reply with exactly one JSON object[^\n]*\n(.*)$/m) || [])[1] || '{}') || {});
+      const keys = JSON.parse(db().prepare('SELECT items_json FROM chunks WHERE id=?').get(chunkId).items_json).map((it)=>it.path+(it.slice!==undefined?'#'+it.slice:''));
       const scan = getScan(scanId), ensemble = isPerf(scan) && scanSpec(scan).performance.strategy === 'ensemble';
       const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'review', unit: chunkId, submitArgs: ['submit', String(scanId), String(chunkId), '--owner', owner],
         produce: ensemble ? () => perf.reviewChunk(scan, chunkId, c0, c.out, keys) : null,
@@ -5775,7 +5943,7 @@ async function reviewLanes(scanId, ctx, lanes) {
         if (ensemble && r.invalidReply) perf.invalidateReviews(scan, chunkId);
         res.failed++;
         log(`chunk ${chunkId} failed: ${String(r.error).split('\n')[0].slice(0, 300)}`);
-        if (!STOPPING) releaseChunk(scanId, chunkId, attempts, owner);
+        if (!STOPPING) releaseChunk(scanId, chunkId, r.exhausted ? new Map([[chunkId,1]]) : attempts, owner);
         if (++failures >= 2) { log('lane stops after 2 failures in a row'); break; }
       }
     }
@@ -5788,17 +5956,11 @@ async function runPlanner(scan, ctx) {
   const pc = self(['plan-context', String(scan.id)]);
   if (!pc.ok) { log(`plan-context failed: ${pc.err}`); return null; }
   const base = `${pc.out}\n== YOUR TASK ==\n${readPrompt('planner.md')}`;
-  let prompt = base;
-  for (let i = 0; i < 3 && !STOPPING; i++) {
-    const r = await agentCall({ ctx: { ...ctx, scanId: scan.id }, prompt, kind: 'plan' });
-    if (!r.ok) { log(`planner failed: ${r.error}`); return { agentFailed: true }; }
-    const j = RN.extractJson(r.text);
-    const ap = j && typeof j === 'object' && !Array.isArray(j) ? self(['apply-plan', String(scan.id)], JSON.stringify(j)) : { ok: false, err: 'the reply contains no plan JSON object' };
-    if (ap.ok) { log(`planner: ${ap.out.trim().split('\n').join('; ')}`); return j; }
-    log(`plan rejected: ${ap.err.split('\n')[0]}`);
-    prompt = `${base}\n\n== YOUR PREVIOUS PLAN WAS REJECTED ==\n${ap.err}\nPrevious reply:\n${String(r.text).slice(0, 30000)}\nReply with the corrected plan JSON only.`;
-  }
-  return null;
+  const r=await agentCall({ctx:{...ctx,scanId:scan.id},prompt:base,kind:'plan',submission:{tasks:[{id:`plan-${scan.id}`,schema:SCHEMAS.plan,
+    submit:(plan)=>submitCommand(['apply-plan',String(scan.id)],plan)}]}});
+  if(!r.ok) { log(`planner failed: ${r.error}`); return {agentFailed:true}; }
+  log(`planner: ${r.submitted[0].result.output}`);
+  return r.submitted[0].result.payload;
 }
 
 /** Detached copy of this command (own process group), output to `logPath`; returns its pid. */
@@ -5894,7 +6056,11 @@ async function cmdRun(a, acquire = null) {
     // batch follower: the leader's planner decides the code set for every scan of the batch
     log(`waiting for the plan of scan ${so.planFrom}`);
     const deadline = Date.now() + 60 * 60 * 1000;
-    while (!STOPPING && !planSettled(getScan(so.planFrom)) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 3000));
+    while (!STOPPING && !planSettled(getScan(so.planFrom)) && Date.now() < deadline) {
+      const lead=getScan(so.planFrom);
+      if(!lead.workflow_task && db().prepare("SELECT 1 FROM submission_sessions WHERE operation=? AND stage='plan' AND state IN ('expired','revoked') LIMIT 1").get(`scan-${lead.id}`)) break;
+      await new Promise((r)=>setTimeout(r,3000));
+    }
     if (STOPPING) return;
     if (!planSettled(getScan(so.planFrom))) {
       log(`scan ${so.planFrom} is still planning; follower remains pending — run again after planning finishes`);
@@ -6111,7 +6277,7 @@ async function atRunCmd(a) {
         res.failed++;
         log(`group ${gid} failed: ${String(r.error).split('\n')[0].slice(0, 300)}`);
         if (!STOPPING) db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL,owner=NULL WHERE run_id=? AND gid=? AND state='claimed' AND owner=?").run(run.id, gid, owner);
-        if (++failures >= 2) break;
+        if (r.exhausted || ++failures >= 2) break;
       }
     }
   }));
@@ -6134,8 +6300,23 @@ async function cmdRunPrompt(a) {
   ctx.costOperation = a.f.operation || cfgGet(verificationKey) || `verification-${crypto.randomUUID()}`;
   if (!a.f.operation) cfgSet(verificationKey,ctx.costOperation);
   ctx.costStage = 'verification';
+  const verification=prompt.match(/^BUGSCAN_VERIFICATION (.+)\n/);
+  let submission=null;
+  if(verification) {
+    const bound=JSON.parse(verification[1]);
+    if(!Number.isSafeInteger(bound.findingId) || !/^[\w.-]+\/[\w.-]+$/.test(bound.repo || '') || !/^[a-f0-9]{40,64}$/.test(bound.base || '')) die('invalid verification descriptor');
+    const previous=db().prepare(`SELECT r.result_json FROM submission_receipts r JOIN submission_sessions s ON s.id=r.session_id
+      JOIN submission_descriptors d ON d.session_id=s.id WHERE s.operation=? AND s.stage='verification' AND r.task_id=? AND d.kind='verification'
+      AND d.details_json=? ORDER BY r.created DESC LIMIT 1`).get(ctx.costOperation,String(bound.findingId),JSON.stringify(bound));
+    if(previous) {
+      if(!a.f.operation) db().prepare('DELETE FROM config WHERE key=?').run(verificationKey);
+      out(previous.result_json); return;
+    }
+    if(db().prepare('SELECT type FROM findings WHERE id=?').get(bound.findingId)?.type==='performance') {ctx.sourceOnly=true;ctx.network=true;}
+    submission={commit:bound.base,descriptor:{kind:'verification',details:bound},tasks:[{id:bound.findingId,schema:{type:'object',required:['verdict','note','issue'],properties:{verdict:{enum:['confirmed','false_positive','wontfix']},note:{type:'string'},issue:{type:['object','null']}}},submit:(payload)=>recordVerification(bound.findingId,bound.repo,bound.base,payload)}]};
+  }
   costs.ensure(ctx.costOperation, 'verification', { flag:a.f['threshold-usd'], desc: { operation:ctx.costOperation, stage:'verification', units:1, workload:'one isolated verification', model:ctx.model, runner:ctx.runner, effort:ctx.effort, protocol:'isolated-v1' } });
-  const r = await agentCall({ ctx, prompt, kind: 'verification', full: !!a.f.full });
+  const r = await agentCall({ ctx, prompt, kind: 'verification', full: !!a.f.full && !ctx.sourceOnly,submission });
   if (!r.ok) die(`${ctx.runner} agent failed: ${r.error}`);
   if (!a.f.operation) db().prepare('DELETE FROM config WHERE key=?').run(verificationKey);
   out(r.text);
@@ -6163,6 +6344,9 @@ function runnerLines(scan) {
   else if (!scan.workflow_task && so.runner) lines.push('runner process: not running');
   const s = db().prepare(`SELECT COUNT(*) n, SUM(ok) ok, SUM(usd) usd, SUM(usd IS NULL) nousd, MAX(usd_estimated) est FROM agent_runs WHERE scan_id=?`).get(scan.id);
   if (s.n) lines.push(`agents: ${s.n} started, ${s.ok || 0} ok, ${s.n - (s.ok || 0)} failed; $${(s.usd || 0).toFixed(2)}${s.est ? ' (estimated from list prices)' : ''}${s.nousd ? `, ${s.nousd} without usage data` : ''}`);
+  const sessions=db().prepare("SELECT COUNT(*) sessions,SUM(state='revoked') revoked FROM submission_sessions WHERE operation=?").get(`scan-${scan.id}`);
+  const attempts=db().prepare("SELECT COUNT(*) attempts,SUM(json_extract(a.outcome_json,'$.accepted')=0) rejected FROM submission_attempts a JOIN submission_sessions s ON s.id=a.session_id WHERE s.operation=?").get(`scan-${scan.id}`);
+  if(sessions.sessions) lines.push(`submissions: ${sessions.sessions} sessions, ${attempts.attempts} attempts, ${attempts.rejected || 0} rejected, ${sessions.revoked || 0} revoked`);
   return lines;
 }
 
@@ -6252,7 +6436,7 @@ config:    config show [--json]; config set|unset cost.approval-threshold-usd [N
            runtime --approval-threshold-usd N|off|inherit (alias --threshold-usd); --max-usd is separate
 profiles:  profile register NAME --type bugs|perf --stage scan|triage|review|alternatives --prompt P --model M
 benchmark: benchmark models start|status|resume|report|pick; calibrate start|status|resume|report|set
-workers:   job plan|claim|submit|release job-N (structured native Workflow API; --owner on claim/submit)
+workers:   job batch|batch-status|plan|claim|submit|release job-N (structured native Workflow API; --owner on claim/submit)
            Full contract: skills/bugs/references/api.md
 Legacy compatibility commands follow:
 upgrade:   upgrade [--json]     (import all legacy code-scan cache data; source retained as backup)
@@ -6305,16 +6489,19 @@ init:      init start [--models opus,sonnet,haiku,fable] [--efforts e1,e2] [--ma
            (default: effort bracket lowest/middle/highest + one refine level, screen at 40/90KB, size search for ≤3 survivors;
             --matrix: every effort level, no pruning; --sizes: every candidate runs exactly these sizes)
 calibrate: calibrate start --model m [--only g] [--sample-kb 200] [--medium 40] | calibrate report [id] [--truth f.json] | calibrate next [id] | calibrate status | calibrate set <m> <kb>
+transport: submission status|export [--session ID|--operation OP] [--out FILE]
+           verification-submit ID --repo owner/name --base SHA --operation OP --file RESULT_JSON
 verify:    verify-prompt <id> --repo owner/name --base <sha> --worktree <dir>   (prompt for a fresh verifying agent)
 auto-triage: auto-triage plan|start [ids|filters] [--group-size 5] [--recheck] [--repo owner/name] [--jira PROJ] [--concurrency N] [--model m] [--effort e]
            auto-triage claim <run> [--rules] [--owner token] | release <run> --owner token | submit <run> <group> < results.json
+           auto-triage batch RUN | batch-status RUN BATCH_ID | validated-submit SESSION --owner TOKEN --file RESULT_JSON
            auto-triage status [run|--all] | stop|continue [run] [--effort e] [--reclaim] | set-run <run> <task>
 effort:    --effort: claude low|medium|high|xhigh|max; codex minimal|low|medium|high|xhigh|max|ultra (as the model lists them); OpenCode v2 -m provider/model#effort (requires --model); others unsupported
 report:    report-config show|set <k> <v>|unset <k> | render [filters] [--target t] [--group-by g] [--max n] [--allow-unsearched]
            drafts | file-gh [--drafts d1,d2] [--dry-run] | record-filing <draft> <tracker> <key> [url]`;
 
 const perf = PERF.create({
-  db, tx, now, specHash, getScan, scanSpec, out, git, catBlob, pack, setScanStatus, agentCall, RN, lsTree, repoRoot, stateDir,
+  db, tx, now, specHash, getScan, scanSpec, out, git, catBlob, pack, setScanStatus, agentCall, RN, lsTree, repoRoot, stateDir, recoverSubmission:(key)=>submissions.recover(key),
   hasClaimedChunks, pathMatcher, stopping: () => STOPPING, limitReason, cfgSet, log, runnerTask, loadFindings, listFlag, scanByRef, emit, cmdShow,
   runnableProfile, getProfile, rejectSpecFlags, defaultProfileRef, defaultModelChoice, preferredRunner, specFromFlags, builtinPrompt, pluginText, registerSpec,
   costStage: (scan, stage) => { const at = costs.parent({ scanId:scan.id }, stage); return costs.ensure(at.operation, at.stage); },
@@ -6436,18 +6623,26 @@ function nativeStageRows(j,stage) {
   return result;
 }
 
+const submissions = SUBMISSIONS.create({db,tx,now});
+process.once('exit',()=>submissions.close());
+
 const stages = STAGES.create({db,tx,getScan,scanSpec,isPerf,now,listFlag,loadFindings,runnableProfile,parseConcurrency,
   forecast:(d) => costs.forecast(d),costConfig:(op,flag) => costs.config(op,flag),notice:(s) => process.stderr.write(s+'\n'),
-  lsTree,catBlob,repoRoot,stateDir,agentCall,perfContext:(s,items) => perf.reviewContext(s,items),perfView:(s,r)=>perf.findingView(r,perf.details(r.id,s.id)),
+  lsTree,catBlob,repoRoot,stateDir,agentCall,submissions,perfContext:(s,items) => perf.reviewContext(s,items),perfView:(s,r)=>perf.findingView(r,perf.details(r.id,s.id)),
   severities:SEVERITIES,types:TYPES,nativeRows:nativeStageRows,runnerTask,pidAlive,killRunner,detachSelf,onStopSignals,stopping:() => STOPPING});
 const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runnableProfile,defaultProfileRef,specFromFlags,registerSpec,
   hostModel:() => { const runner=preferredRunner(), choice=defaultModelChoice(runner); return { model:choice.model || (runner && RN.defaultModel(runner) ? RN.joinModel(runner,RN.defaultModel(runner)) : null),effort:choice.effort }; },
-  git,optsFromProfile,listFlag,createScan,loadFindings,now,pidAlive,rejectSpecFlags,
+  git,optsFromProfile,listFlag,createScan,loadFindings,now,pidAlive,rejectSpecFlags,submissions,
   repeatScan:(s,f) => { const previous=CAPTURE; CAPTURE=[]; try { return cmdRepeat({pos:[String(s.id)],f:{...f,commit:'same'}}); } finally { CAPTURE=previous; } },
   runScan:async(s,f) => { if (s.status === 'active') return cmdRun({pos:[String(s.id)],f:{detach:!!f.detach,concurrency:f.concurrency,'threshold-usd':f['approval-threshold-usd'] ?? f['threshold-usd']},detachArgs:['run',String(s.id),...(f.concurrency !== undefined ? ['--concurrency',String(f.concurrency)] : [])]}); },
   legacy:async(command,a) => { const saved=CAPTURE; CAPTURE=[]; try { await COMMANDS[command](a); return CAPTURE.join('\n'); } finally { CAPTURE=saved; } }});
 
 const COMMANDS = {
+  submission:(a)=>{
+    if(!['status','export'].includes(a.pos[0])) die('submission status|export [--session ID|--operation OP] [--out FILE]');
+    const result=submissions.inspect({session:a.f.session,operation:a.f.operation},a.pos[0]==='export');
+    if(a.f.out) fs.writeFileSync(a.f.out,JSON.stringify({submissionProtocol:1,sessions:result},null,2)+'\n',{mode:0o600}); else out(JSON.stringify({submissionProtocol:1,sessions:result}));
+  },
   'cost-config':cmdCostConfig, cost:cmdCost,
   perf: (a) => perf.command(a),
   start: cmdStart, continue: cmdContinue, restart: cmdRestart, stop: cmdStop, 'set-run': cmdSetRun,
@@ -6455,7 +6650,7 @@ const COMMANDS = {
   status: cmdStatus, files: cmdFiles, query: cmdQuery, show: cmdShow, sql: cmdSql, triage: cmdTriage, confirm: cmdConfirm, retype: cmdRetype,
   profile: cmdProfile, prompt: cmdPrompt, scans: cmdScans, compare: cmdCompare, repeat: cmdRepeat, dupes: cmdDupes, 'tracker-sync': cmdTrackerSync, 'tracker-import': cmdTrackerImport,
   match: cmdMatch, link: cmdLink, unlink: cmdUnlink, 'issues-sync': cmdIssuesSync, 'report-config': cmdReportConfig, render: cmdRender,
-  drafts: cmdDrafts, calibrate: cmdCalibrate, 'verify-prompt': cmdVerifyPrompt, 'auto-triage': cmdAutoTriage, init: cmdInit, statusline: cmdStatusline, limits: cmdLimits, 'statusline-path': () => out(rateLimitsPath()), 'file-gh': cmdFileGh, 'record-filing': cmdRecordFiling,
+  drafts: cmdDrafts, calibrate: cmdCalibrate, 'verify-prompt': cmdVerifyPrompt, 'verification-submit':cmdVerificationSubmit, 'auto-triage': cmdAutoTriage, init: cmdInit, statusline: cmdStatusline, limits: cmdLimits, 'statusline-path': () => out(rateLimitsPath()), 'file-gh': cmdFileGh, 'record-filing': cmdRecordFiling,
   run: cmdRun, runners: cmdRunners, 'run-prompt': cmdRunPrompt, install: cmdInstall,
   upgrade: (a) => {
     const result = upgradeCache();

@@ -11,7 +11,7 @@ function create(h) {
   };
   function scanStatus(scan) {
     return {scanId:scan.id,type:isPerf(scan)?'perf':'bugs',commit:scan.commit_sha,status:scan.status,
-      profile:scan.profile_name,files:db().prepare('SELECT state,COUNT(*) count FROM files WHERE scan_id=? GROUP BY state').all(scan.id),
+      submissions:h.submissions.inspect({operation:`scan-${scan.id}`}),profile:scan.profile_name,files:db().prepare('SELECT state,COUNT(*) count FROM files WHERE scan_id=? GROUP BY state').all(scan.id),
       ...(isPerf(scan) ? {performance:h.perf.areas(scan)} : {}),
       findings:db().prepare('SELECT COUNT(*) count FROM seen WHERE scan_id=?').get(scan.id).count,jobs:stages.list(scan),
       nextActions:isPerf(scan) && h.perf.areas(scan).selection_required ? h.perf.areas(scan).nextActions : scan.status === 'done' ? [{command:'findings',args:['list','--scan',String(scan.id)]}] : [{command:'resume',args:['--scan',String(scan.id)]}]};
@@ -153,17 +153,19 @@ function create(h) {
     else if (command==='cost') result=await cost(a);
     else if (command==='job') {
       const [sub,ref]=a.pos;
-      if (sub==='plan') result=stages.work(ref);
+      if(sub==='batch') result=stages.batch(ref);
+      else if(sub==='batch-status') result=stages.batch(ref,a.pos[2]);
+      else if (sub==='plan') result=stages.work(ref);
       else if (sub==='claim') {
         const tasks=a.f.group ? stages.claimGroup(ref,a.f.owner,a.f.stage) : [stages.claim(ref,a.f.owner,a.f.stage)].filter(Boolean);
         const t=tasks[0];
         const claimed=t?{taskId:t.id,findingId:t.finding_id,stage:t.stage,owner:t.owner,configuration:JSON.parse(t.config_json),prompt:stages.groupPrompt(tasks),
           tasks:tasks.map((t) => ({taskId:t.id,findingId:t.finding_id})),
-          submitArgs:['job','submit',ref,tasks.length===1?String(t.id):'group','--owner',t.owner,'--json']}:null;
+          ...stages.nativeSession(ref,t.owner,tasks)}:null;
         result={task:claimed};
       } else if (sub==='submit') {
         const payload=JSON.parse(fs.readFileSync(a.f.file || 0,'utf8'));
-        result={result:a.pos[2]==='group'?stages.submitGroup(ref,a.f.owner,payload):stages.submit(ref,a.pos[2],a.f.owner,payload)};
+        result={result:a.f.session ? stages.nativeSubmit(ref,a.f.owner,a.f.session,payload) : a.pos[2]==='group'?stages.submitGroup(ref,a.f.owner,payload):stages.submit(ref,a.pos[2],a.f.owner,payload)};
       }
       else if (sub==='release') { stages.release(ref,a.f.owner); result={released:true}; }
       else fail('invalid_command','job plan|claim|submit|release');

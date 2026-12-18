@@ -26,6 +26,7 @@ function answer() {
   const performance = require('./performance')(prompt);
   if (performance !== null) return performance;
   if (/^PING/.test(prompt)) return 'PONG';
+  if (/^BUGSCAN_VERIFICATION /.test(prompt)) return JSON.stringify({verdict:'false_positive',note:'Pinned source checked',issue:null});
   if (prompt.includes('DIRECTORY DIGEST')) return 'Here is the plan:\n```json\n{"units": [{"name": "net", "globs": ["src/net/"], "priority": 10, "hint": "buffers"}]}\n```';
   const objKeys = prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m);
   if (objKeys) {
@@ -52,9 +53,29 @@ function answer() {
   return 'I could not understand the task.';
 }
 
-const text = answer();
+let text = answer();
 const U = { in: 1000, out: 200, cache: 500 };
-function emit() {
+async function emit() {
+  const MCP=require('./mcp-client');
+  const server=MCP.config(runner,args);
+  if(server && !process.env.FAKE_NO_SUBMISSION) {
+    const c=await MCP.client(server);
+    try {
+      for(let attempt=0;attempt<3;attempt++) {
+        let result;try{result=/^(PERFORMANCE ASSESSMENT|BUG TRIAGE)/.test(prompt)?require('../../bin/lib/performance').extractAssessment(text):require('../../bin/lib/runners').extractJson(text);}catch{result=null;}
+        if(attempt===0 && process.env.FAKE_INJECT_REJECTION) result=null;
+        const response=await c.request('tools/call',{name:'submit_result',arguments:{result}});
+        const outcome=response.structuredContent;
+        if(outcome.accepted) {if(process.env.FAKE_CRASH_AFTER_ACCEPT)process.exit(7);break;}
+        if(process.env.FAKE_CRASH_AFTER_REJECT)process.exit(8);
+        if(process.env.FAKE_SUBMISSION_REJECTION_GATE){const gate=process.env.FAKE_SUBMISSION_REJECTION_GATE;fs.writeFileSync(gate+'.started','1');await new Promise((resolve)=>{const poll=setInterval(()=>{if(fs.existsSync(gate+'.release')){clearInterval(poll);resolve();}},10);});}
+        prompt+=`\nPrevious attempt failed validation: ${JSON.stringify(outcome)}\nSubmission rejected: ${JSON.stringify(outcome)}\nYour previous answer was rejected by its validator. Correct it.`;
+        text=answer();
+      }
+    } finally {c.close();}
+  }
+  if(process.env.FAKE_EMPTY_FINAL) text='';
+  if(process.env.FAKE_FALSE_SUCCESS) text='All work successfully submitted.';
   switch (runner) {
     case 'claude':
       console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text, total_cost_usd: 0.05,

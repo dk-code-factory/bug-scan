@@ -8,6 +8,7 @@ const C = require('./cost');
 const SCORE = require('./performance-scoring');
 const RN = require('./runners');
 const VIEW = require('./performance-findings');
+const SCHEMAS=require('./submission-schemas');
 const VERSION = 3;
 const REVIEW = `Independently check this performance candidate against the pinned source and complete call path.
 Decide confirmed, rejected or inconclusive. Do not propose or assess solutions.
@@ -45,6 +46,7 @@ function migrate(d) {
     CREATE TABLE IF NOT EXISTS stage_budget_overrides(job_id INTEGER PRIMARY KEY,max_usd REAL,updated TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS stage_claims(task_id INTEGER NOT NULL,owner TEXT NOT NULL,claimed TEXT NOT NULL,PRIMARY KEY(task_id,owner));
     CREATE TABLE IF NOT EXISTS stage_attempts(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL,owner TEXT NOT NULL,text TEXT NOT NULL,created TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS native_batches(id TEXT PRIMARY KEY,job_id INTEGER NOT NULL,version INTEGER NOT NULL,work_json TEXT NOT NULL,created TEXT NOT NULL,recovered TEXT);
     CREATE TABLE IF NOT EXISTS finding_observations(scan_id INTEGER NOT NULL,finding_id INTEGER NOT NULL,payload_json TEXT NOT NULL,
     PRIMARY KEY(scan_id,finding_id));`);
 }
@@ -244,7 +246,7 @@ function create(h) {
       if (current !== j.status) db().prepare('UPDATE stage_jobs SET status=?,updated=? WHERE id=?').run(current,now(),j.id);
       const done = j.selection.filter((p) => !p.stage || tasks.filter((t) => t.finding_id === p.findingId).every((t) => t.state === 'completed')).length;
       return { jobId:`job-${j.id}`,scanId:j.scan_id,commit:j.commit_sha,type:j.type,target:j.target,status:current,
-        selection:j.selection,counts:{selected:j.selection.length,completed:done,failed:new Set(tasks.filter((t) => t.state === 'failed').map((t) => t.finding_id)).size,blocked},
+        submissions:h.submissions.inspect({operation:`job-${j.id}`}),selection:j.selection,counts:{selected:j.selection.length,completed:done,failed:new Set(tasks.filter((t) => t.state === 'failed').map((t) => t.finding_id)).size,blocked},
         limits:{maxUsd:budget(j)},spend:((u) => ({knownUsd:u.knownUsd,unpricedCalls:u.unpricedCalls}))(usage(j.id)),
         results:tasks.map((t) => ({findingId:t.finding_id,...publicTask(t)})), execution:{concurrency:j.config.concurrency,groupSize:j.config.groupSize,stages:j.config.stages}, error:j.error,
         nextActions:current === 'completed' ? [] : [...db().prepare("SELECT stage FROM cost_stages WHERE operation=? AND status='pending'").all(`job-${j.id}`).map((r) => ({command:'cost',args:['approve',`job-${j.id}`,r.stage]})),...new Set(tasks.filter((t) => t.job_id!==j.id && t.state!=='completed').map((t) => t.job_id))].map((x) => typeof x==='number'?{command:'resume',args:['--job',`job-${x}`]}:x).concat([{command:'resume',args:['--job',`job-${j.id}`]}]) };
@@ -454,6 +456,41 @@ function create(h) {
       }
     }));
   }
+  function nativeSession(ref,owner,tasks) {
+    const j=job(ref);
+    const session=h.submissions.open({repository:h.repoRoot(),commit:j.commit_sha,operation:`job-${j.id}`,owner,stage:tasks[0].stage},tasks.map((t)=>({id:t.id,schema:SCHEMAS[t.stage],submit:(a)=>submit(ref,t.id,owner,a)})));
+    return {sessionId:session.id,submitArgs:['job','submit',`job-${j.id}`,tasks.length===1?String(tasks[0].id):'group','--owner',owner,'--session',session.id,'--json']};
+  }
+  function nativeSubmit(ref,owner,sessionId,payload) {
+    const j=job(ref),session=db().prepare('SELECT * FROM submission_sessions WHERE id=? AND owner=? AND operation=?').get(sessionId,owner,`job-${j.id}`);
+    if(!session) fail('ownership_lost','unknown native submission session');
+    const tasks=JSON.parse(session.allowed_tasks_json).map((id)=>task(Number(id)));
+    if(tasks.some((t)=>!t || t.job_id!==j.id)) fail('ownership_lost','native session task changed');
+    return h.submissions.restore(sessionId,owner,tasks.map((t)=>({id:t.id,schema:SCHEMAS[t.stage],submit:(a)=>submit(ref,t.id,owner,a)})))({result:payload});
+  }
+  function batch(ref,recover=null) {
+    const j=job(ref);
+    if(recover) {
+      const previous=db().prepare('SELECT * FROM native_batches WHERE id=? AND job_id=?').get(recover,j.id);
+      if(!previous) fail('not_found','unknown native batch');
+      if(!previous.recovered) tx(()=>{
+        for(const w of JSON.parse(previous.work_json)) release(ref,w.owner,'native worker ended without accepted submission');
+        db().prepare('UPDATE native_batches SET recovered=? WHERE id=?').run(now(),recover);
+      });
+      return {batchVersion:2,batchId:recover,operation:`job-${j.id}`,...status(ref)};
+    }
+    const work=[];
+    for(let i=0;i<j.config.concurrency;i++) {
+      const owner=`native-${crypto.randomUUID()}`,tasks=claimGroup(ref,owner);
+      if(!tasks.length) break;
+      const cfg=JSON.parse(tasks[0].config_json);
+      if(cfg.runner!=='claude') {release(ref,owner);fail('capability_missing','native Workflow requires Claude; use CLI resume for the frozen runner');}
+      work.push({owner,stage:tasks[0].stage,model:cfg.model,effort:cfg.effort,prompt:groupPrompt(tasks),...nativeSession(ref,owner,tasks)});
+    }
+    const batchId=crypto.randomUUID();
+    db().prepare('INSERT INTO native_batches(id,job_id,version,work_json,created) VALUES(?,?,2,?,?)').run(batchId,j.id,JSON.stringify(work),now());
+    return {batchVersion:2,batchId,operation:`job-${j.id}`,cliPath:path.resolve(__dirname,'../bug-scan.js'),repoPath:h.repoRoot(),storePath:h.stateDir(),work,...status(ref)};
+  }
   function work(ref) {
     const j=job(ref); if (['stopped','failed','completed'].includes(status(ref).status)) return {work:[],...status(ref)};
     const queued=items(j).filter((t) => t.job_id===j.id && t.state==='queued'), work=[], approvals=[];
@@ -504,6 +541,7 @@ function create(h) {
   function release(ref, owner, error = null) {
     if (!owner) fail('owner_required','--owner required');
     const j = job(ref);
+    db().prepare("UPDATE submission_sessions SET state='revoked' WHERE operation=? AND owner=? AND state='active'").run(`job-${j.id}`,owner);
     db().prepare("UPDATE stage_tasks SET state=?,owner=NULL,error=?,updated=? WHERE job_id=? AND owner=? AND state='running'").run(error ? 'failed' : 'queued',error,now(),j.id,owner);
   }
   async function run(ref, f = {}) {
@@ -557,12 +595,11 @@ function create(h) {
             if (!batch.length) continue;
             const t=batch[0], cfg=JSON.parse(t.config_json);
             const result = await h.agentCall({ctx:{ runner:cfg.runner,model:cfg.model,effort:cfg.effort,extra:cfg.runnerArgs,
-              scanId:j.scan_id,stageJob:j.id,sourceOnly:true,costOperation:`job-${j.id}`,costStage:t.stage,network:cfg.trackers.length>0 },prompt:groupPrompt(batch),kind:t.stage,unit:batch.map((t) => t.finding_id).join(',')});
-            if (!result.ok) throw Error(result.error || 'stage runner failed');
-            db().prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(t.id,owner,result.text,now());
-            const saved=P.extractAssessment(result.text);
-            if (batch.length===1) submit(ref,t.id,owner,saved);
-            else submitGroup(ref,owner,saved);
+              scanId:j.scan_id,stageJob:j.id,sourceOnly:true,costOperation:`job-${j.id}`,costStage:t.stage,network:cfg.trackers.length>0 },prompt:groupPrompt(batch),kind:t.stage,unit:batch.map((t) => t.finding_id).join(','),
+              submission:{owner,tasks:batch.map((member)=>({id:member.id,schema:SCHEMAS[member.stage],
+                owns:()=>{const row=task(member.id);return row?.owner===owner && row.state==='running';},
+                submit:(payload)=>submit(ref,member.id,owner,payload)}))}});
+            if (!result.ok) throw Error(result.error || 'stage submission failed');
           } catch (e) { release(ref,owner,e.message); }
         }
       }));
@@ -580,13 +617,15 @@ function create(h) {
   function stop(ref, immediate = false) {
     const j = job(ref);
     db().prepare("UPDATE stage_jobs SET status='stopped',updated=? WHERE id=?").run(now(),j.id);
-    if (immediate && h.killRunner(j.runner_task)) {
+    if (immediate) {
+      h.submissions.revoke(`job-${j.id}`);
+      h.killRunner(j.runner_task);
       db().prepare("UPDATE stage_tasks SET state='queued',owner=NULL WHERE job_id=? AND state='running'").run(j.id);
     }
     return status(ref);
   }
   function list(scan) { return db().prepare('SELECT id FROM stage_jobs WHERE scan_id=? ORDER BY id').all(scan.id).map((r) => status(r.id)); }
   function history(scan,id) { return db().prepare('SELECT t.*,r.payload_json FROM stage_tasks t JOIN stage_results r ON r.task_id=t.id WHERE t.scan_id=? AND t.finding_id=? ORDER BY t.id').all(scan.id,id).map(publicTask); }
-  return {usage,load,claimGroup,groupPrompt,submitGroup,work,prepare,selection,plans,state,filter,job,status,list,run,stop,claim,submit,release,prompt,descriptor,estimates,profile,observe,history};
+  return {nativeSession,nativeSubmit,batch,usage,load,claimGroup,groupPrompt,submitGroup,work,prepare,selection,plans,state,filter,job,status,list,run,stop,claim,submit,release,prompt,descriptor,estimates,profile,observe,history};
 }
 module.exports = {create,migrate,fail,REVIEW,TRIAGE,ALTERNATIVES};

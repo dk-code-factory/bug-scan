@@ -14,6 +14,9 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { envValue } = require('./identity');
+const SUBMISSION_CONFIG = require('./submission-config');
+const submissionConfigs = new Set();
+process.once('exit', () => { for (const config of submissionConfigs) config.cleanup(); });
 
 // Read-only shell command prefixes reviewers may run; `gh` read subcommands for issue search during triage.
 // Prefix rules cannot constrain flags, so every command listed must be safe with ANY arguments: no
@@ -551,12 +554,19 @@ function killTree(child, sig) {
 
 /**
  * Run one agent. Resolves (never rejects) with {ok, text, usage, costUsd, model, exit, error, ms, pid}.
- * Starts the child synchronously before returning the promise. Assessment admission relies on this ordering.
+ * Submission workers initialize their required bridge before the final admission check and spawn.
  */
-function runAgent({ runner, model, effort, prompt, cwd, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput }) {
+async function runAgent({ runner, model, effort, prompt, cwd, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput, beforeSpawn, submission }) {
   const r = RUNNERS[runner];
   const bin = binOf(runner);
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
+  let submissionConfig=null;
+  try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
+  catch(e) { if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);} return {ok:false,error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
+  if(submissionConfig?.cwd) {
+    prompt+=`\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
+    cwd=submissionConfig.cwd;
+  }
   let p = prompt, promptFile = null, ownDir = null;
   if (!r.stdin && Buffer.byteLength(p) > ARG_PROMPT_MAX) {
     // too long for one argv string: hand it over as a file the agent reads first
@@ -576,17 +586,37 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
     cwd = scratch;
   }
   const cleanup = () => {
+    if(submissionConfig) { submissionConfig.cleanup(); submissionConfigs.delete(submissionConfig); }
     if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true }); } catch (e) { /* already gone */ } networkScratchDirs.delete(scratch); }
     if (promptFile) { try { fs.unlinkSync(promptFile); } catch (e) { /* already gone */ } }
     if (ownDir) { try { fs.rmSync(ownDir, { recursive: true, force: true }); } catch (e) { /* already gone */ } promptDirs.delete(ownDir); }
   };
   const o = { prompt: p, model, effort, cwd, full, network, extra };
   const args = r.argv(o);
+  if(submissionConfig) {
+    // Keep the positional prompt last for Codex and OpenCode.
+    const inject=[...submissionConfig.args];
+    if(runner==='claude' && !full) {
+      const existing=args.indexOf('--allowedTools'),added=inject.indexOf('--allowedTools');
+      if(existing>=0 && added>=0){args[existing+1]+=','+inject[added+1];inject.splice(added,2);}
+    }
+    args.splice(runner==='codex' || runner==='opencode' ? args.length-1 : args.length,0,...inject);
+  }
   const env = { ...process.env, ...(r.env ? r.env(o) : {}) };
+  if(submissionConfig) {
+    // OpenCode permissions must include both its established read tools and the new tools.
+    if(runner==='opencode') {
+      const base=JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}'), added=JSON.parse(submissionConfig.env.OPENCODE_CONFIG_CONTENT);
+      const permission={...base.agent?.['bug-scan-review']?.permission,...added.agent['bug-scan-review'].permission};
+      Object.assign(env,submissionConfig.env,{OPENCODE_CONFIG_CONTENT:JSON.stringify({...base,mcp:added.mcp,agent:{...base.agent,'bug-scan-review':{...base.agent?.['bug-scan-review'],permission}}}),OPENCODE_PERMISSION:JSON.stringify(permission)});
+    } else Object.assign(env,submissionConfig.env);
+  }
   const t0 = Date.now();
   return new Promise((res) => {
     let child, sin = null;
     try {
+      const denied=beforeSpawn?.();
+      if(denied) throw Error(denied);
       sin = r.stdin ? stdinFd(prompt) : null;
       child = spawn(bin, args, { cwd, env, detached: true, stdio: [sin ? sin.fd : 'ignore', 'pipe', 'pipe'] });
       child.birthIdentity = processIdentity(child.pid);
@@ -650,7 +680,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
       try { parsed = r.parse(stdout) || {}; } catch (e) { parsed = { text: stdout }; }
       const text = parsed.text || '';
       const error = failure || errMsg || parsed.error || (code !== 0 ? `exit ${code}: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : null);
-      res({ ok: code === 0 && !!text && !error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
+      res({ ok: code === 0 && (!!submission || !!text) && !error, processOk: code === 0 && !error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
         model: parsed.model || model || null, exit: code, error, ms: Date.now() - t0, pid: child.pid, stderrTail: stderr.slice(-2000) });
     };
     child.on('error', (e) => done(null, e.message));

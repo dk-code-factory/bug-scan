@@ -547,7 +547,7 @@ B triage "$fid" --set false_positive --note "guarded by caller (test)" >/dev/nul
 o=$(B claim --inline "$sid"); has "$o" 'ALREADY DISMISSED' && has "$o" 'guarded by caller (test)' && ok dismissed-shown || bad "dismissed-shown: $(head -c 600 <<<"$o")"
 
 o=$(B verify-prompt "$fid" --repo acme/toy --base 0123456789abcdef0123456789abcdef01234567 --worktree /tmp/wt-x)
-has "$o" 'https://github.com/acme/toy/blob/0123456789abcdef0123456789abcdef01234567/' && has "$o" "triage $fid --set false_positive" && has "$o" '/tmp/wt-x' && ok verify-prompt || bad "verify-prompt: $(head -c 300 <<<"$o")"
+has "$o" 'https://github.com/acme/toy/blob/0123456789abcdef0123456789abcdef01234567/' && has "$o" 'submit_result({result:' && has "$o" '/tmp/wt-x' && ok verify-prompt || bad "verify-prompt: $(head -c 300 <<<"$o")"
 has "$(B verify-prompt "$fid" 2>&1)" 'usage: verify-prompt' && ok verify-prompt-usage || bad verify-prompt-usage
 
 # --- issues-sync: GitHub issue state flows back into findings

@@ -159,12 +159,9 @@ cannot read the installed script or lacks Workflow, use the CLI runner for the p
 For same-session resume, retain the host-returned `scriptPath`, run ID and original args and pass
 `resumeFromRunId`; do not substitute an installed script path or regenerate args during replay.
 
-Legacy auto-triage NEXT objects include a CLI-generated `ownerPrefix`. The script uses this prefix
-and its attempt counter so replay repeats the same claim and release commands without clock or
-random calls. Each independent launch needs a fresh NEXT from `auto-triage start` or
-`auto-triage continue <runId>`; never launch the same saved NEXT concurrently. Old saved NEXT without
-the prefix must be refreshed before launch. After interruption, stop live workers before using
-`auto-triage continue <runId> --reclaim`; a normal continue does not release live claims.
+Native triage requires a fresh `auto-triage batch RUN --json` descriptor; its persisted owners make
+replay deterministic. The host reads `auto-triage batch-status RUN BATCH_ID` directly after the batch.
+Old NEXT objects and previous batch contracts must be refreshed before launch.
 
 ```json
 {"apiVersion":1,"scanId":15,"jobs":[{"jobId":"job-3","status":"completed","counts":{"selected":2,"completed":2,"failed":0,"blocked":0},"results":[]}],"nextActions":[]}
@@ -177,43 +174,21 @@ is assumed. Responses may also contain `selection`, `results`, `estimates`, `typ
 `configuration_required`, `ownership_lost`, `invalid_evidence`, `budget_exhausted`, `not_found`.
 `nextActions` use `{command,args:[...]}`; callers do not parse shell snippets.
 
-Grouped `job submit job-N group --owner TOKEN` accepts one `{taskId,result}` per claimed
-task. Use the internal integer from the `== TASK N ==` heading, never the finding ID;
-numeric strings are also accepted. Missing, duplicate, malformed or unexpected IDs return
-`invalid_result` with the expected IDs and leave the lease intact. With valid task mapping,
-`invalid_result` and `invalid_evidence` validation failures produce per-task outcomes:
-valid tasks complete, while rejected tasks fail independently with a diagnostic naming
-the task and validation code. Unexpected errors abort the submission. Check each returned
-task's `status` and `error`; a successful submission can contain failed tasks. Resume
-retries failed tasks without discarding completed siblings. An individual task failure
-does not make an otherwise active job terminal while queued or running tasks remain,
-so polling cannot stop later batches. Explicit stops and runner errors can still end a job.
+Analysis results use validated tool submissions, with three attempts per unresolved task in the
+same worker session. Accepted siblings persist; rejected members remain owned for correction.
+Receipts and results commit atomically. Final response text has no completion authority.
 
-Both `workflows/bugs.js` and `workflows/perf.js` accept exactly:
-
-```json
-{"apiVersion":1,"cliPath":"/plugin/bin/bug-scan.js","repoPath":"/repo","storePath":"/optional/store","jobId":"job-3"}
-```
-
-Jobs own selection, destination, models, prompts, concurrency and approval records. Native Workflow
-workers preserve host tracker/MCP access for Claude stage models. Other frozen runners use CLI
-resume; the native entry returns capability_missing instead of silently changing models. Each task has a fresh agent, source-only instructions,
-validated evidence and an ownership token. A Workflow returns the same versioned status envelope.
-Native helper API:
-
-```text
-job plan job-N --json
-job claim job-N --owner TOKEN [--stage STAGE] [--group] --json
-job submit job-N TASK_ID|group --owner TOKEN [--file RESULT_JSON] --json
-job release job-N --owner TOKEN --json
-```
-
-Plan returns admitted work descriptors with `claimArgs` arrays and frozen model/effort. Claim returns
-`task:null` when no work remains, otherwise a task prompt, task IDs and `submitArgs` array. A grouped
-triage reply is `[{taskId,result},...]` covering exactly the owned tasks; a single reply is the stage
-result object. Group submission is atomic. Ownership and pinned evidence are checked again at submit.
-Releasing returns only that owner's uncompleted tasks to the queue. Failed responses are retained
-privately for recovery; validated completed results cannot be replaced.
+Native Workflows use separately versioned batch contract 2. The supervising host directly runs
+`job batch job-N --json`, passes that prepared object to `workflows/bugs.js` or `workflows/perf.js`,
+then directly runs `job batch-status job-N BATCH_ID --json` after the Workflow ends. Read persisted
+status before obtaining another batch. The Workflow returns deterministic operation/batch references,
+never an agent-generated status envelope. Empty or misleading agent summaries have no effect.
+Old saved arguments must be refreshed. Native workers retain host tracker/MCP tools and submit using
+the descriptor's `submitArgs` with `--file RESULT_JSON`; grouped results are `[{taskId,result}]` and
+corrections can include only unresolved tasks. Check accepted receipts and per-task diagnostics.
+The existing direct `job plan|claim|submit|release` commands remain available for compatibility.
+Models, selection, prompts, scoring, cost approval and ownership remain bound to the prepared job.
+See `documentation/submissions.md` for persistence tables, transport and recovery.
 
 ## Skill entries
 

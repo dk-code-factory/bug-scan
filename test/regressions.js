@@ -57,7 +57,7 @@ for (const reason of ['output-limit', 'progress-error', 'null-progress-error', '
     module, Buffer, setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {},
     require: (name) => name === 'child_process' ? { spawn: () => child,
       spawnSync: () => ({ status: 0, stdout: `${child.pid} 1 ${child.pid} fixture` }) }
-      : name === './identity' ? require('../bin/lib/identity') : require(name),
+      : name === './identity' ? require('../bin/lib/identity') : name === './submission-config' ? require('../bin/lib/submission-config') : require(name),
     process: { platform: 'linux', env: { BUGSCAN_OPENCODE_BIN: process.execPath }, once() {}, kill: (pid, sig) => signals.push([pid, sig]) },
   });
   let callbacks = 0, settled = false;
@@ -133,7 +133,7 @@ test('immediately stopped Workflow planners release followers without losing the
   assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=2')[0].options_json).planAdopted, 'none');
 });
 
-test('Workflow uses the same persisted fallback and follower planning as CLI execution', async (t) => {
+test('Workflow ignores claimed completion when the executor has no accepted plan', async (t) => {
   const f=fixture(t);
   t.after(installRunner(f,'claude',`if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
     const p=require('fs').readFileSync(0,'utf8');
@@ -141,12 +141,12 @@ test('Workflow uses the same persisted fallback and follower planning as CLI exe
   for (const name of ['a','b']) f.run(['profile','register',name,'--prompt','default','--model','opus','--chunk-kb','8']);
   f.run(['start','--profile','a,b']);
   const r=await workflow('scan',{cli:CLI,root:f.repo,home:f.store,scanId:1,plan:true,workers:1,follow:[{scanId:2,workers:1}]},async (prompt) => {
-    const scan=Number(prompt.match(/ run (\d+)/)[1]); f.run(['run',scan]);
+    const scan=Number(prompt.match(/ run (\d+)/)[1]); f.cmd(['run',scan]);
     return {scan,completed:f.sql('SELECT status FROM scans WHERE id=?',scan)[0].status === 'done'};
   });
-  assert.ok(r.every((x) => x.completed));
-  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=1')[0].plan_json,'{}');
-  assert.equal(JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=2')[0].options_json).planAdopted,1);
+  assert.equal(r.batchVersion,2);assert.equal(r.operations.length,2);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=1')[0].plan_json,null);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=1')[0].status,'active');
 });
 
 test('next and detached preflights skip planning while reviewers own chunks', (t) => {
@@ -237,7 +237,7 @@ test('foreign historical blobs never fetch or announce review before cost approv
   f.git('config','remote.origin.partialclonefilter','blob:none');
   const trace=path.join(f.dir,'git.trace');
   t.after(installRunner(f,'claude',`if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
-    console.log(JSON.stringify({result:JSON.stringify({'src/a.js':[]}),total_cost_usd:0,usage:{input_tokens:0,output_tokens:0}}));`));
+    const args=process.argv.slice(2),MCP=require('/extra/dkropachev/dk-code-factory/bug-scan/test/fake-runners/mcp-client.js');(async()=>{const c=await MCP.client(MCP.config('claude',args));await c.request('tools/call',{name:'submit_result',arguments:{result:{'src/a.js':[]}}});c.close();console.log(JSON.stringify({result:'',total_cost_usd:0,usage:{input_tokens:0,output_tokens:0}}));})();`));
   const blocked=f.cmd(['run',scan],undefined,{GIT_TRACE:trace,GIT_NO_LAZY_FETCH:'0'});
   assert.equal(blocked.status,2,blocked.stderr);
   assert.match(blocked.stderr,/Estimating cost[\s\S]*APPROVAL run cost approve/);
@@ -296,18 +296,18 @@ test('Workflow preserves an executor cost-approval request without admitting wor
   const r=await workflow('scan',{cli:CLI,root:ROOT,scanId:1,plan:true,workers:1},async (prompt) => {
     calls++; assert.match(prompt,/run 1/); return {scan:1,completed:false,reason:'cost approval required'};
   });
-  assert.equal(calls,1); assert.equal(r.completed,false); assert.match(r.reason,/cost approval/);
+  assert.equal(calls,1);assert.equal(r.batchVersion,2);assert.equal(r.operations[0].id,1);
 });
 
-test('CLI failed-planner fallback persists before a spending-limited claim (scan 25)', (t) => {
+test('CLI planner without accepted submission leaves work stopped and resumable', (t) => {
   const f = fixture(t);
   t.after(installRunner(f, 'claude', `if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
     console.log(JSON.stringify({result:'not a plan',total_cost_usd:2,usage:{input_tokens:0,output_tokens:0}}));`));
   for (const name of ['a', 'b']) f.run(['profile', 'register', name, '--prompt', 'default', '--model', 'opus', '--chunk-kb', '8']);
-  f.run(['start', '--profile', 'a,b', '--max-usd', 5]); f.run(['run', 1]);
-  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=1')[0].plan_json, '{}');
-  assert.equal(f.sql('SELECT status FROM scans WHERE id=1')[0].status, 'stopped');
-  assert.match(f.run(['claim', 2, '--owner', 'follower']), /^CHUNK/);
+  f.run(['start','--profile','a,b','--max-usd',5]);assert.notEqual(f.cmd(['run',1]).status,0);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=1')[0].plan_json,null);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=1')[0].status,'active');
+  assert.match(f.run(['claim',2,'--owner','follower']),/^NONE/);
 });
 
 test('last triage submission finalizes the run without an extra empty claim (scan 25)', (t) => {
@@ -454,7 +454,7 @@ test('Codex response without usage is stored as unpriced rather than a free scan
   const f = fixture(t);
   t.after(installRunner(f, 'codex', `
     if (process.argv.includes('--version')) { console.log('codex-fixture'); process.exit(0); }
-    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({'src/a.js':[]})}}));
+    const MCP=require('/extra/dkropachev/dk-code-factory/bug-scan/test/fake-runners/mcp-client.js');(async()=>{const c=await MCP.client(MCP.config('codex',process.argv.slice(2)));await c.request('tools/call',{name:'submit_result',arguments:{result:{'src/a.js':[]}}});c.close();console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:''}}));})();
   `));
   f.run(['profile', 'register', 'p', '--prompt', 'default', '--model', 'codex:gpt-6.1-sol', '--chunk-kb', '8', '--no-plan']);
   const scan = f.start('p'); f.run(['run', scan]);
@@ -1130,7 +1130,7 @@ test('OpenCode terminal errors invalidate earlier assistant text (#37)', () => {
 
 async function workflow(name, args, agent, extra = {}) {
   const source = fs.readFileSync(path.join(ROOT, 'workflows', name + '.js'), 'utf8').replace(/^export const meta =/, 'const meta =');
-  const context = { args, agent, log() {}, phase() {}, parallel: (tasks) => Promise.all(tasks.map((fn) => fn())), ...extra };
+  const context = { args:{batchVersion:2,...args}, agent, log() {}, phase() {}, parallel: (tasks) => Promise.all(tasks.map((fn) => fn())), ...extra };
   // Match the host's deterministic sandbox, including on retry and replay paths.
   return vm.runInNewContext(`
     Date.now = Math.random = function () { throw Error('Workflow scripts must be deterministic'); };
@@ -1146,55 +1146,27 @@ for (const [name,args,command] of [
 ]) test(`Workflow ${name} delegates the complete job to its admitted executor`, async () => {
   let calls=0;
   const r=await workflow(name,{cli:CLI,root:ROOT,...args},async (prompt) => {
-    calls++; assert.ok(prompt.includes(command)); assert.match(prompt,/without approving/); return {done:true};
+    calls++; assert.ok(prompt.includes(command)); assert.match(prompt,/Do not approve costs/); return {done:true};
   });
-  assert.equal(calls,1); assert.equal(r.done,true);
+  assert.equal(calls,1);assert.equal(r.batchVersion,2);assert.equal(r.operations[0].id,1);
 });
 
-test('Workflow triage releases a failed owner before starting a replacement (#29)', async () => {
-  let calls = 0, released = false;
-  const r = await workflow('auto-triage', { cli: CLI, root: ROOT, runId: 1, groups: 1, lanes: 1, costApproved:true, ownerPrefix:'a'.repeat(32) }, async (prompt, opts) => {
-    if (opts.label.startsWith('release')) { assert.match(prompt, /release 1 --owner workflow-1-/); released = true; return { released: true }; }
-    calls++;
-    if (calls === 1) { assert.match(prompt, /claim 1 --owner workflow-1-/); return null; }
-    assert.ok(released); return calls === 2 ? { group: 1, findings: 1 } : { group: null, findings: 0 };
-  });
-  assert.equal(r.groups, 1); assert.equal(r.failed_agents, 1);
-});
-
-test('Workflow triage owner prefixes are fresh on continue and stable on replay (#43)', async (t) => {
-  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]);
-  const next = (text) => JSON.parse(text.match(/^NEXT (.+)$/m)[1]);
-  const first = next(f.run(['auto-triage', 'start', '--runner', 'claude']));
-  const second = next(f.run(['auto-triage', 'continue', first.runId]));
-  assert.match(first.ownerPrefix, /^[a-f0-9]{32}$/);
-  assert.match(second.ownerPrefix, /^[a-f0-9]{32}$/);
-  assert.notEqual(first.ownerPrefix, second.ownerPrefix);
-  async function replay(args) {
-    const prompts = [];
-    await workflow('auto-triage', args, async (prompt, opts) => {
-      prompts.push(prompt);
-      if (opts.label.startsWith('release')) return { released:true };
-      return prompts.length === 1 ? null : { group:null, findings:0 };
-    });
-    return prompts;
+test('native triage batches retain ownership and host recovers unfinished work independently of summaries',async t=>{
+  const f=fixture(t);f.profile();f.drain(f.start(),[bug]);f.run(['auto-triage','start','--runner','claude']);
+  const first=JSON.parse(f.run(['auto-triage','batch',1,'--json']));assert.equal(first.work.length,1);
+  const summaries=[];
+  for(const summary of [null,{group:1,findings:999,released:true}]) {
+    const result=await workflow('auto-triage',first,async()=>{summaries.push(summary);return summary;});
+    assert.equal(result.batchId,first.batchId);assert.equal(f.sql("SELECT COUNT(*) n FROM triage_groups WHERE state='claimed'")[0].n,1);
   }
-  const prompts = await replay(first);
-  assert.deepEqual(await replay(first), prompts);
-  assert.equal(prompts.length, 3);
-  assert.ok(prompts[0].includes(`--owner workflow-${first.runId}-${first.ownerPrefix}-1`));
-  assert.ok(prompts[1].includes(`--owner workflow-${first.runId}-${first.ownerPrefix}-1`));
-  assert.ok(prompts[2].includes(`--owner workflow-${first.runId}-${first.ownerPrefix}-2`));
-  assert.notDeepEqual(await replay(second), prompts);
+  f.run(['auto-triage','batch-status',1,first.batchId]);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM triage_groups WHERE state='pending'")[0].n,1);
+  const second=JSON.parse(f.run(['auto-triage','batch',1,'--json']));assert.notEqual(first.work[0].owner,second.work[0].owner);
 });
-
-test('Workflow triage rejects old or malformed owner prefixes before claiming (#43)', async () => {
-  for (const ownerPrefix of [undefined, '', 'bad;token']) {
-    let calls = 0;
-    await assert.rejects(workflow('auto-triage', { cli:CLI, root:ROOT, runId:1, groups:1, costApproved:true, ownerPrefix },
-      async () => { calls++; }), /auto-triage continue 1/);
-    assert.equal(calls, 0);
-  }
+test('Workflow triage rejects stale batch contract before launching agents',async()=>{
+  let calls=0;
+  await assert.rejects(workflow('auto-triage',{batchVersion:1,cli:CLI,root:ROOT,runId:1},async()=>{calls++;}),/Refresh preparation/);
+  assert.equal(calls,0);
 });
 
 for (const storeName of ['acme-private-project', 'abcdef012345']) test(`exports preserve ${storeName} costs and anonymize all identifiers (#23–#27)`, (t) => {
@@ -1733,7 +1705,7 @@ test('initial cancellation does not adopt an unrelated reused child PID (#83)', 
     vm.runInNewContext(source + '\nkillTree(child, "SIGTERM");', {
       child, module: { exports: {} }, require: (name) => name === 'child_process' ? {
         spawnSync: () => ({ status: psOk ? 0 : 1, stdout: `${process.pid} 1 ${process.pid} fixture` }),
-      } : name === './identity' ? require('../bin/lib/identity') : require(name),
+      } : name === './identity' ? require('../bin/lib/identity') : name === './submission-config' ? require('../bin/lib/submission-config') : require(name),
       process: { platform: 'linux', env: {}, once() {}, kill: (...args) => signals.push(args) },
     });
     assert.deepEqual(signals, []);
@@ -1930,7 +1902,7 @@ test('Workflow scans delegate legacy NEXT and all followers through cost admissi
   const r=await workflow('scan',{cli:CLI,root:ROOT,scanId:1,workers:1,follow:[{scanId:2,workers:1}]},async (prompt) => {
     const id=Number(prompt.match(/ run (\d+)/)[1]); scans.push(id); return {scan:id,completed:true};
   });
-  assert.deepEqual(scans.sort(),[1,2]); assert.equal(r.length,2);
+  assert.deepEqual(scans.sort(),[1,2]);assert.equal(r.operations.length,2);
 });
 
 test('latest finding filters skip deleted scan stubs (#105)', (t) => {
@@ -2076,7 +2048,7 @@ test('cancellation never adopts unrelated processes sharing redirected stdio (#1
     require: (name) => name === 'fs' ? mockFs : name === 'child_process' ? {
       spawn: () => child,
       spawnSync: () => ({ status: 0, stdout: `${process.pid} 1 ${process.pid} child\n${unrelated} 1 ${unrelated} unrelated` }),
-    } : name === './identity' ? require('../bin/lib/identity') : require(name),
+    } : name === './identity' ? require('../bin/lib/identity') : name === './submission-config' ? require('../bin/lib/submission-config') : require(name),
     process: { platform: 'linux', env: { BUGSCAN_OPENCODE_BIN: process.execPath }, once() {}, kill: (pid) => signals.push(pid) },
   });
   const pending = module.exports.runAgent({ runner: 'opencode', cwd: ROOT, prompt: 'fixture' });

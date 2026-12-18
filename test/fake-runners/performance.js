@@ -4,6 +4,7 @@ const path = require('node:path');
 module.exports = (prompt) => {
   if (process.env.FAKE_REQUIRE_SOURCE_ONLY && !prompt.includes('SOURCE-ONLY WORKER POLICY: Inspect source only. Never run tests')) throw new Error('source-only worker policy missing');
   if (process.env.FAKE_PERF_PROMPTS) fs.appendFileSync(process.env.FAKE_PERF_PROMPTS, JSON.stringify(prompt) + '\n');
+  const sourceRoot=prompt.match(/^Repository: (.+)$/m)?.[1] || prompt.match(/^Source repository \(absolute\): (.+)$/m)?.[1] || process.cwd();
   const discovery = {
     reason: 'Repeated request serialization',
     areas:[{id:'request',name:'Happy path query execution',description:'Request serialization',component:'driver',paths:['request'],related_paths:[]}],
@@ -74,7 +75,7 @@ module.exports = (prompt) => {
   }
   if (prompt.startsWith('PERFORMANCE PATH AUDIT')) {
     if (process.env.FAKE_PERF_AUDIT) return fs.readFileSync(process.env.FAKE_PERF_AUDIT, 'utf8');
-    const plan = JSON.parse(prompt.slice(prompt.lastIndexOf('Discovery: ') + 'Discovery: '.length));
+    const plan = JSON.parse(prompt.slice(prompt.lastIndexOf('Discovery: ') + 'Discovery: '.length).split('\n== REQUIRED SUBMISSION TRANSPORT')[0]);
     return JSON.stringify({ paths: plan.paths.map((p) => ({ id: p.id, root_validated: true,
       status: p.edges.some((e) => e.kind === 'unresolved') ? 'unresolved' : 'validated', reason: 'caller references checked',
       edges: p.edges.map((e, index) => ({ index, status: e.kind === 'unresolved' ? 'unresolved' : 'validated', reason: 'source checked' })),
@@ -87,7 +88,7 @@ module.exports = (prompt) => {
       if (component.review_error) throw new Error(component.review_error);
       const units=JSON.parse(prompt.match(/^Required source regions: (.+)$/m)[1]), checks=JSON.parse(prompt.match(/^Frozen check names: (.+)$/m)[1]);
       const coverage=units.map((u) => {
-        const lines=fs.readFileSync(path.resolve(process.cwd(),u.path),'utf8').split('\n');
+        const lines=fs.readFileSync(path.resolve(sourceRoot,u.path),'utf8').split('\n');
         let line=u.start; while (!lines[line-1].trim()) line++;
         return {id:u.id,checked:checks,note:'Fixture source inspected for all frozen checks',evidence:{path:u.path,line,end_line:line,quote:lines[line-1]}};
       });
@@ -103,7 +104,8 @@ module.exports = (prompt) => {
       if (components[strategy]?.review_error) throw new Error(components[strategy].review_error);
       if (components[strategy]?.reply) return JSON.stringify(components[strategy].reply);
     }
-    return JSON.stringify(Object.fromEntries(Object.keys(keys).map((k) => [k, process.env.FAKE_PERF_CLEAN ? [] : [{
+    const hasWork=(k)=>{try{return fs.readFileSync(path.resolve(sourceRoot,k),'utf8').includes('JSON.parse(JSON.stringify');}catch{return k==='src/a.js';}};
+    return JSON.stringify(Object.fromEntries(Object.keys(keys).map((k) => [k, process.env.FAKE_PERF_CLEAN || !hasWork(k) ? [] : [{
       line: 2, severity: 'high', type: 'performance', category: 'serialization', title: 'Serialization round trip per item',
       detail: 'request maps cost over every item', evidence: 'src/a.js:1-2', confidence: 0.8, provisional: ['skip serialization'],
     }]])));

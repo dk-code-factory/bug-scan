@@ -151,7 +151,7 @@ test('bug triage groups selected findings and never runs on scan completion', t=
   assert.ok(api(f,['findings','list','--scan',id,'--triage','confirmed']).results.every(r=>r.stages.triage.result.verdict==='real'));
   assert.equal(api(f,['findings','list','--scan',id,'--ready-for','triage']).count,0);
 });
-test('malformed grouped replies retain the syntax error and raw response for recovery', t=>{
+test('malformed grouped submissions retain validation diagnostics for recovery', t=>{
   const {f,id,ids}=candidates(t,'bugs');
   const prepared=api(f,['advance','--scan',id,'--ids',ids.join(','),'--prepare']).jobs[0];
   const claimed=api(f,['job','claim',prepared.jobId,'--owner','prepare-reply','--group']).task;
@@ -161,10 +161,9 @@ test('malformed grouped replies retain the syntax error and raw response for rec
   const failed=api(f,['resume','--job',prepared.jobId],null,{FAKE_TRIAGE_REPLY:replyFile}).jobs[0];
   assert.equal(failed.status,'failed');assert.equal(failed.counts.failed,3);
   for (const task of failed.results) {
-    assert.match(task.error,/JSON|position/);
-    assert.doesNotMatch(task.error,/group result must be an array/);
+    assert.match(task.error,/group result must be \[\{taskId,result\}\]|invalid_request/);
   }
-  assert.equal(f.sql('SELECT text FROM stage_attempts')[0].text,raw);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM submission_attempts a JOIN submission_sessions s ON s.id=a.session_id WHERE s.stage='triage' AND json_extract(a.outcome_json,'$.accepted')=0")[0].n,3);
   const recovered=api(f,['resume','--job',prepared.jobId]).jobs[0];
   assert.equal(recovered.status,'completed');assert.equal(recovered.counts.completed,3);
   assert.ok(recovered.results.every(r=>r.result.note==='source checked'));
@@ -348,29 +347,24 @@ for (const runner of RN.ORDER) test(`explicit performance pipeline uses source-o
   assert.deepEqual(calls.map(c=>c.kind),['discovery','review','review','alternatives']);
   assert.ok(calls.slice(2).every(c=>c.cost_operation===j.jobId));
 });
-test('native Workflow contract runs independent stages and returns the common JSON status', async t=>{
-  const f=fixture(t,'claude'); f.profile(); const id=api(f,['scan','--type','perf','--profile','perf']).scanId;
+test('native Workflow batches ignore empty/misleading summaries and host reads stored stage counts',async t=>{
+  const f=fixture(t,'claude');f.profile();const id=api(f,['scan','--type','perf','--profile','perf']).scanId;
   const job=api(f,['advance','--scan',id,'--all-ready','--to','end','--prepare']).jobs[0];
   const script=fs.readFileSync(path.resolve(__dirname,'../workflows/perf.js'),'utf8').replace(/^export const meta =/,'const meta =');
   let workers=0;
-  const context={args:{apiVersion:1,cliPath:CLI,repoPath:f.repo,storePath:f.env.BUGSCAN_HOME,jobId:job.jobId},phase:()=>{},log:()=>{},parallel:tasks=>Promise.all(tasks.map(t=>t())),
-    agent:async(prompt,opts)=>{
-      const worker=prompt.includes('If task is null');
-      const end=prompt.indexOf(worker?'. If task':'. Return');
-      assert.ok(end>0);
-      const command=prompt.slice(prompt.startsWith('Run exactly ')?12:4,end);
-      const r=spawnSync('/bin/sh',['-c',command],{cwd:f.repo,env:f.env,encoding:'utf8'});
-      assert.equal(r.status,0,r.stderr||r.stdout);
-      const response=JSON.parse(r.stdout);
-      if (!worker) return response;
-      const c=response.task;if(!c)return {submitted:false};
-      workers++;assert.equal(opts.model,job.execution.stages.review.model);
-      const result=RN.extractJson(fake(c.prompt));
-      api(f,c.submitArgs.filter(x=>x!=='--json'),result);
-      return {submitted:true};
+  for(let round=0;round<2;round++) {
+    const batch=api(f,['job','batch',job.jobId]);assert.equal(batch.work.length,1);
+    const context={args:batch,phase:()=>{},log:()=>{},parallel:tasks=>Promise.all(tasks.map(fn=>fn())),agent:async(prompt,opts)=>{
+      const work=batch.work[0];assert.ok(prompt.includes(work.prompt));assert.equal(opts.model,job.execution.stages.review.model);
+      workers++;api(f,work.submitArgs.filter(x=>x!=='--json'),RN.extractJson(fake(work.prompt)));
+      return round ? {submitted:false,counts:{completed:999}} : null;
     }};
-  const result=await new vm.Script(`(async()=>{${script}})()`).runInNewContext(context);
-  assert.equal(result.apiVersion,1);assert.equal(result.jobs[0].status,'completed');assert.equal(workers,2);
+    const result=await new vm.Script(`(async()=>{${script}})()`).runInNewContext(context);
+    assert.equal(result.batchVersion,2);assert.equal(result.batchId,batch.batchId);assert.equal(result.operation,job.jobId);
+    const stored=api(f,['job','batch-status',job.jobId,batch.batchId]);
+    assert.equal(stored.counts.completed,round?1:0);
+  }
+  assert.equal(workers,2);assert.equal(api(f,['status','--job',job.jobId]).jobs[0].status,'completed');
 });
 test('manual annotations use the canonical namespace without manufacturing stage results',t=>{
   const {f,id}=ready(t);const finding=api(f,['findings','list','--scan',id]).results[0].id;
@@ -698,4 +692,90 @@ test('frozen protocol v2 jobs retain their historical unknown-score contract',t=
   const finding=api(f,['findings','list','--scan',id]).results[0];
   assert.equal(finding.score,null);assert.equal(finding.score_status,'unavailable');
   assert.equal(f.sql('SELECT COUNT(*) n FROM perf_scores')[0].n,1);
+});
+
+for(const runner of RN.ORDER) test(`${runner}: every performance stage rejects then corrects through MCP in one process`,t=>{
+  const f=fixture(t,runner);f.profile();
+  const scan=api(f,['scan','--type','perf','--profile','perf'],null,{FAKE_INJECT_REJECTION:'1',FAKE_EMPTY_FINAL:'1'});
+  assert.equal(scan.status,'done');
+  const result=api(f,['advance','--scan',scan.scanId,'--all-ready','--to','end'],null,{FAKE_INJECT_REJECTION:'1',FAKE_EMPTY_FINAL:'1'}).jobs[0];
+  assert.equal(result.status,'completed');
+  assert.deepEqual(f.sql('SELECT kind FROM agent_runs ORDER BY id').map(r=>r.kind),['discovery','review','review','alternatives']);
+  assert.ok(f.sql('SELECT attempts FROM submission_tasks').every(r=>r.attempts===2));
+  assert.equal(f.sql('SELECT COUNT(*) n FROM submission_receipts')[0].n,4);
+});
+for(const variant of ['FAKE_EMPTY_FINAL','FAKE_CRASH_AFTER_ACCEPT','FAKE_NO_SUBMISSION']) test(`completion follows receipts with ${variant}`,t=>{
+  const f=fixture(t);f.profile();
+  const execution=f.cmd(['scan','--type','perf','--profile','perf','--json'],null,{[variant]:'1',...(variant==='FAKE_NO_SUBMISSION'?{FAKE_FALSE_SUCCESS:'1'}:{})});
+  assert.equal(execution.status,variant==='FAKE_NO_SUBMISSION'?1:0,execution.stderr);const result=JSON.parse(execution.stdout);
+  if(variant==='FAKE_NO_SUBMISSION') {
+    assert.notEqual(result.status,'done');assert.equal(f.sql('SELECT COUNT(*) n FROM submission_receipts')[0].n,0);
+  } else {
+    assert.equal(result.status,'done');assert.equal(f.sql('SELECT COUNT(*) n FROM submission_receipts')[0].n,2);
+    if(variant==='FAKE_CRASH_AFTER_ACCEPT')assert.ok(f.sql('SELECT ok FROM agent_runs').every(r=>r.ok===0));
+  }
+});
+
+test('tracker match submissions reject unassigned issues and preserve accepted siblings',t=>{
+  const {f,ids}=candidates(t,'bugs');
+  f.run(['tracker-import','jira'],[{key:'BUG-1',summary:'Serialization round trip per item',description:'Repeated serialization in src/a.js cost',status:'Open',url:'https://tracker.example/BUG-1'}]);
+  f.run(['match']);
+  const prepared=JSON.parse(f.run(['match','prepare']));assert.ok(prepared.batches.length);
+  const batch=prepared.batches[0],first=batch.assignments[0];
+  const payload=batch.assignments.map((x,i)=>({taskId:x.finding.id,result:i?[]:[{tracker:'jira:BUG',key:'OUTSIDE-1'}]}));
+  const file=path.join(f.dir,'matches.json');fs.writeFileSync(file,JSON.stringify(payload));
+  let result=JSON.parse(f.run(['match','submit',batch.sessionId,'--owner',batch.owner,'--file',file]));
+  assert.equal(result.accepted,false);assert.deepEqual(result.unresolved,[String(first.finding.id)]);
+  const match=first.candidates[0];fs.writeFileSync(file,JSON.stringify([{taskId:first.finding.id,result:[{tracker:match.tracker,key:match.key}]}]));
+  result=JSON.parse(f.run(['match','submit',batch.sessionId,'--owner',batch.owner,'--file',file]));assert.equal(result.accepted,true);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM filings')[0].n,1);
+  const replay=JSON.parse(f.run(['match','submit',batch.sessionId,'--owner',batch.owner,'--file',file]));assert.equal(replay.outcomes[0].idempotent,true);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM filings')[0].n,1);
+});
+test('verification outcomes validate assigned issue identity and record atomically without publication',t=>{
+  const {f,ids}=candidates(t,'bugs'),id=ids[0],base=f.git('rev-parse','HEAD');
+  const file=path.join(f.dir,'outcome.json'),args=['verification-submit',id,'--repo','acme/toy','--base',base,'--operation','verification-fixture','--file',file];
+  fs.writeFileSync(file,JSON.stringify({verdict:'confirmed',note:'Pinned source checked',issue:{number:7,url:'https://github.com/other/repo/issues/7',kind:'filed'}}));
+  let result=JSON.parse(f.run(args));assert.equal(result.accepted,false);assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,0);
+  fs.writeFileSync(file,JSON.stringify({verdict:'confirmed',note:'Pinned source checked',issue:{number:7,url:'https://github.com/acme/toy/issues/7',kind:'filed'}}));
+  result=JSON.parse(f.run(args));assert.equal(result.accepted,true);
+  assert.equal(JSON.parse(f.run(args)).outcomes[0].idempotent,true);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,1);assert.equal(f.sql('SELECT COUNT(*) n FROM filings')[0].n,1);
+  assert.equal(f.sql('SELECT triage FROM findings WHERE id=?',id)[0].triage,'confirmed');
+  assert.notEqual(f.cmd(args.map((x)=>x==='acme/toy'?'other/repo':x)).status,0);
+});
+test('native batch recovery trusts stored receipts when an agent falsely claims submission',async t=>{
+  const {f,id,ids}=candidates(t,'bugs','claude');
+  const job=api(f,['advance','--scan',id,'--ids',String(ids[0]),'--prepare']).jobs[0],batch=api(f,['job','batch',job.jobId]);
+  const script=fs.readFileSync(path.resolve(__dirname,'../workflows/bugs.js'),'utf8').replace(/^export const meta =/,'const meta =');
+  await new vm.Script(`(async()=>{${script}})()`).runInNewContext({args:batch,log:()=>{},phase:()=>{},parallel:xs=>Promise.all(xs.map(x=>x())),agent:async()=>({submitted:true})});
+  assert.equal(api(f,['status','--job',job.jobId]).jobs[0].counts.completed,0);
+  const recovered=api(f,['job','batch-status',job.jobId,batch.batchId]);assert.equal(recovered.counts.failed,1);assert.equal(recovered.counts.completed,0);
+});
+test('verification recovery reuses its accepted receipt and upstream binding before launching another worker',t=>{
+  const {f,ids}=candidates(t,'bugs'),id=ids[0],base='a'.repeat(40);
+  const prompt=f.run(['verify-prompt',id,'--repo','acme/toy','--base',base,'--worktree',f.repo]);
+  const file=path.join(f.dir,'verification.md');fs.writeFileSync(file,prompt);
+  const args=['run-prompt',file,'--operation','verification-recovery'];
+  f.run(args,null,{FAKE_EMPTY_FINAL:'1'});
+  assert.equal(f.sql("SELECT commit_sha FROM submission_sessions WHERE stage='verification'")[0].commit_sha,base);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,1);
+  const recovered=JSON.parse(f.run(args,null,{FAKE_FAIL:'must not start another worker'}));assert.equal(recovered.verdict,'false_positive');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='verification'")[0].n,1);
+});
+for(const runner of RN.ORDER) test(`${runner}: selected bug triage corrects a rejected group without another agent`,t=>{
+  const {f,id,ids}=candidates(t,'bugs',runner);
+  const job=api(f,['advance','--scan',id,'--ids',ids.join(','),'--to','triage'],null,{FAKE_INJECT_REJECTION:'1',FAKE_EMPTY_FINAL:'1'}).jobs[0];
+  assert.equal(job.status,'completed');assert.equal(job.counts.completed,3);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='triage'")[0].n,1);
+  assert.ok(f.sql("SELECT attempts FROM submission_tasks t JOIN submission_sessions s ON s.id=t.session_id WHERE s.stage='triage'").every(r=>r.attempts===2));
+});
+test('a crash after rejection preserves the failure and resumes unfinished discovery',t=>{
+  const f=fixture(t);f.profile();
+  const result=f.cmd(['scan','--type','perf','--profile','perf','--json'],null,{FAKE_INJECT_REJECTION:'1',FAKE_CRASH_AFTER_REJECT:'1'});
+  assert.equal(result.status,1);const scanId=f.sql('SELECT MAX(id) id FROM scans')[0].id;
+  assert.equal(f.sql('SELECT COUNT(*) n FROM submission_receipts')[0].n,0);
+  assert.equal(f.sql('SELECT attempts FROM submission_tasks')[0].attempts,1);
+  assert.equal(api(f,['resume','--scan',scanId]).status,'done');
 });
