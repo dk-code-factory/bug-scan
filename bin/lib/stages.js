@@ -458,15 +458,15 @@ function create(h) {
   }
   function nativeSession(ref,owner,tasks) {
     const j=job(ref);
-    const session=h.submissions.open({repository:h.repoRoot(),commit:j.commit_sha,operation:`job-${j.id}`,owner,stage:tasks[0].stage},tasks.map((t)=>({id:t.id,schema:SCHEMAS[t.stage],submit:(a)=>submit(ref,t.id,owner,a)})));
+    const session=h.submissions.open({repository:h.repoRoot(),commit:j.commit_sha,scanId:j.scan_id,operation:`job-${j.id}`,owner,stage:tasks[0].stage},tasks.map((t)=>({id:t.id,schema:SCHEMAS[t.stage],submit:(a)=>submit(ref,t.id,owner,a)})));
     return {sessionId:session.id,submitArgs:['job','submit',`job-${j.id}`,tasks.length===1?String(tasks[0].id):'group','--owner',owner,'--session',session.id,'--json']};
   }
-  function nativeSubmit(ref,owner,sessionId,payload) {
+  function nativeSubmit(ref,owner,sessionId,input) {
     const j=job(ref),session=db().prepare('SELECT * FROM submission_sessions WHERE id=? AND owner=? AND operation=?').get(sessionId,owner,`job-${j.id}`);
     if(!session) fail('ownership_lost','unknown native submission session');
     const tasks=JSON.parse(session.allowed_tasks_json).map((id)=>task(Number(id)));
     if(tasks.some((t)=>!t || t.job_id!==j.id)) fail('ownership_lost','native session task changed');
-    return h.submissions.restore(sessionId,owner,tasks.map((t)=>({id:t.id,schema:SCHEMAS[t.stage],submit:(a)=>submit(ref,t.id,owner,a)})))({result:payload});
+    return h.submissions.restore(sessionId,owner,tasks.map((t)=>({id:t.id,schema:SCHEMAS[t.stage],submit:(a)=>submit(ref,t.id,owner,a)})))(input);
   }
   function batch(ref,recover=null) {
     const j=job(ref);

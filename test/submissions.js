@@ -322,3 +322,40 @@ test('map tool schema permits correcting only unresolved files and application c
   const corrected=f.submit(s,{b:{value:'corrected'}});assert.equal(corrected.accepted,true);
   assert.deepEqual(f.service.status(s.id).tasks.map(r=>r.attempts),[1,2]);
 });
+
+test('malformed requests persist exact per-task exhaustion diagnostics and ignore accepted siblings',t=>{
+  for(const partial of [false,true]) {
+    const f=fixture(t),s=f.open(partial?[f.task('a'),f.task('b')]:[f.task('b')]);
+    if(partial) assert.deepEqual(f.submit(s,[{taskId:'a',result:{value:'accepted'}},{taskId:'b',result:{}}]).unresolved,['b']);
+    for(let attempt=partial?2:1;attempt<=4;attempt++) {
+      const result=f.service.request(s.id,s.token,'submit_result',{rawResult:'{',parseError:'Unexpected end of JSON input'});
+      assert.deepEqual(result.unresolved,['b']);assert.equal(result.error.code,'invalid_json');
+      assert.equal(result.error.retryable,attempt<3);
+      const state=f.service.status(s.id),task=state.tasks.find(t=>t.taskId==='b');
+      assert.equal(task.attempts,Math.min(3,attempt));
+      assert.deepEqual(task.error,result.outcomes[0].error);
+      const saved=JSON.parse(f.d.prepare('SELECT outcome_json FROM submission_attempts WHERE session_id=? AND task_id IS NULL ORDER BY id DESC LIMIT 1').get(s.id).outcome_json);
+      assert.deepEqual(saved,result);
+    }
+    if(partial) {assert.equal(f.service.status(s.id).tasks[0].attempts,1);assert.equal(f.d.prepare('SELECT COUNT(*) n FROM results').get().n,1);}
+  }
+});
+test('scan cancellation uses scan binding independently of shared accounting operations',t=>{
+  const f=fixture(t);
+  const opened=[];
+  for(const stage of ['discovery','assessment','path-audit']) for(const scanId of [1,2]) {
+    const session=f.service.open({repository:'/repo',commit:'pinned',operation:'perf-benchmark-1',scanId,owner:`${stage}-${scanId}`,stage},[f.task(`${stage}-${scanId}`)]);
+    opened.push({session,scanId});
+  }
+  f.service.revokeScan(1);
+  for(const {session,scanId} of opened) assert.equal(f.service.status(session.id).state,scanId===1?'revoked':'active');
+  assert.equal(f.d.prepare('SELECT COUNT(DISTINCT operation) n FROM submission_sessions').get().n,1);
+});
+test('old session tables migrate additively and retain bindings and receipts',t=>{
+  const d=new DatabaseSync(':memory:');t.after(()=>d.close());
+  d.exec(`CREATE TABLE submission_sessions(id TEXT PRIMARY KEY,protocol_version INTEGER NOT NULL,repository TEXT NOT NULL,commit_sha TEXT NOT NULL,
+    operation TEXT NOT NULL,owner TEXT NOT NULL,stage TEXT NOT NULL,allowed_tasks_json TEXT NOT NULL,token_hash TEXT NOT NULL,state TEXT NOT NULL,created TEXT NOT NULL,expires TEXT NOT NULL,process_json TEXT);
+    INSERT INTO submission_sessions VALUES('legacy',1,'/repo','pinned','scan-17','owner','review','["a"]','hash','active','today','tomorrow',NULL);`);
+  S.migrate(d);S.migrate(d);
+  assert.deepEqual({...d.prepare('SELECT id,commit_sha,operation,scan_id,allowed_tasks_json FROM submission_sessions').get()},{id:'legacy',commit_sha:'pinned',operation:'scan-17',scan_id:17,allowed_tasks_json:'["a"]'});
+});

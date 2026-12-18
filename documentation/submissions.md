@@ -7,7 +7,10 @@ complete a task or change its verdict. Final prose and runner exit status do not
 
 The executor owns a private Unix socket and SQLite connection. The bridge receives a private
 runtime credential file, never a database handle. Session bindings hold repository, pinned commit,
-operation, stage, owner and assigned tasks outside worker payloads. Configuration is temporary:
+operation, scan, stage, owner and assigned tasks outside worker payloads. The scan binding is
+independent of the accounting operation: immediate scan stops revoke its unfinished sessions even
+when calibration, init or benchmark workers charge a shared parent operation. Graceful stops let
+in-flight sessions finish and sibling scans keep their sessions. Configuration is temporary:
 Claude `--mcp-config`; Codex per-invocation `mcp_servers` overrides; Copilot
 `--additional-mcp-config`; private scratch workspaces for Gemini, Antigravity and Cursor;
 and OpenCode's isolated configuration. Shared settings and scanned repositories are not edited.
@@ -45,7 +48,9 @@ job batch job-N --json
 Pass the returned object (including `batchVersion:2`, `batchId`, `operation`, paths, type and
 prepared `work`) to `workflows/bugs.js` or `workflows/perf.js`. Workers retain native tracker/MCP
 access, investigate only their prepared tasks and submit using each descriptor's `submitArgs`
-with `--file RESULT_JSON`. Validation and receipts use the same service as headless workers.
+with `--file RESULT_JSON`. Validation and receipts use the same service as headless workers. Malformed JSON files consume
+attempts only for unresolved tasks and persist per-task diagnostics plus the raw input and parse
+error. Missing files remain ordinary read errors; accepted siblings retain their receipts.
 The Workflow launches one bounded batch and returns deterministic references. Agent summaries,
 empty return values and claims of success have no scheduling authority.
 

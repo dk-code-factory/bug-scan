@@ -841,3 +841,98 @@ test('native batch preparation releases every owner after a later unsupported ru
   assert.equal(f.sql("SELECT COUNT(*) n FROM submission_sessions WHERE state='active' AND operation=?",job.jobId)[0].n,0);
   assert.equal(f.sql('SELECT COUNT(*) n FROM native_batches')[0].n,0);
 });
+
+for(const conflict of [false,true]) test(`concurrent native verification creation serializes ${conflict?'conflicting':'identical'} retries`,{timeout:15000},async t=>{
+  const {f,ids}=candidates(t,'bugs'),id=ids[0],base=f.git('rev-parse','HEAD');
+  const gate=path.join(f.dir,'verification-gate.cjs');
+  fs.writeFileSync(gate,`const fs=require('node:fs'),path=require('node:path'),{DatabaseSync}=require('node:sqlite');
+    const exec=DatabaseSync.prototype.exec;let first=true;
+    DatabaseSync.prototype.exec=function(sql){if(first&&sql==='BEGIN IMMEDIATE'){
+      first=false;fs.writeFileSync(path.join(__dirname,'verification-ready-'+process.pid),'');const deadline=Date.now()+5000;
+      while(fs.readdirSync(__dirname).filter(f=>f.startsWith('verification-ready-')).length<2){if(Date.now()>deadline)throw Error('verification barrier timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5);}
+    }return exec.call(this,sql);};`);
+  const runs=[0,1].map(i=>{
+    const file=path.join(f.dir,`outcome-${i}.json`);
+    fs.writeFileSync(file,JSON.stringify({verdict:conflict&&i?'wontfix':'confirmed',note:'Pinned source checked',issue:null}));
+    return new Promise((resolve,reject)=>{
+      const child=spawn(process.execPath,[CLI,'verification-submit',String(id),'--repo','acme/toy','--base',base,'--operation','verification-concurrent','--file',file],{cwd:f.repo,env:{...f.env,NODE_OPTIONS:`--require=${gate}`}});
+      t.after(()=>child.kill('SIGKILL'));let stdout='',stderr='';child.stdout.on('data',c=>stdout+=c);child.stderr.on('data',c=>stderr+=c);
+      child.on('error',reject);child.on('close',code=>{try{assert.equal(code,0,stderr);resolve(JSON.parse(stdout));}catch(e){reject(e);}});
+    });
+  });
+  const results=await Promise.all(runs);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM submission_sessions WHERE operation='verification-concurrent'")[0].n,1);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,1);
+  assert.equal(new Set(results.map(r=>r.sessionId)).size,1);
+  if(conflict) {assert.equal(results.filter(r=>r.accepted).length,1);assert.equal(results.find(r=>!r.accepted).outcomes[0].error.code,'accepted_conflict');}
+  else {assert.ok(results.every(r=>r.accepted));assert.equal(new Set(results.map(r=>r.outcomes[0].receiptId)).size,1);assert.equal(results.filter(r=>r.outcomes[0].idempotent).length,1);}
+  assert.equal(f.sql('SELECT COUNT(*) n FROM filings')[0].n,0);
+});
+
+test('a verification operation cannot overwrite a headless receipt through a native session',t=>{
+  const {f,ids}=candidates(t,'bugs'),id=ids[0],base=f.git('rev-parse','HEAD');
+  const prompt=f.run(['verify-prompt',id,'--repo','acme/toy','--base',base,'--worktree',f.repo]);
+  const promptFile=path.join(f.dir,'verify.md');fs.writeFileSync(promptFile,prompt);
+  f.run(['run-prompt',promptFile,'--operation','shared-verification']);
+  const file=path.join(f.dir,'outcome.json'),args=['verification-submit',id,'--repo','acme/toy','--base',base,'--operation','shared-verification','--file',file];
+  fs.writeFileSync(file,JSON.stringify({verdict:'confirmed',note:'Conflicting retry',issue:null}));
+  assert.equal(JSON.parse(f.run(args)).outcomes[0].error.code,'accepted_conflict');
+  assert.equal(f.sql('SELECT triage FROM findings WHERE id=?',id)[0].triage,'false_positive');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,1);
+  fs.writeFileSync(file,JSON.stringify({verdict:'false_positive',note:'Pinned source checked',issue:null}));
+  assert.equal(JSON.parse(f.run(args)).accepted,true);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,1);
+  // An explicitly independent check remains free to reach a different conclusion.
+  const independent=args.map(v=>v==='shared-verification'?'independent-verification':v);
+  fs.writeFileSync(file,JSON.stringify({verdict:'wontfix',note:'Independent source check',issue:null}));
+  assert.equal(JSON.parse(f.run(independent)).accepted,true);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,2);
+});
+
+for(const family of ['job','match','legacy-triage','verification']) test(`${family}: malformed native files consume only unresolved attempts and persist diagnostics`,t=>{
+  const {f,id,ids}=candidates(t,'bugs','claude');
+  const file=path.join(f.dir,'native-result.json');let args,sessionId,unwrap=r=>r;
+  if(family==='job') {
+    const job=api(f,['advance','--scan',id,'--ids',ids.slice(0,2).join(','),'--to','triage','--prepare']).jobs[0];
+    const claim=api(f,['job','claim',job.jobId,'--owner','native-json','--group']).task;
+    sessionId=claim.sessionId;args=[...claim.submitArgs,'--file',file];unwrap=r=>r.result;
+    fs.writeFileSync(file,JSON.stringify(claim.tasks.map((t,i)=>({taskId:t.taskId,result:i?{}:{verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'Pinned source checked',evidence:[{path:'src/a.js',line:2,quote:source.trimEnd().split('\n')[1]}],issue_search:{},issues:[]}}))));
+    assert.equal(unwrap(JSON.parse(f.run(args))).outcomes[0].accepted,true);
+    assert.equal(f.sql('SELECT scan_id FROM submission_sessions WHERE id=?',sessionId)[0].scan_id,id);
+    f.exec(`UPDATE submission_sessions SET scan_id=NULL WHERE id='${sessionId}'`);
+    assert.equal(JSON.parse(f.run(['submission','status','--session',sessionId])).sessions[0].scan_id,id);
+  } else if(family==='match') {
+    f.run(['tracker-import','jira'],[{key:'BUG-1',summary:'Serialization round trip per item',description:'Repeated serialization in src/a.js cost',status:'Open',url:'https://tracker.example/BUG-1'}]);f.run(['match']);
+    const batch=JSON.parse(f.run(['match','prepare'])).batches[0];assert.ok(batch.assignments.length>=2);
+    sessionId=batch.sessionId;args=['match','submit',sessionId,'--owner',batch.owner,'--file',file];
+    fs.writeFileSync(file,JSON.stringify(batch.assignments.map((t,i)=>({taskId:t.finding.id,result:i?{}:[]}))));
+    assert.equal(JSON.parse(f.run(args)).outcomes[0].accepted,true);
+  } else if(family==='legacy-triage') {
+    f.run(['auto-triage','start',ids.slice(0,2).join(','),'--runner','claude']);
+    const batch=JSON.parse(f.run(['auto-triage','batch',1,'--json'])),work=batch.work[0];
+    args=work.submitArgs.map(v=>v==='<result-file>'?file:v);sessionId=args[2];
+    fs.writeFileSync(file,JSON.stringify(ids.slice(0,2).map((id,i)=>({taskId:id,result:i?{}:{id,verdict:'real',severity:'high',type:'logic',fix_loc:2,issue:null,issue_search:{},note:'Pinned source checked'}}))));
+    assert.equal(JSON.parse(f.run(args)).outcomes[0].accepted,true);
+  } else {
+    args=['verification-submit',ids[0],'--repo','acme/toy','--base',f.git('rev-parse','HEAD'),'--operation','malformed-verification','--file',file];
+  }
+  // A missing file is an ordinary read failure and never consumes a validation attempt.
+  fs.rmSync(file,{force:true});assert.notEqual(f.cmd(args).status,0);
+  fs.writeFileSync(file,'{');
+  for(let malformed=1;malformed<=3;malformed++) {
+    const result=unwrap(JSON.parse(f.run(args)));sessionId ??=result.sessionId ?? f.sql("SELECT id FROM submission_sessions WHERE operation='malformed-verification'")[0].id;
+    assert.equal(result.error.code,'invalid_json');assert.equal(result.error.retryable,family==='verification'?malformed<3:malformed<2);
+    const state=JSON.parse(f.run(['submission','status','--session',sessionId])).sessions[0];
+    assert.deepEqual(result.unresolved,state.unresolved);assert.ok(result.unresolved.length);
+    for(const task of state.tasks) {
+      if(task.accepted) {assert.equal(task.attempts,1);continue;}
+      assert.equal(task.attempts,Math.min(3,malformed+(family==='verification'?0:1)));
+      assert.deepEqual(task.error,result.outcomes.find(o=>o.taskId===task.taskId).error);
+    }
+    const attempts=JSON.parse(f.run(['submission','export','--session',sessionId])).sessions[0].attempts;
+    const latest=JSON.parse(attempts[attempts.length-1].outcome_json);assert.deepEqual(latest,result);
+    assert.equal(JSON.parse(attempts[attempts.length-1].payload_json).rawResult,'{');
+  }
+  if(family!=='verification') assert.equal(f.sql('SELECT COUNT(*) n FROM submission_receipts WHERE session_id=?',sessionId)[0].n,1);
+  else assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,0);
+});

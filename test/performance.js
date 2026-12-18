@@ -1836,3 +1836,44 @@ test('reclaiming an assessment while it waits for a shared lane prevents obsolet
     assert.equal(f.sql('SELECT assessment_json FROM perf_details')[0].assessment_json,null);
   } finally {stopped=true;unblock();await execution;}
 });
+
+for(const kind of ['discovery','assessment']) test(`immediate stop revokes ${kind} sessions charged to their parent and preserves sibling scans`,{timeout:15000},async t=>{
+  const f=fixture(t);f.profile();const id=f.start();f.trial(id);
+  if(kind==='assessment') {f.apply(id);f.submit(id,f.claim(id));}
+  const gate=path.join(f.dir,`parent-${kind}`);
+  const child=spawn(process.execPath,[CLI,'run',String(id)],{cwd:f.repo,env:{...f.env,FAKE_WORKER_GATE:gate},stdio:'ignore',detached:true});
+  const done=once(child,'exit',{signal:AbortSignal.timeout(10000)});done.catch(()=>{});
+  t.after(()=>{if(fs.existsSync(f.dir))fs.writeFileSync(`${gate}.release`,'');if(child.exitCode===null && child.signalCode===null)try{process.kill(-child.pid,'SIGKILL');}catch(e){if(e.code!=='ESRCH')throw e;}});
+  await waitFor(()=>fs.existsSync(`${gate}.started`),'parent-attributed worker must start');
+  const session=f.sql('SELECT * FROM submission_sessions WHERE stage=? AND state=?',kind,'active')[0];
+  assert.match(session.operation,/^perf-benchmark-/);assert.equal(session.scan_id,id);
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));d.exec('PRAGMA busy_timeout=5000');t.after(()=>d.close());
+  const S=require('../bin/lib/submissions'),service=S.create({db:()=>d,tx:fn=>{d.exec('BEGIN IMMEDIATE');try{const r=fn(d);d.exec('COMMIT');return r;}catch(e){d.exec('ROLLBACK');throw e;}}});t.after(()=>service.close());
+  const binding={repository:f.repo,commit:session.commit_sha,operation:session.operation,owner:'unrelated-worker',stage:'path-audit'};
+  const sibling=service.open({...binding,scanId:id+100},[{id:'sibling-audit',submit:()=>{}}]);
+  const audit=service.open({...binding,scanId:id},[{id:`audit-${id}`,submit:()=>{}}]);
+  // Graceful stops retain in-flight sessions even under shared parent accounting.
+  f.run(['stop','--scan',id]);
+  assert.equal(f.sql('SELECT state FROM submission_sessions WHERE id=?',session.id)[0].state,'active');
+  assert.equal(service.status(audit.id).state,'active');
+  f.run(['stop','--scan',id,'--now']);
+  assert.equal(f.sql('SELECT state FROM submission_sessions WHERE id=?',session.id)[0].state,'revoked');
+  assert.equal(service.status(audit.id).state,'revoked');assert.equal(service.status(sibling.id).state,'active');
+  assert.equal(f.sql('SELECT operation,scan_id FROM submission_sessions WHERE id=?',session.id)[0].operation,session.operation);
+  fs.writeFileSync(`${gate}.release`,'');
+  await done;
+});
+
+test('historical parent-attributed sessions recover their scan binding from accounting records',t=>{
+  const f=fixture(t);f.profile();const id=f.start();f.trial(id);f.run(['run',id]);
+  const sessions=f.sql('SELECT id,operation,commit_sha,allowed_tasks_json,state FROM submission_sessions WHERE scan_id=?',id);
+  assert.ok(sessions.length);assert.ok(sessions.every(s=>s.operation.startsWith('perf-benchmark-')));
+  f.exec(`UPDATE submission_sessions SET scan_id=NULL WHERE scan_id=${id}`);
+  const restored=JSON.parse(f.run(['submission','status','--operation',sessions[0].operation])).sessions;
+  assert.equal(restored.length,sessions.length);
+  for(const session of restored) {
+    assert.equal(session.scan_id,id);
+    const old=sessions.find(s=>s.id===session.id);
+    for(const key of ['operation','commit_sha','allowed_tasks_json','state']) assert.equal(session[key],old[key]);
+  }
+});

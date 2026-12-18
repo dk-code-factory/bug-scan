@@ -490,6 +490,9 @@ function db() {
   };
   PERF.migrate(DB);
   STAGES.migrate(DB);
+  DB.exec(`UPDATE submission_sessions SET scan_id=COALESCE(
+    (SELECT scan_id FROM agent_runs WHERE submission_session_id=submission_sessions.id AND scan_id IS NOT NULL LIMIT 1),
+    (SELECT scan_id FROM stage_jobs WHERE submission_sessions.operation='job-' || stage_jobs.id AND submission_sessions.stage IN ('triage','review','alternatives'))) WHERE scan_id IS NULL;`);
   addCols('scans', [['profile_id', 'INTEGER'], ['label', 'TEXT'], ['run_json', 'TEXT']]);
   addCols('findings', [['sync_triage', 'TEXT']]);
   addCols('triage_groups', [['owner', 'TEXT']]);
@@ -1573,7 +1576,7 @@ function cmdStop(a) {
     tx((d) => {
       if (scan.status!=='done' || a.f.close || !d.prepare('SELECT 1 FROM stage_jobs WHERE scan_id=? LIMIT 1').get(scan.id)) setScanStatus(scan.id, a.f.close ? 'closed' : 'stopped');
       if (now_) {
-        submissions.revoke(`scan-${scan.id}`);
+        submissions.revokeScan(scan.id);
         d.prepare("UPDATE chunks SET state='void' WHERE scan_id=? AND state='claimed'").run(scan.id);
         d.prepare("UPDATE files SET state=CASE WHEN slices_done='[]' THEN 'pending' ELSE 'partial' END WHERE scan_id=? AND state='in_progress'").run(scan.id);
         if (scan.workflow_task && !/^pid:/.test(scan.workflow_task)) {
@@ -3153,7 +3156,7 @@ function cmdCalibrate(a) {
 function shq(t) { return `'${String(t).replace(/'/g, `'\\''`)}'`; }
 function quoteData(t) { return String(t || '(none)').replace(/```/g, "'''"); }
 
-function recordVerification(id,repo,base,result) {
+function recordVerification(id,repo,base,result,operation) {
   if(!db().prepare('SELECT 1 FROM findings WHERE id=?').get(id)) throw new SUBMISSIONS.SubmissionError('not_found','assigned finding no longer exists','finding',false);
   if(!result || typeof result!=='object' || Array.isArray(result) || !['confirmed','false_positive','wontfix'].includes(result.verdict) || typeof result.note!=='string' || !result.note.trim())
     throw new SUBMISSIONS.SubmissionError('invalid_result','verification requires verdict confirmed|false_positive|wontfix and an evidence-backed note','result');
@@ -3163,6 +3166,17 @@ function recordVerification(id,repo,base,result) {
       throw new SUBMISSIONS.SubmissionError('invalid_issue','issue must match the assigned repository, number, URL and filed|linked_existing kind','issue');
   }
   tx(()=>{
+    // A headless retry may have a different session. Receipt publication shares this
+    // write lock, so one operation cannot replace its already accepted outcome.
+    const previous=db().prepare(`SELECT r.payload_json,s.commit_sha,d.details_json FROM submission_receipts r
+      JOIN submission_sessions s ON s.id=r.session_id JOIN submission_descriptors d ON d.session_id=s.id
+      WHERE s.operation=? AND s.stage='verification' AND r.task_id=? AND d.kind='verification' LIMIT 1`).get(operation,String(id));
+    if(previous) {
+      const binding=JSON.parse(previous.details_json);
+      if(previous.commit_sha!==base || binding.repo!==repo || SUBMISSIONS.canonical(JSON.parse(previous.payload_json))!==SUBMISSIONS.canonical(result))
+        throw new SUBMISSIONS.SubmissionError('accepted_conflict','accepted verification outcomes cannot be replaced for this operation','result',false);
+      return;
+    }
     db().prepare('INSERT INTO verification_outcomes(finding_id,repository,commit_sha,payload_json,created) VALUES(?,?,?,?,?)').run(id,repo,base,JSON.stringify(result),now());
     db().prepare("UPDATE findings SET triage=?,confirmation=?,sync_triage=NULL,note=COALESCE(note || char(10),'') || ?,updated=? WHERE id=?")
       .run(result.verdict,result.verdict==='confirmed'?'confirmed':'not_confirmed',`[verification ${base}] ${result.note}`,now(),id);
@@ -3173,15 +3187,19 @@ function recordVerification(id,repo,base,result) {
 function cmdVerificationSubmit(a) {
   const id=Number(a.pos[0]),repo=a.f.repo,base=a.f.base;
   if(!id || !/^[\w.-]+\/[\w.-]+$/.test(repo || '') || !/^[a-f0-9]{40,64}$/.test(base || '') || !a.f.operation) die('verification-submit ID --repo owner/repo --base SHA --operation OP --file result.json');
-  const payload=a.arr ?? JSON.parse(fs.readFileSync(a.f.file || 0,'utf8'));
+  const input=a.arr!==undefined?{result:a.arr}:SUBMISSIONS.readResult(a.f.file || 0);
   const operation=String(a.f.operation),owner=`native:${operation}`;
-  const previous=db().prepare('SELECT id FROM submission_sessions WHERE operation=? AND owner=? ORDER BY created DESC LIMIT 1').get(operation,owner);
-  const session=previous || submissions.open({repository:repoRoot(),commit:base,operation,owner,stage:'verification'},[{id,submit:()=>{}}]);
-  const binding={id,repo,base};
-  const saved=db().prepare('SELECT details_json FROM submission_descriptors WHERE session_id=?').get(session.id);
-  if(saved && saved.details_json!==JSON.stringify(binding)) die('verification binding differs from prepared operation');
-  if(!saved) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(session.id,'verification',JSON.stringify(binding));
-  const result=submissions.restore(session.id,owner,[{id,submit:(value)=>recordVerification(id,repo,base,value)}])({result:payload});
+  const session=tx(()=>{
+    const previous=db().prepare(`SELECT s.id FROM submission_sessions s JOIN submission_tasks t ON t.session_id=s.id
+      WHERE s.operation=? AND s.owner=? AND s.stage='verification' AND t.task_id=? ORDER BY s.created DESC LIMIT 1`).get(operation,owner,String(id));
+    const session=previous || submissions.open({repository:repoRoot(),commit:base,operation,owner,stage:'verification'},[{id,submit:()=>{}}]);
+    const binding={id,repo,base};
+    const saved=db().prepare('SELECT details_json FROM submission_descriptors WHERE session_id=?').get(session.id);
+    if(saved && saved.details_json!==JSON.stringify(binding)) die('verification binding differs from prepared operation');
+    if(!saved) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(session.id,'verification',JSON.stringify(binding));
+    return session;
+  });
+  const result=submissions.restore(session.id,owner,[{id,submit:(value)=>recordVerification(id,repo,base,value,operation)}])(input);
   out(JSON.stringify(result)); return result;
 }
 
@@ -4804,8 +4822,8 @@ function matchSubmit(a) {
   const id=a.pos[1],owner=a.f.owner;
   const saved=db().prepare("SELECT d.* FROM submission_descriptors d JOIN submission_sessions s ON s.id=d.session_id WHERE d.session_id=? AND d.kind='tracker-match' AND s.owner=?").get(id,owner);
   if(!saved) die('unknown matching submission session or owner');
-  const descriptor=JSON.parse(saved.details_json),payload=a.arr ?? JSON.parse(fs.readFileSync(a.f.file || 0,'utf8'));
-  const result=submissions.restore(id,owner,matchTasks(descriptor,owner))({result:payload});
+  const descriptor=JSON.parse(saved.details_json),input=a.arr!==undefined?{result:a.arr}:SUBMISSIONS.readResult(a.f.file || 0);
+  const result=submissions.restore(id,owner,matchTasks(descriptor,owner))(input);
   out(JSON.stringify(result));
 }
 
@@ -5392,8 +5410,8 @@ function atValidatedSubmit(a) {
   const id=a.pos[0],owner=a.f.owner;
   const saved=db().prepare("SELECT d.* FROM submission_descriptors d JOIN submission_sessions s ON s.id=d.session_id WHERE d.session_id=? AND d.kind='legacy-triage' AND s.owner=?").get(id,owner);
   if(!saved) die('unknown native triage session or owner');
-  const descriptor=JSON.parse(saved.details_json),payload=JSON.parse(fs.readFileSync(a.f.file || 0,'utf8'));
-  out(JSON.stringify(submissions.restore(id,owner,legacyTriageTasks(descriptor,owner))({result:payload})));
+  const descriptor=JSON.parse(saved.details_json),input=SUBMISSIONS.readResult(a.f.file || 0);
+  out(JSON.stringify(submissions.restore(id,owner,legacyTriageTasks(descriptor,owner))(input)));
 }
 function atBatchStatus(a) {
   const run=atRun(a.pos[0]),batch=db().prepare('SELECT * FROM native_batches WHERE id=? AND job_id=?').get(a.pos[1],-run.id);
@@ -5796,7 +5814,7 @@ async function agentCall({ ctx, prompt, kind, unit, full = false, submission = n
     if(submission) {
       const scan=ctx.scanId ? getScan(ctx.scanId) : null;
       const endpoint=await submissions.listen();
-      submissionSession={...submissions.open({repository:repoRoot(),commit:submission.commit || scan?.commit_sha || git(['rev-parse','HEAD']).trim(),operation:attribution.operation,
+      submissionSession={...submissions.open({repository:repoRoot(),scanId:ctx.scanId,commit:submission.commit || scan?.commit_sha || git(['rev-parse','HEAD']).trim(),operation:attribution.operation,
         owner:submission.owner || `${runnerTask()}:${kind}:${unit ?? 'task'}:${crypto.randomUUID()}`,stage:submission.stage || kind},submission.tasks,submission.progress,submission.format),endpoint,progress:!!submission.progress};
       if(submission.cacheKey) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(submissionSession.id,'analysis-cache',JSON.stringify({cacheKey:submission.cacheKey}));
       if(submission.descriptor) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(submissionSession.id,submission.descriptor.kind,JSON.stringify(submission.descriptor.details));
@@ -5866,7 +5884,7 @@ function submitCommand(args, payload) {
     return {output:CAPTURE.join('\n'),payload};
   } finally { CAPTURE=saved; SERVICE_ACTIVE=active; }
 }
-async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, check, produce = null }) {
+async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, produce = null }) {
   if(produce) {
     const r=await produce(); if(!r.ok) return r;
     // Ensemble results already came through independently validated tools.
@@ -5957,10 +5975,7 @@ async function reviewLanes(scanId, ctx, lanes) {
       const keys = unresolvedChunkItems(scanId,JSON.parse(db().prepare('SELECT items_json FROM chunks WHERE id=?').get(chunkId).items_json)).map((it)=>it.path+(it.slice!==undefined?'#'+it.slice:''));
       const scan = getScan(scanId), ensemble = isPerf(scan) && scanSpec(scan).performance.strategy === 'ensemble';
       const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'review', unit: chunkId, submitArgs: ['submit', String(scanId), String(chunkId), '--owner', owner],
-        produce: ensemble ? () => perf.reviewChunk(scan, chunkId, c0, c.out, keys) : null,
-        shape: 'object {"<path>": [findings], ...}',
-        check: (j) => (typeof j !== 'object' || Array.isArray(j) ? 'expected a JSON object keyed by file path'
-          : keys.filter((k) => !(k in j)).length ? `missing keys: ${keys.filter((k) => !(k in j)).join(', ')} (give [] for a clean file)` : null) });
+        produce: ensemble ? () => perf.reviewChunk(scan, chunkId, c0, c.out, keys) : null });
       INFLIGHT.chunks.delete(chunkId);
       if (r.ok) {
         failures = 0;
@@ -6298,8 +6313,7 @@ async function atRunCmd(a) {
       if (/^NONE/.test(c.out.trim())) break;
       const gid = Number((c.out.match(/^GROUP (\d+)/m) || [])[1]);
       INFLIGHT.groups.set(gid, { runId: run.id, owner });
-      const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'triage', unit: gid, submitArgs: ['auto-triage', 'submit', String(run.id), String(gid), '--owner', owner],
-        shape: 'array [{"id": ..., ...}, ...]', check: (j) => (Array.isArray(j) ? null : 'expected a JSON array, one object per finding') });
+      const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'triage', unit: gid, submitArgs: ['auto-triage', 'submit', String(run.id), String(gid), '--owner', owner] });
       INFLIGHT.groups.delete(gid);
       if (r.ok) { failures = 0; res.groups++; res.findings += r.json.length; log(r.out.trim()); }
       else {
@@ -6343,7 +6357,7 @@ async function cmdRunPrompt(a) {
     }
     if(db().prepare('SELECT type FROM findings WHERE id=?').get(bound.findingId)?.type==='performance') {ctx.sourceOnly=true;ctx.network=true;}
     if(typeof bound.worktree==='string' && bound.worktree) ctx.sourceDirectories=[path.resolve(bound.worktree)];
-    submission={commit:bound.base,descriptor:{kind:'verification',details:bound},tasks:[{id:bound.findingId,schema:{type:'object',required:['verdict','note','issue'],properties:{verdict:{enum:['confirmed','false_positive','wontfix']},note:{type:'string'},issue:{type:['object','null']}}},submit:(payload)=>recordVerification(bound.findingId,bound.repo,bound.base,payload)}]};
+    submission={commit:bound.base,descriptor:{kind:'verification',details:bound},tasks:[{id:bound.findingId,schema:{type:'object',required:['verdict','note','issue'],properties:{verdict:{enum:['confirmed','false_positive','wontfix']},note:{type:'string'},issue:{type:['object','null']}}},submit:(payload)=>recordVerification(bound.findingId,bound.repo,bound.base,payload,ctx.costOperation)}]};
   }
   costs.ensure(ctx.costOperation, 'verification', { flag:a.f['threshold-usd'], desc: { operation:ctx.costOperation, stage:'verification', units:1, workload:'one isolated verification', model:ctx.model, runner:ctx.runner, effort:ctx.effort, protocol:'isolated-v1' } });
   const r = await agentCall({ ctx, prompt, kind: 'verification', full: !!a.f.full && !ctx.sourceOnly,submission });

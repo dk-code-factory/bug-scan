@@ -12,6 +12,12 @@ class SubmissionError extends Error {
 }
 const canonical = (value) => JSON.stringify(value && typeof value === 'object' ? Array.isArray(value) ? value.map((v) => JSON.parse(canonical(v))) : Object.fromEntries(Object.keys(value).sort().map((k) => [k, JSON.parse(canonical(value[k]))])) : value);
 const digest = (v) => crypto.createHash('sha256').update(v).digest('hex');
+// File read errors remain ordinary CLI errors; only malformed contents enter validation.
+function readResult(file = 0) {
+  const raw=fs.readFileSync(file,'utf8');
+  try { return {result:JSON.parse(raw)}; }
+  catch(e) { return {rawResult:raw,parseError:e.message}; }
+}
 function migrate(d) {
   d.exec(`CREATE TABLE IF NOT EXISTS submission_sessions(id TEXT PRIMARY KEY,protocol_version INTEGER NOT NULL,repository TEXT NOT NULL,commit_sha TEXT NOT NULL,
     operation TEXT NOT NULL,owner TEXT NOT NULL,stage TEXT NOT NULL,allowed_tasks_json TEXT NOT NULL,token_hash TEXT NOT NULL,state TEXT NOT NULL,created TEXT NOT NULL,expires TEXT NOT NULL,process_json TEXT);
@@ -20,6 +26,13 @@ function migrate(d) {
     CREATE TABLE IF NOT EXISTS submission_receipts(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,task_id TEXT NOT NULL,payload_hash TEXT NOT NULL,payload_json TEXT NOT NULL,result_json TEXT NOT NULL,created TEXT NOT NULL,UNIQUE(session_id,task_id));
     CREATE TABLE IF NOT EXISTS submission_descriptors(session_id TEXT PRIMARY KEY,kind TEXT NOT NULL,details_json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS submission_progress(id INTEGER PRIMARY KEY,session_id TEXT NOT NULL,phase TEXT NOT NULL,created TEXT NOT NULL);`);
+  if(!d.prepare('PRAGMA table_info(submission_sessions)').all().some((c)=>c.name==='scan_id')) {
+    try { d.exec('ALTER TABLE submission_sessions ADD COLUMN scan_id INTEGER'); }
+    catch(e) { if(!/duplicate column/i.test(e.message)) throw e; }
+  }
+  d.exec(`CREATE INDEX IF NOT EXISTS submission_sessions_scan ON submission_sessions(scan_id);
+    UPDATE submission_sessions SET scan_id=CAST(substr(operation,6) AS INTEGER)
+    WHERE scan_id IS NULL AND stage IN ('review','plan','discovery','discovery-fix','assessment','path-audit','fix') AND operation GLOB 'scan-[0-9]*' AND operation='scan-' || CAST(substr(operation,6) AS INTEGER);`);
 }
 function create({db, tx, now = () => new Date().toISOString()}) {
   const handlers = new Map();
@@ -29,7 +42,7 @@ function create({db, tx, now = () => new Date().toISOString()}) {
     const id=crypto.randomUUID(), token=crypto.randomBytes(32).toString('hex');
     const expires=new Date(Date.now() + (binding.ttlMs || 60*60*1000)).toISOString();
     tx(() => {
-      db().prepare('INSERT INTO submission_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL)').run(id,VERSION,binding.repository,binding.commit,binding.operation,binding.owner,binding.stage,JSON.stringify(tasks.map((t) => String(t.id))),digest(token),'active',now(),expires);
+      db().prepare('INSERT INTO submission_sessions(id,protocol_version,repository,commit_sha,operation,owner,stage,allowed_tasks_json,token_hash,state,created,expires,scan_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,VERSION,binding.repository,binding.commit,binding.operation,binding.owner,binding.stage,JSON.stringify(tasks.map((t) => String(t.id))),digest(token),'active',now(),expires,binding.scanId ?? null);
       for (const t of tasks) db().prepare('INSERT INTO submission_tasks(session_id,task_id) VALUES(?,?)').run(id,String(t.id));
     });
     handlers.set(id,{tasks:new Map(tasks.map((t) => [String(t.id),t])),progress,format});
@@ -111,6 +124,7 @@ function create({db, tx, now = () => new Date().toISOString()}) {
         h.progress(args.phase); db().prepare('INSERT INTO submission_progress(session_id,phase,created) VALUES(?,?,?)').run(id,args.phase,now()); return {reported:true,phase:args.phase};
       }
       if (method!=='submit_result') throw new SubmissionError('unknown_tool','unknown submission tool',null,false);
+      if (args && Object.hasOwn(args,'rawResult')) throw new SubmissionError('invalid_json',`Malformed JSON: ${args.parseError}`,'result');
       if (!args || typeof args!=='object' || Array.isArray(args) || Object.keys(args).length!==1 || !Object.hasOwn(args,'result')) throw new SubmissionError('invalid_request','expected {result: ...}','result');
       let outcomes;
       if(h.format==='map') {
@@ -143,10 +157,19 @@ function create({db, tx, now = () => new Date().toISOString()}) {
       const result=rejection(e);
       if (handlers.has(id)) {
         if(method==='submit_result' && !['unauthorized','expired_session'].includes(e.code)) {
-          db().prepare(`UPDATE submission_tasks SET attempts=MIN(3,attempts+1),last_error_json=? WHERE session_id=? AND NOT EXISTS(SELECT 1 FROM submission_receipts r WHERE r.session_id=submission_tasks.session_id AND r.task_id=submission_tasks.task_id)`).run(JSON.stringify(result.error),id);
-          if(!db().prepare('SELECT 1 FROM submission_tasks WHERE session_id=? AND attempts<3').get(id)) result.error.retryable=false;
-        }
-        record(id,null,args,result);
+          try { tx(()=>{
+            active(id,token,trustedOwner);
+            const unresolved=status(id).tasks.filter((t)=>!t.accepted);
+            result.unresolved=unresolved.map((t)=>t.taskId);
+            result.error.retryable=result.error.retryable && unresolved.some((t)=>t.attempts<2);
+            result.outcomes=unresolved.map((t)=>{
+              const error={...result.error,taskId:t.taskId,retryable:result.error.retryable && t.attempts<2};
+              db().prepare('UPDATE submission_tasks SET attempts=MIN(3,attempts+1),last_error_json=? WHERE session_id=? AND task_id=?').run(JSON.stringify(error),id,t.taskId);
+              const outcome={accepted:false,taskId:t.taskId,error};record(id,t.taskId,args,outcome);return outcome;
+            });
+            record(id,null,args,result);
+          }); } catch(error) { return rejection(error); }
+        } else record(id,null,args,result);
       }
       return result;
     }
@@ -175,7 +198,7 @@ function create({db, tx, now = () => new Date().toISOString()}) {
     handlers.delete(id); return status(id);
   }
   function inspect({session=null,operation=null}={},payloads=false) {
-    const sessions=db().prepare(`SELECT id,protocol_version,repository,commit_sha,operation,owner,stage,allowed_tasks_json,state,created,expires,process_json FROM submission_sessions WHERE (? IS NULL OR id=?) AND (? IS NULL OR operation=?) ORDER BY created`).all(session,session,operation,operation);
+    const sessions=db().prepare(`SELECT id,protocol_version,repository,commit_sha,operation,scan_id,owner,stage,allowed_tasks_json,state,created,expires,process_json FROM submission_sessions WHERE (? IS NULL OR id=?) AND (? IS NULL OR operation=?) ORDER BY created`).all(session,session,operation,operation);
     return sessions.map((s)=>({...s,...status(s.id),...(payloads?{attempts:db().prepare('SELECT * FROM submission_attempts WHERE session_id=? ORDER BY id').all(s.id),receipts:db().prepare('SELECT * FROM submission_receipts WHERE session_id=?').all(s.id)}:{})}));
   }
   function recover(cacheKey) {
@@ -191,7 +214,8 @@ function create({db, tx, now = () => new Date().toISOString()}) {
     return (args)=>request(id,null,'submit_result',args,owner);
   }
   function revoke(operation) { db().prepare("UPDATE submission_sessions SET state='revoked' WHERE state='active' AND operation=?").run(operation); }
+  function revokeScan(scanId) { db().prepare("UPDATE submission_sessions SET state='revoked' WHERE state='active' AND scan_id=?").run(scanId); }
   function close() { if(server) server.close(); if(directory) fs.rmSync(directory,{recursive:true,force:true}); }
-  return {open,restore,inspect,recover,request,status,listen,finish,revoke,close};
+  return {open,restore,inspect,recover,request,status,listen,finish,revoke,revokeScan,close};
 }
-module.exports={VERSION,MAX_BYTES,SubmissionError,canonical,migrate,create};
+module.exports={VERSION,MAX_BYTES,SubmissionError,canonical,readResult,migrate,create};

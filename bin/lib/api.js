@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs');
+const SUBMISSIONS = require('./submissions');
 const VIEW = require('./performance-findings');
 const { fail } = require('./stages');
 function create(h) {
@@ -164,8 +165,11 @@ function create(h) {
           ...stages.nativeSession(ref,t.owner,tasks)}:null;
         result={task:claimed};
       } else if (sub==='submit') {
-        const payload=JSON.parse(fs.readFileSync(a.f.file || 0,'utf8'));
-        result={result:a.f.session ? stages.nativeSubmit(ref,a.f.owner,a.f.session,payload) : a.pos[2]==='group'?stages.submitGroup(ref,a.f.owner,payload):stages.submit(ref,a.pos[2],a.f.owner,payload)};
+        if(a.f.session) result={result:stages.nativeSubmit(ref,a.f.owner,a.f.session,SUBMISSIONS.readResult(a.f.file || 0))};
+        else {
+          const payload=JSON.parse(fs.readFileSync(a.f.file || 0,'utf8'));
+          result={result:a.pos[2]==='group'?stages.submitGroup(ref,a.f.owner,payload):stages.submit(ref,a.pos[2],a.f.owner,payload)};
+        }
       }
       else if (sub==='release') { stages.release(ref,a.f.owner); result={released:true}; }
       else fail('invalid_command','job plan|claim|submit|release');
