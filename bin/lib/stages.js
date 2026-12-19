@@ -176,10 +176,14 @@ function create(h) {
     });
     if (f['ready-for']) rows = rows.filter((r) => state(scan,r.id).next === f['ready-for']);
     if (f.recommendation || f['min-loc'] !== undefined || f['max-loc'] !== undefined || f['benefit-evidence']) rows = rows.filter((r) => {
-      const a = state(scan,r.id).alternatives?.result;
-      if (f.recommendation === 'pending' && !a) return true;
+      const stages = state(scan,r.id);
+      const review = stages.review?.status === 'completed' ? stages.review.result : null;
+      const a = review && stages.alternatives?.status === 'completed' ? stages.alternatives.result : null;
+      const recommendation = VIEW.recommendation({state:review?'reviewed':'pending',confirmation:review?.confirmation,
+        assessment:review ? {...review,...a} : null,alternatives:a?.alternatives || []});
+      if (f.recommendation && recommendation.status !== f.recommendation) return false;
+      if (f['min-loc'] === undefined && f['max-loc'] === undefined && !f['benefit-evidence']) return true;
       if (!a) return false;
-      if (f.recommendation && (a.preferred ? 'assessed' : 'investigate') !== f.recommendation) return false;
       return a.alternatives.filter((x) => (!f['min-loc'] && !f['max-loc']) || x.id===a.preferred).some((x) => (!f['benefit-evidence'] || x.benefit.evidence === f['benefit-evidence'])
         && (f['min-loc'] === undefined || x.loc.min >= Number(f['min-loc'])) && (f['max-loc'] === undefined || x.loc.max <= Number(f['max-loc'])));
     });

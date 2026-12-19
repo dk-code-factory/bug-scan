@@ -78,6 +78,49 @@ test('end explicitly runs review then alternatives; rejected and inconclusive st
     assert.equal(r.counts.blocked,env.FAKE_PERF_INCONCLUSIVE?1:0);
   }
 });
+test('recommendation filters match completed review projections before alternatives', t => {
+  for (const confirmation of ['confirmed','inconclusive','rejected']) {
+    const {f,id}=ready(t);
+    const pending=api(f,['findings','list','--scan',id,'--recommendation','pending']).results[0];
+    assert.equal(pending.recommendation.status,'pending');
+    assert.equal(api(f,['findings','list','--scan',id,'--recommendation','investigate']).count,0);
+    assert.equal(api(f,['findings','list','--scan',id,'--recommendation','pending','--min-loc',0]).count,0);
+    api(f,['advance','--scan',id,'--all-ready'],null,confirmation==='confirmed'?{}:
+      confirmation==='inconclusive'?{FAKE_PERF_INCONCLUSIVE:'1'}:{FAKE_PERF_REJECT:'1'});
+    const shown=api(f,['findings','show',pending.id,'--scan',id]).results[0];
+    const expected=confirmation==='rejected'?'rejected':'investigate';
+    assert.equal(shown.recommendation.status,expected);
+    assert.equal(api(f,['findings','list','--scan',id,'--recommendation','pending']).count,0);
+    assert.equal(api(f,['findings','list','--scan',id,'--recommendation','investigate']).count,confirmation==='rejected'?0:1);
+    if (confirmation==='confirmed') {
+      const preview=api(f,['advance','--scan',id,'--recommendation','investigate','--ready-for','alternatives','--dry-run']);
+      assert.equal(preview.selection.length,1);assert.equal(preview.selection[0].stage,'alternatives');
+      api(f,['advance','--scan',id,'--all-ready']);
+      assert.equal(api(f,['findings','list','--scan',id,'--recommendation','assessed']).count,1);
+      assert.equal(api(f,['findings','list','--scan',id,'--recommendation','investigate']).count,0);
+      api(f,['advance','--scan',id,'--ids',pending.id,'--rerun','--prepare']);
+      assert.equal(api(f,['findings','list','--scan',id,'--recommendation','pending']).count,1);
+      assert.equal(api(f,['findings','list','--scan',id,'--recommendation','assessed']).count,0);
+    }
+  }
+});
+test('non-confirmed reviews with optional partial context remain readable', t => {
+  for (const confirmation of ['rejected','inconclusive']) {
+    for (const context of [{},{area_ids:null},{area_ids:7}]) {
+      const {f,id}=ready(t);
+      const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+      const claim=api(f,['job','claim',job.jobId,'--owner','context']).task;
+      const review={confirmation,context,rationale:'not established',evidence:assessment().evidence};
+      api(f,['job','submit',job.jobId,claim.taskId,'--owner','context'],review);
+      const modern=api(f,['findings','list','--scan',id]).results[0];
+      assert.equal(modern.confirmation,confirmation);assert.deepEqual(modern.area_ids,[]);assert.deepEqual(modern.areas,[]);
+      assert.deepEqual(api(f,['findings','show',modern.id,'--scan',id]).results[0].areas,[]);
+      const legacy=JSON.parse(f.run(['perf','findings','--scan',id,'--json']))[0];
+      assert.deepEqual(legacy.area_ids,[]);assert.deepEqual(legacy.areas,[]);
+      assert.deepEqual(JSON.parse(f.run(['perf','show',modern.id,'--scan',id,'--json'])).views[0].areas,[]);
+    }
+  }
+});
 test('selection, preview, immutable re-review history and revision binding', t => {
   const {f,id}=ready(t);
   assert.equal(JSON.parse(f.cmd(['advance','--scan',id,'--json']).stdout).error.code,'selection_required');

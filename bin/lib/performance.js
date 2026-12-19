@@ -1110,8 +1110,9 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const score=proposed && db().prepare('SELECT * FROM perf_scores WHERE alternatives_task_id=? AND review_task_id=? AND scan_id=? AND finding_id=? AND commit_sha=?').get(alternative.id,review.id,p.scan_id,r.id,p.commit_sha);
     const scoring=score ? {...JSON.parse(score.payload_json),scan_id:p.scan_id,commit_sha:p.commit_sha,review_task_id:review.id,alternatives_task_id:alternative.id} : null;
     const context=p?.assessment?.context || null;
+    const areaIds=Array.isArray(context?.area_ids) ? context.area_ids : [];
     const plan=p && getScan(p.scan_id).plan_json ? catalogPlan(JSON.parse(getScan(p.scan_id).plan_json)) : null;
-    const areas=plan?.areas.filter((a)=>context?.area_ids.includes(a.id)) || [];
+    const areas=plan?.areas.filter((a)=>areaIds.includes(a.id)) || [];
     const evaluated=scoring?.alternatives.find((a)=>a.alternative_id===scoring.selected_fix);
     const o = p && db().prepare('SELECT severity,title,line,end_line,category,confidence FROM seen WHERE finding_id=? AND scan_id=?').get(r.id, p.scan_id);
     const recommendation = VIEW.recommendation(p);
@@ -1127,7 +1128,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       confirmation: p?.confirmation || 'pending', recommendation, next_action: recommendation.action,
       benefit: alt?.benefit || { evidence: 'unknown' }, estimated_loc: alt?.loc || null,
       score:scoring?.score ?? null,baseline_score:0,scoring,scoring_type:context?.scoring_type || null,areas,
-      area_ids:context?.area_ids || [],components:[...new Set(areas.map((a)=>a.component))],
+      area_ids:areaIds,components:[...new Set(areas.map((a)=>a.component))],
       trigger:context?.trigger || null,hot_path_relationship:context?.relationship || null,
       production_loc:evaluated?.inputs.production_loc || alt?.production_loc || null,score_status:scoring?.status || (reviewed?.confirmation==='inconclusive'?'unresolved':'unavailable') };
   }
