@@ -78,6 +78,11 @@ function create(h) {
     const result = { ...row,...partial,blob_sha:source?.blob_sha || null, ...(perf?.candidate_json ? JSON.parse(perf.candidate_json) : {}), id, scanId:scan.id, commit_sha:scan.commit_sha };
     return result;
   }
+  function observationView(scan, row) {
+    const observation=observe(scan,row.id);
+    const sourceFields=['commit_sha','path','line','end_line','title','detail','evidence','snippet','blob_sha','category','confidence','unit','profile_id','profile_name','scanId','historyIncomplete'];
+    return {...observation,...row,...Object.fromEntries(sourceFields.filter((key) => Object.hasOwn(observation,key)).map((key) => [key,observation[key]]))};
+  }
   function remember(scan, ids) {
     for (const id of ids) db().prepare('INSERT OR IGNORE INTO finding_observations VALUES(?,?,?)').run(scan.id,id,JSON.stringify(observe(scan,id)));
   }
@@ -133,7 +138,9 @@ function create(h) {
     if (f['min-loc']!==undefined && f['max-loc']!==undefined && Number(f['min-loc'])>Number(f['max-loc'])) fail('invalid_filter','min-loc exceeds max-loc');
     const locSort=h.listFlag(f.sort)?.find((s) => s.startsWith('loc'));
     const scoreSort=isPerf(scan) && (!f.sort || h.listFlag(f.sort).some((s)=>s.startsWith('score')));
-    const rows=h.loadFindings({...f,scan:String(scan.id),triage:['all'],confirmation:undefined,severity:undefined,text:undefined,sort:locSort || scoreSort?'id':f.sort,'include-gone':true});
+    const rows=h.loadFindings({...f,scan:String(scan.id),triage:['all'],confirmation:undefined,severity:undefined,text:undefined,
+      category:undefined,'min-confidence':undefined,unit:undefined,sort:locSort || scoreSort?'id':f.sort,'include-gone':true},
+      {project:(r) => observationView(scan,r)});
     const selected=filter(scan,rows,f);
     if (locSort) {
       const size=(r) => {const a=state(scan,r.id).alternatives?.result;return a?.alternatives.find((x) => x.id===a.preferred)?.loc.max ?? null;};
@@ -162,6 +169,7 @@ function create(h) {
     return rows;
   }
   function filter(scan, rows, f) {
+    const categories=h.listFlag(f.category), categoryMatch=categories && db().prepare('SELECT ? LIKE ? AS matches');
     rows=rows.filter((r) => {
       const original=observe(scan,r.id), stages=state(scan,r.id), triage=stages.triage?.result;
       const confirmation=stages.review?.result?.confirmation || (triage ? triage.verdict==='real'?'confirmed':triage.verdict==='unsure'?'unchecked':'not_confirmed' : 'unchecked');
@@ -170,6 +178,9 @@ function create(h) {
       const selected=h.listFlag(f.severity), ranks={low:1,medium:2,high:3,critical:4};
       if (selected && !selected.some((s) => s.endsWith('+') ? ranks[severity]>=ranks[s.slice(0,-1)] : severity===s)) return false;
       if (f.confirmation && !h.listFlag(f.confirmation).some((c) => c==='all' || c===confirmation || c==='not_confirmed' && confirmation==='rejected' || c==='pending' && confirmation==='unchecked' || c==='rejected' && confirmation==='rejected')) return false;
+      if (categories && !categories.some((category) => categoryMatch.get(original.category,`%${category}%`).matches)) return false;
+      if (f['min-confidence'] && !((original.confidence ?? 1) >= Number(f['min-confidence']))) return false;
+      if (f.unit && original.unit !== f.unit) return false;
       if (f.text && !JSON.stringify([original.title,original.detail,original.evidence,stages.triage?.result,stages.review?.result,stages.alternatives?.result]).toLowerCase().includes(String(f.text).toLowerCase())) return false;
       if (f.triage && !h.listFlag(f.triage).some((t) => t==='all' || t===tri)) return false;
       return true;
@@ -211,6 +222,8 @@ function create(h) {
     const maxUsd = f['max-usd'] === undefined ? null : Number(f['max-usd']);
     if (maxUsd !== null && (!Number.isFinite(maxUsd) || maxUsd <= 0)) fail('invalid_configuration','--max-usd must be positive');
     const j = tx(() => {
+      const current = db().prepare('SELECT status FROM scans WHERE id=?').get(scan.id);
+      if (!current || current.status === 'deleted') fail('not_found',`unknown scan ${scan.id}`);
       remember(scan,rows.map((r) => r.id));
       const config = { stages:configs,concurrency,groupSize,maxUsd };
       const id = db().prepare(`INSERT INTO stage_jobs(scan_id,commit_sha,type,target,selection_json,config_json,status,created,updated)
