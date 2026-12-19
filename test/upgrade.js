@@ -40,6 +40,36 @@ for (const direction of ['destination-inside-source', 'source-inside-destination
   assert.ok(!fs.existsSync(path.join(f.dest, '.code-scan-upgrade-lock.db')));
 });
 
+for (const direction of ['same', 'destination-inside-source', 'source-inside-destination']) {
+  for (const name of ['linked', 'group/linked']) test(`upgrade rejects ${name} resolving to overlapping storage: ${direction}`, (t) => {
+    const f = fixture(t);
+    let linked;
+    if (direction === 'same') linked = f.store('bug-scan', f.cache, 'current');
+    else if (direction === 'destination-inside-source') {
+      linked = f.store('external', f.cache);
+      fs.symlinkSync(f.store('nested', linked, 'current'), f.dest);
+    } else {
+      f.store('bug-scan', f.cache, 'current');
+      linked = f.store('nested', f.dest);
+    }
+    const alias = path.join(f.source, name);
+    fs.mkdirSync(path.dirname(alias), { recursive: true }); fs.symlinkSync(linked, alias);
+    // Fail safely if the overlap check regresses, before any recursive snapshot can start.
+    const mkdtemp = fs.mkdtempSync;
+    fs.mkdtempSync = () => { throw new Error('unexpected staging before overlap check'); };
+    try { assert.throws(() => f.upgrade(), /cache roots overlap/); }
+    finally { fs.mkdtempSync = mkdtemp; }
+    assert.deepEqual(f.rows(f.dest), ['current']);
+    assert.deepEqual(f.rows(linked), direction === 'same' ? ['current'] : ['saved']);
+    assert.equal(fs.readdirSync(f.dest).some((entry) => entry.startsWith('.code-scan-upgrade-stage-')), false);
+    fs.rmSync(path.join(f.source, name.split('/')[0]), { recursive: true });
+    f.store('valid');
+    const resumed = f.upgrade({ automatic: true });
+    assert.equal(resumed.imported.length, 1); assert.deepEqual(f.rows(path.join(f.dest, 'valid')), ['saved']);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dest, '.code-scan-upgrade.json'))).complete, true);
+  });
+}
+
 test('upgrade imports every store, logs, artifacts, root files and symlinks; repeats safely', (t) => {
   const f = fixture(t); f.store('one'); f.store('two');
   fs.writeFileSync(path.join(f.source, 'rate-limits-test.json'), '{"limit":5}');

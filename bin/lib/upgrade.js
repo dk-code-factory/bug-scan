@@ -195,6 +195,14 @@ function importCache({ automatic = false, env = process.env } = {}) {
       const from = path.join(source, name);
       const content = fs.lstatSync(from).isSymbolicLink() && fs.existsSync(path.join(from, 'codescan.db'))
         ? fs.realpathSync(from) : from;
+      // Followed store links can leave the legacy root, including links nested inside a group.
+      walk(content, (file, relative, stat) => {
+        if (!stat.isDirectory()) return;
+        const contentReal = fs.realpathSync(file);
+        if (contains(contentReal, destReal) || contains(destReal, contentReal)) {
+          throw new Error(`legacy store and destination cache roots overlap: ${from}`);
+        }
+      });
       const stamp = signature(content), prior = entries.get(name);
       if (prior?.stamp === stamp && typeof prior.dest === 'string' && path.basename(prior.dest) === prior.dest && exists(path.join(destination, prior.dest))) {
         result.skipped++; continue;
