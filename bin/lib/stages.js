@@ -302,6 +302,13 @@ function create(h) {
   }
   function validate(t, a) {
     const read = readAt(getScan(t.scan_id));
+    const schema = (check) => {
+      try { return check(); }
+      catch (error) {
+        if (error.code) throw error;
+        fail('invalid_result',error.message);
+      }
+    };
     if (!a || typeof a !== 'object' || Array.isArray(a)) fail('invalid_result','expected JSON object');
     const evidence = (required) => {
       if (!Array.isArray(a.evidence) || (required && !a.evidence.length)) fail('invalid_result','source evidence is required');
@@ -317,20 +324,20 @@ function create(h) {
       }
     };
     if (t.stage === 'review') {
-      if (!['confirmed','rejected','inconclusive'].includes(a.confirmation) || !a.rationale?.trim()) fail('invalid_result','review requires confirmation and rationale');
+      if (!['confirmed','rejected','inconclusive'].includes(a.confirmation) || typeof a.rationale !== 'string' || !a.rationale.trim()) fail('invalid_result','review requires confirmation and rationale');
       if (a.alternatives !== undefined || a.preferred !== undefined) fail('invalid_result','review cannot include alternatives');
       evidence(a.confirmation !== 'inconclusive');
-      if (JSON.parse(t.config_json).protocolVersion >= 2 && a.confirmation === 'confirmed') SCORE.validateContext(a.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),a.evidence);
-      if (a.confirmation === 'confirmed' && (!['high','medium','low'].includes(a.impact) || !a.impact_description?.trim())) fail('invalid_result','confirmed review needs impact and description');
+      if (JSON.parse(t.config_json).protocolVersion >= 2 && a.confirmation === 'confirmed') schema(() => SCORE.validateContext(a.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),a.evidence));
+      if (a.confirmation === 'confirmed' && (!['high','medium','low'].includes(a.impact) || typeof a.impact_description !== 'string' || !a.impact_description.trim())) fail('invalid_result','confirmed review needs impact and description');
     } else if (t.stage === 'alternatives') {
       const parent = task(t.parent_id), review = JSON.parse(parent.payload_json);
       if (review.confirmation !== 'confirmed') fail('prerequisite_missing','alternatives require confirmed review');
       if (['confirmation','evidence','impact','impact_description','rationale','context'].some((k) => a[k] !== undefined)) fail('invalid_result','alternatives cannot change the review result');
-      P.validateAssessment({...review,...a,confirmation:'confirmed',evidence:review.evidence},read,2);
+      schema(() => P.validateAssessment({...review,...a,confirmation:'confirmed',evidence:review.evidence},read,2));
       delete a.scoring;
       const version = JSON.parse(t.config_json).protocolVersion;
       if (version >= 2) {
-        SCORE.validateContext(review.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),review.evidence);
+        schema(() => SCORE.validateContext(review.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),review.evidence));
         try {
           a.scoring=SCORE.evaluate({...a,context:review.context},read,(e)=>P.validateAssessment({confirmation:'rejected',rationale:'measurement evidence',evidence:[e],alternatives:[],preferred:null},read,2),{requireAssessedScores:version>=3});
         } catch (e) { fail('invalid_result',e.message); }
@@ -506,6 +513,12 @@ function create(h) {
     const j = job(ref);
     db().prepare("UPDATE stage_tasks SET state=?,owner=NULL,error=?,updated=? WHERE job_id=? AND owner=? AND state='running'").run(error ? 'failed' : 'queued',error,now(),j.id,owner);
   }
+  function nativeClaims(j) {
+    // Headless lane owners extend their runner identity; other owners hold native claims.
+    const prefix = j.runner_task && `${j.runner_task}:`;
+    return db().prepare("SELECT owner FROM stage_tasks WHERE job_id=? AND state='running'").all(j.id)
+      .some((t) => !prefix || typeof t.owner !== 'string' || !t.owner.startsWith(prefix));
+  }
   async function run(ref, f = {}) {
     let j = job(ref);
     budget(j,f['max-usd']);
@@ -526,7 +539,9 @@ function create(h) {
       if (t) admit(j,t.stage);
       tx(() => {
         j=job(ref); if (h.pidAlive(j.runner_task)) fail('already_running',`job-${j.id} already has a runner`);
-        const pid = h.detachSelf(path.join(h.stateDir(),'jobs',`job-${j.id}.log`),['resume','--job',`job-${j.id}`,'--json']);
+        if (!f.reclaim && nativeClaims(j)) fail('already_running','native workers still own tasks; stop them before resume --reclaim');
+        db().prepare("UPDATE stage_tasks SET state='queued',owner=NULL WHERE job_id=? AND state='running'").run(j.id);
+        const pid = h.detachSelf(path.join(h.stateDir(),'jobs',`job-${j.id}.log`),['resume','--job',`job-${j.id}`,'--json',...(f.reclaim ? ['--reclaim'] : [])]);
         db().prepare("UPDATE stage_jobs SET status='queued',runner_task=?,updated=? WHERE id=?").run(h.runnerTask(pid),now(),j.id);
       });
       return status(ref);
@@ -534,9 +549,8 @@ function create(h) {
     tx(() => {
       j = job(ref);
       if (h.pidAlive(j.runner_task) && j.runner_task !== h.runnerTask()) fail('already_running',`job-${j.id} already has a runner`);
-      const running=db().prepare("SELECT 1 FROM stage_tasks WHERE job_id=? AND state='running' LIMIT 1").get(j.id);
-      if (running && !j.runner_task && !f.reclaim) fail('already_running','native workers still own tasks; stop them before resume --reclaim');
-      db().prepare("UPDATE stage_tasks SET state='queued',owner=NULL WHERE job_id=? AND (state='failed' OR state='running' AND ?)").run(j.id,+(!!j.runner_task || !!f.reclaim));
+      if (!f.reclaim && nativeClaims(j)) fail('already_running','native workers still own tasks; stop them before resume --reclaim');
+      db().prepare("UPDATE stage_tasks SET state='queued',owner=NULL WHERE job_id=? AND state IN ('failed','running')").run(j.id);
       db().prepare("UPDATE stage_jobs SET status='running',runner_task=?,error=NULL,updated=? WHERE id=?").run(h.runnerTask(),now(),j.id);
     });
     h.onStopSignals();

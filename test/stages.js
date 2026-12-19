@@ -57,6 +57,30 @@ function fixture(t, runner = 'codex') {
 
 const api = (f,args,input,env) => JSON.parse(f.run([...args,'--json'],input,env));
 function ready(t) { const f=fixture(t); f.profile(); const s=api(f,['scan','--type','perf','--profile','perf']); return {f,id:s.scanId}; }
+test('scan resume preparation retains pending work without launching workers',t=>{
+  const f=fixture(t);f.profile();
+  const id=api(f,['scan','--type','perf','--profile','perf','--prepare']).scanId;
+  const resumed=api(f,['resume','--scan',id,'--prepare']);
+  assert.equal(resumed.status,'active');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,0);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?',id)[0].plan_json,null);
+  assert.ok(f.sql("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='pending'",id)[0].n>0);
+  assert.equal(api(f,['resume','--scan',id]).status,'done');
+  assert.ok(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n>0);
+});
+for (const limit of ['3','off']) test(`scan resume applies the ${limit} spending limit before restarting`,t=>{
+  const f=fixture(t);f.profile();
+  const id=api(f,['scan','--type','perf','--profile','perf','--prepare','--max-usd','1']).scanId;
+  f.exec(`INSERT INTO agent_runs(scan_id,kind,runner,started,usd) VALUES(${id},'review','codex','2026-01-01',2); UPDATE scans SET status='stopped' WHERE id=${id}`);
+  const stillStopped=api(f,['resume','--scan',id,'--prepare']);
+  assert.equal(stillStopped.status,'stopped');
+  const resumed=api(f,['resume','--scan',id,'--prepare','--max-usd',limit,'--concurrency','2']);
+  assert.equal(resumed.status,'active');
+  const opts=JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=?',id)[0].options_json);
+  assert.equal(opts.maxUsd,limit==='off'?null:3);assert.equal(opts.lanes,2);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,1);
+  assert.equal(api(f,['resume','--scan',id]).status,'done');
+});
 test('scan stops at candidates; next advances one stage and end completes selected remainder', t => {
   const {f,id}=ready(t);
   assert.deepEqual(f.sql('SELECT kind FROM agent_runs').map(r=>r.kind),['discovery','review']);
@@ -117,6 +141,98 @@ test('native claims require ownership and validated pinned evidence; duplicate j
   bad=f.cmd(['job','submit',a.jobId,claim.taskId,'--owner','native','--json'],{...review,evidence:[{path:'src/a.js',line:2,quote:'invented'}]}); assert.equal(JSON.parse(bad.stdout).error.code,'invalid_evidence');
   api(f,['job','submit',a.jobId,claim.taskId,'--owner','native'],review);
   assert.equal(api(f,['status','--job',b.jobId]).jobs[0].status,'completed');
+});
+test('detached resume preserves native claims until explicitly reclaimed',async t=>{
+  const {f,id}=ready(t);
+  const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+  const claimed=api(f,['job','claim',job.jobId,'--owner','native']).task;
+  const denied=f.cmd(['resume','--job',job.jobId,'--detach','--json']);
+  assert.notEqual(denied.status,0);assert.equal(JSON.parse(denied.stdout).error.code,'already_running');
+  assert.equal(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task,null);
+  assert.equal(f.sql('SELECT owner FROM stage_tasks')[0].owner,'native');
+  const stale='pid:2147483647:00000000000000000000';
+  f.exec(`UPDATE stage_jobs SET runner_task='${stale}'`);
+  for (const extra of [[],['--detach']]) {
+    const denied=f.cmd(['resume','--job',job.jobId,...extra,'--json']);
+    assert.notEqual(denied.status,0);assert.equal(JSON.parse(denied.stdout).error.code,'already_running');
+    assert.equal(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task,stale);
+    assert.equal(f.sql('SELECT owner FROM stage_tasks')[0].owner,'native');
+  }
+  api(f,claimed.submitArgs.filter(x=>x!=='--json'),JSON.parse(fake(claimed.prompt)));
+  assert.equal(api(f,['status','--job',job.jobId]).jobs[0].status,'completed');
+  const rerun=api(f,['advance','--scan',id,'--all-ready','--rerun','--prepare']).jobs[0];
+  api(f,['job','claim',rerun.jobId,'--owner','abandoned']);
+  let pid,identity;
+  try {
+    api(f,['resume','--job',rerun.jobId,'--detach','--reclaim']);
+    pid=Number(f.sql('SELECT runner_task FROM stage_jobs WHERE id=?',Number(rerun.jobId.slice(4)))[0].runner_task?.split(':')[1]);
+    identity=RN.processIdentity(pid);
+    await waitFor(()=>f.sql('SELECT status FROM stage_jobs WHERE id=?',Number(rerun.jobId.slice(4)))[0].status==='completed','detached reclaim did not complete');
+    assert.equal(api(f,['status','--job',rerun.jobId]).jobs[0].status,'completed');
+  } finally {
+    if (!pid) {
+      pid=Number(f.sql('SELECT runner_task FROM stage_jobs WHERE id=?',Number(rerun.jobId.slice(4)))[0].runner_task?.split(':')[1]);
+      identity=RN.processIdentity(pid);
+    }
+    api(f,['stop','--job',rerun.jobId,'--now']);
+    await waitFor(()=>!identity || RN.processIdentity(pid)!==identity,'detached reclaim runner survived cleanup');
+  }
+});
+for (const detached of [false,true]) test(`stale headless claims recover saved replies with detached=${detached}`,async t=>{
+  const {f,id}=ready(t);
+  const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+  const stale='pid:2147483647:00000000000000000000',owner=`${stale}:0:interrupted`;
+  const claimed=api(f,['job','claim',job.jobId,'--owner',owner]).task;
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  try {
+    d.prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(claimed.taskId,owner,fake(claimed.prompt),new Date().toISOString());
+    d.prepare("UPDATE stage_jobs SET status='queued',runner_task=? WHERE id=?").run(stale,Number(job.jobId.slice(4)));
+  } finally { d.close(); }
+  let pid,identity;
+  try {
+    api(f,['resume','--job',job.jobId,...(detached?['--detach']:[])]);
+    if (detached) {
+      pid=Number(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task?.split(':')[1]);
+      identity=RN.processIdentity(pid);
+      await waitFor(()=>f.sql('SELECT status FROM stage_jobs')[0].status==='completed','stale detached recovery did not complete');
+    }
+    assert.equal(api(f,['status','--job',job.jobId]).jobs[0].status,'completed');
+    assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs WHERE cost_operation=?',job.jobId)[0].n,0);
+  } finally {
+    if (detached) {
+      if (!pid) {
+        pid=Number(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task?.split(':')[1]);
+        identity=RN.processIdentity(pid);
+      }
+      api(f,['stop','--job',job.jobId,'--now']);
+      await waitFor(()=>!identity || RN.processIdentity(pid)!==identity,'stale recovery runner survived cleanup');
+    }
+  }
+});
+for (const [stage,field] of [['review','context'],['review','rationale'],['review','impact_description'],['alternatives','loc']]) test(`saved schema-invalid ${stage} ${field} replies permit a fresh worker on resume`,t=>{
+  const {f,id}=ready(t);
+  if (stage==='alternatives') api(f,['advance','--scan',id,'--all-ready']);
+  const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+  const claimed=api(f,['job','claim',job.jobId,'--owner','interrupted']).task;
+  assert.equal(claimed.stage,stage);
+  const invalid=JSON.parse(fake(claimed.prompt));
+  if (field==='context') delete invalid.context;
+  else if (field==='rationale') invalid.rationale={text:'invalid object'};
+  else if (field==='impact_description') invalid.impact_description=42;
+  else invalid.alternatives[0].loc={min:-1,max:2};
+  const submitted=f.cmd(claimed.submitArgs,invalid);
+  assert.equal(JSON.parse(submitted.stdout).error.code,'invalid_result');
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  try {
+    d.prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(claimed.taskId,'interrupted',JSON.stringify(invalid),new Date().toISOString());
+    d.prepare("UPDATE stage_tasks SET state='failed',owner=NULL WHERE id=?").run(claimed.taskId);
+    d.prepare("UPDATE stage_jobs SET status='failed' WHERE id=?").run(Number(job.jobId.slice(4)));
+  } finally { d.close(); }
+  const completed=api(f,['resume','--job',job.jobId]).jobs[0];
+  assert.equal(completed.status,'completed');
+  assert.equal(completed.results[0].status,'completed');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs WHERE cost_operation=? AND kind=?',job.jobId,stage)[0].n,1);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM stage_attempts WHERE task_id=?',claimed.taskId)[0].n,2);
 });
 test('untracked measurement evidence retains its stage API error code', t => {
   const {f,id}=ready(t);
