@@ -27,7 +27,7 @@ async function waitFor(predicate, message) {
 }
 const workerBarrier = (f, parties) => ({ FAKE_WORKER_BARRIER: path.join(f.dir, 'worker-barrier'), FAKE_WORKER_PARTIES: JSON.stringify(parties) });
 
-function fixture(t, runner = 'codex') {
+function fixture(t, runner = 'codex', timeout) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bugscan-perf-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo'), store = path.join(dir, 'store'), bin = path.join(dir, 'agent');
@@ -39,11 +39,11 @@ function fixture(t, runner = 'codex') {
     NODE_NO_WARNINGS: '1', CODEX_HOME: path.join(dir, 'codex'), CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
   for (const k of Object.keys(env)) if (k.startsWith('CODESCAN_') || k.startsWith('FAKE_')) delete env[k];
   for (const k of ['CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED']) delete env[k];
-  const git = (...args) => { const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const git = (...args) => { const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8', timeout }); assert.equal(r.status, 0, r.error || r.stderr); return r.stdout.trim(); };
   git('init', '-q', '-b', 'main'); git('config', 'user.email', 'test@example.com'); git('config', 'user.name', 'Test');
   const commit = () => { git('add', '.'); git('commit', '-qm', 'fixture'); return git('rev-parse', 'HEAD'); }; commit();
-  const cmd = (args, input, extra = {}) => RN.spawnSyncIn(process.execPath, [CLI, ...args.map(String),...((args[0]==='scan' && args.includes('perf') || args[0]==='perf' && args[1]==='scan') && !args.includes('--hot-paths') ? ['--hot-paths','all'] : [])], { cwd: repo, env: { ...env, ...extra }, input: input == null ? '' : JSON.stringify(input), encoding: 'utf8', maxBuffer: 8 << 20 });
-  const run = (args, input, extra) => { const r = cmd(args, input, extra); assert.equal(r.status, 0, r.stderr || r.stdout); return r.stdout; };
+  const cmd = (args, input, extra = {}) => RN.spawnSyncIn(process.execPath, [CLI, ...args.map(String),...((args[0]==='scan' && args.includes('perf') || args[0]==='perf' && args[1]==='scan') && !args.includes('--hot-paths') ? ['--hot-paths','all'] : [])], { cwd: repo, env: { ...env, ...extra }, input: input == null ? '' : JSON.stringify(input), encoding: 'utf8', maxBuffer: 8 << 20, timeout });
+  const run = (args, input, extra) => { const r = cmd(args, input, extra); assert.equal(r.status, 0, r.error || r.stderr || r.stdout); return r.stdout; };
   const sql = (q, ...args) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { d.exec('PRAGMA busy_timeout=5000'); return d.prepare(q).all(...args); } finally { d.close(); } };
   const exec = (q) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { d.exec(q); } finally { d.close(); } };
   const profile = (name = 'perf', strategy = 'bidirectional', extra = []) => run(['profile', 'register', name, '--prompt', 'performance', '--model', runner === 'claude' ? 'opus' : `${runner}:m1`, '--chunk-kb', '40', '--strategy', strategy, ...extra]);
@@ -56,7 +56,7 @@ function fixture(t, runner = 'codex') {
 
 
 const api = (f,args,input,env) => JSON.parse(f.run([...args,'--json'],input,env));
-function ready(t) { const f=fixture(t); f.profile(); const s=api(f,['scan','--type','perf','--profile','perf']); return {f,id:s.scanId}; }
+function ready(t,timeout) { const f=fixture(t,'codex',timeout); f.profile(); const s=api(f,['scan','--type','perf','--profile','perf']); return {f,id:s.scanId}; }
 test('scan resume preparation retains pending work without launching workers',t=>{
   const f=fixture(t);f.profile();
   const id=api(f,['scan','--type','perf','--profile','perf','--prepare']).scanId;
@@ -104,7 +104,7 @@ test('end explicitly runs review then alternatives; rejected and inconclusive st
 });
 test('recommendation filters match completed review projections before alternatives', t => {
   for (const confirmation of ['confirmed','inconclusive','rejected']) {
-    const {f,id}=ready(t);
+    const {f,id}=ready(t,10000);
     const pending=api(f,['findings','list','--scan',id,'--recommendation','pending']).results[0];
     assert.equal(pending.recommendation.status,'pending');
     assert.equal(api(f,['findings','list','--scan',id,'--recommendation','investigate']).count,0);
@@ -131,7 +131,7 @@ test('recommendation filters match completed review projections before alternati
 test('non-confirmed reviews with optional partial context remain readable', t => {
   for (const confirmation of ['rejected','inconclusive']) {
     for (const context of [{},{area_ids:null},{area_ids:7}]) {
-      const {f,id}=ready(t);
+      const {f,id}=ready(t,10000);
       const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
       const claim=api(f,['job','claim',job.jobId,'--owner','context']).task;
       const review={confirmation,context,rationale:'not established',evidence:assessment().evidence};
