@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { DatabaseSync } = require('node:sqlite');
+const vm = require('node:vm');
 const { anonymizeSiteData, validateSiteData } = require('../bin/lib/site-data');
 
 function source() {
@@ -63,6 +65,111 @@ test('model routing retains model identity while dropping intermediate account n
   assert.equal(data.repos[0].scans[0].model, 'opencode:gpt-6.2-sol');
   assert.ok(!JSON.stringify(data).includes('private-account'));
   validateSiteData(data);
+});
+
+test('OpenCode variants survive publication without exposing routing namespaces', () => {
+  const raw = source();
+  raw.repos[0].scans[0].model = 'opencode:private-account/provider/gpt-6.2-sol#low';
+  const data = anonymizeSiteData(raw);
+  assert.equal(data.repos[0].scans[0].model, 'opencode:gpt-6.2-sol#low');
+  assert.ok(!JSON.stringify(data).includes('private-account'));
+  validateSiteData(data);
+  for (const model of ['opencode:provider/model#', 'opencode:provider/model#low/private', 'codex:model#low']) {
+    raw.repos[0].scans[0].model = model;
+    assert.throws(() => anonymizeSiteData(raw), /Invalid site model/);
+  }
+});
+
+test('completed benchmarks retain pruned candidates at the publication boundary', () => {
+  const raw = source();
+  raw.repos[0].inits[0].rows = [
+    { model: 'claude-opus-5-5', status: 'done', quality: .5 },
+    { model: 'codex:gpt-6.1-sol', status: 'pruned', quality: null },
+  ];
+  const data = anonymizeSiteData(raw);
+  assert.equal(data.repos[0].inits[0].rows[1].status, 'pruned');
+  validateSiteData(data);
+});
+
+test('triage export keeps incomplete costs unknown per repository and preserves recorded zero', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-triage-export-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = path.join(dir, 'stores', 'fixture');
+  const root = path.resolve(__dirname, '..');
+  const env = { ...process.env, BUGSCAN_HOME: store, BUGSCAN_READONLY_REPO: '1',
+    XDG_CONFIG_HOME: path.join(dir, 'config'), CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
+  const init = spawnSync(process.execPath, [path.join(root, 'bin/bug-scan.js'), 'scans', '--json'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(init.status, 0, init.stderr);
+  const db = new DatabaseSync(path.join(store, 'codescan.db'));
+  try {
+    const finding = db.prepare(`INSERT INTO findings(id,fingerprint,first_scan,last_scan,commit_sha,path,severity,category,title,created,updated)
+      VALUES(?,?,?,?,'revision','a.js','high','logic','fixture','2026-12-02','2026-12-02')`);
+    for (const [id, scan] of [[1, 1], [2, 1], [3, 2]]) finding.run(id, `finding-${id}`, scan, scan);
+    for (let id = 1; id <= 6; id++) {
+      db.prepare("INSERT INTO triage_runs(id,created,group_size,model,status) VALUES(?,'2026-12-02',2,'codex:gpt-6.1-sol','done')").run(id);
+      const ids = id === 1 ? [1, 2, 3] : [1];
+      for (const fid of ids) db.prepare("INSERT INTO triage_results(run_id,finding_id,verdict,ts) VALUES(?,?,'real','2026-12-02')").run(id, fid);
+      if (id !== 6) db.prepare("INSERT INTO triage_groups(run_id,gid,ids_json,state) VALUES(?,1,'[1]','done')").run(id);
+    }
+    db.exec("INSERT INTO triage_groups(run_id,gid,ids_json,state) VALUES(1,2,'[2,3]','done')");
+    const agent = db.prepare(`INSERT INTO agent_runs(triage_run_id,kind,runner,unit,started,usd)
+      VALUES(?,'triage','codex',?,'2026-12-02',?)`);
+    for (const row of [[1, '1', 1], [1, '1', null], [1, '2', 4], [2, '1', null], [3, '1', 2],
+      [3, '1', 1], [4, '1', 0], [6, 'legacy', 2], [6, 'legacy', null]]) agent.run(...row);
+  } finally { db.close(); }
+  const config = path.join(dir, 'config.json'), out = path.join(dir, 'data.json');
+  fs.writeFileSync(config, JSON.stringify({ stores: { fixture: { scans: { 1: 'repo-a', 2: 'repo-b' } } } }));
+  const exported = spawnSync(process.execPath, [path.join(root, 'bin/site-export.js'), '--home', path.dirname(store), '--config', config, '--out', out],
+    { cwd: root, env, encoding: 'utf8' });
+  assert.equal(exported.status, 0, exported.stderr);
+  const data = JSON.parse(fs.readFileSync(out, 'utf8'));
+  validateSiteData(data);
+  const [a, b] = data.repos;
+  assert.deepEqual(a.triage.map((r) => [r.usd, r.usdPerFinding]), [[null, null], [null, null], [3, 3], [0, 0], [null, null], [null, null]]);
+  assert.deepEqual(b.triage.map((r) => [r.usd, r.usdPerFinding]), [[2, 2]], 'Unknown attempts affect only their recipient repositories');
+  assert.equal(a.triage[0].findings, 2, 'Verdict counts remain available even when cost is incomplete');
+});
+
+async function renderSite(data, ids) {
+  class Element {
+    constructor() { this.children = []; this.style = {}; }
+    appendChild(child) { this.children.push(child); }
+    setAttribute() {}
+    addEventListener() {}
+    querySelectorAll() { return []; }
+  }
+  const elements = Object.fromEntries(ids.map((id) => [id, new Element()]));
+  const document = { getElementById: (id) => elements[id] || null, querySelector: () => null, querySelectorAll: () => [],
+    createElement: () => new Element(), createElementNS: () => new Element() };
+  await vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../docs/app.js'), 'utf8'), {
+    document, fetch: async () => ({ json: async () => data }), addEventListener() {},
+  });
+  return elements;
+}
+
+test('study tables display unknown prices and compare only recorded prices', async () => {
+  const raw = source(), repo = raw.repos[0];
+  const row = (effort, price, recall = .8, model = 'codex:gpt-6.1-sol') => ({ id: 7, model, effort,
+    usd: price, usdPer100Kb: price, confirmedRecall: recall, confirmed: 1, falsePositive: 0, severity: {}, agents: 1 });
+  const runs = [{ model: 'codex:gpt-6.1-sol', effort: 'xhigh' }, { model: 'claude-opus-5-5', effort: 'max' }];
+  repo.efforts = [{ basisKb: 100, basisFiles: 1, issues: 1, confirmedIssues: 1,
+    rows: [row('high', null), row('xhigh', 2, .79), row('max', 3, .7, 'claude-opus-5-5')],
+    combos: [{ runs, usd: null, recall: 1 }, { runs: [runs[0]], usd: 5, recall: .9 }, { runs: [runs[1]], usd: 0, recall: .5 }] }];
+  let elements = await renderSite(raw, ['effort-body', 'prov-sum', 'prov-effort', 'prov-effort-desc', 'prov-table']);
+  const comboTable = elements['effort-body'].children[0].children.find((el) => el.innerHTML?.includes('<th>whole scan</th>'));
+  assert.ok(comboTable);
+  const rows = comboTable.innerHTML.match(/<tr>.*?<\/tr>/g);
+  assert.match(rows[1], /xhigh.*\$2\.00/);
+  assert.match(rows[2], /<td>–<\/td><td>–<\/td>/);
+  assert.doesNotMatch(rows[3], /costs more than/);
+  assert.match(rows[4], /\$0\.00/);
+  assert.match(elements['prov-effort'].innerHTML, /merged.*data-l="\$\/100KB">–<\/td>/);
+  repo.efforts[0].rows.forEach((r) => { r.usd = null; r.usdPer100Kb = null; });
+  repo.efforts[0].combos[0].usd = 1;
+  elements = await renderSite(raw, ['effort-body']);
+  const allUnknown = elements['effort-body'].children[0].children.find((el) => el.innerHTML?.includes('<th>whole scan</th>')).innerHTML;
+  assert.match(allUnknown, /high.*single run.*<td>–<\/td><td>–<\/td>/);
+  assert.match(allUnknown, /costs more than/);
 });
 
 test('the deployment check rejects identifiers and unapproved fields added after export', () => {
