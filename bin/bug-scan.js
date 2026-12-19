@@ -865,7 +865,7 @@ function scanByRef(ref, { open = false, done = false } = {}) {
   const st = open ? " AND status IN ('active','stopped')" : '';
   const order = done ? "ORDER BY (status='done') DESC, id DESC" : 'ORDER BY id DESC';
   if (/^\d+$/.test(s)) return getScan(s);
-  let r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND label=?${st} ${order} LIMIT 1`).get(s);
+  let r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND status!='deleted' AND label=?${st} ${order} LIMIT 1`).get(s);
   if (!r && !/[@#]/.test(s)) r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND profile_name=?${st} ${order} LIMIT 1`).get(s);
   if (!r) {
     const p = findProfile(s);
@@ -2179,6 +2179,13 @@ function cmdSubmit(a) {
         seenIns.run(r.lastInsertRowid, scanId, scan.profile_id, f.severity, f.type, f.category, f.line, f.end_line, f.title, f.confidence);
         findingId = Number(r.lastInsertRowid);
         added++;
+      }
+      if (!performance) {
+        // Persist the submitted report before the merged finding can replace its source fields.
+        const observation = { ...stages.observe(scan, findingId), ...f, snippet, blob_sha:fr.blob_sha, unit:fr.unit,
+          profile_id:scan.profile_id, profile_name:scan.profile_name };
+        delete observation.historyIncomplete;
+        d.prepare('INSERT OR IGNORE INTO finding_observations VALUES(?,?,?)').run(scan.id,findingId,JSON.stringify(observation));
       }
       // Keep the report assigned to this identity, including after fuzzy historical reuse.
       // The first observation wins, matching seenIns and the assessment queue's insert semantics.
@@ -3632,7 +3639,7 @@ function headBlobs() {
   return m;
 }
 
-function loadFindings(f, { defaultTriage = ['open', 'confirmed'] } = {}) {
+function loadFindings(f, { defaultTriage = ['open', 'confirmed'], project = (row) => row } = {}) {
   const d = db();
   const where = [];
   const params = [];
@@ -3715,6 +3722,7 @@ function loadFindings(f, { defaultTriage = ['open', 'confirmed'] } = {}) {
     FROM findings ${where.length ? 'WHERE ' + where.join(' AND ') : ''}`;
   let rows = d.prepare(sql).all(...params);
   rows.forEach((r) => { r.confirmation = r.observation_confirmation; delete r.observation_confirmation; });
+  rows = rows.map(project);
   const pm = pathMatcher(f.path);
   if (pm) rows = rows.filter((r) => pm(r.path));
   if (f.stale || f['no-stale'] || f.format === 'json' || f.format === 'csv' || f.format === 'md') {
@@ -3857,7 +3865,12 @@ function cmdTriage(a) {
     const st = d.prepare(`UPDATE findings SET triage=?, sync_triage=NULL, note=CASE WHEN ? IS NULL THEN note ELSE
       COALESCE(note || char(10), '') || ? END, updated=? WHERE id=?`);
     for (const id of ids) st.run(state, note, note, now(), id);
-    if (of !== null) mergeDupeGroup(d, [of, ...ids]);
+    if (of !== null) {
+      const members = [of, ...ids];
+      const siblings = d.prepare(`SELECT finding_id FROM dupe_groups WHERE group_id IN
+        (SELECT group_id FROM dupe_groups WHERE finding_id IN (${members.map(() => '?').join(',')}))`).all(...members);
+      mergeDupeGroup(d, [...new Set([...members, ...siblings.map((r) => r.finding_id)])]);
+    }
   });
   out(`${ids.length} finding(s) → ${state}${of !== null ? ` of #${of}` : ''}: ${ids.slice(0, 30).map((i) => '#' + i).join(' ')}${ids.length > 30 ? ' …' : ''}`);
 }
@@ -4180,19 +4193,22 @@ function cmdScans(a) {
     const label = a.pos[2];
     if (!label) die('usage: scans label <scan> <label>');
     if (/^\d+$/.test(label)) die('a label cannot be a number');
-    const clash = d.prepare("SELECT id FROM scans WHERE label=? AND id!=? AND status!='deleted'").get(label, s.id);
-    if (clash) die(`label ${label} is already scan ${clash.id}`);
-    d.prepare('UPDATE scans SET label=?, updated=? WHERE id=?').run(label, now(), s.id);
+    tx(() => {
+      if (getScan(s.id).status === 'deleted') throw new Error(`scan ${s.id} is deleted`);
+      const clash = d.prepare("SELECT id FROM scans WHERE label=? AND id!=? AND status!='deleted'").get(label, s.id);
+      if (clash) throw new Error(`label ${label} is already scan ${clash.id}`);
+      d.prepare('UPDATE scans SET label=?, updated=? WHERE id=?').run(label, now(), s.id);
+    });
     out(`scan ${s.id} labelled ${label}`);
     return;
   }
   if (sub === 'rm') {
-    if (d.prepare('SELECT 1 FROM stage_jobs WHERE scan_id=? LIMIT 1').get(s.id)) die('scan has persisted stage jobs; retain it to preserve selected work and historical results');
     const trial = d.prepare('SELECT benchmark_id FROM perf_trials WHERE scan_id=?').get(s.id);
     if (trial) die(`scan ${s.id} is a trial of performance benchmark ${trial.benchmark_id}; retain it for reproducible reports`);
     if (s.kind !== 'scan') die(`scan ${s.id} is a calibration round`);
     const { keep, drop } = tx(() => {
       const current = getScan(s.id);
+      if (d.prepare('SELECT 1 FROM stage_jobs WHERE scan_id=? LIMIT 1').get(s.id)) throw new Error('scan has persisted stage jobs; retain it to preserve selected work and historical results');
       if (current.status === 'active' || pidAlive(current.workflow_task)) throw new Error(`scan ${s.id} is ${current.status}${pidAlive(current.workflow_task) ? ' with a running runner' : ''} — \`stop --scan ${s.id} --now\` first`);
       const followers = d.prepare(`SELECT id FROM scans WHERE status!='deleted' AND json_extract(options_json,'$.planFrom')=?
         AND json_extract(options_json,'$.planAdopted') IS NULL`).all(s.id);
@@ -4221,7 +4237,7 @@ function cmdScans(a) {
       for (const t of ['files', 'chunks', 'reviewed']) del(`DELETE FROM ${t} WHERE scan_id=?`, s.id);
       del('DELETE FROM config WHERE key=?', `stop_reason:${s.id}`);
       // a scan whose triaged findings stay is kept as a 'deleted' stub so those findings still point to it
-      if (keep.length) del("UPDATE scans SET status='deleted', updated=? WHERE id=?", now(), s.id);
+      if (keep.length) del("UPDATE scans SET status='deleted', label=NULL, updated=? WHERE id=?", now(), s.id);
       else { del('DELETE FROM perf_scans WHERE scan_id=?', s.id); del('DELETE FROM agent_runs WHERE scan_id=?', s.id); del('DELETE FROM scans WHERE id=?', s.id); }
       return { keep, drop };
     });
