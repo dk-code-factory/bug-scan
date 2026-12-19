@@ -1172,7 +1172,7 @@ function packPlan(files, budget, plan) {
     // budget becomes a chunk of its own.
     if (f.bytes > budget) { addAtom(`whole|${f.path}`, f.unit, dir, { path: f.path, bytes: f.bytes }); continue; }
     const gi = groups.findIndex((m) => m(f.path));
-    const key = gi >= 0 ? `g${gi}|${f.unit}` : `${dir}|${stemKey(f.path)}|${f.unit}`;
+    const key = gi >= 0 ? `g${gi}|${f.unit}` : JSON.stringify([dir, stemKey(f.path), f.unit]);
     addAtom(key, f.unit, dir, { path: f.path, bytes: f.bytes });
   }
   // a same-stem / planner group larger than the budget is reviewed file by file instead
@@ -2871,6 +2871,7 @@ function cmdInit(a) {
   if (sub === 'run') return cmdInitRun(a);
   const d = db();
   if (sub === 'start') {
+    if (a.f['threshold-usd'] !== undefined) COST.threshold(a.f['threshold-usd'], true);
     const models = [...new Set(listFlag(a.f.models ?? initDefaultModels()).map(modelId))];
     if (!models.length) die('--models: a nonempty comma-separated list of models');
     const prof = promptFromFlags(a.f);

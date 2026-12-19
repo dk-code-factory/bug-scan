@@ -27,15 +27,32 @@ for (const bytes of [100, 5000]) test(`same-stem files retain their planned unit
   assert.match(claim, /unit interface/); assert.match(claim, /Inspect public declarations/);
 });
 
+test('delimiter characters in stems and unit names preserve distinct packing atoms', (t) => {
+  const f = fixture(t, { 'src/foo.c': ' '.repeat(100), 'src/foo|a.h': ' '.repeat(100) });
+  f.profile(); const scan = f.start();
+  f.run(['apply-plan', scan], { units: [
+    { name: 'a|b', globs: ['src/foo.c'], priority: 1, hint: 'Inspect implementation details' },
+    { name: 'b', globs: ['src/foo|a.h'], priority: 2, hint: 'Inspect public declarations' },
+  ] });
+  const chunks = f.sql("SELECT unit,items_json FROM chunks WHERE scan_id=? AND state='pending' ORDER BY ord", scan);
+  assert.deepEqual(chunks.map((c) => [c.unit, JSON.parse(c.items_json).map((i) => i.path)]),
+    [['b', ['src/foo|a.h']], ['a|b', ['src/foo.c']]]);
+  assert.match(f.run(['claim', scan]), /Inspect public declarations/);
+});
+
 for (const threshold of ['invalid', '-1', 'Infinity']) test(`invalid init threshold ${threshold} preserves the running benchmark`, (t) => {
   const f = fixture(t); f.run(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8']);
   const before = f.sql('SELECT * FROM calibrations'), scans = f.sql('SELECT * FROM scans'), config = f.sql('SELECT * FROM config ORDER BY key');
-  const r = f.cmd(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8', `--threshold-usd=${threshold}`]);
+  const profiles = f.sql('SELECT * FROM profiles'), promptFile = path.join(f.dir, 'replacement-prompt.md');
+  fs.writeFileSync(promptFile, 'Replacement prompt must not change a rejected benchmark.');
+  const r = f.cmd(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8', '--prompt', 'default', '--prompt-file', promptFile, `--threshold-usd=${threshold}`]);
   assert.notEqual(r.status, 0); assert.match(r.stderr, /threshold-usd/);
   assert.deepEqual(f.sql('SELECT * FROM calibrations'), before);
   assert.deepEqual(f.sql('SELECT * FROM scans'), scans);
   assert.deepEqual(f.sql('SELECT * FROM config ORDER BY key'), config);
+  assert.deepEqual(f.sql('SELECT * FROM profiles'), profiles);
   assert.match(f.run(['init', 'next', 1]), /RUN/);
+  assert.ok(!f.run(['claim', scans[0].id]).includes('Replacement prompt must not change a rejected benchmark.'));
 });
 
 test('spend readers reuse costs cached after their transcript-size snapshot', (t) => {
@@ -83,7 +100,13 @@ test('init advancement reserves the round snapshot against concurrent coordinato
         st.all=(...args)=>{const rows=all(...args);if(++snapshots===2){fs.writeFileSync(${JSON.stringify(ready)},'ready');
           const until=Date.now()+5000;while(!fs.existsSync(${JSON.stringify(release)})){if(Date.now()>until)throw Error('snapshot release timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);}}
           return rows;};}return st;};`);
-  fs.writeFileSync(arrivalPreload, `require('node:fs').writeFileSync(${JSON.stringify(arrived)},'arrived');`);
+  fs.writeFileSync(arrivalPreload, `const fs=require('node:fs'),{DatabaseSync}=require('node:sqlite');
+    const prepare=DatabaseSync.prototype.prepare,exec=DatabaseSync.prototype.exec;let readInit=false;
+    DatabaseSync.prototype.prepare=function(sql){const st=prepare.call(this,sql);
+      if(sql==='SELECT * FROM calibrations WHERE init_id=? ORDER BY id'){const all=st.all.bind(st);st.all=(...args)=>{const rows=all(...args);readInit=true;return rows;};}return st;};
+    DatabaseSync.prototype.exec=function(sql){if(readInit&&sql==='BEGIN IMMEDIATE'){readInit=false;exec.call(this,'PRAGMA busy_timeout=10');
+      try{return exec.call(this,sql);}catch(e){if(!/database (?:table )?is locked/i.test(e.message))throw e;fs.writeFileSync(${JSON.stringify(arrived)},'blocked');}
+      finally{exec.call(this,'PRAGMA busy_timeout=30000');}}return exec.call(this,sql);};`);
   const original = f.env.NODE_OPTIONS; f.env.NODE_OPTIONS = `${original || ''} --require=${preload}`;
   const first = asyncCommand(f, ['init', 'next', 1]); commands.push(first);
   const waitForFile = async (file, message) => {
@@ -97,6 +120,7 @@ test('init advancement reserves the round snapshot against concurrent coordinato
   f.env.NODE_OPTIONS = `${original || ''} --require=${arrivalPreload}`;
   const second = asyncCommand(f, ['init', 'next', 1]); commands.push(second);
   await waitForFile(arrived, 'second coordinator did not arrive');
+  assert.equal(fs.readFileSync(arrived, 'utf8'), 'blocked');
   fs.writeFileSync(release, 'release');
   for (const r of await bounded(Promise.all(commands.map((c) => c.done)), 5000, 'coordinators did not finish')) assert.equal(r.code, 0, r.err);
   assert.equal(f.sql("SELECT COUNT(*) n FROM scans WHERE kind='cal'")[0].n, 1);
