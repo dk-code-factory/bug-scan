@@ -17,7 +17,9 @@ function fixture(t) {
   const store = (name, root = source, value = 'saved') => {
     const dir = path.join(root, name); fs.mkdirSync(dir, { recursive: true });
     const db = new DatabaseSync(path.join(dir, 'codescan.db'));
-    db.exec('CREATE TABLE data(value TEXT)'); db.prepare('INSERT INTO data VALUES(?)').run(value); db.close();
+    try {
+      db.exec('CREATE TABLE data(value TEXT)'); db.prepare('INSERT INTO data VALUES(?)').run(value);
+    } finally { db.close(); }
     fs.mkdirSync(path.join(dir, 'logs')); fs.writeFileSync(path.join(dir, 'logs/agent.txt'), value);
     return dir;
   };
