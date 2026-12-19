@@ -17,13 +17,13 @@ const model = (value) => {
   if (value == null) return null;
   // Model routing can contain provider namespaces. Keep the runner and model,
   // while excluding any intermediate account or local model directory names.
-  const match = /^(?:(claude|codex|gemini|agy|copilot|cursor|opencode):)?([a-z0-9./_-]+)$/i.exec(value);
-  assert.ok(match, 'Invalid site model');
-  const id = match[2].split('/').pop();
-  return text((match[1] ? `${match[1]}:` : '') + id, /^(?:[a-z]+:)?[a-z0-9][a-z0-9._-]*$/i, 'model');
+  const match = /^(?:(claude|codex|gemini|agy|copilot|cursor|opencode):)?([a-z0-9./_-]+)(#[a-z0-9._-]+)?$/i.exec(value);
+  assert.ok(match && (!match[3] || match[1]?.toLowerCase() === 'opencode'), 'Invalid site model');
+  const id = match[2].split('/').pop() + (match[3] || '');
+  return text((match[1] ? `${match[1]}:` : '') + id, /^(?:[a-z]+:)?[a-z0-9][a-z0-9._-]*(?:#[a-z0-9._-]+)?$/i, 'model');
 };
 const effort = (value) => text(value, /^(minimal|low|medium|high|xhigh|max|ultra)$/, 'effort');
-const status = (value) => text(value, /^(done|failed|abandoned|running|pending)$/, 'status');
+const status = (value) => text(value, /^(done|failed|abandoned|running|pending|pruned)$/, 'status');
 const setup = (r) => ({ model: model(r.model), effort: effort(r.effort) });
 const counts = (r, keys) => fields(r || {}, keys);
 const severity = (r) => counts(r, 'critical high medium low');
