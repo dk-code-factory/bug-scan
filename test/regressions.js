@@ -1229,7 +1229,7 @@ for (const name of ['bugs', 'perf']) test(`Workflow ${name} shell commands prese
     const start = prompt.startsWith('Run exactly ') ? 12 : 4;
     const end = prompt.indexOf(opts.label.startsWith('review ') ? '. If task' : '. Return');
     const command = prompt.slice(start, end);
-    const r = spawnSync('/bin/sh', ['-c', command], { encoding:'utf8' });
+    const r = spawnSync('/bin/sh', ['-c', command], { encoding:'utf8', timeout:5000, killSignal:'SIGKILL' });
     assert.equal(r.status, 0, r.stderr);
     const parsed = JSON.parse(r.stdout);
     assert.equal(parsed.store, storePath);
