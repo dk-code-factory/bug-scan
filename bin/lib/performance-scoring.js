@@ -13,7 +13,8 @@ const number = (v, name) => { if (!Number.isFinite(v) || v < 0) throw Error(`${n
 const integer = (v, name) => { number(v,name); if (!Number.isInteger(v)) throw Error(`${name} must be an integer`); };
 const reduction = (before, after) => Math.max(before, after) === 0 ? 0 : (before - after) / Math.max(before, after);
 // Equivalent workload partitions can accumulate slightly different floating-point totals.
-const sameTotal = (a, b) => a === b || Math.abs(a-b) <= 1e-12*Math.max(Math.abs(a),Math.abs(b));
+const sameTotal = (a, b) => Number.isFinite(a) && Number.isFinite(b)
+  && (a === b || Math.abs(a-b) <= 1e-12*Math.max(Math.abs(a),Math.abs(b)));
 const CONTRACT = `Performance context/scoring contract v2:
 Review: add context:{area_ids:[catalog IDs],trigger:"short activation description",relationship:"relationship to selected hot path, including maintenance/recovery/contention",scoring_type:"Hot|Warm|Cold"}. Cite supporting pinned source evidence. Hot means query/normal frequent foreground, Warm means conditional/preparation/maintenance, Cold means rare recovery/lifecycle. Explain classification, never infer measured frequency.
 Alternatives: add current:{assessment:"current implementation assessment",scope:{id:"shared scope",description:"complete production functions compared",functions:[{path,function,start,end}]},production_loc:integer|null,basis:"counted|estimated",support:"count/model and exclusions"}. Use complete functions, one common scope across ALL options, including retained code and new/deleted helpers; exclude tests/non-production. Count replacement lines once in changed LOC.

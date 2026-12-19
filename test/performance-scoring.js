@@ -55,6 +55,24 @@ test('shared resource baselines tolerate fractional partition roundoff at differ
   second.resources.changes[0].cpu.before=1e-20;
   assert.throws(()=>evaluate(a),/same current resource totals/);
 });
+test('shared baselines reject overflowed totals in unresolved partial models',()=>{
+  for (const resource of ['cpu','allocated_bytes']) {
+    for (const reverse of [false,true]) {
+      const a=assessment(),first=a.alternatives[0],partial=structuredClone(first);
+      partial.id='partial';partial.status='unresolved';partial.questions=['resource cost unknown'];
+      for (const alt of [first,partial]) {
+        const c=alt.resources.changes[0];
+        c.frequency=1;c.hit_probability=1;
+        c.cpu={before:1,after:1};c.allocated_bytes={before:1,after:1};
+      }
+      const c=partial.resources.changes[0];
+      c.frequency=2;c[resource]={before:1e308,after:null};
+      const other=resource==='cpu'?'allocated_bytes':'cpu';c[other]={before:.5,after:.5};
+      a.alternatives=reverse?[partial,first]:[first,partial];
+      assert.throws(()=>evaluate(a),/same current resource totals/);
+    }
+  }
+});
 test('formula includes total and changed LOC with negative best fixes preserved',()=>{
   const a=assessment(),alt=a.alternatives[0];
   alt.resources.changes[0].cpu={before:100,after:110};
