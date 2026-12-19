@@ -25,6 +25,7 @@ const RO_CMDS = ['git blame', 'git ls-files', 'git rev-parse', 'git cat-file',
   'grep', 'cat', 'head', 'tail', 'wc', 'ls', 'cut', 'tr', 'nl',
   'gh search', 'gh issue list', 'gh issue view', 'gh pr list', 'gh pr view', 'gh label list'];
 const ARG_PROMPT_MAX = 96 * 1024; // one argv string is capped at 128KB on Linux
+const stdinDirs = new Set();
 
 /**
  * A child's stdin as a file descriptor holding `data`, instead of a pipe. Under the Codex CLI sandbox
@@ -34,10 +35,19 @@ const ARG_PROMPT_MAX = 96 * 1024; // one argv string is capped at 128KB on Linux
  */
 function stdinFd(data) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-in-'));
+  stdinDirs.add(dir);
   const f = path.join(dir, 'stdin');
-  fs.writeFileSync(f, data ?? '', { mode: 0o600 });
-  const fd = fs.openSync(f, 'r');
-  fs.rmSync(dir, { recursive: true, force: true });
+  let fd;
+  const remove = () => { fs.rmSync(dir, { recursive: true, force: true }); stdinDirs.delete(dir); };
+  try {
+    fs.writeFileSync(f, data ?? '', { mode: 0o600 });
+    fd = fs.openSync(f, 'r');
+    remove();
+  } catch (e) {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch (closeError) { /* best effort */ } }
+    try { remove(); } catch (removeError) { /* retry at exit */ }
+    throw e;
+  }
   let open = true;
   return { fd, close() { if (open) { open = false; try { fs.closeSync(fd); } catch (e) { /* closed */ } } } };
 }
@@ -451,24 +461,29 @@ function resolve({ flagRunner, flagModel, storedModel, storedRunner }) {
 function extractJson(text) {
   const s = String(text || '').trim();
   try { return JSON.parse(s); } catch (e) { /* search */ }
-  for (let end = s.length - 1; end >= 0; end--) {
-    const c = s[end];
-    if (c !== '}' && c !== ']') continue;
-    const open = c === '}' ? '{' : '[';
-    let depth = 0, inStr = false;
-    for (let i = end; i >= 0; i--) {
-      const ch = s[i];
-      if (ch === '"') {
-        let bs = 0;
-        while (i - 1 - bs >= 0 && s[i - 1 - bs] === '\\') bs++;
-        if (bs % 2 === 0) inStr = !inStr; // an even run of backslashes escapes itself, not the quote
-      }
-      if (inStr) continue;
-      if (ch === c) depth++;
-      else if (ch === open && --depth === 0) {
-        try { return JSON.parse(s.slice(i, end + 1)); } catch (e) { break; }
-      }
+  const stack = [], candidates = [];
+  let inStr = false;
+  // Completed outer spans replace their children, so parsing never revisits overlapping text.
+  // Search from the final reply backwards, keeping complete spans inside unmatched delimiters.
+  for (let i = s.length - 1; i >= 0; i--) {
+    const ch = s[i];
+    if (ch === '"' && stack.length) {
+      let backslashes = 0;
+      while (i > 0 && s[i - 1] === '\\') { backslashes++; i--; }
+      if (backslashes % 2 === 0) inStr = !inStr;
+      continue;
     }
+    if (inStr) continue;
+    if (ch === '}' || ch === ']') stack.push({ ch, end: i + 1, children: candidates.length });
+    else if (ch === '{' || ch === '[') {
+      const close = stack.pop();
+      if (!close || close.ch !== (ch === '{' ? '}' : ']')) { stack.length = 0; continue; }
+      candidates.length = close.children;
+      candidates.push([i, close.end]);
+    }
+  }
+  for (const [start, end] of candidates) {
+    try { return JSON.parse(s.slice(start, end)); } catch (e) { /* earlier complete span */ }
   }
   return null;
 }
@@ -479,7 +494,7 @@ const networkScratchDirs = new Set();
 const promptDirs = new Set();
 // The runner exits synchronously on stop signals, before child close callbacks can clean up.
 process.once('exit', () => {
-  for (const dir of [...networkScratchDirs, ...promptDirs]) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ } }
+  for (const dir of [...networkScratchDirs, ...promptDirs, ...stdinDirs]) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ } }
 });
 
 /** Process birth identity, independent of a reusable numeric PID. */

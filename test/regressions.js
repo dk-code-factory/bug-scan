@@ -21,6 +21,68 @@ test('final unfenced JSON takes precedence over earlier fenced examples (scan 25
   }
 });
 
+test('reply JSON extraction scans malformed delimiters and parses disjoint spans', () => {
+  const final = { text: 'quoted " value \\', nested: [{ ok: true }] };
+  for (const reply of [
+    `}}] Earlier: {} Final: ${JSON.stringify(final)} done`,
+    `unfinished [ prefix ${JSON.stringify(final)}`,
+    `unfinished [ "quoted prefix ${JSON.stringify(final)}`,
+    `Example: {} Final: ${JSON.stringify(final)} trailing [invalid]`,
+    `Text "before" ${JSON.stringify(final)} text "after"`,
+  ]) assert.deepEqual(RN.extractJson(reply), final);
+  for (const reply of ['}}]]}', '{unquoted: true}', 'prefix [} suffix']) assert.equal(RN.extractJson(reply), null);
+  // Count parser input, without a timing assertion or a large workload: each fallback span is disjoint.
+  let parsedChars = 0;
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
+    module, require: (name) => name === './identity' ? require('../bin/lib/identity') : require(name),
+    process: { ...process, once() {} }, Buffer, setTimeout, clearTimeout,
+    JSON: { parse(text) { parsedChars += text.length; return JSON.parse(text); } },
+  });
+  const reply = 'prefix {bad:[{},{}]} ] } [invalid] trailing';
+  assert.equal(module.exports.extractJson(reply), null);
+  assert.ok(parsedChars <= reply.length * 2);
+});
+
+test('stdin preparation closes descriptors and removes files after each setup failure', () => {
+  for (const failure of ['write', 'open', 'remove']) {
+    let exists = false, open = false, removed = 0, exit;
+    const error = Error(`failed ${failure}`), module = { exports: {} };
+    const fakeFs = Object.create(fs);
+    Object.assign(fakeFs, {
+      mkdtempSync() { exists = true; return '/fixture/stdin'; },
+      writeFileSync() { if (failure === 'write') throw error; },
+      openSync() { if (failure === 'open') throw error; open = true; return 0; },
+      closeSync(fd) { assert.equal(fd, 0); assert.ok(open); open = false; },
+      rmSync() { if (++removed === 1 && failure === 'remove') throw error; exists = false; },
+    });
+    vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
+      module, require: (name) => name === 'fs' ? fakeFs : name === './identity' ? require('../bin/lib/identity') : require(name),
+      process: { ...process, once(event, fn) { assert.equal(event, 'exit'); exit = fn; } }, Buffer, setTimeout, clearTimeout,
+    });
+    assert.throws(() => module.exports.stdinFd('prompt'), (e) => e === error);
+    assert.equal(exists, false); assert.equal(open, false);
+    exit(); assert.equal(removed, failure === 'remove' ? 2 : 1);
+  }
+});
+
+test('stdin preparation retains failed removal for exit cleanup', () => {
+  let open = false, removable = false, removed = false, exit;
+  const module = { exports: {} }, error = Error('remove failed'), fakeFs = Object.create(fs);
+  Object.assign(fakeFs, {
+    mkdtempSync() { return '/fixture/stdin'; }, writeFileSync() {},
+    openSync() { open = true; return 4; }, closeSync() { open = false; },
+    rmSync() { if (!removable) throw error; removed = true; },
+  });
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
+    module, require: (name) => name === 'fs' ? fakeFs : name === './identity' ? require('../bin/lib/identity') : require(name),
+    process: { ...process, once(event, fn) { exit = fn; } }, Buffer, setTimeout, clearTimeout,
+  });
+  assert.throws(() => module.exports.stdinFd('prompt'), (e) => e === error);
+  assert.equal(open, false); assert.equal(removed, false);
+  removable = true; exit(); assert.equal(removed, true);
+});
+
 test('assessment JSON preserves outer syntax errors instead of extracting nested tasks (issue 66)', () => {
   const { extractAssessment } = require('../bin/lib/performance');
   const group = [{ taskId: 1, result: { note: 'alpha ](x) `code`' } }, { taskId: 2, result: { note: 'beta' } }];
@@ -1140,6 +1202,48 @@ async function workflow(name, args, agent, extra = {}) {
     };
     (async () => { ${source}\n})()`, context);
 }
+
+for (const fallback of [false, true]) test(`Workflow triage preserves claim text in paths${fallback ? ' with default agent fallback' : ''}`, async () => {
+  const args = { cli:'/work/claim 1/cli.js', root:'/work/claim 1/repo auto-triage claim files', home:'/work/claim 1/state',
+    runId:1, groups:1, lanes:1, costApproved:true, ownerPrefix:'a'.repeat(32) };
+  const prompts = [];
+  await workflow('auto-triage', args, async (prompt, opts) => {
+    prompts.push(prompt);
+    if (fallback && opts.agentType) throw Error('agent type bug-scan:triager not found');
+    const firstLine = prompt.split('\n')[0];
+    assert.ok(firstLine.includes(`node '${args.cli}' -C '${args.root}'`));
+    assert.ok(firstLine.endsWith(` auto-triage claim ${fallback ? '--rules ' : ''}1 --owner workflow-1-${args.ownerPrefix}-1`));
+    return { group:null, findings:0 };
+  });
+  assert.equal(prompts.length, fallback ? 2 : 1);
+});
+
+for (const name of ['bugs', 'perf']) test(`Workflow ${name} shell commands preserve apostrophes in every path`, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bugscan-workflow-'));
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  const cliPath = path.join(dir, "cli's file.js"), repoPath = path.join(dir, "repo's files"), storePath = path.join(dir, "store's files");
+  fs.mkdirSync(repoPath);
+  fs.writeFileSync(cliPath, 'console.log(JSON.stringify({argv:process.argv.slice(2),store:process.env.BUGSCAN_HOME}));');
+  const calls = [], owner = 'fixture-owner';
+  await workflow(name, { apiVersion:1, cliPath, repoPath, storePath, jobId:'job-1' }, async (prompt, opts) => {
+    const start = prompt.startsWith('Run exactly ') ? 12 : 4;
+    const end = prompt.indexOf(opts.label.startsWith('review ') ? '. If task' : '. Return');
+    const command = prompt.slice(start, end);
+    const r = spawnSync('/bin/sh', ['-c', command], { encoding:'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.store, storePath);
+    assert.deepEqual(parsed.argv.slice(0, 2), ['-C', repoPath]);
+    const argv = parsed.argv.slice(2); calls.push(argv);
+    if (calls.length === 1) return { type:name, work:[{runner:'claude',stage:'review',owner,claimArgs:['job','claim','job-1','--owner',owner]}] };
+    if (argv[1] === 'claim') return { submitted:false };
+    return {};
+  });
+  assert.deepEqual(calls, [
+    ['job','plan','job-1','--json'], ['job','claim','job-1','--owner',owner],
+    ['job','release','job-1','--owner',owner,'--json'], ['job','plan','job-1','--json'], ['status','--job','job-1','--json'],
+  ]);
+});
 
 for (const [name,args,command] of [
   ['calibrate',{calId:1},'calibrate run 1'], ['init',{initId:1},'init run 1'],

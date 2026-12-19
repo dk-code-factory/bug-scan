@@ -5,7 +5,7 @@ export const meta = {
   phases: [{ title: 'Selected stages', detail: 'ownership, source validation, cost admission and recovery are enforced by the CLI' }],
 }
 if (args.apiVersion !== 1 || !args.cliPath || !args.repoPath || !/^job-\d+$/.test(args.jobId || '')) throw Error('Expected {apiVersion:1,cliPath,repoPath,storePath?,jobId}')
-const word = (s) => `'${String(s).replace(/'/g, `'\''`)}'`
+const word = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 const prefix = `${args.storePath ? `BUGSCAN_HOME=${word(args.storePath)} ` : ''}node ${word(args.cliPath)} -C ${word(args.repoPath)}`
 const command = (argv) => `${prefix} ${argv.map(word).join(' ')}`
 const object = { type: 'object', additionalProperties: true }
