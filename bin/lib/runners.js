@@ -209,7 +209,10 @@ const RUNNERS = {
   },
   agy: {
     bins: ['agy'], vendor: 'google', stdin: false,
-    argv: (o) => ['-p', o.prompt, '--output-format', 'json', ...(o.full ? ['--dangerously-skip-permissions'] : []),
+    argv: (o) => ['-p', o.prompt, '--output-format', 'json', ...(o.full ? ['--dangerously-skip-permissions']
+      : ['--settings', JSON.stringify({ agentMode: '', toolPermission: 'request-review', permissions: {
+        allow: ['read_file(*)', ...RO_CMDS.map((c) => `command(${c})`)], deny: ['write_file(*)'],
+      } })]),
       ...(o.model ? ['--model', o.model] : []), ...extraArgs('agy', o)],
     parse(stdout) {
       const j = firstJson(stdout);
