@@ -56,11 +56,26 @@ test('spend readers reuse costs cached after their transcript-size snapshot', (t
   assert.deepEqual(f.sql('SELECT * FROM spend_files2'), cached);
 });
 
-test('init advancement reserves the round snapshot against concurrent coordinators', { timeout: 10000 }, async (t) => {
+test('init advancement reserves the round snapshot against concurrent coordinators', { timeout: 15000 }, async (t) => {
+  const commands = [];
+  let release;
+  const bounded = async (promise, ms, message) => {
+    let timer;
+    try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(Error(message)), ms); })]); }
+    finally { clearTimeout(timer); }
+  };
+  // Register process cleanup before fixture cleanup and before either coordinator can launch.
+  t.after(async () => {
+    if (release && fs.existsSync(path.dirname(release))) fs.writeFileSync(release, 'release');
+    for (const { child } of commands) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await bounded(Promise.allSettled(commands.map((c) => c.done)), 2000, 'coordinator cleanup timed out');
+  });
   const f = fixture(t); f.run(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8']);
   // Leave a running candidate with no rounds so the next decision must create its work.
   f.exec('DELETE FROM chunks; DELETE FROM files; DELETE FROM scans;');
-  const ready = path.join(f.dir, 'snapshot-ready'), release = path.join(f.dir, 'release'), preload = path.join(f.dir, 'pause.cjs');
+  const ready = path.join(f.dir, 'snapshot-ready'), arrived = path.join(f.dir, 'second-arrived');
+  release = path.join(f.dir, 'release');
+  const preload = path.join(f.dir, 'pause.cjs'), arrivalPreload = path.join(f.dir, 'arrive.cjs');
   fs.writeFileSync(preload, `const fs=require('node:fs'),{DatabaseSync}=require('node:sqlite');
     const prepare=DatabaseSync.prototype.prepare;let snapshots=0;
     DatabaseSync.prototype.prepare=function(sql){const st=prepare.call(this,sql);
@@ -68,17 +83,22 @@ test('init advancement reserves the round snapshot against concurrent coordinato
         st.all=(...args)=>{const rows=all(...args);if(++snapshots===2){fs.writeFileSync(${JSON.stringify(ready)},'ready');
           const until=Date.now()+5000;while(!fs.existsSync(${JSON.stringify(release)})){if(Date.now()>until)throw Error('snapshot release timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);}}
           return rows;};}return st;};`);
+  fs.writeFileSync(arrivalPreload, `require('node:fs').writeFileSync(${JSON.stringify(arrived)},'arrived');`);
   const original = f.env.NODE_OPTIONS; f.env.NODE_OPTIONS = `${original || ''} --require=${preload}`;
-  const first = asyncCommand(f, ['init', 'next', 1]);
-  t.after(() => { if (fs.existsSync(f.dir)) fs.writeFileSync(release, 'release'); first.child.kill('SIGKILL'); });
-  const deadline = Date.now() + 5000;
-  while (!fs.existsSync(ready)) { assert.ok(Date.now() < deadline, 'round snapshot not reached'); await new Promise((r) => setTimeout(r, 10)); }
-  if (original === undefined) delete f.env.NODE_OPTIONS; else f.env.NODE_OPTIONS = original;
+  const first = asyncCommand(f, ['init', 'next', 1]); commands.push(first);
+  const waitForFile = async (file, message) => {
+    const deadline = Date.now() + 3000;
+    while (!fs.existsSync(file)) { assert.ok(Date.now() < deadline, message); await new Promise((r) => setTimeout(r, 10)); }
+  };
+  await waitForFile(ready, 'round snapshot not reached');
   const competitor = f.db(); competitor.exec('PRAGMA busy_timeout=10');
   try { assert.throws(() => competitor.exec('UPDATE calibrations SET updated=updated'), /locked/); }
-  finally { competitor.close(); fs.writeFileSync(release, 'release'); }
-  const second = asyncCommand(f, ['init', 'next', 1]);
-  for (const r of await Promise.all([first.done, second.done])) assert.equal(r.code, 0, r.err);
+  finally { competitor.close(); }
+  f.env.NODE_OPTIONS = `${original || ''} --require=${arrivalPreload}`;
+  const second = asyncCommand(f, ['init', 'next', 1]); commands.push(second);
+  await waitForFile(arrived, 'second coordinator did not arrive');
+  fs.writeFileSync(release, 'release');
+  for (const r of await bounded(Promise.all(commands.map((c) => c.done)), 5000, 'coordinators did not finish')) assert.equal(r.code, 0, r.err);
   assert.equal(f.sql("SELECT COUNT(*) n FROM scans WHERE kind='cal'")[0].n, 1);
 });
 
