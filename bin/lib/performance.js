@@ -1284,7 +1284,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       const results = await Promise.allSettled(discoveries.slice(i, i + phaseLanes).map(async (t) => {
         let s = getScan(t.scan_id);
         if (h.pidAlive(s.workflow_task)) throw new Error(`trial scan ${s.id} already has a runner`);
-        if (s.status === 'stopped' || s.status === 'active' && !s.workflow_task) h.cmdContinue({ pos: [], f: { scan: String(s.id) } });
+        if (s.status === 'stopped' || s.status === 'active') h.cmdContinue({ pos: [], f: { scan: String(s.id) } });
         s = getScan(s.id);
         if (s.status === 'active') await h.cmdRun({ pos: [String(s.id)], f: { 'discovery-only': true } });
       }));
@@ -1299,7 +1299,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       // A failed discovery is resumable on the next invocation, never immediately retried
       // or converted to a repository-wide review by this execution.
       if (state(s.id)?.discovery_state !== 'done') return;
-      if (s.status === 'stopped' || s.status === 'active' && !s.workflow_task) h.cmdContinue({ pos: [], f: { scan: String(s.id) } });
+      if (s.status === 'stopped' || s.status === 'active') h.cmdContinue({ pos: [], f: { scan: String(s.id) } });
       s = getScan(s.id);
       if (s.status === 'active') await h.cmdRun({ pos: [String(s.id)], f: {} }, acquire);
     }));
