@@ -211,6 +211,8 @@ function create(h) {
     const maxUsd = f['max-usd'] === undefined ? null : Number(f['max-usd']);
     if (maxUsd !== null && (!Number.isFinite(maxUsd) || maxUsd <= 0)) fail('invalid_configuration','--max-usd must be positive');
     const j = tx(() => {
+      const current = db().prepare('SELECT status FROM scans WHERE id=?').get(scan.id);
+      if (!current || current.status === 'deleted') fail('not_found',`unknown scan ${scan.id}`);
       remember(scan,rows.map((r) => r.id));
       const config = { stages:configs,concurrency,groupSize,maxUsd };
       const id = db().prepare(`INSERT INTO stage_jobs(scan_id,commit_sha,type,target,selection_json,config_json,status,created,updated)

@@ -2215,3 +2215,107 @@ test('OpenCode preserves provider configuration while disabling read-only langua
   assert.deepEqual(RN.RUNNERS.opencode.env({ full: true }), {});
   assert.equal(process.env.OPENCODE_CONFIG_CONTENT, JSON.stringify(config));
 });
+
+test('historical finding views retain the submitted source after same-profile redetection', t => {
+  const f=fixture(t); f.profile(); const first=f.start();
+  const original={...bug,detail:'original explanation',evidence:'original evidence'};
+  f.drain(first,[original]);
+  const before=JSON.parse(f.run(['findings','show',1,'--scan',first,'--json'])).results[0];
+  f.write('src/a.js','function a() { return 1; }\n// changed source\n'); f.commit();
+  const second=f.start('p',['--force']); f.drain(second,[{...bug,detail:'new explanation',evidence:'new evidence'}]);
+  f.run(['triage',1,'--set','confirmed','--note','current annotation']);
+  for (const command of [['show',1],['list']]) {
+    const after=JSON.parse(f.run(['findings',...command,'--scan',first,'--json'])).results[0];
+    for (const key of ['commit_sha','detail','evidence','blob_sha','snippet','scanId']) assert.equal(after[key],before[key],key);
+    assert.equal(after.annotations.triage,'confirmed'); assert.equal(after.note,'current annotation');
+  }
+  assert.equal(JSON.parse(f.run(['findings','show',1,'--scan',second,'--json'])).results[0].detail,'new explanation');
+});
+
+for (const historical of [false,true]) test(`matched bug submissions preserve their own complete evidence (${historical?'older scan':'another profile'})`, t => {
+  const f=fixture(t); f.profile(); f.profile('other');
+  const first=f.start(); f.drain(first,[{...bug,detail:'first explanation',evidence:'first evidence'}]);
+  const older=historical ? f.start('other',['--force']) : null;
+  f.write('src/a.js','function a() { return 1; }\n// later revision\n'); f.commit();
+  if (historical) f.drain(f.start('p',['--force']),[{...bug,detail:'newest explanation',evidence:'newest evidence'}]);
+  const scan=older || f.start('other',['--force']);
+  f.drain(scan,[{...bug,detail:'submitted explanation',evidence:[{quote:'submitted evidence'}],confidence:0.91}]);
+  const row=JSON.parse(f.run(['findings','show',1,'--scan',scan,'--json'])).results[0];
+  assert.equal(row.detail,'submitted explanation'); assert.deepEqual(JSON.parse(row.evidence),[{quote:'submitted evidence'}]);
+  assert.equal(row.confidence,0.91); assert.equal(row.profile_name,'other'); assert.ok(!row.historyIncomplete);
+  const saved=JSON.parse(f.sql('SELECT payload_json FROM finding_observations WHERE scan_id=? AND finding_id=1',scan)[0].payload_json);
+  assert.equal(saved.detail,row.detail); assert.equal(saved.evidence,row.evidence);
+  assert.equal(saved.commit_sha,f.sql('SELECT commit_sha FROM scans WHERE id=?',scan)[0].commit_sha);
+});
+
+test('duplicate annotations join complete existing groups and retain sibling filing coverage', t => {
+  const f=fixture(t); f.profile(); f.drain(f.start(),[bug,...['leak','integer','validation'].map(category=>({...bug,category,title:`separate ${category} finding`}))]);
+  f.run(['dupes','merge',1,2]); f.run(['dupes','merge',3,4]); f.run(['link',2,'gh:acme/toy',99]);
+  f.run(['findings','update',3,'--triage','duplicate','--of',1,'--json']);
+  const rows=f.sql('SELECT group_id,finding_id,is_primary,manual FROM dupe_groups ORDER BY finding_id');
+  assert.deepEqual(rows.map(r=>r.finding_id),[1,2,3,4]); assert.equal(new Set(rows.map(r=>r.group_id)).size,1);
+  assert.equal(rows.filter(r=>r.is_primary).length,1); assert.ok(rows.every(r=>r.manual));
+  const dir=path.join(f.dir,'covered-drafts');
+  f.run(['render','--target','gh:acme/toy','--triage','any','--allow-unsearched','--out',dir]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'manifest.json'),'utf8')).drafts.length,0);
+});
+
+test('deleted scan labels can be reassigned and legacy stubs cannot shadow live scans', t => {
+  const f=fixture(t); f.profile(); const older=f.start(); f.drain(older);
+  const newer=f.start('p',['--force']); f.drain(newer,[bug]); f.run(['triage',1,'--set','confirmed']);
+  f.run(['scans','label',newer,'shared']); f.run(['scans','rm',newer]);
+  assert.equal(f.sql('SELECT label FROM scans WHERE id=?',newer)[0].label,null);
+  f.run(['scans','label',older,'shared']);
+  // Old stores may already have a deleted stub retaining the reassigned label.
+  f.exec(`UPDATE scans SET label='shared' WHERE id=${newer}`);
+  assert.equal(JSON.parse(f.run(['scans','show','shared','--json'])).scan.id,older);
+  assert.equal(JSON.parse(f.run(['status','--scan','shared','--json'])).scanId,older);
+});
+
+test('concurrent label assignments serialize the uniqueness check with the update', async t => {
+  const f=fixture(t); f.profile(); f.profile('other'); const scans=[f.start(),f.start('other')];
+  for (const scan of scans) f.drain(scan);
+  const lock=f.db(); lock.exec('BEGIN IMMEDIATE');
+  const workers=scans.map(scan=>asyncCommand(f,['scans','label',scan,'shared']));
+  try { await new Promise(resolve=>setTimeout(resolve,350)); } finally { lock.exec('COMMIT'); lock.close(); }
+  const results=await Promise.all(workers.map(w=>w.done));
+  assert.equal(results.filter(r=>r.code===0).length,1,JSON.stringify(results));
+  assert.match(results.find(r=>r.code!==0).err,/label shared is already scan/);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM scans WHERE label='shared' AND status!='deleted'")[0].n,1);
+});
+
+test('scan removal rechecks persisted stage jobs after obtaining its transaction', t => {
+  const f=fixture(t); f.profile(); const scan=f.start(); f.drain(scan,[bug]);
+  const d=f.db(), source=fs.readFileSync(CLI,'utf8');
+  const command=source.slice(source.indexOf('function cmdScans(a)'),source.indexOf('// ------------------------------------------------------------------ compare'));
+  const getScan=id=>d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+  const context={db:()=>d,scanByRef:()=>getScan(scan),getScan,pidAlive:()=>false,die:message=>{throw Error(message);},
+    tx:callback=>{
+      // Model an advance that committed after removal resolved its target but before its write lock.
+      d.prepare(`INSERT INTO stage_jobs(scan_id,commit_sha,type,target,selection_json,config_json,status,created,updated)
+        VALUES(?,?,'bugs','next','[]','{}','prepared','now','now')`).run(scan,getScan(scan).commit_sha);
+      d.exec('BEGIN IMMEDIATE'); try {return callback();} finally {d.exec('ROLLBACK');}
+    }};
+  try {
+    assert.throws(()=>vm.runInNewContext(command+`\ncmdScans({pos:['rm','${scan}'],f:{}});`,context),/persisted stage jobs/);
+    assert.equal(getScan(scan).status,'done'); assert.equal(d.prepare('SELECT COUNT(*) n FROM findings').get().n,1);
+    assert.ok(d.prepare('SELECT 1 FROM stage_jobs WHERE scan_id=?').get(scan));
+  } finally {d.close();}
+});
+
+test('stage preparation refuses a scan removed while it waited for the write lock', t => {
+  const f=fixture(t); f.profile(); const id=f.start(); f.drain(id,[bug]);
+  const d=f.db(), scan=d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+  const stages=require('../bin/lib/stages').create({db:()=>d,isPerf:()=>false,now:()=>new Date().toISOString(),
+    listFlag:value=>value===undefined?null:String(value).split(','),loadFindings:()=>d.prepare('SELECT * FROM findings').all(),
+    scanSpec:()=>({runner:'claude',model:'opus'}),types:['logic'],parseConcurrency:Number,forecast:()=>({}),
+    tx:callback=>{
+      d.prepare('DELETE FROM scans WHERE id=?').run(id);
+      d.exec('BEGIN IMMEDIATE'); try {return callback();} finally {d.exec('ROLLBACK');}
+    }});
+  try {
+    assert.throws(()=>stages.prepare(scan,{ids:'1'}),error=>error.code==='not_found' && /unknown scan/.test(error.message));
+    assert.equal(d.prepare('SELECT COUNT(*) n FROM stage_jobs').get().n,0);
+    assert.equal(d.prepare('SELECT COUNT(*) n FROM stage_tasks').get().n,0);
+  } finally {d.close();}
+});

@@ -82,6 +82,11 @@ function create(h) {
     }
     return scanStatus(getScan(s.id));
   }
+  function observationView(scan, row) {
+    const observation=stages.observe(scan,row.id);
+    const sourceFields=['commit_sha','path','line','end_line','title','detail','evidence','snippet','blob_sha','category','confidence','unit','profile_id','profile_name','scanId','historyIncomplete'];
+    return {...observation,...row,...Object.fromEntries(sourceFields.filter((key) => Object.hasOwn(observation,key)).map((key) => [key,observation[key]]))};
+  }
   async function findings(a) {
     const [sub='list',id]=a.pos;
     const aliases={update:'triage',confirm:'confirm',retype:'retype',link:'link',unlink:'unlink','sync-issues':'issues-sync'};
@@ -96,11 +101,11 @@ function create(h) {
     const s=scanOf(a.f);
     let rows=stages.load(s,{...a.f,...(sub==='show'?{ids:id}:{})});
     if (sub==='show' && !rows.length) fail('not_found',`finding ${id} not observed in scan ${s.id}`);
-    if (isPerf(s)) rows=VIEW.select(rows.map((r)=>h.perf.findingView({...stages.observe(s,r.id),...r},h.perf.details(r.id,s.id))),a.f);
+    if (isPerf(s)) rows=VIEW.select(rows.map((r)=>h.perf.findingView(observationView(s,r),h.perf.details(r.id,s.id))),a.f);
     if (a.f.limit !== undefined) {
       const limit=Number(a.f.limit); if (!Number.isInteger(limit)||limit<1) fail('invalid_selection','--limit must be positive'); rows=rows.slice(0,limit);
     }
-    const results=rows.map((r) => ({...stages.observe(s,r.id),...r,triage:({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[stages.state(s,r.id).triage?.result?.verdict] || r.triage,annotations:{triage:r.triage,confirmation:r.confirmation,type:r.type},reported_as:r.reported_as,stages:stages.state(s,r.id),
+    const results=rows.map((r) => ({...observationView(s,r),triage:({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[stages.state(s,r.id).triage?.result?.verdict] || r.triage,annotations:{triage:r.triage,confirmation:r.confirmation,type:r.type},reported_as:r.reported_as,stages:stages.state(s,r.id),
       ...(sub==='show'?{history:stages.history(s,r.id)}:{})}));
     return {scanId:s.id,type:isPerf(s)?'perf':'bugs',results,count:results.length};
   }
