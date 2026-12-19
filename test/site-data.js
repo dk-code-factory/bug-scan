@@ -97,6 +97,7 @@ test('triage export keeps incomplete costs unknown per repository and preserves 
   const store = path.join(dir, 'stores', 'fixture');
   const root = path.resolve(__dirname, '..');
   const env = { ...process.env, BUGSCAN_HOME: store, BUGSCAN_READONLY_REPO: '1',
+    TMPDIR: dir, TMP: dir, TEMP: dir,
     XDG_CONFIG_HOME: path.join(dir, 'config'), CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
   const init = spawnSync(process.execPath, [path.join(root, 'bin/bug-scan.js'), 'scans', '--json'],
     { cwd: root, env, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
