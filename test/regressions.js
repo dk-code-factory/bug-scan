@@ -13,6 +13,35 @@ const ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(ROOT, 'bin/bug-scan.js');
 const bug = { line: 1, severity: 'high', type: 'logic', category: 'logic', title: 'missing validation allows invalid data' };
 
+test('agy read-only workers pre-approve inspection and deny file writes (#78)', () => {
+  for (const mode of [{}, { full: false }, { full: false, network: true }]) {
+    const args = RN.RUNNERS.agy.argv({ prompt: 'review', model: 'test-model', extra: [], ...mode });
+    assert.ok(!args.includes('--dangerously-skip-permissions'));
+    assert.ok(args.includes('--settings'));
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+    assert.equal(settings.agentMode, '');
+    assert.equal(settings.toolPermission, 'request-review');
+    assert.deepEqual(settings.permissions.deny, ['write_file(*)']);
+    for (const rule of ['read_file(*)', 'command(grep)', 'command(head)', 'command(tail)',
+      'command(git ls-files)', 'command(gh issue view)', 'command(gh search)']) {
+      assert.ok(settings.permissions.allow.includes(rule), rule);
+    }
+    for (const rule of settings.permissions.allow) {
+      assert.ok(rule === 'read_file(*)' || /^command\((?:git (?:blame|ls-files|rev-parse|cat-file)|grep|cat|head|tail|wc|ls|cut|tr|nl|gh (?:search|issue (?:list|view)|pr (?:list|view)|label list))\)$/.test(rule), rule);
+    }
+    assert.deepEqual(args.slice(0, 4), ['-p', 'review', '--output-format', 'json']);
+    assert.deepEqual(args.slice(-2), ['--model', 'test-model']);
+  }
+});
+
+test('agy full-access workers retain permission bypass and explicit runner arguments (#78)', () => {
+  const extra = ['--settings', '{"showThinking":true}'];
+  const args = RN.RUNNERS.agy.argv({ prompt: 'verify', full: true, model: 'test-model', extra });
+  assert.deepEqual(args, ['-p', 'verify', '--output-format', 'json', '--dangerously-skip-permissions',
+    '--model', 'test-model', ...extra]);
+  assert.deepEqual(RN.RUNNERS.agy.argv({ prompt: 'review', extra }).slice(-extra.length), extra);
+});
+
 test('final unfenced JSON takes precedence over earlier fenced examples (scan 25)', () => {
   const final = { 'src/a.js': [bug] };
   for (const reply of [JSON.stringify(final), '```json\n' + JSON.stringify(final) + '\n```',
