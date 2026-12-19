@@ -150,24 +150,75 @@ test('detached resume preserves native claims until explicitly reclaimed',async 
   assert.notEqual(denied.status,0);assert.equal(JSON.parse(denied.stdout).error.code,'already_running');
   assert.equal(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task,null);
   assert.equal(f.sql('SELECT owner FROM stage_tasks')[0].owner,'native');
+  const stale='pid:2147483647:00000000000000000000';
+  f.exec(`UPDATE stage_jobs SET runner_task='${stale}'`);
+  for (const extra of [[],['--detach']]) {
+    const denied=f.cmd(['resume','--job',job.jobId,...extra,'--json']);
+    assert.notEqual(denied.status,0);assert.equal(JSON.parse(denied.stdout).error.code,'already_running');
+    assert.equal(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task,stale);
+    assert.equal(f.sql('SELECT owner FROM stage_tasks')[0].owner,'native');
+  }
   api(f,claimed.submitArgs.filter(x=>x!=='--json'),JSON.parse(fake(claimed.prompt)));
   assert.equal(api(f,['status','--job',job.jobId]).jobs[0].status,'completed');
   const rerun=api(f,['advance','--scan',id,'--all-ready','--rerun','--prepare']).jobs[0];
   api(f,['job','claim',rerun.jobId,'--owner','abandoned']);
-  api(f,['resume','--job',rerun.jobId,'--detach','--reclaim']);
+  let pid,identity;
   try {
+    api(f,['resume','--job',rerun.jobId,'--detach','--reclaim']);
+    pid=Number(f.sql('SELECT runner_task FROM stage_jobs WHERE id=?',Number(rerun.jobId.slice(4)))[0].runner_task?.split(':')[1]);
+    identity=RN.processIdentity(pid);
     await waitFor(()=>f.sql('SELECT status FROM stage_jobs WHERE id=?',Number(rerun.jobId.slice(4)))[0].status==='completed','detached reclaim did not complete');
     assert.equal(api(f,['status','--job',rerun.jobId]).jobs[0].status,'completed');
-  } finally { api(f,['stop','--job',rerun.jobId,'--now']); }
+  } finally {
+    if (!pid) {
+      pid=Number(f.sql('SELECT runner_task FROM stage_jobs WHERE id=?',Number(rerun.jobId.slice(4)))[0].runner_task?.split(':')[1]);
+      identity=RN.processIdentity(pid);
+    }
+    api(f,['stop','--job',rerun.jobId,'--now']);
+    await waitFor(()=>!identity || RN.processIdentity(pid)!==identity,'detached reclaim runner survived cleanup');
+  }
 });
-for (const stage of ['review','alternatives']) test(`saved schema-invalid ${stage} replies permit a fresh worker on resume`,t=>{
+for (const detached of [false,true]) test(`stale headless claims recover saved replies with detached=${detached}`,async t=>{
+  const {f,id}=ready(t);
+  const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+  const stale='pid:2147483647:00000000000000000000',owner=`${stale}:0:interrupted`;
+  const claimed=api(f,['job','claim',job.jobId,'--owner',owner]).task;
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  try {
+    d.prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(claimed.taskId,owner,fake(claimed.prompt),new Date().toISOString());
+    d.prepare("UPDATE stage_jobs SET status='queued',runner_task=? WHERE id=?").run(stale,Number(job.jobId.slice(4)));
+  } finally { d.close(); }
+  let pid,identity;
+  try {
+    api(f,['resume','--job',job.jobId,...(detached?['--detach']:[])]);
+    if (detached) {
+      pid=Number(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task?.split(':')[1]);
+      identity=RN.processIdentity(pid);
+      await waitFor(()=>f.sql('SELECT status FROM stage_jobs')[0].status==='completed','stale detached recovery did not complete');
+    }
+    assert.equal(api(f,['status','--job',job.jobId]).jobs[0].status,'completed');
+    assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs WHERE cost_operation=?',job.jobId)[0].n,0);
+  } finally {
+    if (detached) {
+      if (!pid) {
+        pid=Number(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task?.split(':')[1]);
+        identity=RN.processIdentity(pid);
+      }
+      api(f,['stop','--job',job.jobId,'--now']);
+      await waitFor(()=>!identity || RN.processIdentity(pid)!==identity,'stale recovery runner survived cleanup');
+    }
+  }
+});
+for (const [stage,field] of [['review','context'],['review','rationale'],['review','impact_description'],['alternatives','loc']]) test(`saved schema-invalid ${stage} ${field} replies permit a fresh worker on resume`,t=>{
   const {f,id}=ready(t);
   if (stage==='alternatives') api(f,['advance','--scan',id,'--all-ready']);
   const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
   const claimed=api(f,['job','claim',job.jobId,'--owner','interrupted']).task;
   assert.equal(claimed.stage,stage);
   const invalid=JSON.parse(fake(claimed.prompt));
-  if (stage==='review') delete invalid.context;
+  if (field==='context') delete invalid.context;
+  else if (field==='rationale') invalid.rationale={text:'invalid object'};
+  else if (field==='impact_description') invalid.impact_description=42;
   else invalid.alternatives[0].loc={min:-1,max:2};
   const submitted=f.cmd(claimed.submitArgs,invalid);
   assert.equal(JSON.parse(submitted.stdout).error.code,'invalid_result');
