@@ -15,7 +15,7 @@ if (!args.costApproved) return { approval_required:true, command:`${CLI} cost ch
 // costApproved is issued by auto-triage start/continue only after the persistent stage preflight.
 // Supervising hosts must run cost check triage-<runId> triage before replaying older saved NEXT objects.
 // Standing instructions live in agents/triager.md; host MCP tools stay available for tracker searches.
-const PROMPT = `Run: ${CLI} auto-triage claim ${args.runId}
+const prompt = (owner, rules = false) => `Run: ${CLI} auto-triage claim ${rules ? '--rules ' : ''}${args.runId} --owner ${shw(owner)}
 Then follow your instructions. Final reply: {"group": <id or null>, "findings": <findings submitted>}.`
 
 const SCHEMA = {
@@ -27,17 +27,17 @@ const SCHEMA = {
 // Plugin agents load at session start: fall back to the default agent (claim then prints the
 // triager instructions) when the plugin agent type is missing in this session.
 let pluginAgents = true
-async function run(prompt, opts) {
+async function run(owner, opts) {
   if (pluginAgents) {
     try {
-      return await agent(prompt, { ...opts, agentType: args.agentType || 'bug-scan:triager' })
+      return await agent(prompt(owner), { ...opts, agentType: args.agentType || 'bug-scan:triager' })
     } catch (e) {
       if (!/agent type .* not found/i.test(String(e && e.message || e))) throw e
       log('bug-scan:triager is not loaded in this session (restart Claude Code to use it); using the default agent')
       pluginAgents = false
     }
   }
-  return agent(prompt.replace(' auto-triage claim ', ' auto-triage claim --rules '), opts)
+  return agent(prompt(owner, true), opts)
 }
 
 const groups = args.groups || 0
@@ -56,7 +56,7 @@ await parallel(Array.from({ length: LANES }, () => async () => {
     const owner = `workflow-${args.runId}-${args.ownerPrefix}-${n}`
     let r = null
     try {
-      r = await run(PROMPT.replace(`claim ${args.runId}`, `claim ${args.runId} --owner ${owner}`), { label: `triage ${n}`, phase: 'Triage', schema: SCHEMA, ...(args.model ? { model: args.model } : {}), ...(args.effort ? { effort: args.effort } : {}) })
+      r = await run(owner, { label: `triage ${n}`, phase: 'Triage', schema: SCHEMA, ...(args.model ? { model: args.model } : {}), ...(args.effort ? { effort: args.effort } : {}) })
     } catch (e) { log(`triager failed: ${String(e && e.message || e)}`) }
     results.push(r)
     if (!r) {
