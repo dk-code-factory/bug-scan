@@ -1170,16 +1170,16 @@ function packPlan(files, budget, plan) {
     const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '.';
     // a file is never split: one file is always reviewed whole by one agent. A file larger than the
     // budget becomes a chunk of its own.
-    if (f.bytes > budget) { addAtom(`whole|${f.path}`, f.unit, dir, { path: f.path, bytes: f.bytes }); continue; }
+    if (f.bytes > budget) { addAtom(JSON.stringify(['whole', f.path]), f.unit, dir, { path: f.path, bytes: f.bytes }); continue; }
     const gi = groups.findIndex((m) => m(f.path));
-    const key = gi >= 0 ? `g${gi}|${f.unit}` : `${dir}|${stemKey(f.path)}`;
+    const key = gi >= 0 ? JSON.stringify(['group', gi, f.unit]) : JSON.stringify(['stem', dir, stemKey(f.path), f.unit]);
     addAtom(key, f.unit, dir, { path: f.path, bytes: f.bytes });
   }
   // a same-stem / planner group larger than the budget is reviewed file by file instead
   for (const [k, a] of [...atoms.entries()]) {
     if (a.items.length > 1 && a.bytes > budget) {
       atoms.delete(k);
-      for (const it of a.items) atoms.set(`${k}|${it.path}`, { unit: a.unit, dir: a.dir, items: [it], bytes: it.bytes });
+      for (const it of a.items) atoms.set(JSON.stringify(['split', k, it.path]), { unit: a.unit, dir: a.dir, items: [it], bytes: it.bytes });
     }
   }
   const prio = (u) => (unitMeta.get(u) && Number(unitMeta.get(u).priority)) || 0;
@@ -2702,6 +2702,11 @@ function initDecideSize(cal, sc, io) {
  * (stage, pruned, done), so it can be called again after a crash.
  */
 function initNext(initId) {
+  // Serialize the stored-round snapshot and all decisions based on it across coordinators.
+  return tx(() => initAdvance(initId));
+}
+
+function initAdvance(initId) {
   const d = db();
   const notes = [];
   let cals = initCals(initId);
@@ -2873,6 +2878,7 @@ function cmdInit(a) {
   if (sub === 'run') return cmdInitRun(a);
   const d = db();
   if (sub === 'start') {
+    if (a.f['threshold-usd'] !== undefined) COST.threshold(a.f['threshold-usd'], true);
     const models = [...new Set(listFlag(a.f.models ?? initDefaultModels()).map(modelId))];
     if (!models.length) die('--models: a nonempty comma-separated list of models');
     const prof = promptFromFlags(a.f);
@@ -2904,9 +2910,9 @@ function cmdInit(a) {
       const base = { profile_name: prof.name, commit_sha: commit, sample_json: sample, sample_bytes: smp.aBytes + smp.bBytes, medium_kb: medium,
         init_id: id, single, init_opts: JSON.stringify(io) };
       for (const p of plans) for (const x of p.list) initAddCal({ ...base, model: p.model }, x.effort, x.role, io.refine ? 'screen' : 'refined');
+      costs.config(`init-${id}`,a.f['threshold-usd']);
       return id;
     });
-    costs.config(`init-${initId}`,a.f['threshold-usd']);
     const { run, notes } = initNext(initId);
     const cands = initCals(initId);
     out(`init ${initId}: ${models.length} model(s), ${cands.length} candidate(s) [${cands.map(candLabel).join(', ')}]`);
@@ -3364,7 +3370,8 @@ function transcriptSpendUsd(scan) {
   let total = 0;
   for (const { p, size } of recentAgentTranscripts(since)) {
     const c = get.get(p);
-    if (c && c.size === size) { if (keys.has(c.scan_key)) total += c.usd; continue; }
+    // A concurrent reader may have consumed appended bytes after our file-size snapshot.
+    if (c && c.size >= size) { if (keys.has(c.scan_key)) total += c.usd; continue; }
     // ownership is decided once, from the task at the top of the file
     // scan_key NULL: the head did not show an owner yet (file still short); decide again now
     const decided = c && c.scan_key !== null;
