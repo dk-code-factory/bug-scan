@@ -3632,7 +3632,7 @@ function headBlobs() {
   return m;
 }
 
-function loadFindings(f, { defaultTriage = ['open', 'confirmed'] } = {}) {
+function loadFindings(f, { defaultTriage = ['open', 'confirmed'], project = (row) => row } = {}) {
   const d = db();
   const where = [];
   const params = [];
@@ -3715,6 +3715,7 @@ function loadFindings(f, { defaultTriage = ['open', 'confirmed'] } = {}) {
     FROM findings ${where.length ? 'WHERE ' + where.join(' AND ') : ''}`;
   let rows = d.prepare(sql).all(...params);
   rows.forEach((r) => { r.confirmation = r.observation_confirmation; delete r.observation_confirmation; });
+  rows = rows.map(project);
   const pm = pathMatcher(f.path);
   if (pm) rows = rows.filter((r) => pm(r.path));
   if (f.stale || f['no-stale'] || f.format === 'json' || f.format === 'csv' || f.format === 'md') {
@@ -6451,7 +6452,7 @@ function nativeStageRows(j,stage) {
   return result;
 }
 
-const stages = STAGES.create({db,tx,getScan,scanSpec,isPerf,now,listFlag,loadFindings,sortRows,runnableProfile,parseConcurrency,
+const stages = STAGES.create({db,tx,getScan,scanSpec,isPerf,now,listFlag,loadFindings,runnableProfile,parseConcurrency,
   forecast:(d) => costs.forecast(d),costConfig:(op,flag) => costs.config(op,flag),notice:(s) => process.stderr.write(s+'\n'),
   lsTree,catBlob,repoRoot,stateDir,agentCall,perfContext:(s,items) => perf.reviewContext(s,items),perfView:(s,r)=>perf.findingView(r,perf.details(r.id,s.id)),
   severities:SEVERITIES,types:TYPES,nativeRows:nativeStageRows,runnerTask,pidAlive,killRunner,detachSelf,onStopSignals,stopping:() => STOPPING});

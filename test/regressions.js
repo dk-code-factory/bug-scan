@@ -2230,6 +2230,20 @@ test('historical finding views retain the submitted source after same-profile re
     assert.equal(after.annotations.triage,'confirmed'); assert.equal(after.note,'current annotation');
   }
   assert.equal(JSON.parse(f.run(['findings','show',1,'--scan',second,'--json'])).results[0].detail,'new explanation');
+  for (const [scan,stale] of [[first,1],[second,0]]) {
+    for (const command of [['show',1],['list']]) {
+      const result=JSON.parse(f.run(['findings',...command,'--scan',scan,'--format','json','--json'])).results[0];
+      assert.equal(result.stale,stale);
+    }
+    for (const [flag,count] of [['--stale',stale],['--no-stale',1-stale]]) {
+      assert.equal(JSON.parse(f.run(['findings','list','--scan',scan,flag,'--json'])).count,count);
+      const selected=f.cmd(['advance','--scan',scan,'--all-ready',flag,'--dry-run','--json']);
+      const result=JSON.parse(selected.stdout);
+      if (count) {assert.equal(selected.status,0,selected.stderr);assert.equal(result.selection[0].findingId,1);}
+      else {assert.notEqual(selected.status,0);assert.equal(result.error.code,'empty_selection');}
+    }
+  }
+
 });
 
 for (const historical of [false,true]) test(`matched bug submissions preserve their own complete evidence (${historical?'older scan':'another profile'})`, t => {
@@ -2341,7 +2355,7 @@ test('stage preparation refuses a scan removed while it waited for the write loc
   const f=fixture(t); f.profile(); const id=f.start(); f.drain(id,[bug]);
   const d=f.db(), scan=d.prepare('SELECT * FROM scans WHERE id=?').get(id);
   const stages=require('../bin/lib/stages').create({db:()=>d,isPerf:()=>false,now:()=>new Date().toISOString(),
-    listFlag:value=>value===undefined?null:String(value).split(','),loadFindings:()=>d.prepare('SELECT * FROM findings').all(),sortRows:rows=>rows,
+    listFlag:value=>value===undefined?null:String(value).split(','),loadFindings:()=>d.prepare('SELECT * FROM findings').all(),
     scanSpec:()=>({runner:'claude',model:'opus'}),types:['logic'],parseConcurrency:Number,forecast:()=>({}),
     tx:callback=>{
       d.prepare('DELETE FROM scans WHERE id=?').run(id);

@@ -139,9 +139,9 @@ function create(h) {
     const locSort=h.listFlag(f.sort)?.find((s) => s.startsWith('loc'));
     const scoreSort=isPerf(scan) && (!f.sort || h.listFlag(f.sort).some((s)=>s.startsWith('score')));
     const rows=h.loadFindings({...f,scan:String(scan.id),triage:['all'],confirmation:undefined,severity:undefined,text:undefined,
-      category:undefined,'min-confidence':undefined,unit:undefined,sort:'id','include-gone':true}).map((r) => observationView(scan,r));
+      category:undefined,'min-confidence':undefined,unit:undefined,sort:locSort || scoreSort?'id':f.sort,'include-gone':true},
+      {project:(r) => observationView(scan,r)});
     const selected=filter(scan,rows,f);
-    if (!locSort && !scoreSort) h.sortRows(selected,f.sort);
     if (locSort) {
       const size=(r) => {const a=state(scan,r.id).alternatives?.result;return a?.alternatives.find((x) => x.id===a.preferred)?.loc.max ?? null;};
       selected.sort((a,b) => size(a)===null?size(b)===null?a.id-b.id:1:size(b)===null?-1:(size(a)-size(b))*(locSort.endsWith(':desc')?-1:1));
