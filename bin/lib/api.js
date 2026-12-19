@@ -75,8 +75,8 @@ function create(h) {
       await h.legacy('stop',{...a,pos:[]});
     } else if (command==='resume') {
       if (s.status!=='done' && !h.pidAlive(s.workflow_task)) {
-        await h.legacy('continue',{pos:[],f:{scan:String(s.id),'hot-paths':a.f['hot-paths']}});
-        await h.runScan(getScan(s.id),a.f);
+        await h.legacy('continue',{pos:[],f:{...a.f,scan:String(s.id)}});
+        if (!a.f.prepare) await h.runScan(getScan(s.id),a.f);
       }
       for (const j of stages.list(s)) if (j.status!=='completed' && j.status!=='running') await stages.run(j.jobId,a.f);
     }
