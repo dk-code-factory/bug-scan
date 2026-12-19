@@ -12,6 +12,9 @@ const text = (v, name) => { if (typeof v !== 'string' || !v.trim()) throw Error(
 const number = (v, name) => { if (!Number.isFinite(v) || v < 0) throw Error(`${name} must be nonnegative and finite`); };
 const integer = (v, name) => { number(v,name); if (!Number.isInteger(v)) throw Error(`${name} must be an integer`); };
 const reduction = (before, after) => Math.max(before, after) === 0 ? 0 : (before - after) / Math.max(before, after);
+// Equivalent workload partitions can accumulate slightly different floating-point totals.
+const sameTotal = (a, b) => Number.isFinite(a) && Number.isFinite(b)
+  && (a === b || Math.abs(a-b) <= 1e-12*Math.max(Math.abs(a),Math.abs(b)));
 const CONTRACT = `Performance context/scoring contract v2:
 Review: add context:{area_ids:[catalog IDs],trigger:"short activation description",relationship:"relationship to selected hot path, including maintenance/recovery/contention",scoring_type:"Hot|Warm|Cold"}. Cite supporting pinned source evidence. Hot means query/normal frequent foreground, Warm means conditional/preparation/maintenance, Cold means rare recovery/lifecycle. Explain classification, never infer measured frequency.
 Alternatives: add current:{assessment:"current implementation assessment",scope:{id:"shared scope",description:"complete production functions compared",functions:[{path,function,start,end}]},production_loc:integer|null,basis:"counted|estimated",support:"count/model and exclusions"}. Use complete functions, one common scope across ALL options, including retained code and new/deleted helpers; exclude tests/non-production. Count replacement lines once in changed LOC.
@@ -74,6 +77,8 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
       }
       if (Math.abs(shares-1) > 1e-9) throw Error('LOC weighting shares must sum to 1');
       if (!Array.isArray(r.changes) || !r.changes.length) throw Error('resource changes required');
+      const types = new Set([...r.loc_mix,...r.changes].map((x)=>x.type));
+      if (types.size === 1 && !types.has(a.context?.scoring_type)) throw Error('single-type models must use the review scoring type');
       totals = {cpu:{before:0,after:0},allocated_bytes:{before:0,after:0}};
       resource = {cpu:0,allocated_bytes:0};
       const contributions = [];
@@ -97,7 +102,7 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
       }
       const baseline={scope:r.scope,unit:r.cpu_unit,cpu:totals.cpu.before,allocated_bytes:totals.allocated_bytes.before};
       if (resourceBaseline && (baseline.scope!==resourceBaseline.scope || baseline.unit!==resourceBaseline.unit
-        || ['cpu','allocated_bytes'].some((k)=>baseline[k]!==null && resourceBaseline[k]!==null && baseline[k]!==resourceBaseline[k]))) throw Error('alternatives must share the same current resource totals, scope and CPU unit');
+        || ['cpu','allocated_bytes'].some((k)=>baseline[k]!==null && resourceBaseline[k]!==null && !sameTotal(baseline[k],resourceBaseline[k])))) throw Error('alternatives must share the same current resource totals, scope and CPU unit');
       resourceBaseline=resourceBaseline ? {...baseline,...Object.fromEntries(['cpu','allocated_bytes'].map((k)=>[k,resourceBaseline[k] ?? baseline[k]]))} : baseline;
       for (const k of Object.keys(resource)) {
         if (totals[k].before===null || totals[k].after===null) { resource[k]=null; continue; }
