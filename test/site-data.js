@@ -98,7 +98,8 @@ test('triage export keeps incomplete costs unknown per repository and preserves 
   const root = path.resolve(__dirname, '..');
   const env = { ...process.env, BUGSCAN_HOME: store, BUGSCAN_READONLY_REPO: '1',
     XDG_CONFIG_HOME: path.join(dir, 'config'), CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
-  const init = spawnSync(process.execPath, [path.join(root, 'bin/bug-scan.js'), 'scans', '--json'], { cwd: root, env, encoding: 'utf8' });
+  const init = spawnSync(process.execPath, [path.join(root, 'bin/bug-scan.js'), 'scans', '--json'],
+    { cwd: root, env, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
   assert.equal(init.status, 0, init.stderr);
   const db = new DatabaseSync(path.join(store, 'codescan.db'));
   try {
@@ -120,7 +121,7 @@ test('triage export keeps incomplete costs unknown per repository and preserves 
   const config = path.join(dir, 'config.json'), out = path.join(dir, 'data.json');
   fs.writeFileSync(config, JSON.stringify({ stores: { fixture: { scans: { 1: 'repo-a', 2: 'repo-b' } } } }));
   const exported = spawnSync(process.execPath, [path.join(root, 'bin/site-export.js'), '--home', path.dirname(store), '--config', config, '--out', out],
-    { cwd: root, env, encoding: 'utf8' });
+    { cwd: root, env, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
   assert.equal(exported.status, 0, exported.stderr);
   const data = JSON.parse(fs.readFileSync(out, 'utf8'));
   validateSiteData(data);
