@@ -595,6 +595,22 @@ test('benchmark checks every trial owner before starting parallel discovery', (t
   assert.equal(f.sql("SELECT COUNT(*) n FROM perf_scans WHERE discovery_state='pending'")[0].n, 3);
 });
 
+test('benchmark continuation reclaims review chunks from dead trial runners in one invocation', (t) => {
+  const f = fixture(t); f.profile('base');
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  const trials = f.sql('SELECT scan_id FROM perf_trials');
+  for (const { scan_id: id } of trials) {
+    f.run(['run', id, '--discovery-only']);
+    assert.ok(f.claim(id, 'orphaned-reviewer'));
+    f.exec(`UPDATE scans SET workflow_task='pid:2147483647' WHERE id=${id}`);
+  }
+  assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE state='claimed'")[0].n, 3);
+  f.run(['perf', 'benchmark', 'continue', 1]);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE state='claimed'")[0].n, 0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM scans WHERE status='done'")[0].n, 3);
+  assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])).complete, true);
+});
+
 test('Workflow performance entry uses the identical pinned executor with fake runners', async (t) => {
   const f = fixture(t, 'claude'); f.profile(); const id = f.start();
   const script = fs.readFileSync(path.resolve(__dirname, '../workflows/scan.js'), 'utf8').replace(/^export const meta =/, 'const meta =');

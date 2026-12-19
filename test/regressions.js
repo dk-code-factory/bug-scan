@@ -13,6 +13,135 @@ const ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(ROOT, 'bin/bug-scan.js');
 const bug = { line: 1, severity: 'high', type: 'logic', category: 'logic', title: 'missing validation allows invalid data' };
 
+for (const bytes of [100, 5000]) test(`same-stem files retain their planned units at ${bytes} bytes`, (t) => {
+  const f = fixture(t, { 'src/foo.c': ' '.repeat(bytes), 'src/foo.h': ' '.repeat(bytes) });
+  f.profile(); const scan = f.start();
+  f.run(['apply-plan', scan], { units: [
+    { name: 'implementation', globs: ['src/foo.c'], priority: 1, hint: 'Inspect implementation details' },
+    { name: 'interface', globs: ['src/foo.h'], priority: 2, hint: 'Inspect public declarations' },
+  ] });
+  const chunks = f.sql("SELECT unit,items_json FROM chunks WHERE scan_id=? AND state='pending' ORDER BY ord", scan);
+  assert.deepEqual(chunks.map((c) => [c.unit, JSON.parse(c.items_json).map((i) => i.path)]),
+    [['interface', ['src/foo.h']], ['implementation', ['src/foo.c']]]);
+  const claim = f.run(['claim', scan]);
+  assert.match(claim, /unit interface/); assert.match(claim, /Inspect public declarations/);
+});
+
+test('delimiter characters in stems and unit names preserve distinct packing atoms', (t) => {
+  const f = fixture(t, { 'src/foo.c': ' '.repeat(100), 'src/foo|a.h': ' '.repeat(100) });
+  f.profile(); const scan = f.start();
+  f.run(['apply-plan', scan], { units: [
+    { name: 'a|b', globs: ['src/foo.c'], priority: 1, hint: 'Inspect implementation details' },
+    { name: 'b', globs: ['src/foo|a.h'], priority: 2, hint: 'Inspect public declarations' },
+  ] });
+  const chunks = f.sql("SELECT unit,items_json FROM chunks WHERE scan_id=? AND state='pending' ORDER BY ord", scan);
+  assert.deepEqual(chunks.map((c) => [c.unit, JSON.parse(c.items_json).map((i) => i.path)]),
+    [['b', ['src/foo|a.h']], ['a|b', ['src/foo.c']]]);
+  assert.match(f.run(['claim', scan]), /Inspect public declarations/);
+});
+
+test('splitting planner groups preserves delimiter-bearing units and every file', (t) => {
+  const f = fixture(t, { 'src/foo.c': ' '.repeat(5000), 'src/foo.h': ' '.repeat(5000), 'src/foo.js': ' '.repeat(100) });
+  f.profile(); const scan = f.start();
+  f.run(['apply-plan', scan], { groups: ['src/'], units: [
+    { name: 'a', globs: ['src/foo.c', 'src/foo.h'], priority: 1, hint: 'Inspect implementation details' },
+    { name: 'a|src/foo.c', globs: ['src/foo.js'], priority: 2, hint: 'Inspect public declarations' },
+  ] });
+  const chunks = f.sql("SELECT unit,items_json FROM chunks WHERE scan_id=? AND state='pending' ORDER BY ord", scan);
+  assert.deepEqual(chunks.map((c) => [c.unit, JSON.parse(c.items_json).map((i) => i.path)]),
+    [['a|src/foo.c', ['src/foo.js']], ['a', ['src/foo.c']], ['a', ['src/foo.h']]]);
+  const claim = f.run(['claim', scan]); assert.match(claim, /Inspect public declarations/);
+  const chunk = Number(claim.match(/^CHUNK (\d+)/)[1]);
+  f.run(['submit', scan, chunk, '--file', 'src/foo.js'], []); f.drain(scan);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'done');
+});
+
+for (const threshold of ['invalid', '-1', 'Infinity']) test(`invalid init threshold ${threshold} preserves the running benchmark`, (t) => {
+  const f = fixture(t); f.run(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8']);
+  const before = f.sql('SELECT * FROM calibrations'), scans = f.sql('SELECT * FROM scans'), config = f.sql('SELECT * FROM config ORDER BY key');
+  const profiles = f.sql('SELECT * FROM profiles'), promptFile = path.join(f.dir, 'replacement-prompt.md');
+  fs.writeFileSync(promptFile, 'Replacement prompt must not change a rejected benchmark.');
+  const r = f.cmd(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8', '--prompt', 'default', '--prompt-file', promptFile, `--threshold-usd=${threshold}`]);
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /threshold-usd/);
+  assert.deepEqual(f.sql('SELECT * FROM calibrations'), before);
+  assert.deepEqual(f.sql('SELECT * FROM scans'), scans);
+  assert.deepEqual(f.sql('SELECT * FROM config ORDER BY key'), config);
+  assert.deepEqual(f.sql('SELECT * FROM profiles'), profiles);
+  assert.match(f.run(['init', 'next', 1]), /RUN/);
+  assert.ok(!f.run(['claim', scans[0].id]).includes('Replacement prompt must not change a rejected benchmark.'));
+});
+
+test('spend readers reuse costs cached after their transcript-size snapshot', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start('p', ['--max-usd', '1']);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'agent-review.jsonl');
+  fs.writeFileSync(file, [
+    { type: 'user', message: { content: `Run: BUGSCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${scan}` } },
+    { type: 'assistant', message: { id: 'cost', model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } },
+  ].map(JSON.stringify).join('\n') + '\n');
+  assert.match(f.run(['limits', '--scan', scan]), /spend: \$1\.20/);
+  const cached = f.sql('SELECT * FROM spend_files2'), d = f.db(); t.after(() => d.close());
+  const source = fs.readFileSync(CLI, 'utf8');
+  const fn = source.slice(source.indexOf('function transcriptSpendUsd('), source.indexOf('/** One snapshot per Claude config dir'));
+  const context = { fs, Buffer, db: () => d, cfgGet: () => '4', transcriptKeys: () => new Set([cached[0].scan_key]),
+    SHW_RE: '\\S+', recentAgentTranscripts: () => [{ p: file, size: cached[0].size - 10 }], scan: f.sql('SELECT * FROM scans WHERE id=?', scan)[0] };
+  assert.equal(vm.runInNewContext(fn + '\ntranscriptSpendUsd(scan)', context), 1.2);
+  assert.deepEqual(f.sql('SELECT * FROM spend_files2'), cached);
+});
+
+test('init advancement reserves the round snapshot against concurrent coordinators', { timeout: 15000 }, async (t) => {
+  const commands = [];
+  let release;
+  const bounded = async (promise, ms, message) => {
+    let timer;
+    try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(Error(message)), ms); })]); }
+    finally { clearTimeout(timer); }
+  };
+  // Register process cleanup before fixture cleanup and before either coordinator can launch.
+  t.after(async () => {
+    if (release && fs.existsSync(path.dirname(release))) fs.writeFileSync(release, 'release');
+    for (const { child } of commands) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await bounded(Promise.allSettled(commands.map((c) => c.done)), 2000, 'coordinator cleanup timed out');
+  });
+  const f = fixture(t); f.run(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8']);
+  // Leave a running candidate with no rounds so the next decision must create its work.
+  f.exec('DELETE FROM chunks; DELETE FROM files; DELETE FROM scans;');
+  const ready = path.join(f.dir, 'snapshot-ready'), arrived = path.join(f.dir, 'second-arrived');
+  release = path.join(f.dir, 'release');
+  const preload = path.join(f.dir, 'pause.cjs'), arrivalPreload = path.join(f.dir, 'arrive.cjs');
+  fs.writeFileSync(preload, `const fs=require('node:fs'),{DatabaseSync}=require('node:sqlite');
+    const prepare=DatabaseSync.prototype.prepare;let snapshots=0;
+    DatabaseSync.prototype.prepare=function(sql){const st=prepare.call(this,sql);
+      if(sql.startsWith('SELECT id, options_json, status, workflow_task FROM scans')){const all=st.all.bind(st);
+        st.all=(...args)=>{const rows=all(...args);if(++snapshots===2){fs.writeFileSync(${JSON.stringify(ready)},'ready');
+          const until=Date.now()+5000;while(!fs.existsSync(${JSON.stringify(release)})){if(Date.now()>until)throw Error('snapshot release timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);}}
+          return rows;};}return st;};`);
+  fs.writeFileSync(arrivalPreload, `const fs=require('node:fs'),{DatabaseSync}=require('node:sqlite');
+    const prepare=DatabaseSync.prototype.prepare,exec=DatabaseSync.prototype.exec;let readInit=false;
+    DatabaseSync.prototype.prepare=function(sql){const st=prepare.call(this,sql);
+      if(sql==='SELECT * FROM calibrations WHERE init_id=? ORDER BY id'){const all=st.all.bind(st);st.all=(...args)=>{const rows=all(...args);readInit=true;return rows;};}return st;};
+    DatabaseSync.prototype.exec=function(sql){if(readInit&&sql==='BEGIN IMMEDIATE'){readInit=false;exec.call(this,'PRAGMA busy_timeout=10');
+      try{return exec.call(this,sql);}catch(e){if(!/database (?:table )?is locked/i.test(e.message))throw e;fs.writeFileSync(${JSON.stringify(arrived)},'blocked');}
+      finally{exec.call(this,'PRAGMA busy_timeout=30000');}}return exec.call(this,sql);};`);
+  const original = f.env.NODE_OPTIONS; f.env.NODE_OPTIONS = `${original || ''} --require=${preload}`;
+  const first = asyncCommand(f, ['init', 'next', 1]); commands.push(first);
+  const waitForFile = async (file, message) => {
+    const deadline = Date.now() + 3000;
+    while (!fs.existsSync(file)) { assert.ok(Date.now() < deadline, message); await new Promise((r) => setTimeout(r, 10)); }
+  };
+  await waitForFile(ready, 'round snapshot not reached');
+  const competitor = f.db(); competitor.exec('PRAGMA busy_timeout=10');
+  try { assert.throws(() => competitor.exec('UPDATE calibrations SET updated=updated'), /locked/); }
+  finally { competitor.close(); }
+  f.env.NODE_OPTIONS = `${original || ''} --require=${arrivalPreload}`;
+  const second = asyncCommand(f, ['init', 'next', 1]); commands.push(second);
+  await waitForFile(arrived, 'second coordinator did not arrive');
+  assert.equal(fs.readFileSync(arrived, 'utf8'), 'blocked');
+  fs.writeFileSync(release, 'release');
+  for (const r of await bounded(Promise.all(commands.map((c) => c.done)), 5000, 'coordinators did not finish')) assert.equal(r.code, 0, r.err);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM scans WHERE kind='cal'")[0].n, 1);
+});
+
 test('agy read-only workers pre-approve inspection and deny file writes (#78)', () => {
   for (const mode of [{}, { full: false }, { full: false, network: true }]) {
     const args = RN.RUNNERS.agy.argv({ prompt: 'review', model: 'test-model', extra: [], ...mode });
