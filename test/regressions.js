@@ -187,9 +187,14 @@ test('reply JSON extraction scans malformed delimiters and parses disjoint spans
     `unfinished [ "quoted prefix ${JSON.stringify(final)}`,
     `Example: {} Final: ${JSON.stringify(final)} trailing [invalid]`,
     `Text "before" ${JSON.stringify(final)} text "after"`,
+    `Final: ${JSON.stringify(final)} Note: "]"`,
+    `Final: ${JSON.stringify(final)} Note: "]`,
+    `Final: ${JSON.stringify(final)} trailing "`,
+    `unfinished [ "prefix ${JSON.stringify(final)} Note: "]"`,
   ]) assert.deepEqual(RN.extractJson(reply), final);
+  assert.deepEqual(RN.extractJson('Result: [1] Note: "]"'), [1]);
   for (const reply of ['}}]]}', '{unquoted: true}', 'prefix [} suffix']) assert.equal(RN.extractJson(reply), null);
-  // Count parser input, without a timing assertion or a large workload: each fallback span is disjoint.
+  // Count parser input: the whole-reply attempt plus disjoint spans from each of the two passes.
   let parsedChars = 0;
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
@@ -199,7 +204,7 @@ test('reply JSON extraction scans malformed delimiters and parses disjoint spans
   });
   const reply = 'prefix {bad:[{},{}]} ] } [invalid] trailing';
   assert.equal(module.exports.extractJson(reply), null);
-  assert.ok(parsedChars <= reply.length * 2);
+  assert.ok(parsedChars <= reply.length * 3);
 });
 
 test('stdin preparation closes descriptors and removes files after each setup failure', () => {

@@ -464,28 +464,35 @@ function resolve({ flagRunner, flagModel, storedModel, storedRunner }) {
 function extractJson(text) {
   const s = String(text || '').trim();
   try { return JSON.parse(s); } catch (e) { /* search */ }
-  const stack = [], candidates = [];
-  let inStr = false;
-  // Completed outer spans replace their children, so parsing never revisits overlapping text.
-  // Search from the final reply backwards, keeping complete spans inside unmatched delimiters.
-  for (let i = s.length - 1; i >= 0; i--) {
-    const ch = s[i];
-    if (ch === '"' && stack.length) {
-      let backslashes = 0;
-      while (i > 0 && s[i - 1] === '\\') { backslashes++; i--; }
-      if (backslashes % 2 === 0) inStr = !inStr;
-      continue;
+  const scan = (inStr) => {
+    const stack = [], candidates = [];
+    // Completed outer spans replace their children, keeping candidates disjoint within this pass.
+    for (let i = s.length - 1; i >= 0; i--) {
+      const ch = s[i];
+      if (ch === '"') {
+        let backslashes = 0;
+        while (i > 0 && s[i - 1] === '\\') { backslashes++; i--; }
+        if (backslashes % 2 === 0) inStr = !inStr;
+        continue;
+      }
+      if (inStr) continue;
+      if (ch === '}' || ch === ']') stack.push({ ch, end: i + 1, children: candidates.length });
+      else if (ch === '{' || ch === '[') {
+        const close = stack.pop();
+        if (!close || close.ch !== (ch === '{' ? '}' : ']')) { stack.length = 0; continue; }
+        candidates.length = close.children;
+        candidates.push([i, close.end]);
+      }
     }
-    if (inStr) continue;
-    if (ch === '}' || ch === ']') stack.push({ ch, end: i + 1, children: candidates.length });
-    else if (ch === '{' || ch === '[') {
-      const close = stack.pop();
-      if (!close || close.ch !== (ch === '{' ? '}' : ']')) { stack.length = 0; continue; }
-      candidates.length = close.children;
-      candidates.push([i, close.end]);
-    }
-  }
-  for (const [start, end] of candidates) {
+    return candidates;
+  };
+  // Prose can end inside or outside quotes. Try both states, merging candidates by their end.
+  const first = scan(false), second = scan(true);
+  let a = 0, b = 0;
+  while (a < first.length || b < second.length) {
+    const left = first[a], right = second[b];
+    const takeFirst = !right || (left && (left[1] > right[1] || (left[1] === right[1] && left[0] <= right[0])));
+    const [start, end] = takeFirst ? first[a++] : second[b++];
     try { return JSON.parse(s.slice(start, end)); } catch (e) { /* earlier complete span */ }
   }
   return null;
