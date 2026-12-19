@@ -111,6 +111,7 @@ for r in claude codex gemini agy copilot cursor opencode; do
 done
 has "$(grep '^codex ' "$FAKE_LOG" | head -1)" '--sandbox read-only' && ok codex-read-only || bad codex-read-only
 has "$(grep '^claude ' "$FAKE_LOG" | head -1)" '--disallowedTools Edit,Write' && ok claude-read-only || bad claude-read-only
+has "$(grep '^agy ' "$FAKE_LOG" | head -1)" '--settings' && ! has "$(grep '^agy ' "$FAKE_LOG" | head -1)" '--dangerously-skip-permissions' && ok agy-read-only || bad agy-read-only
 has "$(grep '^copilot ' "$FAKE_LOG" | head -1)" '--deny-tool write' && ok copilot-read-only || bad copilot-read-only
 
 # --- invalid reply → one fix-up agent, then stored
