@@ -2244,3 +2244,169 @@ test('OpenCode preserves provider configuration while disabling read-only langua
   assert.deepEqual(RN.RUNNERS.opencode.env({ full: true }), {});
   assert.equal(process.env.OPENCODE_CONFIG_CONTENT, JSON.stringify(config));
 });
+
+test('historical finding views retain the submitted source after same-profile redetection', t => {
+  const f=fixture(t); f.profile(); const first=f.start();
+  const original={...bug,detail:'original explanation',evidence:'original evidence'};
+  f.drain(first,[original]);
+  const before=JSON.parse(f.run(['findings','show',1,'--scan',first,'--json'])).results[0];
+  f.write('src/a.js','function a() { return 1; }\n// changed source\n'); f.commit();
+  const second=f.start('p',['--force']); f.drain(second,[{...bug,detail:'new explanation',evidence:'new evidence'}]);
+  f.run(['triage',1,'--set','confirmed','--note','current annotation']);
+  for (const command of [['show',1],['list']]) {
+    const after=JSON.parse(f.run(['findings',...command,'--scan',first,'--json'])).results[0];
+    for (const key of ['commit_sha','detail','evidence','blob_sha','snippet','scanId']) assert.equal(after[key],before[key],key);
+    assert.equal(after.annotations.triage,'confirmed'); assert.equal(after.note,'current annotation');
+  }
+  assert.equal(JSON.parse(f.run(['findings','show',1,'--scan',second,'--json'])).results[0].detail,'new explanation');
+  for (const [scan,stale] of [[first,1],[second,0]]) {
+    for (const command of [['show',1],['list']]) {
+      const result=JSON.parse(f.run(['findings',...command,'--scan',scan,'--format','json','--json'])).results[0];
+      assert.equal(result.stale,stale);
+    }
+    for (const [flag,count] of [['--stale',stale],['--no-stale',1-stale]]) {
+      assert.equal(JSON.parse(f.run(['findings','list','--scan',scan,flag,'--json'])).count,count);
+      const selected=f.cmd(['advance','--scan',scan,'--all-ready',flag,'--dry-run','--json']);
+      const result=JSON.parse(selected.stdout);
+      if (count) {assert.equal(selected.status,0,selected.stderr);assert.equal(result.selection[0].findingId,1);}
+      else {assert.notEqual(selected.status,0);assert.equal(result.error.code,'empty_selection');}
+    }
+  }
+
+});
+
+for (const historical of [false,true]) test(`matched bug submissions preserve their own complete evidence (${historical?'older scan':'another profile'})`, t => {
+  const f=fixture(t); f.profile(); f.profile('other');
+  const first=f.start(); f.drain(first,[{...bug,detail:'first explanation',evidence:'first evidence',confidence:0.2}]);
+  const older=historical ? f.start('other',['--force']) : null;
+  f.write('src/a.js','function a() { return 1; }\n// later revision\n'); f.commit();
+  if (historical) f.drain(f.start('p',['--force']),[{...bug,detail:'newest explanation',evidence:'newest evidence'}]);
+  const scan=older || f.start('other',['--force']);
+  f.drain(scan,[{...bug,category:'validation',detail:'submitted explanation',evidence:[{quote:'submitted evidence'}],confidence:0.91}]);
+  const row=JSON.parse(f.run(['findings','show',1,'--scan',scan,'--json'])).results[0];
+  assert.equal(row.detail,'submitted explanation'); assert.deepEqual(JSON.parse(row.evidence),[{quote:'submitted evidence'}]);
+  assert.equal(row.confidence,0.91); assert.equal(row.category,'validation'); assert.equal(row.profile_name,'other'); assert.ok(!row.historyIncomplete);
+  for (const flags of [['--category','valid%tion'],['--min-confidence','0.8'],['--category','validation','--min-confidence','0.8']]) {
+    assert.equal(JSON.parse(f.run(['findings','list','--scan',scan,...flags,'--json'])).count,1);
+    assert.equal(JSON.parse(f.run(['advance','--scan',scan,...flags,'--dry-run','--json'])).selection.length,1);
+  }
+  for (const flags of [['--category','logic'],['--min-confidence','0.95']]) {
+    assert.equal(JSON.parse(f.run(['findings','list','--scan',scan,...flags,'--json'])).count,0);
+  }
+  const saved=JSON.parse(f.sql('SELECT payload_json FROM finding_observations WHERE scan_id=? AND finding_id=1',scan)[0].payload_json);
+  assert.equal(saved.detail,row.detail); assert.equal(saved.evidence,row.evidence);
+  assert.equal(saved.commit_sha,f.sql('SELECT commit_sha FROM scans WHERE id=?',scan)[0].commit_sha);
+});
+
+test('duplicate annotations join complete existing groups and retain sibling filing coverage', t => {
+  const f=fixture(t); f.profile(); f.drain(f.start(),[bug,...['leak','integer','validation'].map(category=>({...bug,category,title:`separate ${category} finding`}))]);
+  f.run(['dupes','merge',1,2]); f.run(['dupes','merge',3,4]); f.run(['link',2,'gh:acme/toy',99]);
+  f.run(['findings','update',3,'--triage','duplicate','--of',1,'--json']);
+  const rows=f.sql('SELECT group_id,finding_id,is_primary,manual FROM dupe_groups ORDER BY finding_id');
+  assert.deepEqual(rows.map(r=>r.finding_id),[1,2,3,4]); assert.equal(new Set(rows.map(r=>r.group_id)).size,1);
+  assert.equal(rows.filter(r=>r.is_primary).length,1); assert.ok(rows.every(r=>r.manual));
+  const dir=path.join(f.dir,'covered-drafts');
+  f.run(['render','--target','gh:acme/toy','--triage','any','--allow-unsearched','--out',dir]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'manifest.json'),'utf8')).drafts.length,0);
+});
+
+test('deleted scan labels can be reassigned and legacy stubs cannot shadow live scans', t => {
+  const f=fixture(t); f.profile(); const older=f.start(); f.drain(older);
+  const newer=f.start('p',['--force']); f.drain(newer,[bug]); f.run(['triage',1,'--set','confirmed']);
+  f.run(['scans','label',newer,'shared']); f.run(['scans','rm',newer]);
+  assert.equal(f.sql('SELECT label FROM scans WHERE id=?',newer)[0].label,null);
+  f.run(['scans','label',older,'shared']);
+  // Old stores may already have a deleted stub retaining the reassigned label.
+  f.exec(`UPDATE scans SET label='shared' WHERE id=${newer}`);
+  assert.equal(JSON.parse(f.run(['scans','show','shared','--json'])).scan.id,older);
+  assert.equal(JSON.parse(f.run(['status','--scan','shared','--json'])).scanId,older);
+});
+
+test('concurrent label assignments serialize the uniqueness check with the update', {timeout:15000}, async t => {
+  const f=fixture(t); f.profile(); f.profile('other'); const scans=[f.start(),f.start('other')];
+  for (const scan of scans) f.drain(scan);
+  const preload=path.join(f.dir,'synchronize-label.cjs'), firstReady=path.join(f.dir,'first-ready'), secondReady=path.join(f.dir,'second-ready');
+  const startFirst=path.join(f.dir,'start-first'), startSecond=path.join(f.dir,'start-second');
+  const checked=path.join(f.dir,'first-checked'), competing=path.join(f.dir,'second-attempt'), release=path.join(f.dir,'release-check');
+  fs.writeFileSync(preload, `const {DatabaseSync}=require('node:sqlite'),fs=require('node:fs');
+    const original=DatabaseSync.prototype.prepare,exec=DatabaseSync.prototype.exec,first=process.env.LABEL_TEST_ROLE==='first';let ready=false;
+    function wait(file){const end=Date.now()+5000;while(!fs.existsSync(file)){if(Date.now()>end)throw Error('label barrier timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)}}
+    DatabaseSync.prototype.exec=function(sql){if(!first&&ready&&sql==='BEGIN IMMEDIATE')fs.writeFileSync(${JSON.stringify(competing)},'transaction attempted');return exec.call(this,sql)};
+    DatabaseSync.prototype.prepare=function(sql){const st=original.call(this,sql);
+      if(sql==='SELECT * FROM scans WHERE id=?'){const get=st.get.bind(st);st.get=(...args)=>{const row=get(...args);
+        if(!ready&&row){ready=true;fs.writeFileSync(first?${JSON.stringify(firstReady)}:${JSON.stringify(secondReady)},'initialized');wait(first?${JSON.stringify(startFirst)}:${JSON.stringify(startSecond)})}return row}};
+      if(sql.startsWith('SELECT id FROM scans WHERE label=? AND id!=?')){const get=st.get.bind(st);st.get=(...args)=>{const row=get(...args);
+        fs.writeFileSync(first?${JSON.stringify(checked)}:${JSON.stringify(competing)},'uniqueness read');if(!row)wait(${JSON.stringify(release)});return row}};
+      return st};`);
+  const workers=[],timers=[];
+  const cleanup=()=>{for(const timer of timers)clearTimeout(timer);for(const worker of workers)if(worker.child.exitCode===null)worker.child.kill('SIGKILL')};
+  t.after(cleanup);
+  const waitForFile=async file=>{const end=Date.now()+5000;while(!fs.existsSync(file)){assert.ok(Date.now()<end,'label barrier was not reached');await new Promise(resolve=>setTimeout(resolve,10))}};
+  try {
+    f.env.NODE_OPTIONS=`--require=${preload}`;
+    for (const [index,role] of ['first','second'].entries()) {
+      f.env.LABEL_TEST_ROLE=role;
+      const worker=asyncCommand(f,['scans','label',scans[index],'shared']);workers.push(worker);
+      worker.done.catch(()=>{});
+      timers.push(setTimeout(()=>worker.child.kill('SIGKILL'),10000));
+    }
+    await waitForFile(firstReady);await waitForFile(secondReady);
+    fs.writeFileSync(startFirst,'go');await waitForFile(checked);
+    fs.writeFileSync(startSecond,'go');await waitForFile(competing);fs.writeFileSync(release,'go');
+    const results=await Promise.all(workers.map(worker=>worker.done));
+    assert.equal(results.filter(r=>r.code===0).length,1,JSON.stringify(results));
+    assert.match(results.find(r=>r.code!==0).err,/label shared is already scan/);
+    delete f.env.NODE_OPTIONS;delete f.env.LABEL_TEST_ROLE;
+    assert.equal(f.sql("SELECT COUNT(*) n FROM scans WHERE label='shared' AND status!='deleted'")[0].n,1);
+  } finally {cleanup();}
+});
+
+test('scan removal rechecks persisted stage jobs after obtaining its transaction', t => {
+  const f=fixture(t); f.profile(); const scan=f.start(); f.drain(scan,[bug]);
+  const d=f.db(), source=fs.readFileSync(CLI,'utf8');
+  const command=source.slice(source.indexOf('function cmdScans(a)'),source.indexOf('// ------------------------------------------------------------------ compare'));
+  const getScan=id=>d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+  const context={db:()=>d,scanByRef:()=>getScan(scan),getScan,pidAlive:()=>false,die:message=>{throw Error(message);},
+    tx:callback=>{
+      // Model an advance that committed after removal resolved its target but before its write lock.
+      d.prepare(`INSERT INTO stage_jobs(scan_id,commit_sha,type,target,selection_json,config_json,status,created,updated)
+        VALUES(?,?,'bugs','next','[]','{}','prepared','now','now')`).run(scan,getScan(scan).commit_sha);
+      d.exec('BEGIN IMMEDIATE'); try {return callback();} finally {d.exec('ROLLBACK');}
+    }};
+  try {
+    assert.throws(()=>vm.runInNewContext(command+`\ncmdScans({pos:['rm','${scan}'],f:{}});`,context),/persisted stage jobs/);
+    assert.equal(getScan(scan).status,'done'); assert.equal(d.prepare('SELECT COUNT(*) n FROM findings').get().n,1);
+    assert.ok(d.prepare('SELECT 1 FROM stage_jobs WHERE scan_id=?').get(scan));
+  } finally {d.close();}
+});
+
+test('stage preparation refuses a scan removed while it waited for the write lock', t => {
+  const f=fixture(t); f.profile(); const id=f.start(); f.drain(id,[bug]);
+  const d=f.db(), scan=d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+  const stages=require('../bin/lib/stages').create({db:()=>d,isPerf:()=>false,now:()=>new Date().toISOString(),
+    listFlag:value=>value===undefined?null:String(value).split(','),loadFindings:()=>d.prepare('SELECT * FROM findings').all(),
+    scanSpec:()=>({runner:'claude',model:'opus'}),types:['logic'],parseConcurrency:Number,forecast:()=>({}),
+    tx:callback=>{
+      d.prepare('DELETE FROM scans WHERE id=?').run(id);
+      d.exec('BEGIN IMMEDIATE'); try {return callback();} finally {d.exec('ROLLBACK');}
+    }});
+  try {
+    assert.throws(()=>stages.prepare(scan,{ids:'1'}),error=>error.code==='not_found' && /unknown scan/.test(error.message));
+    assert.equal(d.prepare('SELECT COUNT(*) n FROM stage_jobs').get().n,0);
+    assert.equal(d.prepare('SELECT COUNT(*) n FROM stage_tasks').get().n,0);
+  } finally {d.close();}
+});
+
+test('historical source fields control sorting before finding and stage selection limits', t => {
+  const f=fixture(t);f.profile();f.profile('other');
+  const unrelated={...bug,category:'validation',title:'separate resource lifetime check is missing'};
+  f.drain(f.start(),[{...bug,confidence:0.2},{...unrelated,confidence:0.8}]);
+  const scan=f.start('other',['--force']);
+  f.drain(scan,[{...bug,category:'validation',confidence:0.9},{...unrelated,category:'integer',confidence:0.1}]);
+  for (const [sort,id] of [['confidence:desc',1],['category',2]]) {
+    const result=JSON.parse(f.run(['findings','list','--scan',scan,'--sort',sort,'--limit',1,'--json']));
+    assert.equal(result.results[0].id,id);
+    const selected=JSON.parse(f.run(['advance','--scan',scan,'--all-ready','--sort',sort,'--limit',1,'--dry-run','--json']));
+    assert.equal(selected.selection[0].findingId,id);
+  }
+});
