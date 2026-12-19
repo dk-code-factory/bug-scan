@@ -30,6 +30,7 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const f2 = (v) => (v === null || v === undefined ? '–' : v.toFixed(2));
   const usd = (v) => (v === null || v === undefined ? '–' : '$' + v.toFixed(2));
+  const usdPer100 = (v, basisKb) => usd(v == null || !(basisKb > 0) ? null : v / basisKb * 100);
   const kb = (v) => (v >= 1024 ? (v / 1024).toFixed(1) + 'MB' : v + 'KB');
   const studyWall = (repo, row) => {
     if ('wallMinutes' in row) return row.wallMinutes;
@@ -748,7 +749,7 @@
         const t3 = document.createElement('div'); t3.className = 'table-wrap';
         const best = rows.reduce((a, r) => (r.confirmedRecall > (a ? a.confirmedRecall : -1) ? r : a), null);
         // per 100KB, same basis as usdPer100Kb (basisKb is the reviewed size of every run)
-        const per100 = (u) => usd(u / st.basisKb * 100);
+        const per100 = (u) => usdPer100(u, st.basisKb);
         // "Codex high + xhigh", "Codex: all six levels": the model name once per group of runs
         const comboLabel = (runs) => {
           const groups = [];
@@ -762,13 +763,14 @@
           (best ? (() => {
             // baseline: the cheapest run of the best model whose recall ties the best (within 0.05), as the page advises
             const ties = rows.filter((r) => r.model === best.model && Math.round((best.confirmedRecall - r.confirmedRecall) * 100) < 5);
-            const base = ties.reduce((a, r) => (r.usdPer100Kb < a.usdPer100Kb ? r : a), best);
+            const priced = ties.filter((r) => r.usdPer100Kb != null);
+            const base = priced.reduce((a, r) => (r.usdPer100Kb < a.usdPer100Kb ? r : a), priced[0] || best);
             const others = ties.filter((r) => r !== base).map((r) => `${esc(r.effort)} ${f2(r.confirmedRecall)}`);
             return `<tr><td class="l">${withEffort(base.model, base.effort)} <span class="muted">(single run${others.length ? `; within noise of ${others.join(', ')}` : ''})</span></td><td><b>${f2(base.confirmedRecall)}</b></td><td>${usd(base.usdPer100Kb)}</td><td>${usd(base.usd)}</td></tr>`;
           })() : '') +
           st.combos.map((c) => {
             // a combination another one beats on both recall and price: say so, so the reader need not compare
-            const dom = st.combos.filter((o) => o !== c && o.recall >= c.recall && o.usd < c.usd).sort((x, y) => x.usd - y.usd)[0];
+            const dom = st.combos.filter((o) => o !== c && c.usd != null && o.usd != null && o.recall >= c.recall && o.usd < c.usd).sort((x, y) => x.usd - y.usd)[0];
             const note = dom ? ` <span class="muted">(costs more than ${comboLabel(dom.runs).replace(/<[^>]+>/g, '')}, no more recall)</span>` : '';
             return `<tr><td class="l">${comboLabel(c.runs)}${note}</td><td><b>${f2(c.recall)}</b></td><td>${per100(c.usd)}</td><td>${usd(c.usd)}</td></tr>`;
           }).join('') + '</table>';
@@ -813,7 +815,7 @@
       const comboWall = combo && Math.max(...combo.runs.map((r) => wall(rows.find((x) => x.model === r.model && x.effort === r.effort) || {}) || 0));
       $('prov-effort').innerHTML = `<tr><th class="l">model</th><th class="l">effort</th><th>recall</th><th>$/100KB</th><th>$/confirmed bug</th><th>wall clock</th></tr>` +
         rows.map((x) => `<tr><td class="l">${ssw(x.model)}</td><td class="l"><code>${esc(x.effort)}</code></td><td data-l="recall"><b>${f2(x.confirmedRecall)}</b></td><td data-l="$/100KB">${usd(x.usdPer100Kb)}</td><td data-l="$/bug">${usd(x.usdPerConfirmed)}</td><td data-l="wall">${mins(wall(x))} min</td></tr>`).join('') +
-        (combo ? `<tr><td class="l" colspan="2">${combo.runs.map((r) => `${ssw(r.model)} <code>${esc(r.effort)}</code>`).join(' + ')} <span class="muted">merged</span></td><td data-l="recall"><b>${f2(combo.recall)}</b></td><td data-l="$/100KB">${usd(combo.usd / st.basisKb * 100)}</td><td data-l="$/bug">–†</td><td data-l="wall">${comboWall ? `${mins(comboWall)} min*` : '–'}</td></tr>` : '');
+        (combo ? `<tr><td class="l" colspan="2">${combo.runs.map((r) => `${ssw(r.model)} <code>${esc(r.effort)}</code>`).join(' + ')} <span class="muted">merged</span></td><td data-l="recall"><b>${f2(combo.recall)}</b></td><td data-l="$/100KB">${usdPer100(combo.usd, st.basisKb)}</td><td data-l="$/bug">–†</td><td data-l="wall">${comboWall ? `${mins(comboWall)} min*` : '–'}</td></tr>` : '');
     }
 
     // full scans of the same files by both providers

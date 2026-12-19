@@ -345,25 +345,28 @@ function exportStore(key, home) {
     for (const r of results) {
       const repo = repoOf(r.first_scan);
       repoById.set(r.finding_id, repo);
-      if (!parts.has(repo)) parts.set(repo, { n: 0, verdicts: {}, changed: 0, usd: 0 });
+      if (!parts.has(repo)) parts.set(repo, { n: 0, verdicts: {}, changed: 0, usd: null, unpriced: false });
       const p = parts.get(repo);
       p.n++; p.verdicts[r.verdict] = (p.verdicts[r.verdict] || 0) + 1;
       if (r.severity_old != null && r.severity_new != null && r.severity_old !== r.severity_new) p.changed++;
     }
     // Charge each agent to its group's repositories. A group spanning repositories shares its
     // price by finding count; older ungrouped spend uses the whole run's result counts.
+    // A missing attempt price makes the recipient repository's total incomplete.
     for (const a of q(db, 'SELECT unit, usd FROM agent_runs WHERE triage_run_id=?', t.id)) {
       const ids = groups.get(a.unit);
       const recipients = (ids || results.map((r) => r.finding_id)).filter((id) => repoById.has(id));
       for (const id of recipients) {
         const repo = repoById.get(id);
-        if (!parts.has(repo)) parts.set(repo, { n: 0, verdicts: {}, changed: 0, usd: 0 });
-        parts.get(repo).usd += (a.usd || 0) / recipients.length;
+        if (!parts.has(repo)) parts.set(repo, { n: 0, verdicts: {}, changed: 0, usd: null, unpriced: false });
+        const p = parts.get(repo);
+        if (a.usd == null) p.unpriced = true;
+        else p.usd = (p.usd ?? 0) + a.usd / recipients.length;
       }
     }
     for (const [repo, p] of parts) bucket(repo, null).triage.push({ model: t.model, runner: t.runner || null, effort: t.effort || null,
       groupSize: t.group_size, findings: p.n, verdicts: p.verdicts, severityChanged: p.changed,
-      usd: p.usd ? round(p.usd) : null, usdPerFinding: p.usd && p.n ? round(p.usd / p.n, 3) : null });
+      usd: p.unpriced ? null : round(p.usd), usdPerFinding: !p.unpriced && p.usd != null && p.n ? round(p.usd / p.n, 3) : null });
   }
   db.close();
   return [...byRepo.values()];
