@@ -302,6 +302,13 @@ function create(h) {
   }
   function validate(t, a) {
     const read = readAt(getScan(t.scan_id));
+    const schema = (check) => {
+      try { return check(); }
+      catch (error) {
+        if (error.code) throw error;
+        fail('invalid_result',error.message);
+      }
+    };
     if (!a || typeof a !== 'object' || Array.isArray(a)) fail('invalid_result','expected JSON object');
     const evidence = (required) => {
       if (!Array.isArray(a.evidence) || (required && !a.evidence.length)) fail('invalid_result','source evidence is required');
@@ -320,17 +327,17 @@ function create(h) {
       if (!['confirmed','rejected','inconclusive'].includes(a.confirmation) || !a.rationale?.trim()) fail('invalid_result','review requires confirmation and rationale');
       if (a.alternatives !== undefined || a.preferred !== undefined) fail('invalid_result','review cannot include alternatives');
       evidence(a.confirmation !== 'inconclusive');
-      if (JSON.parse(t.config_json).protocolVersion >= 2 && a.confirmation === 'confirmed') SCORE.validateContext(a.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),a.evidence);
+      if (JSON.parse(t.config_json).protocolVersion >= 2 && a.confirmation === 'confirmed') schema(() => SCORE.validateContext(a.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),a.evidence));
       if (a.confirmation === 'confirmed' && (!['high','medium','low'].includes(a.impact) || !a.impact_description?.trim())) fail('invalid_result','confirmed review needs impact and description');
     } else if (t.stage === 'alternatives') {
       const parent = task(t.parent_id), review = JSON.parse(parent.payload_json);
       if (review.confirmation !== 'confirmed') fail('prerequisite_missing','alternatives require confirmed review');
       if (['confirmation','evidence','impact','impact_description','rationale','context'].some((k) => a[k] !== undefined)) fail('invalid_result','alternatives cannot change the review result');
-      P.validateAssessment({...review,...a,confirmation:'confirmed',evidence:review.evidence},read,2);
+      schema(() => P.validateAssessment({...review,...a,confirmation:'confirmed',evidence:review.evidence},read,2));
       delete a.scoring;
       const version = JSON.parse(t.config_json).protocolVersion;
       if (version >= 2) {
-        SCORE.validateContext(review.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),review.evidence);
+        schema(() => SCORE.validateContext(review.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),review.evidence));
         try {
           a.scoring=SCORE.evaluate({...a,context:review.context},read,(e)=>P.validateAssessment({confirmation:'rejected',rationale:'measurement evidence',evidence:[e],alternatives:[],preferred:null},read,2),{requireAssessedScores:version>=3});
         } catch (e) { fail('invalid_result',e.message); }
@@ -526,6 +533,7 @@ function create(h) {
       if (t) admit(j,t.stage);
       tx(() => {
         j=job(ref); if (h.pidAlive(j.runner_task)) fail('already_running',`job-${j.id} already has a runner`);
+        if (!j.runner_task && !f.reclaim && db().prepare("SELECT 1 FROM stage_tasks WHERE job_id=? AND state='running' LIMIT 1").get(j.id)) fail('already_running','native workers still own tasks; stop them before resume --reclaim');
         const pid = h.detachSelf(path.join(h.stateDir(),'jobs',`job-${j.id}.log`),['resume','--job',`job-${j.id}`,'--json']);
         db().prepare("UPDATE stage_jobs SET status='queued',runner_task=?,updated=? WHERE id=?").run(h.runnerTask(pid),now(),j.id);
       });
