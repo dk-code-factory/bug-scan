@@ -40,6 +40,22 @@ test('delimiter characters in stems and unit names preserve distinct packing ato
   assert.match(f.run(['claim', scan]), /Inspect public declarations/);
 });
 
+test('splitting planner groups preserves delimiter-bearing units and every file', (t) => {
+  const f = fixture(t, { 'src/foo.c': ' '.repeat(5000), 'src/foo.h': ' '.repeat(5000), 'src/foo.js': ' '.repeat(100) });
+  f.profile(); const scan = f.start();
+  f.run(['apply-plan', scan], { groups: ['src/'], units: [
+    { name: 'a', globs: ['src/foo.c', 'src/foo.h'], priority: 1, hint: 'Inspect implementation details' },
+    { name: 'a|src/foo.c', globs: ['src/foo.js'], priority: 2, hint: 'Inspect public declarations' },
+  ] });
+  const chunks = f.sql("SELECT unit,items_json FROM chunks WHERE scan_id=? AND state='pending' ORDER BY ord", scan);
+  assert.deepEqual(chunks.map((c) => [c.unit, JSON.parse(c.items_json).map((i) => i.path)]),
+    [['a|src/foo.c', ['src/foo.js']], ['a', ['src/foo.c']], ['a', ['src/foo.h']]]);
+  const claim = f.run(['claim', scan]); assert.match(claim, /Inspect public declarations/);
+  const chunk = Number(claim.match(/^CHUNK (\d+)/)[1]);
+  f.run(['submit', scan, chunk, '--file', 'src/foo.js'], []); f.drain(scan);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'done');
+});
+
 for (const threshold of ['invalid', '-1', 'Infinity']) test(`invalid init threshold ${threshold} preserves the running benchmark`, (t) => {
   const f = fixture(t); f.run(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8']);
   const before = f.sql('SELECT * FROM calibrations'), scans = f.sql('SELECT * FROM scans'), config = f.sql('SELECT * FROM config ORDER BY key');

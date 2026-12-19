@@ -1170,16 +1170,16 @@ function packPlan(files, budget, plan) {
     const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '.';
     // a file is never split: one file is always reviewed whole by one agent. A file larger than the
     // budget becomes a chunk of its own.
-    if (f.bytes > budget) { addAtom(`whole|${f.path}`, f.unit, dir, { path: f.path, bytes: f.bytes }); continue; }
+    if (f.bytes > budget) { addAtom(JSON.stringify(['whole', f.path]), f.unit, dir, { path: f.path, bytes: f.bytes }); continue; }
     const gi = groups.findIndex((m) => m(f.path));
-    const key = gi >= 0 ? `g${gi}|${f.unit}` : JSON.stringify([dir, stemKey(f.path), f.unit]);
+    const key = gi >= 0 ? JSON.stringify(['group', gi, f.unit]) : JSON.stringify(['stem', dir, stemKey(f.path), f.unit]);
     addAtom(key, f.unit, dir, { path: f.path, bytes: f.bytes });
   }
   // a same-stem / planner group larger than the budget is reviewed file by file instead
   for (const [k, a] of [...atoms.entries()]) {
     if (a.items.length > 1 && a.bytes > budget) {
       atoms.delete(k);
-      for (const it of a.items) atoms.set(`${k}|${it.path}`, { unit: a.unit, dir: a.dir, items: [it], bytes: it.bytes });
+      for (const it of a.items) atoms.set(JSON.stringify(['split', k, it.path]), { unit: a.unit, dir: a.dir, items: [it], bytes: it.bytes });
     }
   }
   const prio = (u) => (unitMeta.get(u) && Number(unitMeta.get(u).priority)) || 0;
