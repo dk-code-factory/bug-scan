@@ -225,3 +225,13 @@ belong to `perf`. Settings belong to `config`. There are no compatibility skill 
 automatically requests the expensive follow-up stages.
 
 Performance area selection: `scan --type perf` returns a saved catalog and `performance.selection_required` until `resume --scan N --hot-paths ID,ID|all`. Inspect it with `perf areas --scan N --json`. Selection freezes at candidate detection; repeat preserves it. Performance list filters include `--area`, `--scoring-type Hot|Warm|Cold`, `--component`, `--group-by component`, and `--sort score:asc|desc`. The default is score descending with unavailable values last. Detail JSON exposes `scoring` (policy version, baseline, selected fix, alternatives, resource totals/assumptions/breakdown and stage identities). Estimated and negative scores remain explicit; unresolved results are unavailable. Reading findings never computes scores. Explicit review/alternatives reruns enrich old observations without a repository rescan.
+
+## Infrastructure diagnostics
+
+Scan, selected-stage and status responses include `diagnostics` and a diagnostics next action when
+failures need supervisor assessment. Error envelopes preserve the original error and recovery actions.
+The internal [reporting procedure](../../report-issue/references/supervision.md) defines diagnosis,
+publication authorization, persistent duplicate/uncertain-write handling and release verification.
+Use `diagnostics list [--scan N|--job job-N] --json`, `inspect SIGNATURE`, `assess SIGNATURE --file FILE`,
+`search SIGNATURE`, and `resolve SIGNATURE --match URL|none --rationale TEXT [--fix PR]
+[--authorized true]`. These commands never change scan/job/task success, claims or recovery state.

@@ -594,7 +594,10 @@ function create(h) {
             const saved=P.extractAssessment(result.text);
             if (batch.length===1) submit(ref,t.id,owner,saved);
             else submitGroup(ref,owner,saved);
-          } catch (e) { release(ref,owner,e.message); }
+          } catch (e) {
+            h.diagnostic?.({key:`stage:${j.id}:${batch.map((t)=>t.id).join(',')}:${crypto.createHash('sha256').update(e.message).digest('hex')}`,phase:batch[0]?.stage || 'selected-stage',scanId:j.scan_id,jobId:`job-${j.id}`,code:e.code || 'stage_failure',message:e.message});
+            release(ref,owner,e.message);
+          }
         }
       }));
       const failure=executions.find((r) => r.status==='rejected');

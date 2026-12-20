@@ -301,6 +301,38 @@ function candidates(t, type='perf', runner='codex') {
   const ids=f.sql('SELECT finding_id FROM seen WHERE scan_id=? ORDER BY finding_id',id).map(r=>r.finding_id);
   assert.equal(ids.length,3); return {f,id,ids};
 }
+test('scan runner failure appears in persistent supervisor diagnostics without completing work',t=>{
+  const f=fixture(t);
+  f.run(['profile','register','bug','--type','bugs','--stage','scan','--prompt','default','--model','codex:m1','--no-plan']);
+  const id=api(f,['scan','--type','bugs','--profile','bug','--prepare']).scanId;
+  const r=api(f,['resume','--scan',id],null,{FAKE_FAIL:'synthetic adapter failure'});
+  assert.ok(r.diagnostics.some((d)=>d.phase==='review'));
+  assert.notEqual(r.status,'done');
+  const again=api(f,['status','--scan',id]);
+  assert.equal(again.diagnostics[0].signature,r.diagnostics[0].signature);
+  assert.ok(again.nextActions.some((a)=>a.command==='diagnostics'));
+  assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n,0);
+});
+test('selected stage failure is diagnosed while tasks and recovery stay failed',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const prepared=api(f,['advance','--scan',id,'--ids',ids.join(','),'--prepare']).jobs[0];
+  const r=api(f,['resume','--job',prepared.jobId],null,{FAKE_FAIL:'synthetic adapter failure'});
+  assert.equal(r.jobs[0].status,'failed');
+  assert.ok(r.diagnostics.some((d)=>d.phase==='triage'));
+  assert.ok(f.sql('SELECT state FROM stage_tasks').every((r)=>r.state==='failed'));
+  assert.equal(api(f,['status','--job',prepared.jobId]).jobs[0].status,'failed');
+});
+test('native rejected quote is recorded as expected, preserves ownership and does not request a report',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const job=api(f,['advance','--scan',id,'--ids',ids[0],'--prepare']).jobs[0];
+  const claim=api(f,['job','claim',job.jobId,'--owner','native']).task;
+  const bad=f.cmd(['job','submit',job.jobId,claim.taskId,'--owner','native','--json'],{verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'synthetic',evidence:[{path:'src/a.js',line:2,quote:'invented'}],issue_search:{},issues:[]});
+  const response=JSON.parse(bad.stdout);assert.equal(response.error.code,'invalid_evidence');assert.deepEqual(response.diagnostics,[]);
+  const saved=JSON.parse(f.run(['diagnostics','list','--all','--json'])).results;
+  assert.ok(saved.some((d)=>d.classification==='expected'));
+  assert.equal(f.sql('SELECT owner,state FROM stage_tasks WHERE id=?',claim.taskId)[0].owner,'native');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM diagnostic_reports')[0].n,0);
+});
 test('bug triage groups selected findings and never runs on scan completion', t=>{
   const {f,id,ids}=candidates(t,'bugs');
   assert.equal(f.sql('SELECT COUNT(*) n FROM stage_jobs')[0].n,0);

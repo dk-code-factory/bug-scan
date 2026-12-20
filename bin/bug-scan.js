@@ -27,6 +27,13 @@ const COST_CONTEXT = require('./lib/cost-context');
 const COST_WORKFLOW = require('./lib/cost-workflow');
 const STAGES = require('./lib/stages');
 const API = require('./lib/api');
+const DIAGNOSTICS = require('./lib/diagnostics');
+const diagnostics = DIAGNOSTICS.create({db,installedVersion:require('../package.json').version});
+let invocation = {phase:'startup'};
+function recordDiagnostic(event) {
+  try { return diagnostics.record(event); }
+  catch { process.stderr.write('bug-scan: local diagnostic persistence failed; original task state retained\n'); }
+}
 let API_ACTIVE = false, CAPTURE = null;
 const isPerf = (scan) => PERF.isPerformance(scanSpec(scan));
 const { repositoryKey } = require('./lib/repository');
@@ -482,6 +489,7 @@ function db() {
   };
   PERF.migrate(DB);
   STAGES.migrate(DB);
+  DIAGNOSTICS.migrate(DB);
   addCols('scans', [['profile_id', 'INTEGER'], ['label', 'TEXT'], ['run_json', 'TEXT']]);
   addCols('findings', [['sync_triage', 'TEXT']]);
   addCols('triage_groups', [['owner', 'TEXT']]);
@@ -5719,11 +5727,12 @@ async function agentCall({ ctx, prompt, kind, unit, full = false }) {
   if (!r.model) r.model = RN.defaultModel(ctx.runner);
   const priced = typeof r.costUsd === 'number' ? { usd: r.costUsd, estimated: false, source: 'reported' } : usageUsd(r.model || ctx.model, ctx.runner, r.usage);
   const u = r.usage || {};
-  db().prepare(`INSERT INTO agent_runs(scan_id,triage_run_id,kind,runner,model,unit,pid,started,ended,exit_code,ok,input_tokens,output_tokens,
+  const savedRun = db().prepare(`INSERT INTO agent_runs(scan_id,triage_run_id,kind,runner,model,unit,pid,started,ended,exit_code,ok,input_tokens,output_tokens,
     cache_read,cache_write,usd,usd_estimated,error,cost_operation,cost_stage,usd_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     ctx.scanId || null, ctx.triageRunId || null, kind, ctx.runner, r.model || ctx.model || null, unit == null ? null : String(unit), pid, started, now(),
     r.exit ?? null, r.ok ? 1 : 0, r.usage ? u.input || 0 : null, r.usage ? u.output || 0 : null, r.usage ? u.cacheRead || 0 : null,
     r.usage ? u.cacheWrite || 0 : null, priced.usd, priced.estimated ? 1 : 0, r.error ? String(r.error).slice(0, 1000) : null, attribution.operation, attribution.stage, priced.source);
+  if (!r.ok) recordDiagnostic({key:`agent:${savedRun.lastInsertRowid}`,phase:kind,code:'runner_failure',message:r.error || 'agent failed',scanId:ctx.scanId || null,jobId:ctx.stageJob?`job-${ctx.stageJob}`:null});
   return r;
 }
 
@@ -5743,7 +5752,10 @@ async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, shape, check,
       if (s.ok) return { ok: true, json: j, out: s.out };
       err = s.err;
     }
-    if (produce || attempt >= 1 || STOPPING) return { ok: false, error: err, invalidReply: true };
+    if (produce || attempt >= 1 || STOPPING) {
+      recordDiagnostic({key:`reply:${kind}:${ctx.scanId || ctx.triageRunId || ''}:${unit}:${sha1(err)}`,phase:kind,code:'invalid_result',message:err,scanId:ctx.scanId || null,jobId:ctx.stageJob?`job-${ctx.stageJob}`:null});
+      return { ok: false, error: err, invalidReply: true };
+    }
     r = await agentCall({ ctx: { ...ctx, costStage: costs.parent(ctx, kind).stage, costOperation: costs.parent(ctx, kind).operation }, kind: 'fix', unit, prompt: `Your answer to an automated code-review task was rejected by its validator.
 
 Validator message:
@@ -6305,6 +6317,7 @@ advance:   advance --scan N (--ids 1,2|filters|--all-ready) [--to end|triage|rev
                  [--dry-run|--prepare|--detach] [--rerun] [--concurrency N] [--group-size N] [--json]
            no --to: one next stage per finding; --to end: all remaining stages for the fixed selection
 control:   status|resume|stop (--scan N|--job job-N) [--json]; resume [--detach|--prepare] [--reclaim]; stop [--now]
+diagnose:  diagnostics list [--scan N|--job job-N] [--all] --json; inspect|assess|search|resolve SIGNATURE
 findings:  findings list --scan N [--ready-for triage|review|alternatives] [filters] [--format json|csv|md] [--out file]
            findings show ID --scan N [--json]; findings update|confirm|retype|duplicates|link|unlink|sync-issues
 cost API:  cost estimate --scan N (--ids ...|filters|--all-ready) [--to end|stage] [--json]
@@ -6492,6 +6505,7 @@ function nativeStageRows(j,stage) {
 }
 
 const stages = STAGES.create({db,tx,getScan,scanSpec,isPerf,now,listFlag,loadFindings,runnableProfile,parseConcurrency,
+  diagnostic:recordDiagnostic,
   forecast:(d) => costs.forecast(d),costConfig:(op,flag) => costs.config(op,flag),notice:(s) => process.stderr.write(s+'\n'),
   lsTree,catBlob,repoRoot,stateDir,agentCall,perfContext:(s,items) => perf.reviewContext(s,items),perfView:(s,r)=>perf.findingView(r,perf.details(r.id,s.id)),
   severities:SEVERITIES,types:TYPES,nativeRows:nativeStageRows,runnerTask,pidAlive,killRunner,detachSelf,onStopSignals,stopping:() => STOPPING});
@@ -6503,6 +6517,17 @@ const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runn
   legacy:async(command,a) => { const saved=CAPTURE; CAPTURE=[]; try { await COMMANDS[command](a); return CAPTURE.join('\n'); } finally { CAPTURE=saved; } }});
 
 const COMMANDS = {
+  diagnostics:async(a)=>{
+    const [sub='list',id]=a.pos;
+    let result;
+    if (sub==='list') result=diagnostics.list({scanId:a.f.scan?Number(a.f.scan):null,jobId:a.f.job,all:!!a.f.all});
+    else if (sub==='inspect') result=diagnostics.inspect(id);
+    else if (sub==='assess') result=diagnostics.assess(id,JSON.parse(fs.readFileSync(a.f.file || 0,'utf8')));
+    else if (sub==='search') result=await diagnostics.search(id);
+    else if (sub==='resolve') result=await diagnostics.resolve(id,{match:a.f.match,fix:a.f.fix,authorized:a.f.authorized==='true',rationale:a.f.rationale});
+    else STAGES.fail('invalid_request','diagnostics list|inspect|assess|search|resolve');
+    process.stdout.write(JSON.stringify({apiVersion:1,results:result},null,2)+'\n');
+  },
   'cost-config':cmdCostConfig, cost:cmdCost,
   perf: (a) => perf.command(a),
   start: cmdStart, continue: cmdContinue, restart: cmdRestart, stop: cmdStop, 'set-run': cmdSetRun,
@@ -6533,9 +6558,18 @@ function main() {
   const canonical = ['scan','advance','resume','findings','config','job','benchmark','report','verify','doctor','uninstall'];
   API_ACTIVE = canonical.includes(cmd);
   const parsed = parseArgs(argv.slice(1),cmd);
+  invocation={phase:cmd+(parsed.pos[0]?`:${parsed.pos[0]}`:''),scanId:parsed.f.scan?Number(parsed.f.scan):null,jobId:parsed.f.job || (cmd==='job'?parsed.pos[1]:null)};
   if (parsed.f.help) { API_ACTIVE=false;out(HELP);return; }
   const useApi = canonical.includes(cmd) || ['restart','repeat'].includes(cmd) && parsed.f.scan || cmd === 'profile' && (parsed.f.stage || ['bugs','perf'].includes(parsed.f.type)) || cmd === 'scans' && parsed.pos[0] === 'remove' || cmd === 'prompt' && parsed.pos[0] === 'remove' || cmd === 'compare' && parsed.f.scans || cmd === 'calibrate' && parsed.pos[0] === 'resume' || ['status','stop'].includes(cmd) && (parsed.f.json || parsed.f.job) || cmd === 'cost' && (['estimate'].includes(parsed.pos[0]) || parsed.f.scan || parsed.f.job || /^job-/.test(parsed.pos[1] || ''));
-  const fn = useApi ? async(a) => { API_ACTIVE=true; api.print(await api.execute(cmd,a),a.f); } : COMMANDS[cmd];
+  const fn = useApi ? async(a) => {
+    API_ACTIVE=true;
+    const result=await api.execute(cmd,a);
+    if (['scan','advance','resume','status'].includes(cmd)) {
+      result.diagnostics=diagnostics.list({scanId:result.scanId || invocation.scanId,jobId:invocation.jobId});
+      if (result.diagnostics.length) result.nextActions.push({command:'diagnostics',args:['list',...(invocation.jobId?['--job',invocation.jobId]:result.scanId?['--scan',String(result.scanId)]:[]),'--json']});
+    }
+    api.print(result,a.f);
+  } : COMMANDS[cmd];
   if (!fn) die(`unknown command '${cmd}'\n${HELP}`);
   if (cmd !== 'upgrade' && !process.env.BUGSCAN_HOME && process.env.BUGSCAN_READONLY_REPO !== '1') {
     upgradeCache({ automatic: true });
@@ -6546,9 +6580,16 @@ function main() {
 
 function fatal(e) {
   RN.killAll('SIGKILL');
+  let failureDiagnostics=[];
+  if (!invocation.phase.startsWith('diagnostics')) {
+    try {
+      diagnostics.record({key:`cli:${process.pid}:${crypto.randomUUID()}`,...invocation,code:e.code || 'internal_error',message:e.message || String(e)});
+      failureDiagnostics=diagnostics.list({scanId:invocation.scanId,jobId:invocation.jobId});
+    } catch { /* Diagnosis must never replace the original failure. */ }
+  }
   if (API_ACTIVE) {
     if (e.code==='COST_APPROVAL' && e.operation) e.details={...e.details,operation:e.operation,stage:e.stage,nextActions:[{command:'cost',args:['approve',e.operation,e.stage]},...(e.details?.nextActions || [])]};
-    process.stdout.write(JSON.stringify({apiVersion:1,jobs:[],nextActions:e.details?.nextActions || [],error:{code:e.code === 'COST_APPROVAL' ? 'approval_required' : e.code || 'internal_error',message:e.message || String(e),details:e.details}})+'\n');
+    process.stdout.write(JSON.stringify({apiVersion:1,jobs:[],diagnostics:failureDiagnostics,nextActions:[...(e.details?.nextActions || []),...(failureDiagnostics.length?[{command:'diagnostics',args:['list','--json']}]:[])],error:{code:e.code === 'COST_APPROVAL' ? 'approval_required' : e.code || 'internal_error',message:e.message || String(e),details:e.details}})+'\n');
     process.exitCode=['COST_APPROVAL','approval_required'].includes(e.code) ? 2 : 1; return;
   }
   die(e && e.message ? e.message : String(e),e.code === 'COST_APPROVAL' ? 2 : 1);

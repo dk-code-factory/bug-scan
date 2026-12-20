@@ -1,0 +1,189 @@
+'use strict';
+// Local failure evidence and supervisor-owned reporting. Never called by read-only workers.
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const REPO = 'dk-code-factory/bug-scan';
+const hash = (v) => crypto.createHash('sha256').update(v).digest('hex');
+const stamp = () => new Date().toISOString();
+function fail(message) { const e = Error(message); e.code = 'diagnostic_error'; throw e; }
+function migrate(d) {
+  d.exec(`CREATE TABLE IF NOT EXISTS diagnostic_events(event_key TEXT PRIMARY KEY, signature TEXT NOT NULL, phase TEXT NOT NULL,
+    version TEXT NOT NULL, scan_id INTEGER, job_id TEXT, code TEXT, detail TEXT NOT NULL, created TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS diagnostic_cases(signature TEXT PRIMARY KEY, classification TEXT NOT NULL DEFAULT 'unassessed',
+    rationale TEXT, cause TEXT, outcome_json TEXT, updated TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS diagnostic_reports(cause TEXT PRIMARY KEY, draft_json TEXT NOT NULL, search_json TEXT,
+    issue_json TEXT, state TEXT NOT NULL DEFAULT 'draft', owner TEXT, fix_ref TEXT, decision_json TEXT, updated TEXT NOT NULL);`);
+}
+function category(code, message) {
+  if (['invalid_evidence','invalid_result','invalid_request','invalid_selection','approval_required','COST_APPROVAL'].includes(code)) return 'expected';
+  if (/quota|rate.?limit|authentication|unauthorized|not on PATH|ENOENT|permission denied|soft.deny|sandbox|agent failed|timed out|timeout/i.test(message)) return 'environment_or_model';
+  return 'unassessed';
+}
+function version(v) {
+  const m = String(v).replace(/^v/, '').match(/^(\d+)\.(\d+)\.(\d+)$/);
+  return m ? m.slice(1).map(Number) : null;
+}
+function compare(a,b) { for (let i=0;i<3;i++) if (a[i]!==b[i]) return a[i]-b[i]; return 0; }
+function validURL(url) { return /^https:\/\/github\.com\/dk-code-factory\/bug-scan\/(issues|pull)\/[1-9]\d*$/.test(url); }
+function create({db, installedVersion, provider = github(), alive = (pid) => {
+  try { process.kill(pid,0); return true; } catch (e) { return e.code==='EPERM'; }
+}}) {
+  function record({key,phase,code='',message='',scanId=null,jobId=null,version:affected=installedVersion}) {
+    const detail = String(message).slice(0,4000);
+    // Task IDs and paths belong in local evidence, not in the grouping key or public draft.
+    const normalized = detail.replace(/\b(?:task|chunk|finding|scan|job)[ -]*\d+/gi,'task N').replace(/\b\d+\b/g,'N');
+    const signature=hash(`${affected}\n${phase}\n${code}\n${normalized}`);
+    const c=category(code,detail);
+    db().prepare('INSERT OR IGNORE INTO diagnostic_cases(signature,classification,updated) VALUES(?,?,?)').run(signature,c,stamp());
+    db().prepare('INSERT OR IGNORE INTO diagnostic_events VALUES(?,?,?,?,?,?,?,?,?)').run(key,signature,phase,affected,scanId,jobId,code,detail,stamp());
+    return signature;
+  }
+  function list({scanId,jobId,all=false}={}) {
+    return db().prepare(`SELECT c.*,e.phase,e.version,COUNT(*) occurrences,MIN(e.created) firstSeen,MAX(e.created) lastSeen,
+      r.state reportState,r.issue_json FROM diagnostic_cases c JOIN diagnostic_events e USING(signature)
+      LEFT JOIN diagnostic_reports r ON r.cause=c.cause WHERE 1=1 ${scanId?'AND e.scan_id=?':''} ${jobId?'AND e.job_id=?':''}
+      ${all?'':"AND c.classification IN ('unassessed','environment_or_model','plugin_defect','unknown')"} GROUP BY c.signature,e.phase,e.version ORDER BY lastSeen DESC`)
+      .all(...(scanId?[scanId]:[]),...(jobId?[jobId]:[])).map((r)=>({...r,issue:r.issue_json?JSON.parse(r.issue_json):null,outcome:r.outcome_json?JSON.parse(r.outcome_json):null,issue_json:undefined,outcome_json:undefined}));
+  }
+  function inspect(id) {
+    const c=db().prepare('SELECT * FROM diagnostic_cases WHERE signature=?').get(id); if (!c) fail('unknown diagnostic signature');
+    return {...c,events:db().prepare('SELECT * FROM diagnostic_events WHERE signature=? ORDER BY created').all(id)};
+  }
+  function assess(id,a) {
+    inspect(id);
+    if (!['plugin_defect','expected','model_output','environment','unknown'].includes(a.classification) || typeof a.rationale!=='string' || !a.rationale.trim()) fail('assessment needs classification and evidence-based rationale');
+    if (a.classification==='plugin_defect') {
+      if (!/^[a-z0-9][a-z0-9._-]{5,159}$/.test(a.cause || '')) fail('cause must be a stable public-safe component/trigger identifier');
+      if (a.sanitized!==true || typeof a.report?.title!=='string' || !a.report.title.trim() || a.report.title.length>200 || typeof a.report.body!=='string' || !a.report.body.trim() || a.report.body.length>20000) fail('confirmed defect needs a sanitized title/body and sanitized:true');
+      if (a.report.queries!==undefined && (!Array.isArray(a.report.queries) || a.report.queries.length>5 || a.report.queries.some((q)=>typeof q!=='string' || !q.trim() || q.length>200))) fail('search queries must be up to five public-safe distinctive trigger/component queries');
+      const draft={title:a.report.title,body:a.report.body,queries:a.report.queries || []};
+      db().prepare(`INSERT INTO diagnostic_reports(cause,draft_json,updated) VALUES(?,?,?) ON CONFLICT(cause) DO UPDATE
+        SET draft_json=excluded.draft_json,search_json=NULL,updated=excluded.updated WHERE diagnostic_reports.state='draft' AND diagnostic_reports.owner IS NULL`).run(a.cause,JSON.stringify(draft),stamp());
+    }
+    db().prepare('UPDATE diagnostic_cases SET classification=?,rationale=?,cause=?,updated=? WHERE signature=?').run(a.classification,a.rationale,a.classification==='plugin_defect'?a.cause:null,stamp(),id);
+    return inspect(id);
+  }
+  function report(id) {
+    const c=inspect(id); if (c.classification!=='plugin_defect') fail('only a supervisor-confirmed plugin defect can be reported');
+    const r=db().prepare('SELECT * FROM diagnostic_reports WHERE cause=?').get(c.cause);
+    return {...r,draft:JSON.parse(r.draft_json)};
+  }
+  const marker = (cause) => `bug-scan-defect-${hash(cause).slice(0,32)}`;
+  async function search(id) {
+    const r=report(id);
+    try {
+      const candidates=await provider.search({marker:marker(r.cause),title:r.draft.title,cause:r.cause,queries:r.draft.queries});
+      if (!Array.isArray(candidates) || candidates.some((c)=>!validURL(c.url))) fail('invalid tracker search response');
+      db().prepare('UPDATE diagnostic_reports SET search_json=?,updated=? WHERE cause=?').run(JSON.stringify(candidates),stamp(),r.cause);
+      return {status:'searched',candidates,draft:r.draft,marker:marker(r.cause)};
+    } catch {
+      db().prepare('UPDATE diagnostic_reports SET search_json=NULL,updated=? WHERE cause=?').run(stamp(),r.cause);
+      return {status:'search_failed',message:'Duplicate search failed; draft retained. No issue was created.',draft:r.draft};
+    }
+  }
+  async function releases(issue,fix,affected) {
+    const unknown={status:'release_status_unknown',issue:issue.url,message:'Release status unknown; no upgrade is established.'};
+    if (!fix) return {...unknown,status:issue.state==='OPEN'?'known_open_problem':unknown.status};
+    try {
+      const pr=await provider.pull(fix);
+      if (!pr.mergedAt || !pr.mergeCommit) return {status:'known_open_problem',issue:issue.url,fix:pr.url,message:'Known problem; the selected fix is not merged.'};
+      const published=(await provider.releases()).filter((r)=>!r.draft && !r.prerelease && r.publishedAt && version(r.tag));
+      published.sort((a,b)=>compare(version(a.tag),version(b.tag)));
+      const containing=[];
+      for (const r of published) if (await provider.contains(pr.mergeCommit,r.tag)) containing.push(r);
+      if (!containing.length) return {status:'fixed_but_unreleased',issue:issue.url,fix:pr.url,message:'The fix is merged but no published stable release contains it.'};
+      const fixed=containing[0],installed=published.find((r)=>compare(version(r.tag),version(affected) || [-1,-1,-1])===0);
+      if (installed && containing.some((r)=>r.tag===installed.tag)) return {status:'recurrence',issue:issue.url,fix:pr.url,release:fixed.url,fixedVersion:fixed.tag.replace(/^v/,''),message:'The installed release already contains the fix. Investigate a possible recurrence; upgrading is not an established remedy.'};
+      if (version(affected) && compare(version(affected),version(fixed.tag))<0) return {status:'fixed_in_release',issue:issue.url,fix:pr.url,release:fixed.url,fixedVersion:fixed.tag.replace(/^v/,''),upgrade:`Upgrade bug-scan to ${fixed.tag.replace(/^v/,'')} or a later release that contains the fix, using your host plugin/extension update command. For a standalone clone: git fetch --tags origin, git checkout ${fixed.tag}, then node bin/bug-scan.js install. Preserve local edits before switching.`,message:'A published release contains the fix. Use the installation-specific instructions in report-issue; no upgrade was installed.'};
+      return {...unknown,issue:issue.url,fix:pr.url,release:fixed.url,fixedVersion:fixed.tag.replace(/^v/,''),message:'A published release contains the fix, but containment in the installed build is unknown. Investigate recurrence before recommending an upgrade.'};
+    } catch { return unknown; }
+  }
+  async function resolve(id,{match,fix=null,authorized=false,rationale}={}) {
+    const r=report(id),owner=`${process.pid}:${crypto.randomUUID()}`;
+    // A dead supervisor may release its claim, but a recorded create intent is never reset.
+    if (r.owner && !alive(Number(r.owner.split(':')[0]))) db().prepare('UPDATE diagnostic_reports SET owner=NULL WHERE cause=? AND owner=?').run(r.cause,r.owner);
+    if (!db().prepare('UPDATE diagnostic_reports SET owner=? WHERE cause=? AND owner IS NULL').run(owner,r.cause).changes) return {status:'busy',message:'Another supervisor owns this report.'};
+    try {
+      let issue=r.issue_json?JSON.parse(r.issue_json):null;
+      if (issue && provider.get) issue=await provider.get(issue.url);
+      if (!issue) {
+        const prior=r.search_json?JSON.parse(r.search_json):null;
+        const found=await search(id);
+        if (found.status!=='searched') return found;
+        const exact=found.candidates.filter((c)=>(c.body || '').includes(marker(r.cause)));
+        if (exact.length===1) issue=exact[0];
+        else if (exact.length>1) return {status:'needs_assessment',message:'Multiple signature matches need supervisor reconciliation.',candidates:exact};
+        else if (['creating','uncertain'].includes(r.state)) return {status:'uncertain',message:'A previous create may have succeeded. No matching issue is visible; retain the draft and do not retry creation.',draft:r.draft};
+        else {
+          if (!prior || typeof rationale!=='string' || !rationale.trim()) return {...found,status:'needs_assessment'};
+          const keys=(xs)=>xs.map((c)=>`${c.url}:${hash(c.body || '')}`).sort().join('\n');
+          if (keys(prior)!==keys(found.candidates)) return {...found,status:'needs_assessment',message:'Search results changed; compare the new triggers before publication.'};
+          db().prepare('UPDATE diagnostic_reports SET decision_json=? WHERE cause=?').run(JSON.stringify({match,rationale,fix}),r.cause);
+          if (match && match!=='none') {
+            issue=found.candidates.find((c)=>c.url===match); if (!issue) fail('selected match is not in the current search results');
+          } else if (match==='none') {
+            if (!authorized) return {status:'authorization_required',draft:r.draft};
+            db().prepare("UPDATE diagnostic_reports SET state='creating',updated=? WHERE cause=?").run(stamp(),r.cause);
+            try {
+              issue=await provider.create({...r.draft,body:r.draft.body+`\n\n<!-- ${marker(r.cause)} -->`});
+              if (!validURL(issue?.url)) throw Error('invalid create response');
+            } catch {
+              db().prepare("UPDATE diagnostic_reports SET state='uncertain',updated=? WHERE cause=?").run(stamp(),r.cause);
+              return {status:'uncertain',message:'Issue creation outcome is uncertain. Reconcile by searching; do not create again.',draft:r.draft};
+            }
+          } else return {...found,status:'needs_assessment'};
+        }
+        db().prepare("UPDATE diagnostic_reports SET issue_json=?,state='linked',updated=? WHERE cause=?").run(JSON.stringify(issue),stamp(),r.cause);
+      }
+      const affected=inspect(id).events.at(-1).version;
+      if (fix) db().prepare('UPDATE diagnostic_reports SET fix_ref=? WHERE cause=?').run(String(fix),r.cause);
+      const outcome=await releases(issue,fix || r.fix_ref || (issue.kind==='pull'?issue.url:null),affected);
+      db().prepare('UPDATE diagnostic_cases SET outcome_json=?,updated=? WHERE signature=?').run(JSON.stringify(outcome),stamp(),id);
+      return outcome;
+    } finally { db().prepare('UPDATE diagnostic_reports SET owner=NULL WHERE cause=? AND owner=?').run(r.cause,owner); }
+  }
+  return {record,list,inspect,assess,search,resolve};
+}
+function github() {
+  function gh(args) {
+    const r=spawnSync('gh',args,{encoding:'utf8',timeout:30000,maxBuffer:8*1024*1024});
+    if (r.status!==0) throw Error('GitHub request failed');
+    return JSON.parse(r.stdout);
+  }
+  const item=(x)=>({url:x.html_url,body:x.body || '',title:x.title,state:String(x.state).toUpperCase(),kind:x.pull_request?'pull':'issue'});
+  return {
+    search:async({marker,title,cause,queries=[]})=>{
+      const rows=[];
+      for (const query of [marker,title,cause.split(/[._-]/).slice(0,2).join(' '),...queries]) {
+        const pages=gh(['api','--method','GET','search/issues','-f',`q=repo:${REPO} ${query} in:title,body`,'-f','per_page=100','--paginate','--slurp']);
+        if (pages.some((p)=>p.incomplete_results)) throw Error('incomplete search');
+        rows.push(...pages.flatMap((p)=>p.items).map(item));
+      }
+      return [...new Map(rows.map((r)=>[r.url,r])).values()];
+    },
+    get:async(url)=>{
+      if (!validURL(url)) fail('invalid report URL');
+      const parts=url.split('/');
+      return item(gh(['api',`repos/${REPO}/issues/${parts.at(-1)}`]));
+    },
+    create:async({title,body})=>{
+      const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bug-scan-report-'));
+      try {
+        const file=path.join(dir,'report.json'); fs.writeFileSync(file,JSON.stringify({title,body}),{mode:0o600});
+        return item(gh(['api',`repos/${REPO}/issues`,'--input',file]));
+      } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+    },
+    pull:async(ref)=>{
+      const n=String(ref).replace(/^https:\/\/github\.com\/dk-code-factory\/bug-scan\/pull\//,'');
+      if (!/^[1-9]\d*$/.test(n)) fail('fix must be a pull request in dk-code-factory/bug-scan');
+      const p=gh(['api',`repos/${REPO}/pulls/${n}`]);
+      return {url:p.html_url,mergedAt:p.merged_at,mergeCommit:p.merge_commit_sha};
+    },
+    releases:async()=>gh(['api',`repos/${REPO}/releases?per_page=100`,'--paginate','--slurp']).flat().map((r)=>({tag:r.tag_name,url:r.html_url,publishedAt:r.published_at,draft:r.draft,prerelease:r.prerelease})),
+    contains:async(sha,tag)=>['ahead','identical'].includes(gh(['api',`repos/${REPO}/compare/${encodeURIComponent(sha)}...${encodeURIComponent(tag)}`]).status),
+  };
+}
+module.exports={migrate,create,category,github};

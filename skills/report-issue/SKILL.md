@@ -13,7 +13,12 @@ upstream, or `report-config`. Keep this helper out of the public skill catalog a
 
 Read-only planners, reviewers, and triagers must leave reporting to their supervising agent. Do not
 widen their tool permissions, interrupt claim recovery, or turn infrastructure errors into findings.
-This helper is an instruction workflow, not a `bug-scan.js report-issue` CLI command.
+This helper coordinates the `diagnostics` CLI commands; there is no `report-issue` CLI command.
+
+Read and follow [automatic supervision](references/supervision.md) for every operation failure and
+nonempty diagnostics queue, without waiting for a separate diagnosis request. The persisted CLI ledger
+is the publication path; the manual examples below describe tracker operations, not a way to bypass
+its deduplication or uncertain-write state.
 
 ## Diagnose
 
@@ -57,18 +62,12 @@ code or file findings in the scanned repository does not by itself authorize thi
 If authorization is missing, return the finished draft and fixed destination to the supervisor so it
 can obtain approval. Do not ask again when the current session already authorizes this report.
 
-When authorized and no matching report exists, create one issue with the connected GitHub create-issue
-tool, explicitly setting owner `dk-code-factory` and repository `bug-scan`. With `gh`, write the exact
-sanitized body to a temporary file and run:
-
-```bash
-gh issue create --repo dk-code-factory/bug-scan --title '<concrete defect>' --body-file '<draft file>'
-```
-
-Do not infer labels or assignees. If creation times out or its result is ambiguous, search for the
-exact title and inspect any match before retrying. If the result cannot be determined, return the
-uncertain outcome; do not issue another create request. Authentication or permission failures leave
-the draft available without retry loops or a different destination.
+When authorized and no matching report exists, use `diagnostics resolve` as described above. The
+supervisor owns publication through this CLI; do not bypass its persistent claim with a direct GitHub
+create call. It always targets `dk-code-factory/bug-scan`, includes a stable signature marker, and
+rechecks duplicates before recording a create intent. Do not infer labels or assignees. An ambiguous
+write is reconciled by searching for the marker, never by issuing another create request. Failed
+searches and uncertain outcomes retain the draft and leave the original work failed.
 
 Return the created or existing issue URL, or the draft and reason it remains unpublished. Preserve
 the original task's failure status and resume its documented recovery only when safe; reporting an
