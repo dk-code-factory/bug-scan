@@ -182,7 +182,7 @@ for (const runner of ['agy', 'gemini', 'copilot']) {
       if(!guided&&!args.includes('--dangerously-skip-permissions')&&!args.includes('--approval-mode=yolo')&&!args.includes('--allow-all-tools'))process.exit(1);
       console.log(${JSON.stringify(runner === 'copilot' ? JSON.stringify({ type: 'assistant.message', data: { content: 'inspected' } }) : JSON.stringify({ response: 'inspected' }))});`));
     for (const full of [false, true]) {
-      const prompt = 'Review this code and search GitHub for duplicates.';
+      const prompt = 'Read pinned source with git show COMMIT:path | nl -ba.\nBatch GitHub shell searches in one Bash call.';
       const result = await RN.runAgent({ runner, prompt, cwd: f.repo, full, network: true, extra: [], timeoutMs: 5000 });
       assert.equal(result.ok, true, result.error);
       const received = JSON.parse(fs.readFileSync(capture, 'utf8'));
@@ -191,7 +191,9 @@ for (const runner of ['agy', 'gemini', 'copilot']) {
       for (const text of ['grep', 'git ls-files', 'gh search', 'gh issue view', 'gh pr list',
         'sed', 'awk', 'rg', 'find', 'sort', 'uniq', 'file', 'git grep', 'git log', 'git show', 'git diff',
         '$(...)', 'backticks', '<(...)', '>(...)', '$((...))', '{a,b}', 'pipes', 'chaining', 'redirects',
-        'state that limitation', 'do not request permission or retry']) assert.ok(received.prompt.includes(text), text);
+        'state that limitation', 'do not request permission or retry',
+        'constraints take precedence over any task instructions below', 'Perform those searches in separate simple calls instead',
+        'git cat-file -p COMMIT:path instead of git show', 'do not substitute current checkout contents']) assert.ok(received.prompt.includes(text), text);
       if (runner === 'agy') {
         const settings = JSON.parse(received.args[received.args.indexOf('--settings') + 1]);
         for (const rule of settings.permissions.allow.filter((r) => r.startsWith('command('))) {

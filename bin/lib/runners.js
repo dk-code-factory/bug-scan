@@ -34,10 +34,12 @@ function readOnlyPrompt(runner, prompt, full) {
   if (full || !Object.hasOwn(RO_NATIVE_TOOLS, runner)) return prompt;
   const tools = RO_NATIVE_TOOLS[runner];
   return `Read-only ${runner} worker permissions:\n`
+    + 'These runner permission constraints take precedence over any task instructions below that suggest other commands, pipes, or batching shell searches in one call. Perform those searches in separate simple calls instead.\n'
     + (tools.length ? `Prefer these native read tools: ${tools.join(', ')}.\n` : '')
     + `Shell commands may use only these command prefixes: ${RO_CMDS.join(', ')}.\n`
     + 'Use one simple command per tool call, with literal paths and arguments. Do not use shell command substitution ($(...), backticks), process substitution (<(...), >(...)), arithmetic expansion ($((...))), brace expansion ({a,b}), pipes, command chaining, or redirects.\n'
     + 'Do not run sed, awk, rg, find, sort, uniq, file, git grep, git log, git show, git diff, or other commands outside the list. These can require approval and cancel a headless worker.\n'
+    + 'For pinned source reads, use git cat-file -p COMMIT:path instead of git show. Count source lines from that output without a pipe; do not substitute current checkout contents for the pinned version.\n'
     + 'Inspect code with grep, git ls-files, cat, head, tail, or the native read tools available above. If a lookup cannot be performed with permitted tools, state that limitation and continue with available evidence; do not request permission or retry the blocked command.\n\n'
     + prompt;
 }
