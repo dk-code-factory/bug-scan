@@ -1,14 +1,15 @@
 'use strict';
 const fs = require('node:fs');
 // Workflow spend_files2 owns transcripts; normalized headless runs are deliberately not read here.
-function rows(files, messageUsd) {
+function rows(files, messageUsd, priceSource = () => 'list') {
   const result=[];
   for (const file of files) {
     let text; try { text=fs.readFileSync(file.path,'utf8'); } catch { continue; }
     const seen=new Set(), missingIds=new Set(), usage={input_tokens:0,output_tokens:0,cache_read:0,cache_write:0};
-    let task='',usd=0,model=null,started=null,ended=null,missing=0;
+    let task='',usd=0,model=null,started=null,ended=null,missing=0,source='list';
     for (const line of text.split('\n')) {
       let e; try { e=JSON.parse(line); } catch { continue; }
+      if (!e || typeof e !== 'object') continue;
       if (e.type !== 'assistant' && !model) task+=JSON.stringify(e.message?.content || e.content || '');
       const m=e.message;
       if (e.type !== 'assistant' || !m || m.id && seen.has(m.id)) continue;
@@ -18,13 +19,14 @@ function rows(files, messageUsd) {
       if (m.id) { seen.add(m.id); missingIds.delete(m.id); }
       usage.input_tokens+=u.input_tokens || 0; usage.output_tokens+=u.output_tokens || 0;
       usage.cache_read+=u.cache_read_input_tokens || 0; usage.cache_write+=u.cache_creation_input_tokens || 0;
-      if (u.input_tokens === undefined || u.output_tokens === undefined) missing++;
+      if (u.input_tokens == null || u.output_tokens == null) missing++;
       usd+=messageUsd(m.model,u,e);
+      if (priceSource(m.model) === 'fallback') source='fallback';
     }
     if (!model) continue;
     missing+=missingIds.size;
     const kind=/ (?:plan-context|apply-plan) \d+/.test(task) ? 'plan' : 'review';
-    result.push({ ...usage,kind,model,usd,input_tokens:missing ? null : usage.input_tokens,
+    result.push({ ...usage,path:file.path,kind,model,usd,usd_source:source,known_input_tokens:usage.input_tokens,input_tokens:missing ? null : usage.input_tokens,
       started:started || file.created,ended:ended || file.created, workflow:true });
   }
   return result;
@@ -35,6 +37,7 @@ function task(file) {
   const tasks=[];
   for (const line of text.split('\n')) {
     let e; try { e=JSON.parse(line); } catch { continue; }
+    if (!e || typeof e !== 'object') continue;
     if (e.type === 'assistant') break;
     if (e.type === 'user') tasks.push(strings(e.message?.content || e.content));
   }

@@ -147,6 +147,19 @@ workers use the shared executor. Native Workflow triagers retain host MCP tools 
 transcripts supply separate usage observations. Supervising chat and Workflow launcher agents are
 outside scanner worker accounting.
 
+Cold forecasts adapt pooled prompt tokens to the runner's accounting: runners without cache-write
+usage count those tokens as uncached input. Output includes thinking tokens when the runner reports
+them. Without comparable model/effort history these remain pooled estimates, not measured rates
+for that candidate. Unknown models retain conservative fallback pricing for spending caps.
+
+`init report` shows token totals, successful and failed agent costs, and retry costs as a subset of
+those amounts. It labels vendor-reported dollars, estimated list-price equivalents, unknown-model
+fallback estimates and legacy records whose price source was not saved. Subscription charges and
+quota consumption cannot be inferred from list prices. Missing cost data displays `-` for affected
+totals and measured rates; `known $` retains the priced subtotal. Token totals are also subtotals
+when `missing usage` is nonzero. Candidates without a complete measured price are not recommended
+as the cheapest. Workflow transcript outcomes remain unclassified.
+
 `cost check scan-12 next` preflights the next scan stage without launching workers. `cost status
 --json` exposes saved estimates and their configuration. `cost replay --json` replays completed
 local stages in start-time order using only observations already completed at each start and reports approvals,

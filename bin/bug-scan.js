@@ -2787,9 +2787,11 @@ function initCompare(initId, truth) {
     let p = c.result_kb ? pts.find((x) => x.size === c.result_kb) : null;
     // not finished (pruned, failed, running): its best measured point
     if (!p && pts.length) p = [...pts].sort((x, y) => y.q - x.q || x.usd100 - y.usd100)[0];
-    const usdAll = sc.rounds.filter((r) => r.cal.id === c.id).reduce((x, r) => x + scanSpendUsd(getScan(r.id)), 0);
+    const spend=calibrationSpend(c.id);
+    const priced=p && COST.summarizeAttempts(p.rounds.flatMap((r) => scanAttemptRows(getScan(r.id)))).usd !== null;
     const row = { model: c.model, effort: c.effort || null, status: c.status, chunkKb: p ? p.size : null, qa: p ? p.qa : null, qb: p ? p.qb : null,
-      quality: p ? p.q : 0, usdPer100Kb: p ? p.usd100 : 0, usdPerKloc: p ? p.usdKloc : 0, calibrationUsd: usdAll, findings: p ? p.findings : 0, decision: c.decision };
+      quality: p ? p.q : 0, usdPer100Kb: priced ? p.usd100 : null, usdPerKloc: priced ? p.usdKloc : null, calibrationUsd: spend.usd,
+      spend, findings: p ? p.findings : 0, decision: c.decision };
     if (truth) {
       const ids = [...new Set(truth.map((t) => t.id))];
       const fs_ = p ? p.rounds.flatMap((r) => sc.round.get(r.id).findings) : [];
@@ -2797,12 +2799,12 @@ function initCompare(initId, truth) {
     }
     return row;
   });
-  rows.sort((x, y) => y.quality - x.quality || x.usdPer100Kb - y.usdPer100Kb);
+  rows.sort((x, y) => y.quality - x.quality || (x.usdPer100Kb ?? Infinity) - (y.usdPer100Kb ?? Infinity));
   const done = rows.filter((r) => r.status === 'done' && r.chunkKb);
   const pool = done.length ? done : rows.filter((r) => r.chunkKb);
   const best = pool.length ? Math.max(...pool.map((r) => r.quality)) : 0;
   // cheapest candidate within 10% of the best quality
-  const rec = pool.filter((r) => r.quality >= best * 0.9).sort((x, y) => x.usdPer100Kb - y.usdPer100Kb)[0] || null;
+  const rec = pool.filter((r) => r.usdPer100Kb !== null && r.quality >= best * 0.9).sort((x, y) => x.usdPer100Kb - y.usdPer100Kb)[0] || null;
   return { rows, rec, issues: sc.issues.a + sc.issues.b, batchIssues: sc.issues };
 }
 
@@ -2835,13 +2837,13 @@ function initCompareLegacy(initId, truth) {
     const clusters = new Set(all.map((f, i) => (atIds.has(f.round.scanId) ? find(i) : null)).filter((x) => x !== null));
     const quality = [...clusters].reduce((x, cl) => x + weight.get(cl), 0) / totalW;
     const usdAt = at.reduce((x, r) => x + scanSpendUsd(getScan(r.scanId)), 0) / Math.max(1, at.length);
-    const usdAll = d.prepare("SELECT id FROM scans WHERE kind='cal' AND cal_id=?").all(c.id)
-      .reduce((x, r) => x + scanSpendUsd(getScan(r.id)), 0);
+    const spend=calibrationSpend(c.id);
+    const priced=at.length && COST.summarizeAttempts(at.flatMap((r) => scanAttemptRows(getScan(r.scanId)))).usd !== null;
     const per100 = c.sample_bytes ? usdAt / (c.sample_bytes / 1024) * 100 : 0;
     const lines = sampleLines(c);
     const perKloc = lines ? usdAt / lines * 1000 : 0;
-    const row = { model: c.model, effort: null, status: c.status, chunkKb: size, qa: null, qb: null, quality, usdPer100Kb: per100, usdPerKloc: perKloc,
-      calibrationUsd: usdAll, findings: all.filter((f) => atIds.has(f.round.scanId)).length };
+    const row = { model: c.model, effort: null, status: c.status, chunkKb: size, qa: null, qb: null, quality, usdPer100Kb: priced ? per100 : null, usdPerKloc: priced ? perKloc : null,
+      calibrationUsd: spend.usd, spend, findings: all.filter((f) => atIds.has(f.round.scanId)).length };
     if (truth) {
       const ids = [...new Set(truth.map((t) => t.id))];
       const fs_ = all.filter((f) => atIds.has(f.round.scanId));
@@ -2852,8 +2854,12 @@ function initCompareLegacy(initId, truth) {
   rows.sort((x, y) => y.quality - x.quality);
   const done = rows.filter((r) => r.chunkKb);
   const best = done.length ? done[0].quality : 0;
-  const rec = done.filter((r) => r.quality >= best * 0.9).sort((x, y) => x.usdPer100Kb - y.usdPer100Kb)[0] || null;
+  const rec = done.filter((r) => r.usdPer100Kb !== null && r.quality >= best * 0.9).sort((x, y) => x.usdPer100Kb - y.usdPer100Kb)[0] || null;
   return { rows, rec, issues: weight.size, legacy: true };
+}
+
+function calibrationSpend(calId) {
+  return COST.summarizeAttempts(db().prepare("SELECT * FROM scans WHERE kind='cal' AND cal_id=? ORDER BY id").all(calId).flatMap(scanAttemptRows));
 }
 
 /** Effort candidates of one model: [{effort, role}]. */
@@ -2958,15 +2964,21 @@ function cmdInit(a) {
         `B ${s.b.length} small file(s) ${kb(batchBytes(c0, 'b'))} / ${sampleLines(c0, 'b')} lines${s.unit ? ` in ${s.unit}` : ''}, ${cmp.batchIssues.b} issues`);
     }
     const f2 = (v) => (v === null || v === undefined ? '-' : v.toFixed(2));
-    out(['model', 'effort', 'chunk', 'qA', 'qB', 'quality', '$/100KB', '$/1kLOC', 'findings', ...(truth ? ['recall'] : []), 'calibration $', 'status'].join('\t'));
+    out(['model', 'effort', 'chunk', 'qA', 'qB', 'quality', '$/100KB', '$/1kLOC', 'findings', ...(truth ? ['recall'] : []), 'calibration $', 'status',
+      'input', 'cache read', 'cache write', 'output+thinking', 'successful $', 'failed $', 'retry $', 'unclassified $', 'known $', 'missing usage', 'missing cost', 'price basis'].join('\t'));
     for (const r of cmp.rows) {
-      out([r.model, r.effort || '-', r.chunkKb ? `${r.chunkKb}KB` : '-', f2(r.qa), f2(r.qb), r.quality.toFixed(2), r.usdPer100Kb.toFixed(2), r.usdPerKloc.toFixed(3), r.findings,
-        ...(truth ? [r.recall.toFixed(2)] : []), r.calibrationUsd.toFixed(2), r.status].join('\t'));
+      const s=r.spend;
+      const labels={reported:'vendor-reported',list:'estimated list-price equivalent',fallback:'estimated fallback list-price equivalent (unknown model)',legacy:'legacy price source unknown'};
+      const basis=Object.entries(s.sourceCounts).filter(([,n]) => n).map(([k]) => labels[k]).join('; ') || (s.missingUsd ? 'unknown' : 'no paid attempts recorded');
+      out([r.model, r.effort || '-', r.chunkKb ? `${r.chunkKb}KB` : '-', f2(r.qa), f2(r.qb), r.quality.toFixed(2), f2(r.usdPer100Kb), r.usdPerKloc == null ? '-' : r.usdPerKloc.toFixed(3), r.findings,
+        ...(truth ? [r.recall.toFixed(2)] : []), f2(r.calibrationUsd), r.status,
+        s.usage.input, s.usage.cacheRead, s.usage.cacheWrite, s.usage.output, f2(s.successfulUsd), f2(s.failedUsd), f2(s.retryUsd), f2(s.unclassifiedUsd), f2(s.knownUsd), s.missingUsage, s.missingUsd, basis].join('\t'));
     }
+    out('Cost breakdown: successful + failed + unclassified = calibration total; successful/failed describe runner outcomes, not completed benchmark rounds. Retry is a subset (repeat chunk calls and validator repairs), not an extra charge. Missing cost makes totals unavailable (-); known $ and token totals retain reported subtotals. Workflow outcomes are unclassified. List-price equivalents are estimates, not subscription charges or quota usage; fallback uses conservative cap pricing for an unknown model.');
     if (cmp.rec) out(`recommended: ${candLabel(cmp.rec)} (cheapest within 10% of the best quality) — \`init pick ${cmp.rec.model}${cmp.rec.effort ? ` --effort ${cmp.rec.effort}` : ''}\``);
     out(cmp.legacy
-      ? 'quality = severity-weighted share of all distinct issues found by any model. Price = all tokens of every reviewer agent (preamble, coordination turns, re-reads, idle lanes) at the model\'s own chunk size, list price; a scan adds one planner agent and the session running it.'
-      : 'qA/qB = severity-weighted share of all distinct issues any candidate found in batch A (biggest files) / B (small files); quality and price weight A by the share of this repo\'s code in files bigger than the chunk size. Price = all tokens of every reviewer agent at that chunk size, list price; a scan adds one planner agent and the session running it.');
+      ? 'quality = severity-weighted share of all distinct issues found by any model. Price = recorded worker dollars at the model\'s own chunk size, using vendor-reported costs or estimated list-price equivalents; a scan adds one planner agent and the session running it.'
+      : 'qA/qB = severity-weighted share of all distinct issues any candidate found in batch A (biggest files) / B (small files); quality and price weight A by the share of this repo\'s code in files bigger than the chunk size. Price = recorded worker dollars at that chunk size, using vendor-reported costs or estimated list-price equivalents; a scan adds one planner agent and the session running it.');
     return;
   }
   if (sub === 'pick') {
@@ -3264,11 +3276,12 @@ function priceOf(model, runner) {
   const top = rows.length ? rows.sort((x, y) => y[1] - x[1])[0] : PRICE_MAX;
   return [...top, true];
 }
-/** Dollars for one runner agent from its normalized usage; {usd:null} when the CLI reported none. */
+/** List-price equivalent from normalized usage, never a vendor-reported charge. */
 function usageUsd(model, runner, u) {
-  if (!u) return { usd: null, estimated: true };
+  if (!u) return { usd: null, estimated: true, source: 'missing' };
   const [inp, outp, readMul, est] = priceOf(model, runner);
-  return { usd: ((u.input || 0) * inp + (u.cacheWrite || 0) * inp * 1.25 + (u.cacheRead || 0) * inp * readMul + (u.output || 0) * outp) / 1e6, estimated: est };
+  return { usd: ((u.input || 0) * inp + (u.cacheWrite || 0) * inp * 1.25 + (u.cacheRead || 0) * inp * readMul + (u.output || 0) * outp) / 1e6,
+    estimated: true, fallback: est, source: est ? 'fallback' : 'list' };
 }
 const HAIKU_55_LONG = [0.50, 2.50, 0.1]; // Haiku 5.5 with a prompt over 100k tokens
 
@@ -3327,6 +3340,31 @@ function recentAgentTranscripts(sinceMs) {
 /** Dollars spent so far by the agents of one scan, read incrementally from their transcripts. */
 function scanSpendUsd(scan) {
   return transcriptSpendUsd(scan) + (db().prepare('SELECT SUM(usd) s FROM agent_runs WHERE scan_id=?').get(scan.id).s || 0);
+}
+
+function workflowCostRows(scan) {
+  transcriptSpendUsd(scan);
+  const keys=transcriptKeys(scan);
+  const files=db().prepare('SELECT path,scan_key FROM spend_files2 WHERE scan_key LIKE ?').all(`%|${scan.id}`)
+    .filter((r) => keys.has(r.scan_key));
+  return COST_WORKFLOW.rows(files.map((r) => ({...r,created:scan.updated})),messageUsd,
+    (model) => PRICES.some(([prefix]) => String(model || '').startsWith(prefix)) ? 'list' : 'fallback');
+}
+
+function scanAttemptRows(scan) {
+  const workflow=workflowCostRows(scan).map((r) => ({...r,scan_id:scan.id,
+    ...(r.input_tokens === null ? {usd:null,known_usd:r.usd} : {})}));
+  // Cached transcript costs can outlive their files. Retain those dollars without
+  // inventing token counts or successful outcomes for the unavailable transcript.
+  const keys=transcriptKeys(scan), parsed=new Map(workflow.map((r) => [r.path,r]));
+  for (const f of db().prepare('SELECT path,scan_key,usd FROM spend_files2 WHERE scan_key LIKE ?').all(`%|${scan.id}`)) {
+    if (!keys.has(f.scan_key)) continue;
+    const row=parsed.get(f.path), extra=f.usd-(row?.usd ?? row?.known_usd ?? 0);
+    if (!row || extra > 1e-8) workflow.push({scan_id:scan.id,usd:null,known_usd:Math.max(0,extra),usd_source:'legacy'});
+  }
+  const rows=[...db().prepare('SELECT * FROM agent_runs WHERE scan_id=? ORDER BY id').all(scan.id),...workflow];
+  if (!rows.length && scan.status === 'done') rows.push({scan_id:scan.id,usd:null});
+  return rows;
 }
 
 function transcriptKeys(scan) {
@@ -5679,13 +5717,13 @@ async function agentCall({ ctx, prompt, kind, unit, full = false }) {
     r = await admission.pending;
   } finally { release(); }
   if (!r.model) r.model = RN.defaultModel(ctx.runner);
-  const priced = typeof r.costUsd === 'number' ? { usd: r.costUsd, estimated: false } : usageUsd(r.model || ctx.model, ctx.runner, r.usage);
+  const priced = typeof r.costUsd === 'number' ? { usd: r.costUsd, estimated: false, source: 'reported' } : usageUsd(r.model || ctx.model, ctx.runner, r.usage);
   const u = r.usage || {};
   db().prepare(`INSERT INTO agent_runs(scan_id,triage_run_id,kind,runner,model,unit,pid,started,ended,exit_code,ok,input_tokens,output_tokens,
-    cache_read,cache_write,usd,usd_estimated,error,cost_operation,cost_stage) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    cache_read,cache_write,usd,usd_estimated,error,cost_operation,cost_stage,usd_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     ctx.scanId || null, ctx.triageRunId || null, kind, ctx.runner, r.model || ctx.model || null, unit == null ? null : String(unit), pid, started, now(),
     r.exit ?? null, r.ok ? 1 : 0, r.usage ? u.input || 0 : null, r.usage ? u.output || 0 : null, r.usage ? u.cacheRead || 0 : null,
-    r.usage ? u.cacheWrite || 0 : null, priced.usd, priced.estimated ? 1 : 0, r.error ? String(r.error).slice(0, 1000) : null, attribution.operation, attribution.stage);
+    r.usage ? u.cacheWrite || 0 : null, priced.usd, priced.estimated ? 1 : 0, r.error ? String(r.error).slice(0, 1000) : null, attribution.operation, attribution.stage, priced.source);
   return r;
 }
 
@@ -6383,13 +6421,7 @@ const costs = COST_CONTEXT.create({ db, tx, cfgGet, cfgSet, catBlob, getScan, sc
       return path.resolve(ownerHome) === path.resolve(process.env.BUGSCAN_HOME || stateDir());
     });
     return COST_WORKFLOW.rows(files.map((f) => ({ path:f.p,created:run.created })),messageUsd).map((r) => ({ ...r,kind:'triage' }));
-  }, workflowRows:(scan) => {
-    transcriptSpendUsd(scan);
-    const keys=transcriptKeys(scan);
-    const files=db().prepare('SELECT path,scan_key FROM spend_files2 WHERE scan_key LIKE ?').all(`%|${scan.id}`)
-      .filter((r) => keys.has(r.scan_key));
-    return COST_WORKFLOW.rows(files.map((r) => ({ ...r,created:scan.updated })),messageUsd);
-  } });
+  }, workflowRows:workflowCostRows });
 
 function nextCostStage(scan) {
   if (isPerf(scan)) return perf.state(scan.id)?.discovery_state !== 'done' ? 'discovery' : 'review';
