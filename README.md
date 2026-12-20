@@ -233,6 +233,15 @@ Reasoning effort: `profile register --effort <level>` (frozen into the profile) 
 explicit model and replaces any variant already in its ID); Workflow agents get it as
 their `effort`. Other runners have no effort setting.
 
+Read-only Antigravity, Gemini, and Copilot workers receive prompt guidance listing their allowed
+shell command prefixes and unsupported shell constructs. Use native read tools where available,
+or simple commands such as `grep`, `git ls-files`, `head`, and `tail`. Commands such as `rg`, `sed`,
+and `git show` are deliberately absent from the default allowlist. Antigravity print mode can cancel
+an entire worker when a tool needs approval. The guidance reduces avoidable approval requests but
+cannot guarantee that a model follows it; it does not expand permissions or enable terminal sandbox
+writes. If a lookup is unavailable, workers are instructed to report the limitation and continue
+with the evidence they can read.
+
 OpenCode reviewers use native read tools with shell access disabled, since command-prefix permissions
 cannot block shell redirection. OpenCode auto-triage agents must report unavailable GitHub searches as
 failed; findings remain held until another runner completes those searches.

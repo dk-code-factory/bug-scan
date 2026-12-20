@@ -24,6 +24,25 @@ const { envValue } = require('./identity');
 const RO_CMDS = ['git blame', 'git ls-files', 'git rev-parse', 'git cat-file',
   'grep', 'cat', 'head', 'tail', 'wc', 'ls', 'cut', 'tr', 'nl',
   'gh search', 'gh issue list', 'gh issue view', 'gh pr list', 'gh pr view', 'gh label list'];
+const RO_NATIVE_TOOLS = {
+  agy: ['read_file'],
+  gemini: ['read_file', 'read_many_files', 'glob', 'search_file_content', 'list_directory'],
+  copilot: [],
+};
+/** Describe the same restricted command prefixes that the runner actually receives. */
+function readOnlyPrompt(runner, prompt, full) {
+  if (full || !Object.hasOwn(RO_NATIVE_TOOLS, runner)) return prompt;
+  const tools = RO_NATIVE_TOOLS[runner];
+  return `Read-only ${runner} worker permissions:\n`
+    + 'These runner permission constraints take precedence over any task instructions below that suggest other commands, pipes, or batching shell searches in one call. Perform those searches in separate simple calls instead.\n'
+    + (tools.length ? `Prefer these native read tools: ${tools.join(', ')}.\n` : '')
+    + `Shell commands may use only these command prefixes: ${RO_CMDS.join(', ')}.\n`
+    + 'Use one simple command per tool call, with literal paths and arguments. Do not use shell command substitution ($(...), backticks), process substitution (<(...), >(...)), arithmetic expansion ($((...))), brace expansion ({a,b}), pipes, command chaining, or redirects.\n'
+    + 'Do not run sed, awk, rg, find, sort, uniq, file, git grep, git log, git show, git diff, or other commands outside the list. These can require approval and cancel a headless worker.\n'
+    + 'For pinned source reads, use git cat-file -p COMMIT:path instead of git show. Count source lines from that output without a pipe; do not substitute current checkout contents for the pinned version.\n'
+    + 'Inspect code with grep, git ls-files, cat, head, tail, or the native read tools available above. If a lookup cannot be performed with permitted tools, state that limitation and continue with available evidence; do not request permission or retry the blocked command.\n\n'
+    + prompt;
+}
 const ARG_PROMPT_MAX = 96 * 1024; // one argv string is capped at 128KB on Linux
 const stdinDirs = new Set();
 
@@ -197,7 +216,7 @@ const RUNNERS = {
     bins: ['gemini'], vendor: 'google', stdin: true,
     argv: (o) => ['-p', 'Follow the instructions given on standard input.', '-o', 'json',
       ...(o.full ? ['--approval-mode=yolo']
-        : ['--approval-mode=default', '--allowed-tools', ['read_file', 'read_many_files', 'glob', 'search_file_content', 'list_directory',
+        : ['--approval-mode=default', '--allowed-tools', [...RO_NATIVE_TOOLS.gemini,
           ...RO_CMDS.map((c) => `run_shell_command(${c})`)].join(',')]),
       ...(o.model ? ['-m', o.model] : []), ...extraArgs('gemini', o)],
     parse(stdout) {
@@ -221,7 +240,7 @@ const RUNNERS = {
     bins: ['agy'], vendor: 'google', stdin: false,
     argv: (o) => ['-p', o.prompt, '--output-format', 'json', ...(o.full ? ['--dangerously-skip-permissions']
       : ['--settings', JSON.stringify({ agentMode: '', toolPermission: 'request-review', permissions: {
-        allow: ['read_file(*)', ...RO_CMDS.map((c) => `command(${c})`)], deny: ['write_file(*)'],
+        allow: [...RO_NATIVE_TOOLS.agy.map((tool) => `${tool}(*)`), ...RO_CMDS.map((c) => `command(${c})`)], deny: ['write_file(*)'],
       } })]),
       ...(o.model ? ['--model', o.model] : []), ...extraArgs('agy', o)],
     parse(stdout) {
@@ -582,6 +601,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
   const r = RUNNERS[runner];
   const bin = binOf(runner);
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
+  prompt = readOnlyPrompt(runner, prompt, full);
   let p = prompt, promptFile = null, ownDir = null;
   if (!r.stdin && Buffer.byteLength(p) > ARG_PROMPT_MAX) {
     // too long for one argv string: hand it over as a file the agent reads first
