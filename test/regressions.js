@@ -197,9 +197,14 @@ for (const runner of ['agy', 'gemini', 'copilot']) {
         for (const rule of settings.permissions.allow.filter((r) => r.startsWith('command('))) {
           assert.ok(received.prompt.includes(rule.slice(8, -1)), rule);
         }
-        assert.match(received.prompt, /native read tools: read_file\./);
+        const tools = settings.permissions.allow.filter((r) => !r.startsWith('command(')).map((r) => r.replace(/\(\*\)$/, ''));
+        assert.ok(received.prompt.includes(`Prefer these native read tools: ${tools.join(', ')}.`));
       }
-      if (runner === 'gemini') assert.match(received.prompt, /read_many_files, glob, search_file_content, list_directory/);
+      if (runner === 'gemini') {
+        const tools = received.args[received.args.indexOf('--allowed-tools') + 1].split(',').filter((r) => !r.startsWith('run_shell_command('));
+        assert.ok(tools.length > 0);
+        assert.ok(received.prompt.includes(`Prefer these native read tools: ${tools.join(', ')}.`));
+      }
     }
   });
 }

@@ -24,17 +24,17 @@ const { envValue } = require('./identity');
 const RO_CMDS = ['git blame', 'git ls-files', 'git rev-parse', 'git cat-file',
   'grep', 'cat', 'head', 'tail', 'wc', 'ls', 'cut', 'tr', 'nl',
   'gh search', 'gh issue list', 'gh issue view', 'gh pr list', 'gh pr view', 'gh label list'];
-const RO_PROMPT_TOOLS = {
-  agy: 'read_file',
-  gemini: 'read_file, read_many_files, glob, search_file_content, list_directory',
-  copilot: null,
+const RO_NATIVE_TOOLS = {
+  agy: ['read_file'],
+  gemini: ['read_file', 'read_many_files', 'glob', 'search_file_content', 'list_directory'],
+  copilot: [],
 };
 /** Describe the same restricted command prefixes that the runner actually receives. */
 function readOnlyPrompt(runner, prompt, full) {
-  if (full || !Object.hasOwn(RO_PROMPT_TOOLS, runner)) return prompt;
-  const tools = RO_PROMPT_TOOLS[runner];
+  if (full || !Object.hasOwn(RO_NATIVE_TOOLS, runner)) return prompt;
+  const tools = RO_NATIVE_TOOLS[runner];
   return `Read-only ${runner} worker permissions:\n`
-    + (tools ? `Prefer these native read tools: ${tools}.\n` : '')
+    + (tools.length ? `Prefer these native read tools: ${tools.join(', ')}.\n` : '')
     + `Shell commands may use only these command prefixes: ${RO_CMDS.join(', ')}.\n`
     + 'Use one simple command per tool call, with literal paths and arguments. Do not use shell command substitution ($(...), backticks), process substitution (<(...), >(...)), arithmetic expansion ($((...))), brace expansion ({a,b}), pipes, command chaining, or redirects.\n'
     + 'Do not run sed, awk, rg, find, sort, uniq, file, git grep, git log, git show, git diff, or other commands outside the list. These can require approval and cancel a headless worker.\n'
@@ -214,7 +214,7 @@ const RUNNERS = {
     bins: ['gemini'], vendor: 'google', stdin: true,
     argv: (o) => ['-p', 'Follow the instructions given on standard input.', '-o', 'json',
       ...(o.full ? ['--approval-mode=yolo']
-        : ['--approval-mode=default', '--allowed-tools', ['read_file', 'read_many_files', 'glob', 'search_file_content', 'list_directory',
+        : ['--approval-mode=default', '--allowed-tools', [...RO_NATIVE_TOOLS.gemini,
           ...RO_CMDS.map((c) => `run_shell_command(${c})`)].join(',')]),
       ...(o.model ? ['-m', o.model] : []), ...extraArgs('gemini', o)],
     parse(stdout) {
@@ -238,7 +238,7 @@ const RUNNERS = {
     bins: ['agy'], vendor: 'google', stdin: false,
     argv: (o) => ['-p', o.prompt, '--output-format', 'json', ...(o.full ? ['--dangerously-skip-permissions']
       : ['--settings', JSON.stringify({ agentMode: '', toolPermission: 'request-review', permissions: {
-        allow: ['read_file(*)', ...RO_CMDS.map((c) => `command(${c})`)], deny: ['write_file(*)'],
+        allow: [...RO_NATIVE_TOOLS.agy.map((tool) => `${tool}(*)`), ...RO_CMDS.map((c) => `command(${c})`)], deny: ['write_file(*)'],
       } })]),
       ...(o.model ? ['--model', o.model] : []), ...extraArgs('agy', o)],
     parse(stdout) {
