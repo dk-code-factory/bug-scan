@@ -136,3 +136,13 @@ test('assessment cannot change the cause or classification of an owned report',t
   assert.throws(()=>f.service.assess(f.id,{classification:'expected',rationale:'competing diagnosis'}),/owned/);
   assert.equal(f.service.inspect(f.id).classification,'plugin_defect');
 });
+test('corrected diagnosis drops the previous cause release outcome',async t=>{
+  const f=fixture(t,{search:async()=>[existing],releases:async()=>[release('v2.7.4')],contains:async()=>true});await f.service.search(f.id);
+  assert.equal((await resolve(f,{match:existing.url,fix:102})).status,'fixed_in_release');
+  f.service.assess(f.id,{classification:'unknown',rationale:'The original trigger was disproved.'});
+  let row=f.service.list().find((r)=>r.signature===f.id);assert.equal(row.outcome,null);assert.equal(row.issue,null);
+  f.service.assess(f.id,{classification:'plugin_defect',rationale:'A different synthetic trigger was confirmed.',cause:'different-component-trigger',sanitized:true,report:{title:'Different component rejects input',body:'Synthetic input is rejected by a different component.'}});
+  row=f.service.list().find((r)=>r.signature===f.id);assert.equal(row.outcome,null);assert.equal(row.issue,null);
+  f.provider.search=async()=>{throw Error('offline');};assert.equal((await resolve(f)).status,'search_failed');
+  assert.equal(f.service.list().find((r)=>r.signature===f.id).outcome,null);
+});

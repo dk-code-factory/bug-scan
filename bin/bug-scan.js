@@ -28,7 +28,11 @@ const COST_WORKFLOW = require('./lib/cost-workflow');
 const STAGES = require('./lib/stages');
 const API = require('./lib/api');
 const DIAGNOSTICS = require('./lib/diagnostics');
-const diagnostics = DIAGNOSTICS.create({db,installedVersion:require('../package.json').version});
+function packageVersion() {
+  try { const v=require('../package.json').version;return typeof v==='string'?v:null; }
+  catch { return null; }
+}
+const diagnostics = DIAGNOSTICS.create({db,installedVersion:packageVersion() || 'unknown'});
 let invocation = {phase:'startup'};
 function recordDiagnostic(event) {
   try { return diagnostics.record(event); }
@@ -792,8 +796,7 @@ function rejectSpecFlags(f, verb) {
 }
 
 function pluginInfo() {
-  let version = null;
-  try { version = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8')).version; } catch (e) { /* not packaged */ }
+  const version = packageVersion();
   const top = spawnSync('git', ['-C', PLUGIN_ROOT, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
   let sha = null, dirty = null;
   if (top.status === 0 && path.resolve(top.stdout.trim()) === PLUGIN_ROOT) {
@@ -5741,7 +5744,12 @@ async function agentCall({ ctx, prompt, kind, unit, full = false }) {
  * fixes the JSON from the validator's message. Returns {ok, json, error}.
  */
 async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, shape, check, produce = null }) {
-  let r = produce ? await produce() : await agentCall({ ctx, prompt, kind, unit });
+  let r;
+  try { r=produce ? await produce() : await agentCall({ ctx, prompt, kind, unit }); }
+  catch(e) {
+    recordDiagnostic({key:`producer:${kind}:${crypto.randomUUID()}`,phase:kind,code:e.code || 'producer_failure',message:e.message,scanId:ctx.scanId || null,jobId:ctx.stageJob?`job-${ctx.stageJob}`:null});
+    throw e;
+  }
   const reply = prompt.slice(Math.max(0, prompt.lastIndexOf('== REPLY')));
   for (let attempt = 0; ; attempt++) {
     if (!r.ok) return { ok: false, error: r.error || 'agent failed' };
@@ -5753,7 +5761,7 @@ async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, shape, check,
       err = s.err;
     }
     if (produce || attempt >= 1 || STOPPING) {
-      recordDiagnostic({key:`reply:${kind}:${ctx.scanId || ctx.triageRunId || ''}:${unit}:${sha1(err)}`,phase:kind,code:'invalid_result',message:err,scanId:ctx.scanId || null,jobId:ctx.stageJob?`job-${ctx.stageJob}`:null});
+      recordDiagnostic({key:`reply:${kind}:${ctx.scanId || ctx.triageRunId || ''}:${unit}:${crypto.randomUUID()}`,phase:kind,code:'invalid_result',message:err,scanId:ctx.scanId || null,jobId:ctx.stageJob?`job-${ctx.stageJob}`:null});
       return { ok: false, error: err, invalidReply: true };
     }
     r = await agentCall({ ctx: { ...ctx, costStage: costs.parent(ctx, kind).stage, costOperation: costs.parent(ctx, kind).operation }, kind: 'fix', unit, prompt: `Your answer to an automated code-review task was rejected by its validator.
@@ -6388,6 +6396,7 @@ report:    report-config show|set <k> <v>|unset <k> | render [filters] [--target
            drafts | file-gh [--drafts d1,d2] [--dry-run] | record-filing <draft> <tracker> <key> [url]`;
 
 const perf = PERF.create({
+  diagnostic:recordDiagnostic,
   db, tx, now, specHash, getScan, scanSpec, out, git, catBlob, pack, setScanStatus, agentCall, RN, lsTree, repoRoot, stateDir,
   hasClaimedChunks, pathMatcher, stopping: () => STOPPING, limitReason, cfgSet, log, runnerTask, loadFindings, listFlag, scanByRef, emit, cmdShow,
   runnableProfile, getProfile, rejectSpecFlags, defaultProfileRef, defaultModelChoice, preferredRunner, specFromFlags, builtinPrompt, pluginText, registerSpec,
@@ -6565,7 +6574,7 @@ function main() {
     API_ACTIVE=true;
     const result=await api.execute(cmd,a);
     if (['scan','advance','resume','status'].includes(cmd)) {
-      result.diagnostics=diagnostics.list({scanId:result.scanId || invocation.scanId,jobId:invocation.jobId});
+      result.diagnostics=diagnostics.list({scanId:invocation.jobId?null:result.scanId || invocation.scanId,jobId:invocation.jobId});
       if (result.diagnostics.length) result.nextActions.push({command:'diagnostics',args:['list',...(invocation.jobId?['--job',invocation.jobId]:result.scanId?['--scan',String(result.scanId)]:[]),'--json']});
     }
     api.print(result,a.f);
@@ -6583,8 +6592,9 @@ function fatal(e) {
   let failureDiagnostics=[];
   if (!invocation.phase.startsWith('diagnostics')) {
     try {
-      diagnostics.record({key:`cli:${process.pid}:${crypto.randomUUID()}`,...invocation,code:e.code || 'internal_error',message:e.message || String(e)});
-      failureDiagnostics=diagnostics.list({scanId:invocation.scanId,jobId:invocation.jobId});
+      const scanId=e.details?.scanId || invocation.scanId || (invocation.jobId?stages.job(invocation.jobId).scan_id:null);
+      diagnostics.record({key:`cli:${process.pid}:${crypto.randomUUID()}`,...invocation,scanId,code:e.code || 'internal_error',message:e.message || String(e)});
+      failureDiagnostics=diagnostics.list({scanId:invocation.jobId?null:scanId,jobId:invocation.jobId});
     } catch { /* Diagnosis must never replace the original failure. */ }
   }
   if (API_ACTIVE) {

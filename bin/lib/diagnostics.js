@@ -65,7 +65,9 @@ function create({db, installedVersion, provider = github(), identity = processId
       db().prepare(`INSERT INTO diagnostic_reports(cause,draft_json,updated) VALUES(?,?,?) ON CONFLICT(cause) DO UPDATE
         SET draft_json=excluded.draft_json,search_json=NULL,updated=excluded.updated WHERE diagnostic_reports.state='draft' AND diagnostic_reports.owner IS NULL`).run(a.cause,JSON.stringify(draft),stamp());
     }
-    db().prepare('UPDATE diagnostic_cases SET classification=?,rationale=?,cause=?,updated=? WHERE signature=?').run(a.classification,a.rationale,a.classification==='plugin_defect'?a.cause:null,stamp(),id);
+    const cause=a.classification==='plugin_defect'?a.cause:null;
+    const outcome=current.classification===a.classification && current.cause===cause?current.outcome_json:null;
+    db().prepare('UPDATE diagnostic_cases SET classification=?,rationale=?,cause=?,outcome_json=?,updated=? WHERE signature=?').run(a.classification,a.rationale,cause,outcome,stamp(),id);
     const result=inspect(id);
     db().exec('COMMIT');
     return result;

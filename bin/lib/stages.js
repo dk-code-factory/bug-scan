@@ -474,6 +474,7 @@ function create(h) {
         const error=`${e.code}: task ${r.taskId}: ${e.message}`;
         const changed=db().prepare("UPDATE stage_tasks SET state='failed',owner=NULL,error=?,updated=? WHERE id=? AND job_id=? AND owner=? AND state='running'").run(error,now(),r.taskId,j.id,owner);
         if (!changed.changes) fail('ownership_lost','task is not owned by this worker');
+        h.diagnostic?.({key:`group-validation:${j.id}:${r.taskId}:${crypto.randomUUID()}`,phase:task(r.taskId).stage,scanId:j.scan_id,jobId:`job-${j.id}`,code:e.code,message:e.message});
         return publicTask(task(r.taskId));
       }
     }));
@@ -595,7 +596,7 @@ function create(h) {
             if (batch.length===1) submit(ref,t.id,owner,saved);
             else submitGroup(ref,owner,saved);
           } catch (e) {
-            h.diagnostic?.({key:`stage:${j.id}:${batch.map((t)=>t.id).join(',')}:${crypto.createHash('sha256').update(e.message).digest('hex')}`,phase:batch[0]?.stage || 'selected-stage',scanId:j.scan_id,jobId:`job-${j.id}`,code:e.code || 'stage_failure',message:e.message});
+            h.diagnostic?.({key:`stage:${j.id}:${batch.map((t)=>t.id).join(',')}:${crypto.randomUUID()}`,phase:batch[0]?.stage || 'selected-stage',scanId:j.scan_id,jobId:`job-${j.id}`,code:e.code || 'stage_failure',message:e.message});
             release(ref,owner,e.message);
           }
         }

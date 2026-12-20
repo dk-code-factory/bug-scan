@@ -333,6 +333,38 @@ test('native rejected quote is recorded as expected, preserves ownership and doe
   assert.equal(f.sql('SELECT owner,state FROM stage_tasks WHERE id=?',claim.taskId)[0].owner,'native');
   assert.equal(f.sql('SELECT COUNT(*) n FROM diagnostic_reports')[0].n,0);
 });
+test('native job-only failure remains visible in later job and scan status',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const job=api(f,['advance','--scan',id,'--ids',ids[0],'--prepare']).jobs[0];
+  const claim=api(f,['job','claim',job.jobId,'--owner','native']).task;
+  const file=path.join(f.dir,'malformed-submission');fs.writeFileSync(file,'{');
+  const bad=f.cmd(['job','submit',job.jobId,claim.taskId,'--owner','native','--file',file,'--json']);
+  const response=JSON.parse(bad.stdout);assert.equal(response.error.code,'internal_error');assert.equal(response.diagnostics.length,1);
+  const signature=response.diagnostics[0].signature;
+  assert.ok(api(f,['status','--job',job.jobId]).diagnostics.some((d)=>d.signature===signature));
+  assert.ok(api(f,['status','--scan',id]).diagnostics.some((d)=>d.signature===signature));
+  assert.equal(f.sql('SELECT owner FROM stage_tasks WHERE id=?',claim.taskId)[0].owner,'native');
+});
+test('exhausted performance discovery validation is captured with its saved scan',t=>{
+  const f=fixture(t);f.profile();
+  const file=path.join(f.dir,'invalid-discovery');fs.writeFileSync(file,'{}');
+  const failed=f.cmd(['scan','--type','perf','--profile','perf','--json'],null,{FAKE_PERF_DISCOVERY:file});
+  assert.equal(failed.status,1,failed.stderr);
+  const response=JSON.parse(failed.stdout);
+  assert.ok(response.diagnostics.some((d)=>d.phase==='discovery'));
+  assert.equal(f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?',response.scanId)[0].discovery_state,'failed');
+  assert.ok(api(f,['status','--scan',response.scanId]).diagnostics.some((d)=>d.phase==='discovery'));
+  assert.equal(f.sql('SELECT COUNT(*) n FROM diagnostic_reports')[0].n,0);
+});
+test('resume repeats of the same selected parser failure retain distinct local occurrences',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const job=api(f,['advance','--scan',id,'--ids',ids.join(','),'--group-size','3','--prepare']).jobs[0];
+  const file=path.join(f.dir,'malformed-reply');fs.writeFileSync(file,'{');
+  const first=api(f,['resume','--job',job.jobId],null,{FAKE_TRIAGE_REPLY:file});assert.equal(first.jobs[0].status,'failed');
+  const again=api(f,['resume','--job',job.jobId],null,{FAKE_TRIAGE_REPLY:file});assert.equal(again.jobs[0].status,'failed');
+  assert.ok(again.diagnostics.some((d)=>d.phase==='triage' && d.occurrences===2));
+  assert.equal(f.sql('SELECT COUNT(*) n FROM stage_attempts')[0].n,2);
+});
 test('bug triage groups selected findings and never runs on scan completion', t=>{
   const {f,id,ids}=candidates(t,'bugs');
   assert.equal(f.sql('SELECT COUNT(*) n FROM stage_jobs')[0].n,0);
@@ -418,6 +450,8 @@ test('native grouped submission preserves valid siblings and a live claim cannot
   assert.deepEqual(submitted.map(r=>r.status),['completed','failed','completed']);
   assert.match(submitted[1].error,new RegExp(`invalid_evidence: task ${c.tasks[1].taskId}:`));
   assert.match(submitted[1].error,/evidence\[0\] \(path="src\/a.js", line=2, end_line=2\)/);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM diagnostic_events WHERE code='invalid_evidence'")[0].n,1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM diagnostic_cases WHERE classification='expected'")[0].n,1);
   assert.equal(f.sql('SELECT COUNT(*) n FROM stage_results')[0].n,2);
   const retry=api(f,['resume','--job',j.jobId,'--prepare']).jobs[0];
   assert.equal(retry.counts.completed,2);
