@@ -24,6 +24,23 @@ const { envValue } = require('./identity');
 const RO_CMDS = ['git blame', 'git ls-files', 'git rev-parse', 'git cat-file',
   'grep', 'cat', 'head', 'tail', 'wc', 'ls', 'cut', 'tr', 'nl',
   'gh search', 'gh issue list', 'gh issue view', 'gh pr list', 'gh pr view', 'gh label list'];
+const RO_PROMPT_TOOLS = {
+  agy: 'read_file',
+  gemini: 'read_file, read_many_files, glob, search_file_content, list_directory',
+  copilot: null,
+};
+/** Describe the same restricted command prefixes that the runner actually receives. */
+function readOnlyPrompt(runner, prompt, full) {
+  if (full || !Object.hasOwn(RO_PROMPT_TOOLS, runner)) return prompt;
+  const tools = RO_PROMPT_TOOLS[runner];
+  return `Read-only ${runner} worker permissions:\n`
+    + (tools ? `Prefer these native read tools: ${tools}.\n` : '')
+    + `Shell commands may use only these command prefixes: ${RO_CMDS.join(', ')}.\n`
+    + 'Use one simple command per tool call, with literal paths and arguments. Do not use shell command substitution ($(...), backticks), process substitution (<(...), >(...)), arithmetic expansion ($((...))), brace expansion ({a,b}), pipes, command chaining, or redirects.\n'
+    + 'Do not run sed, awk, rg, find, sort, uniq, file, git grep, git log, git show, git diff, or other commands outside the list. These can require approval and cancel a headless worker.\n'
+    + 'Inspect code with grep, git ls-files, cat, head, tail, or the native read tools available above. If a lookup cannot be performed with permitted tools, state that limitation and continue with available evidence; do not request permission or retry the blocked command.\n\n'
+    + prompt;
+}
 const ARG_PROMPT_MAX = 96 * 1024; // one argv string is capped at 128KB on Linux
 const stdinDirs = new Set();
 
@@ -582,6 +599,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
   const r = RUNNERS[runner];
   const bin = binOf(runner);
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
+  prompt = readOnlyPrompt(runner, prompt, full);
   let p = prompt, promptFile = null, ownDir = null;
   if (!r.stdin && Buffer.byteLength(p) > ARG_PROMPT_MAX) {
     // too long for one argv string: hand it over as a file the agent reads first

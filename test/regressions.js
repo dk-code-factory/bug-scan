@@ -171,6 +171,56 @@ test('agy full-access workers retain permission bypass and explicit runner argum
   assert.deepEqual(RN.RUNNERS.agy.argv({ prompt: 'review', extra }).slice(-extra.length), extra);
 });
 
+for (const runner of ['agy', 'gemini', 'copilot']) {
+  test(`${runner} read-only workers receive permission guidance through their actual prompt transport (#82)`, async (t) => {
+    const f = fixture(t), capture = path.join(f.dir, 'received.json');
+    t.after(installRunner(f, runner, `const fs=require('node:fs'),args=process.argv.slice(2);
+      const prompt=${runner === 'gemini' ? "fs.readFileSync(0,'utf8')" : "args[args.indexOf('-p')+1]"};
+      fs.writeFileSync(${JSON.stringify(capture)},JSON.stringify({prompt,args}));
+      // Simulate a headless model choosing an unavailable inspection command without guidance.
+      const guided=prompt.startsWith('Read-only ${runner} worker permissions:');
+      if(!guided&&!args.includes('--dangerously-skip-permissions')&&!args.includes('--approval-mode=yolo')&&!args.includes('--allow-all-tools'))process.exit(1);
+      console.log(${JSON.stringify(runner === 'copilot' ? JSON.stringify({ type: 'assistant.message', data: { content: 'inspected' } }) : JSON.stringify({ response: 'inspected' }))});`));
+    for (const full of [false, true]) {
+      const prompt = 'Review this code and search GitHub for duplicates.';
+      const result = await RN.runAgent({ runner, prompt, cwd: f.repo, full, network: true, extra: [], timeoutMs: 5000 });
+      assert.equal(result.ok, true, result.error);
+      const received = JSON.parse(fs.readFileSync(capture, 'utf8'));
+      if (full) { assert.equal(received.prompt, prompt); continue; }
+      assert.ok(received.prompt.endsWith(prompt));
+      for (const text of ['grep', 'git ls-files', 'gh search', 'gh issue view', 'gh pr list',
+        'sed', 'awk', 'rg', 'find', 'sort', 'uniq', 'file', 'git grep', 'git log', 'git show', 'git diff',
+        '$(...)', 'backticks', '<(...)', '>(...)', '$((...))', '{a,b}', 'pipes', 'chaining', 'redirects',
+        'state that limitation', 'do not request permission or retry']) assert.ok(received.prompt.includes(text), text);
+      if (runner === 'agy') {
+        const settings = JSON.parse(received.args[received.args.indexOf('--settings') + 1]);
+        for (const rule of settings.permissions.allow.filter((r) => r.startsWith('command('))) {
+          assert.ok(received.prompt.includes(rule.slice(8, -1)), rule);
+        }
+        assert.match(received.prompt, /native read tools: read_file\./);
+      }
+      if (runner === 'gemini') assert.match(received.prompt, /read_many_files, glob, search_file_content, list_directory/);
+    }
+  });
+}
+
+test('agy oversized prompt files include read-only guidance and are cleaned after completion (#82)', async (t) => {
+  const f = fixture(t), capture = path.join(f.dir, 'received.json');
+  t.after(installRunner(f, 'agy', `const fs=require('node:fs'),args=process.argv.slice(2),wrapper=args[args.indexOf('-p')+1];
+    const file=wrapper.match(/^Read the file (.+) completely/)[1];
+    const prompt=fs.readFileSync(file,'utf8');
+    fs.writeFileSync(${JSON.stringify(capture)},JSON.stringify({file,prompt}));
+    console.log(JSON.stringify({response:'inspected'}));`));
+  const prompt = 'Review all supplied source.\n' + 'x'.repeat(97 * 1024);
+  const result = await RN.runAgent({ runner: 'agy', prompt, cwd: f.repo, tmpDir: f.dir, extra: [], timeoutMs: 5000 });
+  assert.equal(result.ok, true, result.error);
+  const received = JSON.parse(fs.readFileSync(capture, 'utf8'));
+  assert.match(received.prompt, /^Read-only agy worker permissions:/);
+  assert.ok(received.prompt.endsWith(prompt));
+  assert.ok(!fs.existsSync(received.file));
+  assert.ok(!fs.existsSync(path.dirname(received.file)));
+});
+
 test('final unfenced JSON takes precedence over earlier fenced examples (scan 25)', () => {
   const final = { 'src/a.js': [bug] };
   for (const reply of [JSON.stringify(final), '```json\n' + JSON.stringify(final) + '\n```',
