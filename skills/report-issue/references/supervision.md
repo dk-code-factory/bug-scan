@@ -39,7 +39,7 @@ Do not resume/reclaim live work, change permissions, approve costs or install up
    report uncertainty and retain the draft. Never bypass this ledger with a manual create request.
 6. Inspect the report's linked fix PRs, their diffs and merge status. Confirm which PR fixes this cause,
    then pass its number or URL with `--fix` to resolve. A matching PR can itself supply this reference.
-   The CLI verifies merge ancestry against every published stable release tag and persists the fix
+   The CLI verifies merge ancestry against every published release tag and persists the fix
    for later checks. A closed issue, merged PR, version bump or tag without a published release does
    not prove shipment. Re-run resolve on later supervision to refresh report and release status.
 7. Tell the user the result with issue, fix and release links: known/open problem, fixed but unreleased,

@@ -146,3 +146,7 @@ test('corrected diagnosis drops the previous cause release outcome',async t=>{
   f.provider.search=async()=>{throw Error('offline');};assert.equal((await resolve(f)).status,'search_failed');
   assert.equal(f.service.list().find((r)=>r.signature===f.id).outcome,null);
 });
+test('published prerelease containment counts as shipped while a draft does not',async t=>{
+  const f=fixture(t,{search:async()=>[existing],releases:async()=>[{...release('v2.8.0'),draft:true},{...release('v2.7.4-rc.2'),prerelease:true},{...release('v2.7.4-rc.1'),prerelease:true}],contains:async()=>true});await f.service.search(f.id);
+  const r=await resolve(f,{match:existing.url,fix:102});assert.equal(r.status,'fixed_in_release');assert.equal(r.fixedVersion,'2.7.4-rc.1');assert.equal(r.prerelease,true);assert.match(r.upgrade,/prerelease/);
+});

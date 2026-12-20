@@ -24,10 +24,22 @@ function category(code, message) {
   return 'unassessed';
 }
 function version(v) {
-  const m = String(v).replace(/^v/, '').match(/^(\d+)\.(\d+)\.(\d+)$/);
-  return m ? m.slice(1).map(Number) : null;
+  const m = String(v).replace(/^v/, '').match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  return m ? [...m.slice(1,4).map(Number),m[4]?m[4].split('.'):[]] : null;
 }
-function compare(a,b) { for (let i=0;i<3;i++) if (a[i]!==b[i]) return a[i]-b[i]; return 0; }
+function compare(a,b) {
+  for (let i=0;i<3;i++) if (a[i]!==b[i]) return a[i]-b[i];
+  const x=a[3] || [],y=b[3] || [];
+  if (!x.length || !y.length) return x.length===y.length?0:x.length?-1:1;
+  for (let i=0;i<Math.max(x.length,y.length);i++) {
+    if (x[i]===undefined || y[i]===undefined) return x.length-y.length;
+    if (x[i]===y[i]) continue;
+    const nx=/^\d+$/.test(x[i]),ny=/^\d+$/.test(y[i]);
+    if (nx!==ny) return nx?-1:1;
+    return nx?(BigInt(x[i])<BigInt(y[i])?-1:1):x[i]<y[i]?-1:1;
+  }
+  return 0;
+}
 function validURL(url) { return /^https:\/\/github\.com\/dk-code-factory\/bug-scan\/(issues|pull)\/[1-9]\d*$/.test(url); }
 function create({db, installedVersion, provider = github(), identity = processIdentity}) {
   function record({key,phase,code='',message='',scanId=null,jobId=null,version:affected=installedVersion}) {
@@ -97,14 +109,14 @@ function create({db, installedVersion, provider = github(), identity = processId
     try {
       const pr=await provider.pull(fix);
       if (!pr.mergedAt || !pr.mergeCommit) return {status:'known_open_problem',issue:issue.url,fix:pr.url,message:'Known problem; the selected fix is not merged.'};
-      const published=(await provider.releases()).filter((r)=>!r.draft && !r.prerelease && r.publishedAt && version(r.tag));
+      const published=(await provider.releases()).filter((r)=>!r.draft && r.publishedAt && version(r.tag));
       published.sort((a,b)=>compare(version(a.tag),version(b.tag)));
       const containing=[];
       for (const r of published) if (await provider.contains(pr.mergeCommit,r.tag)) containing.push(r);
-      if (!containing.length) return {status:'fixed_but_unreleased',issue:issue.url,fix:pr.url,message:'The fix is merged but no published stable release contains it.'};
+      if (!containing.length) return {status:'fixed_but_unreleased',issue:issue.url,fix:pr.url,message:'The fix is merged but no published release contains it.'};
       const fixed=containing[0],installed=published.find((r)=>compare(version(r.tag),version(affected) || [-1,-1,-1])===0);
       if (installed && containing.some((r)=>r.tag===installed.tag)) return {status:'recurrence',issue:issue.url,fix:pr.url,release:fixed.url,fixedVersion:fixed.tag.replace(/^v/,''),message:'The installed release already contains the fix. Investigate a possible recurrence; upgrading is not an established remedy.'};
-      if (version(affected) && compare(version(affected),version(fixed.tag))<0) return {status:'fixed_in_release',issue:issue.url,fix:pr.url,release:fixed.url,fixedVersion:fixed.tag.replace(/^v/,''),upgrade:`Upgrade bug-scan to ${fixed.tag.replace(/^v/,'')} or a later release that contains the fix, using your host plugin/extension update command. For a standalone clone: git fetch --tags origin, git checkout ${fixed.tag}, then node bin/bug-scan.js install. Preserve local edits before switching.`,message:'A published release contains the fix. Use the installation-specific instructions in report-issue; no upgrade was installed.'};
+      if (version(affected) && compare(version(affected),version(fixed.tag))<0) return {status:'fixed_in_release',issue:issue.url,fix:pr.url,release:fixed.url,prerelease:!!fixed.prerelease,fixedVersion:fixed.tag.replace(/^v/,''),upgrade:`Upgrade bug-scan to ${fixed.tag.replace(/^v/,'')} or a later release that contains the fix, using your host plugin/extension update command. For a standalone clone: git fetch --tags origin, git checkout ${fixed.tag}, then node bin/bug-scan.js install. Preserve local edits before switching.${fixed.prerelease?' This is a prerelease; verify that your host can install this exact version.':''}`,message:'A published release contains the fix. Use the installation-specific instructions in report-issue; no upgrade was installed.'};
       return {...unknown,issue:issue.url,fix:pr.url,release:fixed.url,fixedVersion:fixed.tag.replace(/^v/,''),message:'A published release contains the fix, but containment in the installed build is unknown. Investigate recurrence before recommending an upgrade.'};
     } catch { return unknown; }
   }
