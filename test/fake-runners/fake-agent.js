@@ -21,6 +21,10 @@ function promptText() {
 let prompt = promptText();
 const indirect = prompt.match(/^Read the file (\S+) completely/);
 if (indirect) prompt = fs.readFileSync(indirect[1], 'utf8');
+// Route the original task after the runner's read-only permission preamble.
+if (prompt.startsWith(`Read-only ${runner} worker permissions:\n`)) {
+  prompt = prompt.slice(prompt.indexOf('\n\n') + 2);
+}
 
 function answer() {
   const performance = require('./performance')(prompt);
