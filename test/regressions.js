@@ -690,6 +690,146 @@ test('Codex response without usage is stored as unpriced rather than a free scan
   assert.equal(rows[0].usd_estimated, 1);
 });
 
+test('list-price conversion distinguishes explicit models, fallback estimates and missing usage (#81)', () => {
+  const source=fs.readFileSync(CLI,'utf8');
+  const pricing=source.slice(source.indexOf('const PRICES ='),source.indexOf('const HAIKU_55_LONG'));
+  class FixedDate extends Date { static now() { return Date.parse('2026-12-19T00:00:00Z'); } }
+  const evaluate=(model,u)=>vm.runInNewContext(pricing+`\nusageUsd(${JSON.stringify(model)},'agy',${JSON.stringify(u)})`,{RN,Date:FixedDate});
+  const usage={input:1000000,output:1000000,cacheRead:1000000,cacheWrite:0};
+  const explicit=evaluate('agy:gemini-4-neon-high',usage);
+  assert.equal(explicit.usd,18.15); assert.equal(explicit.estimated,true); assert.equal(explicit.fallback,false); assert.equal(explicit.source,'list');
+  const fallback=evaluate('agy:gemini-helium-high',usage);
+  assert.equal(fallback.usd,24.2); assert.equal(fallback.estimated,true); assert.equal(fallback.fallback,true); assert.equal(fallback.source,'fallback');
+  assert.equal(evaluate('agy:gemini-helium-high',null).usd,null);
+});
+
+test('init report exposes failed/retried spend and unknown prices without recommending free candidates (#81)', (t) => {
+  const f=fixture(t);
+  f.run(['init','start','--models','agy:gemini-helium-high,agy:gemini-4-neon-high','--sizes','8']);
+  const scans=f.sql('SELECT id,cal_id FROM scans ORDER BY id');
+  assert.equal(scans.length,2);
+  const d=f.db();
+  try {
+    const put=d.prepare(`INSERT INTO agent_runs(scan_id,kind,runner,model,unit,started,ok,input_tokens,output_tokens,cache_read,cache_write,usd,usd_estimated,usd_source)
+      VALUES(?,'review','agy',?,'1','2026-12-19',?,100,200,300,0,?,1,?)`);
+    put.run(scans[0].id,'gemini-helium-high',0,2,'fallback');
+    put.run(scans[0].id,'gemini-helium-high',1,3,'fallback');
+    put.run(scans[0].id,'gemini-helium-high',1,1,'fallback');
+    d.prepare("UPDATE agent_runs SET kind='fix' WHERE id=(SELECT MAX(id) FROM agent_runs)").run();
+    d.prepare("INSERT INTO agent_runs(scan_id,kind,runner,started,ok,usd_source) VALUES(?,'review','agy','2026-12-19',1,'missing')").run(scans[1].id);
+    d.prepare("UPDATE scans SET status='failed' WHERE id=?").run(scans[0].id);
+    d.prepare("UPDATE calibrations SET status='failed' WHERE id=?").run(scans[0].cal_id);
+    d.prepare("UPDATE scans SET status='done' WHERE id=?").run(scans[1].id);
+    d.prepare("UPDATE calibrations SET status='done',result_kb=8 WHERE id=?").run(scans[1].cal_id);
+  } finally { d.close(); }
+  const report=f.run(['init','report','1']), lines=report.split('\n');
+  const header=lines.find((l)=>l.startsWith('model\t')).split('\t');
+  const row=(model)=>Object.fromEntries(lines.find((l)=>l.startsWith(model+'\t')).split('\t').map((v,i)=>[header[i],v]));
+  const failed=row('agy:gemini-helium-high');
+  assert.equal(failed['calibration $'],'6.00'); assert.equal(failed['successful $'],'4.00'); assert.equal(failed['failed $'],'2.00'); assert.equal(failed['retry $'],'4.00');
+  assert.equal(failed.input,'300'); assert.equal(failed['output+thinking'],'600'); assert.equal(failed['cache read'],'900'); assert.equal(failed['cache write'],'0');
+  assert.equal(failed['$/100KB'],'-'); assert.match(failed['price basis'],/fallback.*unknown model/);
+  const unknown=row('agy:gemini-4-neon-high');
+  assert.equal(unknown['calibration $'],'-'); assert.equal(unknown['known $'],'0.00'); assert.equal(unknown['missing usage'],'1'); assert.equal(unknown['missing cost'],'1');
+  assert.equal(unknown['$/100KB'],'-'); assert.equal(unknown['$/1kLOC'],'-'); assert.doesNotMatch(report,/recommended:/);
+  assert.match(report,/[Rr]etry is a subset/); assert.match(report,/not subscription charges/);
+});
+
+test('agy usage charges thinking once and records list-price provenance (#81)', (t) => {
+  const f=fixture(t);
+  t.after(installRunner(f,'agy',`
+    if (process.argv.includes('--version')) { console.log('agy-fixture'); process.exit(0); }
+    console.log(JSON.stringify({response:JSON.stringify({'src/a.js':[]}),usage:{input_tokens:1000,output_tokens:200,thinking_tokens:300,cache_read_tokens:400}}));
+  `));
+  f.run(['profile','register','p','--prompt','default','--model','agy:gemini-4-neon-high','--chunk-kb','8','--no-plan']);
+  const scan=f.start('p'); f.run(['run',scan]);
+  const [row]=f.sql('SELECT * FROM agent_runs WHERE scan_id=?',scan);
+  assert.equal(row.input_tokens,600); assert.equal(row.cache_read,400); assert.equal(row.cache_write,0); assert.equal(row.output_tokens,500);
+  assert.equal(row.usd_source,'list'); assert.equal(row.usd_estimated,1);
+  assert.ok(Math.abs(row.usd-(600*3+400*.15+500*15)/1e6)<1e-12);
+});
+
+test('init report retains partial Workflow dollars when transcript evidence becomes unavailable (#81)', (t) => {
+  const f=fixture(t); f.run(['init','start','--models','opus','--efforts','low','--sizes','8']);
+  const scan=f.sql('SELECT id FROM scans')[0].id;
+  const dir=path.join(f.env.CLAUDE_CONFIG_DIR,'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir,{recursive:true});
+  const file=path.join(dir,'agent-review.jsonl');
+  fs.writeFileSync(file,[
+    null,
+    {type:'user',message:{content:`Run: BUGSCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${scan}`}},
+    {type:'assistant',message:{id:'known',model:'claude-opus-5-5',usage:{input_tokens:100,output_tokens:100000}}},
+    {type:'assistant',message:{id:'missing',model:'claude-opus-5-5'}},
+  ].map(JSON.stringify).join('\n')+'\n');
+  const report=()=>{
+    const lines=f.run(['init','report','1']).split('\n'), header=lines.find((l)=>l.startsWith('model\t')).split('\t');
+    return Object.fromEntries(lines.find((l)=>l.startsWith('claude-opus-5-5\t')).split('\t').map((v,i)=>[header[i],v]));
+  };
+  const partial=report();
+  assert.equal(partial['calibration $'],'-'); assert.equal(partial['known $'],'2.00');
+  assert.equal(partial.input,'100');
+  assert.equal(partial['missing cost'],'1'); assert.equal(partial['missing usage'],'1'); assert.match(partial['price basis'],/estimated list-price/);
+  fs.rmSync(file);
+  const cached=report();
+  assert.equal(cached['calibration $'],'-'); assert.equal(cached['known $'],'2.00'); assert.equal(cached['unclassified $'],'-');
+  assert.match(cached['price basis'],/legacy price source unknown/);
+});
+
+test('init report does not recommend null Workflow token counts as zero-dollar measurements (#81)', (t) => {
+  const f=fixture(t); f.run(['init','start','--models','opus','--efforts','low','--sizes','8']);
+  const scan=f.sql('SELECT id FROM scans')[0].id;
+  f.exec("UPDATE scans SET status='done'; UPDATE calibrations SET status='done',result_kb=8");
+  const dir=path.join(f.env.CLAUDE_CONFIG_DIR,'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,'agent-review.jsonl'),[
+    {type:'user',message:{content:`Run: BUGSCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${scan}`}},
+    {type:'assistant',message:{id:'null-counts',model:'claude-opus-5-5',usage:{input_tokens:null,output_tokens:null}}},
+  ].map(JSON.stringify).join('\n')+'\n');
+  const report=f.run(['init','report','1']), lines=report.split('\n'), header=lines.find((l)=>l.startsWith('model\t')).split('\t');
+  const row=Object.fromEntries(lines.find((l)=>l.startsWith('claude-opus-5-5\t')).split('\t').map((v,i)=>[header[i],v]));
+  assert.equal(row['$/100KB'],'-'); assert.equal(row['missing usage'],'1'); assert.equal(row['missing cost'],'1');
+  assert.equal(row['known $'],'0.00'); assert.doesNotMatch(report,/recommended:/);
+});
+
+test('completed calibration without usage evidence is unpriced, while explicit zero remains measured (#81)', (t) => {
+  const f=fixture(t); f.run(['init','start','--models','opus','--efforts','low','--sizes','8']);
+  const scan=f.sql('SELECT id FROM scans')[0].id;
+  f.exec("UPDATE scans SET status='done'; UPDATE calibrations SET status='done',result_kb=8");
+  const report=()=>f.run(['init','report','1']);
+  const missing=report(), lines=missing.split('\n'), header=lines.find((l)=>l.startsWith('model\t')).split('\t');
+  const row=Object.fromEntries(lines.find((l)=>l.startsWith('claude-opus-5-5\t')).split('\t').map((v,i)=>[header[i],v]));
+  assert.equal(row['$/100KB'],'-'); assert.equal(row['calibration $'],'-'); assert.equal(row['missing cost'],'1');
+  assert.doesNotMatch(missing,/recommended:/);
+  const d=f.db();
+  try {
+    d.prepare(`INSERT INTO agent_runs(scan_id,kind,runner,started,ok,input_tokens,output_tokens,cache_read,cache_write,usd,usd_source)
+      VALUES(?,'review','claude','2026-12-19',1,0,0,0,0,0,'reported')`).run(scan);
+  } finally { d.close(); }
+  const zero=report();
+  const measured=Object.fromEntries(zero.split('\n').find((l)=>l.startsWith('claude-opus-5-5\t')).split('\t').map((v,i)=>[header[i],v]));
+  assert.match(zero,/recommended:/); assert.equal(measured['$/100KB'],'0.00'); assert.equal(measured['missing cost'],'0');
+});
+
+test('missing prices do not lower measured quality requirements in modern or legacy recommendations (#81)', () => {
+  const source=fs.readFileSync(CLI,'utf8');
+  const compare=source.slice(source.indexOf('function initCompare('),source.indexOf('\nfunction calibrationSpend('));
+  for (const legacy of [false,true]) {
+    const cals=[1,2].map((id)=>({id,model:`m${id}`,status:'done',result_kb:8,sample_bytes:100,init_opts:legacy ? null : '{}'}));
+    let known=false;
+    const context={
+      COST:require('../bin/lib/cost'),initCals:()=>cals,calibrationSpend:()=>({usd:null}),getScan:(id)=>({id}),
+      scanAttemptRows:({id})=>[{usd:id===1 && !known ? null : id===1 ? 0 : 1}],
+      initScores:()=>({issues:{a:2,b:0}}),
+      initPoints:(c)=>[{size:8,q:c.id===1 ? 1 : .5,qa:1,qb:null,usd100:c.id===1 ? 0 : 1,usdKloc:1,rounds:[{id:c.id}],findings:0}],
+      db:()=>({prepare:(sql)=>({all:(id)=>sql.includes('FROM scans') ? [{id,options_json:'{"chunkKb":8}'}] :
+        (id===1 ? [{line:1,severity:'low'},{line:2,severity:'low'}] : [{line:1,severity:'low'}])})}),
+      clusterFindings:(all)=>all.map((f)=>f.line-1),SEV_RANK:{low:1},sampleLines:()=>100,scanSpendUsd:({id})=>id===1 ? 0 : 1,
+    };
+    const run=vm.runInNewContext(compare+'\ninitCompare',context);
+    assert.equal(run(1).rec,null,`legacy=${legacy}: lower-quality priced candidate must not become the quality reference`);
+    known=true;
+    assert.equal(run(1).rec.model,'m1',`legacy=${legacy}: an explicit zero-dollar observation remains eligible`);
+  }
+});
+
 function fixture(t, files = { 'src/a.js': 'function a() { return 1; }\n' }, storeName = 'acme-private-project') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-regression-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

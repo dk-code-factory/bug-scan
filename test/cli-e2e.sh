@@ -507,6 +507,14 @@ initsim() {
         for p in $(sed -n 's/^- \(src[^ ]*\)$/\1/p' <<<"$c_o"); do n=$((n+1))
           if [ "$($rule "$model" "$effort" "$size" "$batch" "$n")" = 1 ]; then f="[{\"line\":1,\"severity\":\"high\",\"category\":\"x\",\"title\":\"bug in $p\"}]"; else f='[]'; fi
           B submit "$sid" "$c" --file "$p" <<<"$f" >/dev/null || echo SUBMITFAIL; done; done
+      # Simulated rounds have known zero usage and charges, rather than missing evidence.
+      node - "$sid" <<'JS'
+const {DatabaseSync}=require('node:sqlite');
+const d=new DatabaseSync(process.env.BUGSCAN_HOME+'/codescan.db');
+d.prepare(`INSERT INTO agent_runs(scan_id,kind,runner,started,ok,input_tokens,output_tokens,cache_read,cache_write,usd,usd_source)
+  VALUES(?,'review','claude','2026-12-19',1,0,0,0,0,0,'reported')`).run(Number(process.argv[2]));
+d.close();
+JS
     done
     INITOUT=$(B init next "$id"); has "$INITOUT" '^DONE' && return
     sids=$(tail -1 <<<"$INITOUT" | python3 -c 'import json,sys;l=sys.stdin.read();print(" ".join(str(r["scanId"]) for r in json.loads(l[5:])["rounds"]))')
