@@ -1,10 +1,11 @@
 'use strict';
-// Local failure evidence and supervisor-owned reporting. Never called by read-only workers.
+// Failure capture stays local; the supervising agent owns tracker publication.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { processIdentity } = require('./runners');
 const REPO = 'dk-code-factory/bug-scan';
 const hash = (v) => crypto.createHash('sha256').update(v).digest('hex');
 const stamp = () => new Date().toISOString();
@@ -28,17 +29,15 @@ function version(v) {
 }
 function compare(a,b) { for (let i=0;i<3;i++) if (a[i]!==b[i]) return a[i]-b[i]; return 0; }
 function validURL(url) { return /^https:\/\/github\.com\/dk-code-factory\/bug-scan\/(issues|pull)\/[1-9]\d*$/.test(url); }
-function create({db, installedVersion, provider = github(), alive = (pid) => {
-  try { process.kill(pid,0); return true; } catch (e) { return e.code==='EPERM'; }
-}}) {
+function create({db, installedVersion, provider = github(), identity = processIdentity}) {
   function record({key,phase,code='',message='',scanId=null,jobId=null,version:affected=installedVersion}) {
     const detail = String(message).slice(0,4000);
-    // Task IDs and paths belong in local evidence, not in the grouping key or public draft.
+    // Normalize numeric task IDs. Path text remains part of this local grouping key.
     const normalized = detail.replace(/\b(?:task|chunk|finding|scan|job)[ -]*\d+/gi,'task N').replace(/\b\d+\b/g,'N');
     const signature=hash(`${affected}\n${phase}\n${code}\n${normalized}`);
     const c=category(code,detail);
     db().prepare('INSERT OR IGNORE INTO diagnostic_cases(signature,classification,updated) VALUES(?,?,?)').run(signature,c,stamp());
-    db().prepare('INSERT OR IGNORE INTO diagnostic_events VALUES(?,?,?,?,?,?,?,?,?)').run(key,signature,phase,affected,scanId,jobId,code,detail,stamp());
+    db().prepare('INSERT OR IGNORE INTO diagnostic_events VALUES(?,?,?,?,?,?,?,?,?)').run(`${affected}:${key}`,signature,phase,affected,scanId,jobId,code,detail,stamp());
     return signature;
   }
   function list({scanId,jobId,all=false}={}) {
@@ -53,7 +52,10 @@ function create({db, installedVersion, provider = github(), alive = (pid) => {
     return {...c,events:db().prepare('SELECT * FROM diagnostic_events WHERE signature=? ORDER BY created').all(id)};
   }
   function assess(id,a) {
-    inspect(id);
+    db().exec('BEGIN IMMEDIATE');
+    try {
+    const current=inspect(id);
+    if (current.cause && db().prepare('SELECT owner FROM diagnostic_reports WHERE cause=?').get(current.cause)?.owner) fail('report is owned by a supervisor; retry assessment after it finishes');
     if (!['plugin_defect','expected','model_output','environment','unknown'].includes(a.classification) || typeof a.rationale!=='string' || !a.rationale.trim()) fail('assessment needs classification and evidence-based rationale');
     if (a.classification==='plugin_defect') {
       if (!/^[a-z0-9][a-z0-9._-]{5,159}$/.test(a.cause || '')) fail('cause must be a stable public-safe component/trigger identifier');
@@ -64,7 +66,10 @@ function create({db, installedVersion, provider = github(), alive = (pid) => {
         SET draft_json=excluded.draft_json,search_json=NULL,updated=excluded.updated WHERE diagnostic_reports.state='draft' AND diagnostic_reports.owner IS NULL`).run(a.cause,JSON.stringify(draft),stamp());
     }
     db().prepare('UPDATE diagnostic_cases SET classification=?,rationale=?,cause=?,updated=? WHERE signature=?').run(a.classification,a.rationale,a.classification==='plugin_defect'?a.cause:null,stamp(),id);
-    return inspect(id);
+    const result=inspect(id);
+    db().exec('COMMIT');
+    return result;
+    } catch (e) { db().exec('ROLLBACK');throw e; }
   }
   function report(id) {
     const c=inspect(id); if (c.classification!=='plugin_defect') fail('only a supervisor-confirmed plugin defect can be reported');
@@ -102,11 +107,26 @@ function create({db, installedVersion, provider = github(), alive = (pid) => {
     } catch { return unknown; }
   }
   async function resolve(id,{match,fix=null,authorized=false,rationale}={}) {
-    const r=report(id),owner=`${process.pid}:${crypto.randomUUID()}`;
+    let r=report(id);
+    const birth=identity(process.pid);
+    if (!birth) return {status:'owner_identity_unknown',message:'Cannot verify supervisor process identity; no publication claim was taken.'};
+    const owner=JSON.stringify({pid:process.pid,birth,nonce:crypto.randomUUID()});
     // A dead supervisor may release its claim, but a recorded create intent is never reset.
-    if (r.owner && !alive(Number(r.owner.split(':')[0]))) db().prepare('UPDATE diagnostic_reports SET owner=NULL WHERE cause=? AND owner=?').run(r.cause,r.owner);
+    if (r.owner) {
+      let saved; try { saved=JSON.parse(r.owner); } catch { return {status:'owner_identity_unknown',message:'Legacy owner identity is unverified; no claim was stolen.'}; }
+      const liveBirth=identity(saved.pid);
+      if (!liveBirth) {
+        try { process.kill(saved.pid,0);return {status:'owner_identity_unknown',message:'Owner process identity is unavailable; no live claim was stolen.'}; }
+        catch(e) { if (e.code!=='ESRCH') return {status:'owner_identity_unknown',message:'Owner liveness could not be established.'}; }
+      }
+      if (liveBirth!==saved.birth) db().prepare('UPDATE diagnostic_reports SET owner=NULL WHERE cause=? AND owner=?').run(r.cause,r.owner);
+    }
     if (!db().prepare('UPDATE diagnostic_reports SET owner=? WHERE cause=? AND owner IS NULL').run(owner,r.cause).changes) return {status:'busy',message:'Another supervisor owns this report.'};
     try {
+      // The claim protects this fresh snapshot, including any other supervisor's create intent.
+      const current=inspect(id);
+      if (current.classification!=='plugin_defect' || current.cause!==r.cause) return {status:'needs_assessment',message:'Diagnosis changed before the report claim was acquired.'};
+      r=report(id);
       let issue=r.issue_json?JSON.parse(r.issue_json):null;
       if (issue && provider.get) issue=await provider.get(issue.url);
       if (!issue) {

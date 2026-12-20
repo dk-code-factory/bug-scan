@@ -3,11 +3,15 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {DatabaseSync}=require('node:sqlite');
 const D=require('../bin/lib/diagnostics');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const {spawnSync}=require('node:child_process');
 const url=(n=101)=>`https://github.com/dk-code-factory/bug-scan/issues/${n}`;
 const existing={url:url(),state:'CLOSED',body:'Grouped parser rejects valid wrapped JSON, not an invalid evidence quote.',title:'Grouped parser failure',kind:'issue'};
 const release=(tag)=>({tag,url:`https://github.com/dk-code-factory/bug-scan/releases/tag/${tag}`,publishedAt:'2026-12-01T00:00:00Z',draft:false,prerelease:false});
-function fixture(t,extra={},installedVersion='2.7.3') {
-  const db=new DatabaseSync(':memory:'); t.after(()=>db.close()); D.migrate(db);
+function fixture(t,extra={},installedVersion='2.7.3',file=':memory:') {
+  const db=new DatabaseSync(file); t.after(()=>db.close()); D.migrate(db);
   const sent=[];
   const provider={search:async()=>[],create:async(draft)=>{sent.push(draft);return {...existing,state:'OPEN',body:draft.body};},
     get:async()=>existing,pull:async()=>({url:'https://github.com/dk-code-factory/bug-scan/pull/102',mergedAt:'2026-12-01',mergeCommit:'abc'}),
@@ -77,7 +81,7 @@ test('ambiguous create and dead-supervisor intent reconcile without another crea
   f.provider.create=async(draft)=>{f.sent.push(draft);visible=[{...existing,body:draft.body}];throw Error('response lost after write');};
   assert.equal((await resolve(f)).status,'uncertain');
   assert.equal((await resolve(f)).status,'release_status_unknown');assert.equal(f.sent.length,1);
-  f.db.prepare("UPDATE diagnostic_reports SET issue_json=NULL,state='creating',owner='99999999:crashed'").run();visible=[];
+  f.db.prepare("UPDATE diagnostic_reports SET issue_json=NULL,state='creating',owner=?").run(JSON.stringify({pid:99999999,birth:'dead-process'}));visible=[];
   assert.equal((await resolve(f)).status,'uncertain');assert.equal(f.sent.length,1);
 });
 test('changed candidates and missing authorization prevent publication',async t=>{
@@ -96,7 +100,39 @@ test('shared cause keeps version-specific release outcomes and reuses the issue'
   const f=fixture(t,{search:async()=>[existing],releases:async()=>[release('v2.7.4')],contains:async()=>true});await f.service.search(f.id);
   assert.equal((await resolve(f,{match:existing.url,fix:102})).status,'fixed_in_release');
   const other=D.create({db:()=>f.db,installedVersion:'2.7.4',provider:f.provider});
-  const id=other.record({key:'recurrence',phase:'triage',code:'internal_error',message:'same cause in new version'});f.assess(other,id);
+  const id=other.record({key:'failure-1',phase:'triage',code:'internal_error',message:'same cause in new version'});f.assess(other,id);
   assert.equal((await other.resolve(id)).status,'recurrence');
   assert.equal(f.service.list().find((r)=>r.version==='2.7.3').outcome.status,'fixed_in_release');assert.equal(f.sent.length,0);
+});
+test('a claim rereads another process uncertain write committed after the initial snapshot',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-diagnostic-race-'));
+  const file=path.join(dir,'ledger.db'),writes=path.join(dir,'writes');
+  const f=fixture(t,{},'2.7.3',file);t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  await f.service.search(f.id);
+  let injected=false;
+  const wrapped={prepare(sql) {
+    if (!injected && sql.startsWith('UPDATE diagnostic_reports SET owner=?')) {
+      injected=true;
+      const script=`const {DatabaseSync}=require('node:sqlite');const fs=require('node:fs');const D=require(${JSON.stringify(require.resolve('../bin/lib/diagnostics'))});const db=new DatabaseSync(${JSON.stringify(file)});const s=D.create({db:()=>db,installedVersion:'2.7.3',provider:{search:async()=>[],create:async()=>{fs.appendFileSync(${JSON.stringify(writes)},'create\\n');throw Error('lost response');}}});s.resolve(${JSON.stringify(f.id)},{match:'none',authorized:true,rationale:'no matching cause'}).then(r=>{if(r.status!=='uncertain')process.exitCode=1;db.close();}).catch(e=>{console.error(e);process.exitCode=1;db.close();});`;
+      const child=spawnSync(process.execPath,['-e',script],{encoding:'utf8',timeout:5000});
+      assert.equal(child.status,0,child.error || child.stderr);
+    }
+    return f.db.prepare(sql);
+  }};
+  const competing=D.create({db:()=>wrapped,installedVersion:'2.7.3',provider:f.provider});
+  const r=await competing.resolve(f.id,{match:'none',authorized:true,rationale:'no matching cause'});
+  assert.equal(r.status,'uncertain');assert.equal(f.sent.length,0);assert.equal(fs.readFileSync(writes,'utf8'),'create\n');
+});
+test('a reused PID does not retain the crashed supervisor claim',async t=>{
+  const f=fixture(t);await f.service.search(f.id);
+  f.db.prepare("UPDATE diagnostic_reports SET state='uncertain',owner=?").run(JSON.stringify({pid:4242,birth:'old-birth',nonce:'old-owner'}));
+  const s=D.create({db:()=>f.db,installedVersion:'2.7.3',provider:f.provider,identity:(pid)=>pid===4242?'new-birth':'this-birth'});
+  assert.equal((await s.resolve(f.id)).status,'uncertain');assert.equal(f.sent.length,0);
+  assert.equal(f.db.prepare('SELECT owner FROM diagnostic_reports').get().owner,null);
+});
+test('assessment cannot change the cause or classification of an owned report',t=>{
+  const f=fixture(t);
+  f.db.prepare('UPDATE diagnostic_reports SET owner=?').run('active-owner');
+  assert.throws(()=>f.service.assess(f.id,{classification:'expected',rationale:'competing diagnosis'}),/owned/);
+  assert.equal(f.service.inspect(f.id).classification,'plugin_defect');
 });
