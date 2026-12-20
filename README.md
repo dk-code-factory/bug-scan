@@ -20,6 +20,17 @@ explicit selection. Use `/bug-scan:bugs` or `/bug-scan:perf`; both use the same 
 See the complete [CLI and skill contract](skills/bugs/references/api.md), including preparation,
 resume and cost approval.
 
+## Failure diagnosis
+
+Supervising skills automatically inspect failed operations and a persisted local diagnostics queue.
+They separate expected validation/model/environment failures from confirmed plugin defects, search
+open and closed bug-scan issues and PRs, and reuse reports across retries and concurrent supervisors
+of the same store. Public reports require infrastructure-report authorization and sanitized drafts.
+Uncertain creation is reconciled without issuing another create request. The supervisor verifies a
+linked fix against published release tags before recommending an upgrade, and investigates recurrence
+when the installed release already contains it. Diagnosis preserves failed work and never installs
+updates. See the [supervision procedure](skills/report-issue/references/supervision.md).
+
 ## Install
 
 Claude Code:

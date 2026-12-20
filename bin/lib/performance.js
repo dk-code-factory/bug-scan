@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const BUILTIN_STRATEGIES = require('./performance-strategies.json').strategies;
 const VIEW = require('./performance-findings');
 
@@ -778,6 +779,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     } catch (e) {
       db().prepare("UPDATE perf_details SET state='failed',error=?,owner=NULL,updated=? WHERE scan_id=? AND finding_id=? AND owner=?")
         .run(e.message, now(), scan.id, detail.finding_id, owner);
+      h.diagnostic?.({key:`assessment:${scan.id}:${detail.finding_id}:${crypto.randomUUID()}`,phase:'assessment',scanId:scan.id,code:e.code || 'assessment_failure',message:e.message});
       h.log(`assessment #${detail.finding_id} failed: ${e.message}`);
     }
   }
@@ -975,6 +977,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           h.log(e.message); process.exitCode=2; return;
         }
         db().prepare("UPDATE perf_scans SET discovery_state='failed',error=? WHERE scan_id=?").run(e.message, scan.id);
+        h.diagnostic?.({key:`discovery:${scan.id}:${crypto.randomUUID()}`,phase:'discovery',scanId:scan.id,code:e.code || 'discovery_failure',message:e.message});
         h.log(`discovery failed: ${e.message}; continue --scan ${scan.id} retries discovery`);
         process.exitCode = 1;
         return;

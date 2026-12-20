@@ -933,6 +933,7 @@ for (const corrected of [true, false]) test(`assessment validation correction is
     assert.equal(detail.assessment_json, null);
     assert.equal(f.sql('SELECT COUNT(*) n FROM perf_alternatives')[0].n, 0);
   }
+  assert.equal(f.sql("SELECT COUNT(*) n FROM diagnostic_events WHERE phase='assessment'")[0].n,corrected?0:1);
   const dir = path.join(f.env.BUGSCAN_HOME, 'scans', String(id), 'assessments'), files = fs.readdirSync(dir);
   assert.equal(files.length, 2);
   for (const file of files) assert.equal(fs.statSync(path.join(dir, file)).mode & 0o777, 0o600);
