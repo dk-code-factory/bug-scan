@@ -24,8 +24,11 @@ function category(code, message) {
   return 'unassessed';
 }
 function version(v) {
-  const m = String(v).replace(/^v/, '').match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
-  return m ? [...m.slice(1,4).map(Number),m[4]?m[4].split('.'):[]] : null;
+  const m = String(v).replace(/^v/, '').match(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/);
+  if (!m) return null;
+  const core=m.slice(1,4).map(Number),pre=m[4]?m[4].split('.'):[];
+  if (core.some((n)=>!Number.isSafeInteger(n)) || pre.some((p)=>/^0\d+$/.test(p))) return null;
+  return [...core,pre];
 }
 function compare(a,b) {
   for (let i=0;i<3;i++) if (a[i]!==b[i]) return a[i]-b[i];
@@ -109,12 +112,17 @@ function create({db, installedVersion, provider = github(), identity = processId
     try {
       const pr=await provider.pull(fix);
       if (!pr.mergedAt || !pr.mergeCommit) return {status:'known_open_problem',issue:issue.url,fix:pr.url,message:'Known problem; the selected fix is not merged.'};
-      const published=(await provider.releases()).filter((r)=>!r.draft && r.publishedAt && version(r.tag));
-      published.sort((a,b)=>compare(version(a.tag),version(b.tag)));
+      const published=(await provider.releases()).filter((r)=>!r.draft && r.publishedAt);
+      published.sort((a,b)=>{
+        const va=version(a.tag),vb=version(b.tag);
+        return va && vb?compare(va,vb):va?-1:vb?1:String(a.publishedAt).localeCompare(String(b.publishedAt));
+      });
       const containing=[];
       for (const r of published) if (await provider.contains(pr.mergeCommit,r.tag)) containing.push(r);
       if (!containing.length) return {status:'fixed_but_unreleased',issue:issue.url,fix:pr.url,message:'The fix is merged but no published release contains it.'};
-      const fixed=containing[0],installed=published.find((r)=>compare(version(r.tag),version(affected) || [-1,-1,-1])===0);
+      const fixed=containing[0];
+      if (!version(fixed.tag)) return {...unknown,fix:pr.url,release:fixed.url,fixedTag:fixed.tag,message:'A published release contains the fix, but its tag does not identify a comparable version. No upgrade is established.'};
+      const installed=published.find((r)=>String(r.tag).replace(/^v/,'')===String(affected).replace(/^v/,''));
       if (installed && containing.some((r)=>r.tag===installed.tag)) return {status:'recurrence',issue:issue.url,fix:pr.url,release:fixed.url,fixedVersion:fixed.tag.replace(/^v/,''),message:'The installed release already contains the fix. Investigate a possible recurrence; upgrading is not an established remedy.'};
       if (version(affected) && compare(version(affected),version(fixed.tag))<0) return {status:'fixed_in_release',issue:issue.url,fix:pr.url,release:fixed.url,prerelease:!!fixed.prerelease,fixedVersion:fixed.tag.replace(/^v/,''),upgrade:`Upgrade bug-scan to ${fixed.tag.replace(/^v/,'')} or a later release that contains the fix, using your host plugin/extension update command. For a standalone clone: git fetch --tags origin, git checkout ${fixed.tag}, then node bin/bug-scan.js install. Preserve local edits before switching.${fixed.prerelease?' This is a prerelease; verify that your host can install this exact version.':''}`,message:'A published release contains the fix. Use the installation-specific instructions in report-issue; no upgrade was installed.'};
       return {...unknown,issue:issue.url,fix:pr.url,release:fixed.url,fixedVersion:fixed.tag.replace(/^v/,''),message:'A published release contains the fix, but containment in the installed build is unknown. Investigate recurrence before recommending an upgrade.'};

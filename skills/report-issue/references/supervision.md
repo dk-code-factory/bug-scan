@@ -43,8 +43,9 @@ Do not resume/reclaim live work, change permissions, approve costs or install up
    for later checks. A closed issue, merged PR, version bump or tag without a published release does
    not prove shipment. Re-run resolve on later supervision to refresh report and release status.
 7. Tell the user the result with issue, fix and release links: known/open problem, fixed but unreleased,
-   fixed in a published release, or release status unknown. State the installed version and the first
-   published stable fixed version. If the installed release already contains the merge, investigate
+   fixed in a published release, or release status unknown. State the installed version and a verified
+   published fixed version; identify prereleases explicitly and verify host support for that version.
+   If the installed release already contains the merge, investigate
    recurrence instead of recommending an upgrade. Unknown installed-build containment is not proof
    that an upgrade helps. Keep the original operation's failed/stopped state and recovery instructions.
 

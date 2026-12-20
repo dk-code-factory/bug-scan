@@ -150,3 +150,18 @@ test('published prerelease containment counts as shipped while a draft does not'
   const f=fixture(t,{search:async()=>[existing],releases:async()=>[{...release('v2.8.0'),draft:true},{...release('v2.7.4-rc.2'),prerelease:true},{...release('v2.7.4-rc.1'),prerelease:true}],contains:async()=>true});await f.service.search(f.id);
   const r=await resolve(f,{match:existing.url,fix:102});assert.equal(r.status,'fixed_in_release');assert.equal(r.fixedVersion,'2.7.4-rc.1');assert.equal(r.prerelease,true);assert.match(r.upgrade,/prerelease/);
 });
+test('build metadata releases are checked for shipment and exact installed recurrence',async t=>{
+  const f=fixture(t,{search:async()=>[existing],releases:async()=>[release('v2.7.4+build.1')],contains:async()=>true});await f.service.search(f.id);
+  const r=await resolve(f,{match:existing.url,fix:102});assert.equal(r.status,'fixed_in_release');assert.equal(r.fixedVersion,'2.7.4+build.1');
+  const s=D.create({db:()=>f.db,installedVersion:'2.7.4+build.1',provider:f.provider});
+  const id=s.record({key:'metadata-version',phase:'triage',message:'synthetic recurrence'});f.assess(s,id);
+  assert.equal((await s.resolve(id)).status,'recurrence');
+  const other=D.create({db:()=>f.db,installedVersion:'2.7.4+build.2',provider:f.provider});
+  const otherId=other.record({key:'other-metadata',phase:'triage',message:'unverified build'});f.assess(other,otherId);
+  assert.equal((await other.resolve(otherId)).status,'release_status_unknown');
+});
+test('an unversioned published tag cannot produce a false unreleased conclusion',async t=>{
+  let checked=false;
+  const f=fixture(t,{search:async()=>[existing],releases:async()=>[release('release-december')],contains:async()=>{checked=true;return true;}});await f.service.search(f.id);
+  const r=await resolve(f,{match:existing.url,fix:102});assert.equal(checked,true);assert.equal(r.status,'release_status_unknown');assert.equal(r.fixedTag,'release-december');assert.equal(r.upgrade,undefined);
+});
