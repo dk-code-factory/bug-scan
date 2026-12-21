@@ -22,6 +22,19 @@ P()     { B profile register "$@" >/dev/null || echo "REGFAIL $*"; }
 fresh() { B stop --all --close >/dev/null 2>&1; }
 sidof() { B status | sed -n 's/^scan \([0-9]*\).*/\1/p'; }
 
+# The answer is shared across CLI processes and scanned repositories.
+if [ "$(B -C "$W" star-prompt status)" = unanswered ] &&
+   [ "$(B -C "$W" star-prompt status)" = unanswered ] &&
+   [ "$(B -C "$W" star-prompt record)" = answered ] &&
+   [ "$(BUGSCAN_HOME="$W/other-store" B -C "$W/repo" star-prompt status)" = answered ] &&
+   [ "$(B -C "$W" star-prompt record)" = answered ] &&
+   [ "$(XDG_CONFIG_HOME="$W/other-config" B -C "$W" star-prompt status)" = unanswered ] &&
+   [ ! -e "$W/state" ] && [ ! -e "$W/other-store" ]; then
+  ok star-prompt-user-preference
+else
+  bad star-prompt-user-preference
+fi
+
 cat > "$W/bin/gh" <<'EOF'
 #!/bin/bash
 echo "gh $*" >> "$FAKEGH_LOG"

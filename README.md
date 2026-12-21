@@ -342,11 +342,12 @@ Use actual saved scan, job and finding IDs. A plain scan ends at candidates; fol
 an explicit selection. Settings requests use `config`; manual marking uses `findings`.
 
 After successfully filing an issue for a bug finding or completing a verified fix, the supervising
-AI can offer to star [bug-scan](https://github.com/dk-code-factory/bug-scan), at most once per
-conversation, using the host's native question dialog with **No thanks** and **Star repo** choices.
-Starring uses your GitHub account only after an explicit yes or submitted **Star repo** choice;
-declining or ignoring the offer has no effect on your work. If the host has no permitted dialog
-tool, the AI provides the repository link instead. Installation and ordinary scanning do not trigger it.
+AI can offer to star [bug-scan](https://github.com/dk-code-factory/bug-scan) using the host's
+native dialog. Choosing **No thanks** or **Star repo** stops future offers on this machine
+across conversations and scanned repositories. The AI also skips the offer if your current
+GitHub account has already starred the repository. Starring requires an explicit yes or a
+submitted **Star repo** choice. Ignoring the dialog leaves the choice open for a later conversation.
+If the host has no permitted dialog, the AI provides the repository link.
 
 ## Review profiles
 
