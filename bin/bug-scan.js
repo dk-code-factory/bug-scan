@@ -656,7 +656,7 @@ function promptFromFlags(f, fallbackName = 'default') {
 // next version of that name. Run-time knobs (lanes, spending limits, commit) stay on the scan.
 
 const PROFILE_SPEC_FLAGS = ['model', 'runner', 'effort', 'runner-args', 'prompt', 'prompt-file', 'chunk-kb', 'only', 'include', 'exclude',
-  'include-tests', 'no-plan', 'no-dismissed', 'reset-scope', 'strategy'];
+  'include-tests', 'no-plan', 'no-dismissed', 'reset-scope', 'strategy', 'validation-concurrency'];
 
 function canon(v) {
   if (Array.isArray(v)) return v.map(canon);
@@ -744,6 +744,8 @@ function specFromFlags(f) {
     effort: effort ? String(effort) : undefined,
     runnerArgs: f['runner-args'] !== undefined ? String(f['runner-args']).split(/\s+/).filter(Boolean) : RN.extraArgs(r.runner),
     chunkKb: f['chunk-kb'] !== undefined ? Number(f['chunk-kb']) : cal ? Number(cal) : DEFAULT_CHUNK_KB,
+    validationConcurrency: f['validation-concurrency'] !== undefined
+      ? parseConcurrency(f['validation-concurrency'], 'validation-concurrency') : undefined,
     scope: { only: scopeList(f.only), include: scopeList(f.include), exclude: scopeList(f.exclude), includeTests: !!f['include-tests'] },
     planner: !f['no-plan'],
     dismissedContext: !f['no-dismissed'],
@@ -3495,9 +3497,9 @@ function readRateLimits() {
 
 /** Reviewer agents running at once (lanes). The Workflow harness caps a workflow at 16; `run` allows 32. */
 const MAX_LANES = 32;
-function parseConcurrency(v) {
+function parseConcurrency(v, flag = 'concurrency') {
   const n = Number(v);
-  if (!Number.isInteger(n) || n < 1 || n > MAX_LANES) die(`--concurrency needs a whole number 1-${MAX_LANES}, got '${v}'`);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_LANES) die(`--${flag} needs a whole number 1-${MAX_LANES}, got '${v}'`);
   return n;
 }
 
@@ -4034,6 +4036,11 @@ function scanProfileRef(s) {
   return p ? `${profileLabel(p)} ${p.hash}` : s.profile_name;
 }
 function specModel(spec) { return (spec.model || (spec.runner ? `${spec.runner}:(its default)` : '(session model)')) + (spec.effort ? ` effort=${spec.effort}` : ''); }
+function validationConcurrencyText(spec) {
+  return spec.validationConcurrency ?? (spec.stage && spec.stage !== 'scan'
+    ? 'inherited from the scan profile'
+    : `${STAGES.DEFAULT_VALIDATION_CONCURRENCY} (default)`);
+}
 function scopeText(sc) {
   if (!sc) return 'whole repo';
   const parts = [];
@@ -4044,7 +4051,8 @@ function scopeText(sc) {
   return parts.join(' ') || 'whole repo';
 }
 const SPEC_FIELDS = [['prompt', 'prompt text'], ['reviewer', 'reviewer instructions'], ['runner', 'runner'], ['model', 'model'], ['effort', 'reasoning effort'],
-  ['runnerArgs', 'runner CLI args'], ['chunkKb', 'chunk size'], ['scope', 'scope'], ['planner', 'planner'], ['dismissedContext', 'dismissed-findings context'], ['performance', 'performance discovery/assessment snapshot']];
+  ['runnerArgs', 'runner CLI args'], ['chunkKb', 'chunk size'], ['validationConcurrency', 'validation concurrency'], ['scope', 'scope'], ['planner', 'planner'],
+  ['dismissedContext', 'dismissed-findings context'], ['performance', 'performance discovery/assessment snapshot']];
 /** Fields that differ between two specs, as labels. */
 function specDiff(a, b) {
   return SPEC_FIELDS.filter(([k]) => JSON.stringify(canon(a[k] ?? null)) !== JSON.stringify(canon(b[k] ?? null))).map(([k, l]) => ({ key: k, label: l }));
@@ -4091,6 +4099,7 @@ function cmdProfile(a) {
     const { p, created } = registerSpec(name, spec, { promptSource, note: a.f.note || null });
     out(`${created ? 'registered' : 'unchanged, already registered as'} ${profileLabel(p)} #${p.id} ${p.hash}`);
     out(`  ${specModel(p.spec)} via ${p.spec.runner}${p.spec.runnerArgs && p.spec.runnerArgs.length ? ` (args: ${p.spec.runnerArgs.join(' ')})` : ''}; chunk ${p.spec.chunkKb}KB (${chunkSource}); ${scopeText(p.spec.scope)}; planner ${p.spec.planner ? 'on' : 'off'}; dismissed context ${p.spec.dismissedContext ? 'on' : 'off'}`);
+    out(`  validation concurrency: ${validationConcurrencyText(p.spec)}`);
     out(`  prompt: ${promptSource}`);
     if (created && p.version > 1) {
       const prev = findProfile(`${name}@${p.version - 1}`);
@@ -4113,6 +4122,7 @@ function cmdProfile(a) {
     if (p.note) out(`note: ${p.note}`);
     out(`model: ${specModel(s)} via ${s.runner || '-'}${s.runnerArgs && s.runnerArgs.length ? `; runner args: ${s.runnerArgs.join(' ')}` : ''}`);
     out(`chunk: ${s.chunkKb}KB; scope: ${scopeText(s.scope)}; planner: ${s.planner ? 'on' : 'off'}; dismissed context: ${s.dismissedContext ? 'on' : 'off'}`);
+    out(`validation concurrency: ${validationConcurrencyText(s)}`);
     if (s.performance) out(`performance discovery: ${s.performance.strategy} v${s.performance.version}; combined independent assessment frozen`);
     out(`reviewer instructions: ${s.reviewer ? `frozen copy (${sha1(s.reviewer.agent || '', 8)}/${sha1(s.reviewer.reply || '', 8)})` : 'not recorded (legacy)'}`);
     out(`prompt (${p.prompt_source || 'inline'}):`);
@@ -4149,7 +4159,7 @@ function cmdProfile(a) {
     return;
   }
   if (['add', 'rm'].includes(sub)) die(`review-focus texts are prompts now: \`prompt ${sub} …\`; a review profile is registered with \`profile register\``);
-  die('usage: profile list [--all-versions] [--retired] | register <name> --prompt p|--prompt-file f --model m [--effort e] [--runner-args "…"] [--chunk-kb N] [--only g] [--include g] [--exclude g] [--include-tests] [--no-plan] [--no-dismissed] [--note s] | show <ref> [--full] [--json] | diff <ref> <ref> | default [<ref>] | retire|unretire <ref>');
+  die('usage: profile list [--all-versions] [--retired] | register <name> --prompt p|--prompt-file f --model m [--effort e] [--runner-args "…"] [--chunk-kb N] [--validation-concurrency N] [--only g] [--include g] [--exclude g] [--include-tests] [--no-plan] [--no-dismissed] [--note s] | show <ref> [--full] [--json] | diff <ref> <ref> | default [<ref>] | retire|unretire <ref>');
 }
 
 function cmdPrompt(a) {
@@ -6351,7 +6361,7 @@ const HELP = `bug-scan.js [-C repo] <command> [...]
 scan:      scan --type bugs|perf [--profile p] [--commit rev] [--prepare|--detach] [--json]
            scan stops at candidates; follow-up stages are explicitly selected:
 advance:   advance --scan N (--ids 1,2|filters|--all-ready) [--to end|triage|review|alternatives]
-                 [--dry-run|--prepare|--detach] [--rerun] [--concurrency N] [--group-size N] [--json]
+                 [--profile p] [--dry-run|--prepare|--detach] [--rerun] [--concurrency N] [--group-size N] [--json]
            no --to: one next stage per finding; --to end: all remaining stages for the fixed selection
 control:   status|resume|stop (--scan N|--job job-N) [--json]; resume [--detach|--prepare] [--reclaim]; stop [--now]
 diagnose:  diagnostics list [--scan N|--job job-N] [--all] --json; inspect|assess|search|resolve SIGNATURE
@@ -6363,6 +6373,7 @@ config:    config show [--json]; config set|unset cost.approval-threshold-usd [N
            runtime --approval-threshold-usd N|off|inherit (alias --threshold-usd); --max-usd is separate
            star-prompt status|record (local user preference for the bug-scan star offer)
 profiles:  profile register NAME --type bugs|perf --stage scan|triage|review|alternatives --prompt P --model M
+           --validation-concurrency N (1-32, default ${STAGES.DEFAULT_VALIDATION_CONCURRENCY}) sets the follow-up worker limit for advance
 benchmark: benchmark models start|status|resume|report|pick; calibrate start|status|resume|report|set
 workers:   job plan|claim|submit|release job-N (structured native Workflow API; --owner on claim/submit)
            Full contract: skills/bugs/references/api.md

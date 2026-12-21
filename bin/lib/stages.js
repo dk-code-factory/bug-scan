@@ -9,6 +9,7 @@ const SCORE = require('./performance-scoring');
 const RN = require('./runners');
 const VIEW = require('./performance-findings');
 const VERSION = 3;
+const DEFAULT_VALIDATION_CONCURRENCY = 3;
 const REVIEW = `Independently check this performance candidate against the pinned source and complete call path.
 Decide confirmed, rejected or inconclusive. Do not propose or assess solutions.
 Return JSON {confirmation,rationale,evidence:[{path,line,end_line,quote}],impact,impact_description}.
@@ -313,25 +314,28 @@ function create(h) {
   function prepare(scan, f) {
     try { C.threshold(f['approval-threshold-usd'] ?? f['threshold-usd'] ?? 'inherit',true); } catch(e) { fail('invalid_configuration',e.message); }
     const type = isPerf(scan) ? 'perf' : 'bugs';
+    const override = f.concurrency === undefined ? undefined : h.parseConcurrency(f.concurrency);
     const resolve = () => {
       const triage = type === 'bugs' ? profile(scan,f,'triage') : null;
       const rows = selection(scan,f,triage), plan = plans(scan,rows,f,triage);
       const configs = triage ? {triage} : Object.fromEntries(['review','alternatives'].map((s) =>
         [s,profile(scan,{...f,profile:plan.some((p) => p.stage === s) ? f.profile : undefined},s)]));
-      return {rows,plan,configs};
+      const stageSpec = f.profile && (triage || plan.some((p) => p.stage)) ? h.runnableProfile(f.profile).spec : null;
+      const concurrency = override ?? stageSpec?.validationConcurrency ?? scanSpec(scan)?.validationConcurrency ?? DEFAULT_VALIDATION_CONCURRENCY;
+      return {rows,plan,configs,concurrency};
     };
     if (f['dry-run']) {
-      const {plan,configs} = resolve();
-      return {scanId:scan.id,type,commit:scan.commit_sha,selection:plan,estimates:estimates(scan,plan,configs)};
+      const {plan,configs,concurrency} = resolve();
+      return {scanId:scan.id,type,commit:scan.commit_sha,selection:plan,estimates:estimates(scan,plan,configs),execution:{concurrency}};
     }
-    const concurrency = h.parseConcurrency(f.concurrency || 1), groupSize = Number(f['group-size'] || 5);
+    const groupSize = Number(f['group-size'] || 5);
     if (!Number.isInteger(groupSize) || groupSize < 1 || groupSize > 50) fail('invalid_configuration','--group-size must be 1..50');
     const maxUsd = f['max-usd'] === undefined ? null : Number(f['max-usd']);
     if (maxUsd !== null && (!Number.isFinite(maxUsd) || maxUsd <= 0)) fail('invalid_configuration','--max-usd must be positive');
     const j = tx(() => {
       const current = db().prepare('SELECT status FROM scans WHERE id=?').get(scan.id);
       if (!current || current.status === 'deleted') fail('not_found',`unknown scan ${scan.id}`);
-      const {rows,plan,configs} = resolve();
+      const {rows,plan,configs,concurrency} = resolve();
       remember(scan,rows.map((r) => r.id));
       const config = { stages:configs,concurrency,groupSize,maxUsd };
       const id = db().prepare(`INSERT INTO stage_jobs(scan_id,commit_sha,type,target,selection_json,config_json,status,created,updated)
@@ -761,4 +765,4 @@ function create(h) {
   }
   return {usage,load,claimGroup,groupPrompt,submitGroup,work,prepare,selection,plans,state,filter,job,status,list,run,stop,claim,submit,release,prompt,descriptor,estimates,profile,observe,history};
 }
-module.exports = {create,migrate,fail,REVIEW,TRIAGE,ALTERNATIVES};
+module.exports = {create,migrate,fail,DEFAULT_VALIDATION_CONCURRENCY,REVIEW,TRIAGE,ALTERNATIVES};

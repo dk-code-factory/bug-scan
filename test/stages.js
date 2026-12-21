@@ -294,9 +294,9 @@ function candidateReports(type) {
   return ['Serialization round trip per item','Repeated work while copying the request','Buffer ownership validation is missing']
     .map((title,i) => ({...candidate,title,category:`separate-${i}`,type:type==='perf'?'performance':'logic'}));
 }
-function candidates(t, type='perf', runner='codex') {
+function candidates(t, type='perf', runner='codex', profileFlags=[]) {
   const f=fixture(t,runner);
-  f.run(['profile','register','chosen','--type',type,'--stage','scan','--prompt',type==='perf'?'performance':'default','--model',runner==='claude'?'opus':`${runner}:m1`,'--no-plan']);
+  f.run(['profile','register','chosen','--type',type,'--stage','scan','--prompt',type==='perf'?'performance':'default','--model',runner==='claude'?'opus':`${runner}:m1`,'--no-plan',...profileFlags]);
   const id=api(f,['scan','--type',type,'--profile','chosen','--prepare']).scanId;
   if (type==='perf') f.apply(id);
   const c=f.claim(id);
@@ -829,6 +829,39 @@ test('registering a triage profile does not install it as a scan default',t=>{
   f.run(['profile','register','independent','--type','bugs','--stage','triage','--prompt','default','--model','codex:m2']);
   assert.equal(f.sql("SELECT COUNT(*) n FROM config WHERE key IN ('default_profile','default_profile:codex')")[0].n,0);
 });
+test('validation jobs default to three parallel workers',t=>{
+  const {f,id}=candidates(t,'bugs');
+  const args=['advance','--scan',id,'--all-ready','--group-size','1'];
+  assert.equal(api(f,[...args,'--dry-run']).execution.concurrency,3);
+  const job=api(f,[...args,'--prepare']).jobs[0];
+  assert.equal(job.execution.concurrency,3);
+  const result=api(f,['resume','--job',job.jobId],null,workerBarrier(f,{work:3})).jobs[0];
+  assert.equal(result.status,'completed');
+  assert.equal(result.counts.completed,3);
+});
+test('validation concurrency inherits the scan profile and respects stage and job overrides',t=>{
+  const {f,id,ids}=candidates(t,'perf','codex',['--validation-concurrency','2']);
+  const register=['profile','register','limited','--type','perf','--stage','review','--prompt','default','--model','codex:m2'];
+  const invalid=f.cmd([...register,'--validation-concurrency','33','--json']);
+  assert.equal(invalid.status,1);
+  assert.match(JSON.parse(invalid.stdout).error.message,/--validation-concurrency needs a whole number 1-32/);
+  f.run(register);
+  const args=['advance','--scan',id,'--ids',ids.join(','),'--profile','limited'];
+  assert.equal(api(f,[...args,'--dry-run']).execution.concurrency,2);
+  f.run([...register,'--validation-concurrency','1']);
+  assert.equal(api(f,['profile','show','limited']).spec.validationConcurrency,1);
+  assert.match(f.run(['profile','diff','limited@1','limited@2']),/validation concurrency/);
+  assert.equal(api(f,[...args,'--dry-run']).execution.concurrency,1);
+  const job=api(f,[...args,'--prepare','--concurrency','2']).jobs[0];
+  f.run([...register,'--validation-concurrency','3']);
+  assert.equal(api(f,['job','plan',job.jobId]).execution.concurrency,2);
+  for (const [i,owner] of ['first','second','third'].entries()) {
+    const {task}=api(f,['job','claim',job.jobId,'--owner',owner]);
+    assert.equal(Boolean(task),i<2);
+  }
+  api(f,['job','release',job.jobId,'--owner','first']);
+  assert.ok(api(f,['job','claim',job.jobId,'--owner','third']).task);
+});
 test('config namespace, complete JSON export, and current review filters work consistently',t=>{
   const {f,id}=ready(t);
   api(f,['config','set','cost.approval-threshold-usd','off','--repo']);
@@ -1029,7 +1062,7 @@ for (const malformed of ['unknown','duplicate','missing anchor']) test(`saved gr
 });
 test('a raised runtime budget resumes unfinished tasks without repeating completed work',t=>{
   const {f,id,ids}=candidates(t,'bugs');
-  const response=f.cmd(['advance','--scan',id,'--ids',ids.join(','),'--group-size','1','--max-usd','0.000001','--json']);
+  const response=f.cmd(['advance','--scan',id,'--ids',ids.join(','),'--group-size','1','--concurrency','1','--max-usd','0.000001','--json']);
   assert.equal(JSON.parse(response.stdout).error.code,'budget_exhausted');
   const ref=`job-${f.sql('SELECT id FROM stage_jobs')[0].id}`;
   let job=api(f,['status','--job',ref]).jobs[0];assert.equal(job.counts.completed,1);assert.equal(job.status,'failed');

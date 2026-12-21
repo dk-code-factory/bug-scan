@@ -55,6 +55,9 @@ application code or reproduction scripts.
    - `--chunk-kb N` (default: this repo's calibration for that model, else 40), `--only <dir/|glob>`,
      `--include <glob>`, `--exclude <glob>`, `--include-tests`, `--no-plan`, `--no-dismissed`,
      `--runner-args "…"` (default: `BUGSCAN_<RUNNER>_ARGS` at registration), `--note "…"`.
+   - `--validation-concurrency N` (1–32) sets the maximum parallel workers for follow-up jobs.
+     A selected stage profile inherits the scan profile's limit when omitted. The default is 3.
+     `advance --concurrency N` overrides the profile for one job.
 3. Relay the printed `name@N #id hash` line and the spec summary.
 
 "Same review on another model" = register a second profile with the same `--prompt` and another
