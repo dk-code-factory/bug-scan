@@ -46,7 +46,11 @@ function migrate(d) {
     CREATE TABLE IF NOT EXISTS stage_claims(task_id INTEGER NOT NULL,owner TEXT NOT NULL,claimed TEXT NOT NULL,PRIMARY KEY(task_id,owner));
     CREATE TABLE IF NOT EXISTS stage_attempts(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL,owner TEXT NOT NULL,text TEXT NOT NULL,created TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS finding_observations(scan_id INTEGER NOT NULL,finding_id INTEGER NOT NULL,payload_json TEXT NOT NULL,
-    PRIMARY KEY(scan_id,finding_id));`);
+    PRIMARY KEY(scan_id,finding_id));
+    CREATE TABLE IF NOT EXISTS stage_triage_snapshots(task_id INTEGER PRIMARY KEY,reopen_version INTEGER NOT NULL,annotations_json TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS stage_job_items_by_finding ON stage_job_items(finding_id,stage,job_id);
+    CREATE INDEX IF NOT EXISTS stage_job_items_by_task ON stage_job_items(task_id);
+    CREATE INDEX IF NOT EXISTS stage_triage_by_finding ON stage_tasks(finding_id,id) WHERE stage='triage';`);
 }
 function create(h) {
   const { db, tx, getScan, scanSpec, isPerf, now } = h;
@@ -67,15 +71,20 @@ function create(h) {
       WHERE t.scan_id=? AND t.finding_id=? AND t.stage=? ${parent===null?'':'AND t.parent_id=?'} ORDER BY t.id DESC LIMIT 1`)
       .get(scan,id,stage,...(parent===null?[]:[parent]));
   }
+  function savedObservation(scanId, id) {
+    const saved = db().prepare('SELECT payload_json FROM finding_observations WHERE scan_id=? AND finding_id=?').get(scanId,id);
+    return saved && JSON.parse(saved.payload_json);
+  }
   function observe(scan, id) {
-    const saved = db().prepare('SELECT payload_json FROM finding_observations WHERE scan_id=? AND finding_id=?').get(scan.id,id);
-    if (saved) return JSON.parse(saved.payload_json);
+    const saved = savedObservation(scan.id,id);
+    if (saved) return saved;
     const row = db().prepare(`SELECT f.*,x.* FROM findings f JOIN seen x ON x.finding_id=f.id WHERE x.scan_id=? AND f.id=?`).get(scan.id,id);
     if (!row) fail('not_found', `finding ${id} was not observed in scan ${scan.id}`);
     const perf = isPerf(scan) && db().prepare('SELECT candidate_json FROM perf_details WHERE scan_id=? AND finding_id=?').get(scan.id,id);
     const partial = row.commit_sha !== scan.commit_sha && !perf?.candidate_json ? {detail:null,evidence:null,snippet:null,historyIncomplete:true} : {};
     const source=db().prepare('SELECT blob_sha FROM files WHERE scan_id=? AND path=?').get(scan.id,row.path);
-    const result = { ...row,...partial,blob_sha:source?.blob_sha || null, ...(perf?.candidate_json ? JSON.parse(perf.candidate_json) : {}), id, scanId:scan.id, commit_sha:scan.commit_sha };
+    const result = { ...row,...partial,...(!isPerf(scan) ? {historyIncomplete:true} : {}),blob_sha:source?.blob_sha || null,
+      ...(perf?.candidate_json ? JSON.parse(perf.candidate_json) : {}), id, scanId:scan.id, commit_sha:scan.commit_sha };
     return result;
   }
   function observationView(scan, row) {
@@ -86,10 +95,17 @@ function create(h) {
   function remember(scan, ids) {
     for (const id of ids) db().prepare('INSERT OR IGNORE INTO finding_observations VALUES(?,?,?)').run(scan.id,id,JSON.stringify(observe(scan,id)));
   }
-  function state(scan, id) {
+  function scanTriage(scan, id) {
+    const t = db().prepare(`SELECT t.*,r.payload_json,owner.commit_sha FROM stage_job_items i
+      JOIN stage_jobs j ON j.id=i.job_id JOIN stage_tasks t ON t.id=i.task_id JOIN stage_jobs owner ON owner.id=t.job_id
+      LEFT JOIN stage_results r ON r.task_id=t.id WHERE j.scan_id=? AND i.finding_id=? AND i.stage='triage'
+      ORDER BY j.id DESC LIMIT 1`).get(scan.id,id);
+    return publicTask(t);
+  }
+  function state(scan, id, f = {}, triageConfig) {
     if (!isPerf(scan)) {
-      const triage = current(scan.id,id,'triage');
-      return { next: triage?.state==='completed' ? null : 'triage', triage: publicTask(triage) };
+      const row = db().prepare('SELECT * FROM findings WHERE id=?').get(id);
+      return { next: needsTriage(triagePlan(scan,row,f,triageConfig || profile(scan,f,'triage'))) ? 'triage' : null, triage:scanTriage(scan,id) };
     }
     const review = current(scan.id,id,'review');
     const alternatives = review && current(scan.id,id,'alternatives',review.id);
@@ -100,6 +116,7 @@ function create(h) {
   function publicTask(t) {
     if (!t) return { status:'not_requested' };
     return { taskId:t.id, jobId:`job-${t.job_id}`, stage:t.stage, status:t.state, parentTaskId:t.parent_id || null,
+      ...(t.stage==='triage' && t.commit_sha ? {source:triageSource(t)} : {}),
       result:t.payload_json ? JSON.parse(t.payload_json) : null, error:t.error || null };
   }
   function profile(scan, f, stage) {
@@ -108,14 +125,79 @@ function create(h) {
     if (f.profile && (base.type !== type || base.stage !== stage)) fail('configuration_required', `profile must have --type ${type} --stage ${stage}`);
     return { runner:base.runner,model:base.model,effort:base.effort,runnerArgs:base.runnerArgs || [],
       prompt: `${f.profile ? base.prompt+'\n\n== STAGE CONTRACT ==\n' : ''}${stage === 'triage' ? TRIAGE(h.types.filter((t) => t !== 'performance')) : stage === 'review' ? REVIEW : ALTERNATIVES}${type==='perf' ? '\n'+SCORE.CONTRACT : ''}${stage==='alternatives' ? '\n'+SCORE.ASSESSED_CONTRACT : ''}`,
-      protocolVersion:type==='perf'?VERSION:1,...(type==='perf'?{scoringPolicy:SCORE.POLICY_VERSION}:{}),trackers:h.listFlag(f.trackers) || [] };
+      protocolVersion:type==='perf'?VERSION:1,...(type==='perf'?{scoringPolicy:SCORE.POLICY_VERSION}:{}),
+      trackers:type==='bugs' ? [...new Set(h.listFlag(f.trackers) || [])].sort() : h.listFlag(f.trackers) || [] };
   }
   const hash = (x) => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
-  function plans(scan, rows, f) {
+  const pinnedTrees = new Map();
+  function treeAt(commit) {
+    if (!pinnedTrees.has(commit)) {
+      const tree = h.lsTree(commit,{allowFail:true});
+      pinnedTrees.set(commit,tree && new Map(tree.map((entry) => [entry.path,entry])));
+    }
+    return pinnedTrees.get(commit);
+  }
+  function sameEvidence(t, scan, observation, verdict) {
+    if (t.commit_sha === scan.commit_sha) return true;
+    if (!Array.isArray(verdict.evidence) || !verdict.evidence.length) return false;
+    const original = treeAt(t.commit_sha), requested = treeAt(scan.commit_sha);
+    return [...new Set([observation.path,...verdict.evidence.map((e) => e?.path)])].every((file) => {
+      const a = original?.get(file), b = requested?.get(file);
+      return a?.type === 'blob' && b?.type === 'blob' && Number.isFinite(a.size) && Number.isFinite(b.size)
+        && a.sha === b.sha && a.mode === b.mode;
+    });
+  }
+  function triageIdentity(observation, commit) {
+    if (!observation || observation.historyIncomplete || observation.commit_sha !== commit) return;
+    const {path,line,end_line,category,title} = observation, end = end_line ?? line;
+    if (!path || !category || !title || !Number.isInteger(line) || line < 1 || !Number.isInteger(end) || end < line) return;
+    return JSON.stringify([path,line,end,category,h.normTitle(title)]);
+  }
+  function triageSource(t) {
+    return {scanId:t.scan_id,commit:t.commit_sha,jobId:`job-${t.job_id}`,taskId:t.id};
+  }
+  function sameTriageConfig(a, b) {
+    // Requested tracker coverage is checked separately from the profile's execution configuration.
+    const {trackers:unusedA,...executionA} = a, {trackers:unusedB,...executionB} = b;
+    return hash(executionA) === hash(executionB);
+  }
+  function triagePlan(scan, row, f, cfg) {
+    const choice = (action,t) => ({findingId:row.id,stage:action==='skip'?null:'triage',parentId:0,blocked:null,
+      remaining:action==='run'?['triage']:[],action,...(t?{source:triageSource(t)}:{})});
+    if (f.rerun && f.ids) return choice('run');
+    if (row.triage === 'duplicate') return choice('skip');
+    const observation = savedObservation(scan.id,row.id), identity = triageIdentity(observation,scan.commit_sha);
+    if (!identity) return choice('run');
+    const candidates = db().prepare(`SELECT t.*,j.commit_sha,r.payload_json,s.reopen_version,o.payload_json AS observation_json
+      FROM stage_tasks t JOIN stage_jobs j ON j.id=t.job_id JOIN finding_observations o ON o.scan_id=t.scan_id AND o.finding_id=t.finding_id
+      LEFT JOIN stage_results r ON r.task_id=t.id LEFT JOIN stage_triage_snapshots s ON s.task_id=t.id
+      WHERE t.finding_id=? AND t.stage='triage' AND t.state IN ('queued','running','completed') ORDER BY t.id DESC`).all(row.id)
+      .filter((t) => triageIdentity(JSON.parse(t.observation_json),t.commit_sha) === identity);
+    const completed = candidates.find((t) => t.state === 'completed');
+    const sinceReopen = (t) => (t.reopen_version ?? 0) === row.triage_reopen_version
+      && (t.reopen_version !== null || !/reappeared in scan \d+|^\w+:[^\n]+ #\d+ reopened$/m.test(row.note || ''));
+    const verdict = completed?.payload_json && JSON.parse(completed.payload_json);
+    const originalConfig = verdict && JSON.parse(completed.config_json);
+    if (verdict && sinceReopen(completed) && ['real','false_positive','wontfix'].includes(verdict.verdict)
+      && cfg.trackers.every((tracker) => originalConfig.trackers?.includes(tracker) && verdict.issue_search?.[tracker]?.status === 'done')
+      && (!f.profile || sameTriageConfig(originalConfig,cfg))
+      && sameEvidence(completed,scan,observation,verdict)) return choice('reuse',completed);
+    const configHash = hash(cfg);
+    const shared = candidates.find((t) => t.state !== 'completed' && t.commit_sha === scan.commit_sha
+      && t.config_hash === configHash && sinceReopen(t));
+    return shared ? choice('share',shared) : choice('run');
+  }
+  const needsTriage = (p) => p.action === 'run' || p.action === 'share';
+  function plans(scan, rows, f, triageConfig) {
+    if (!isPerf(scan)) {
+      if (f.to && !['end','triage'].includes(f.to)) fail('invalid_stage',`stage ${f.to} is not in the bugs pipeline`);
+      const cfg = triageConfig || profile(scan,f,'triage');
+      return rows.map((r) => triagePlan(scan,r,f,cfg));
+    }
     return rows.map((r) => {
       const s = state(scan,r.id);
-      let dest = f.to && f.to !== 'end' ? f.to : f.rerun ? isPerf(scan) ? 'review' : 'triage' : s.next;
-      if (dest && !(isPerf(scan) ? ['review','alternatives'] : ['triage']).includes(dest)) fail('invalid_stage', `stage ${dest} is not in the ${isPerf(scan) ? 'perf' : 'bugs'} pipeline`);
+      const dest = f.to && f.to !== 'end' ? f.to : f.rerun ? 'review' : s.next;
+      if (dest && !['review','alternatives'].includes(dest)) fail('invalid_stage', `stage ${dest} is not in the perf pipeline`);
       if (dest === 'alternatives' && s.review.result?.confirmation !== 'confirmed') fail('prerequisite_missing', `finding ${r.id} needs a confirmed review before alternatives`);
       return { findingId:r.id, stage:dest, parentId:dest === 'alternatives' ? s.review.taskId : 0, blocked:s.blocked || null,
         remaining:dest ? [dest, ...(f.to === 'end' && dest === 'review' ? ['alternatives'] : [])] : [] };
@@ -130,7 +212,7 @@ function create(h) {
         protocol:hash(cfg),workload:`${units} selected findings${stage === 'alternatives' ? ' (upper bound; only confirmed reviews proceed)' : ''}` })];
     });
   }
-  function load(scan,f) {
+  function load(scan,f,triageConfig) {
     if (f.recommendation && !['assessed','investigate','pending'].includes(f.recommendation)) fail('invalid_filter','--recommendation must be assessed|investigate|pending');
     if (f['ready-for'] && !(isPerf(scan)?['review','alternatives']:['triage']).includes(f['ready-for'])) fail('invalid_filter','--ready-for must name a stage in this scan type');
     if (f['benefit-evidence'] && !['static-work-reduction','modeled','measured','unknown'].includes(f['benefit-evidence'])) fail('invalid_filter','invalid benefit evidence');
@@ -138,28 +220,29 @@ function create(h) {
     if (f['min-loc']!==undefined && f['max-loc']!==undefined && Number(f['min-loc'])>Number(f['max-loc'])) fail('invalid_filter','min-loc exceeds max-loc');
     const locSort=h.listFlag(f.sort)?.find((s) => s.startsWith('loc'));
     const scoreSort=isPerf(scan) && (!f.sort || h.listFlag(f.sort).some((s)=>s.startsWith('score')));
-    const rows=h.loadFindings({...f,scan:String(scan.id),triage:['all'],confirmation:undefined,severity:undefined,text:undefined,
+    const rows=h.loadFindings({...f,profile:triageConfig?undefined:f.profile,scan:String(scan.id),triage:['all'],confirmation:undefined,severity:undefined,text:undefined,
       category:undefined,'min-confidence':undefined,unit:undefined,sort:locSort || scoreSort?'id':f.sort,'include-gone':true},
       {project:(r) => observationView(scan,r)});
-    const selected=filter(scan,rows,f);
+    const selected=filter(scan,rows,f,triageConfig);
     if (locSort) {
       const size=(r) => {const a=state(scan,r.id).alternatives?.result;return a?.alternatives.find((x) => x.id===a.preferred)?.loc.max ?? null;};
       selected.sort((a,b) => size(a)===null?size(b)===null?a.id-b.id:1:size(b)===null?-1:(size(a)-size(b))*(locSort.endsWith(':desc')?-1:1));
     }
     return isPerf(scan) && (f.area || f.component || f['scoring-type'] || f['group-by'] || h.listFlag(f.sort)?.some((s)=>s.startsWith('score'))) ? VIEW.select(selected.map((r)=>h.perfView(scan,r)),f) : selected;
   }
-  function selection(scan, f) {
+  function selection(scan, f, triageConfig) {
     const selectors = ['ids','severity','category','path','text','triage','confirmation','ready-for','reported','unreported','type','min-confidence','recommendation','min-loc','max-loc','benefit-evidence','area','component','scoring-type'];
     if (!f['all-ready'] && !selectors.some((k) => f[k] !== undefined)) fail('selection_required','select findings with --ids, filters, or --all-ready');
     // Here --profile configures the destination stage, not the candidate scan's profile.
-    let rows = load(scan,{...f,profile:undefined});
+    let rows = load(scan,triageConfig ? f : {...f,profile:undefined},triageConfig);
     if (f.ids) {
       const ids = h.listFlag(f.ids).map(Number);
       if (ids.some((id) => !Number.isSafeInteger(id) || id < 1)) fail('invalid_selection','--ids must contain positive finding IDs');
       const missing = ids.filter((id) => !rows.some((r) => r.id === id));
       if (missing.length) fail('invalid_selection',`findings outside this scan or filters: ${missing.join(',')}`);
     }
-    if (f['all-ready']) rows = rows.filter((r) => state(scan,r.id).next);
+    if (f['all-ready']) rows = isPerf(scan) ? rows.filter((r) => state(scan,r.id).next)
+      : rows.filter((r) => needsTriage(triagePlan(scan,r,f,triageConfig || profile(scan,f,'triage'))));
     if (f.limit !== undefined) {
       const limit = Number(f.limit);
       if (!Number.isSafeInteger(limit) || limit < 1) fail('invalid_selection','--limit must be a positive integer');
@@ -168,12 +251,12 @@ function create(h) {
     if (!rows.length) fail('empty_selection','no findings match this selection');
     return rows;
   }
-  function filter(scan, rows, f) {
+  function filter(scan, rows, f, triageConfig) {
     const categories=h.listFlag(f.category), categoryMatch=categories && db().prepare('SELECT ? LIKE ? AS matches');
     rows=rows.filter((r) => {
-      const original=observe(scan,r.id), stages=state(scan,r.id), triage=stages.triage?.result;
+      const original=observe(scan,r.id), stages=isPerf(scan) ? state(scan,r.id) : {triage:scanTriage(scan,r.id)}, triage=stages.triage?.result;
       const confirmation=stages.review?.result?.confirmation || (triage ? triage.verdict==='real'?'confirmed':triage.verdict==='unsure'?'unchecked':'not_confirmed' : 'unchecked');
-      const tri=triage ? ({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[triage.verdict] : r.triage;
+      const tri=triage && r.triage !== 'duplicate' ? ({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[triage.verdict] : r.triage;
       const severity=triage?.severity || (stages.review?.result?.confirmation==='confirmed' ? stages.review.result.impact : original.severity);
       const selected=h.listFlag(f.severity), ranks={low:1,medium:2,high:3,critical:4};
       if (selected && !selected.some((s) => s.endsWith('+') ? ranks[severity]>=ranks[s.slice(0,-1)] : severity===s)) return false;
@@ -185,7 +268,13 @@ function create(h) {
       if (f.triage && !h.listFlag(f.triage).some((t) => t==='all' || t===tri)) return false;
       return true;
     });
-    if (f['ready-for']) rows = rows.filter((r) => state(scan,r.id).next === f['ready-for']);
+    if (f['ready-for']) {
+      if (isPerf(scan)) rows = rows.filter((r) => state(scan,r.id).next === f['ready-for']);
+      else {
+        const cfg = triageConfig || profile(scan,f,'triage');
+        rows = rows.filter((r) => needsTriage(triagePlan(scan,r,f,cfg)));
+      }
+    }
     if (f.recommendation || f['min-loc'] !== undefined || f['max-loc'] !== undefined || f['benefit-evidence']) rows = rows.filter((r) => {
       const stages = state(scan,r.id);
       const review = stages.review?.status === 'completed' ? stages.review.result : null;
@@ -200,14 +289,20 @@ function create(h) {
     });
     return rows;
   }
+  function triageAnnotations(row) {
+    return JSON.stringify([row.triage,row.confirmation,row.severity,row.severity_locked,row.type,row.type_locked,row.fix_loc,row.note,row.sync_triage]);
+  }
   function attach(j, p, cfg, rerun = false) {
-    let t = !rerun && db().prepare(`SELECT * FROM stage_tasks WHERE scan_id=? AND finding_id=? AND stage=? AND parent_id=? AND config_hash=?
+    let t = p.source ? task(p.source.taskId) : p.stage !== 'triage' && !rerun && db().prepare(`SELECT * FROM stage_tasks WHERE scan_id=? AND finding_id=? AND stage=? AND parent_id=? AND config_hash=?
       AND state IN ('queued','running','completed','failed') ORDER BY id DESC LIMIT 1`).get(j.scan_id,p.findingId,p.stage,p.parentId || 0,hash(cfg));
     if (!t) {
       const id = db().prepare(`INSERT INTO stage_tasks(job_id,scan_id,finding_id,stage,parent_id,config_hash,config_json,state,created,updated)
         VALUES(?,?,?,?,?,?,?,'queued',?,?)`).run(j.id,j.scan_id,p.findingId,p.stage,p.parentId || 0,hash(cfg),JSON.stringify(cfg),now(),now()).lastInsertRowid;
       t = task(id);
-      if (p.stage==='review') {
+      if (p.stage==='triage') {
+        const row = db().prepare('SELECT * FROM findings WHERE id=?').get(p.findingId);
+        db().prepare('INSERT INTO stage_triage_snapshots VALUES(?,?,?)').run(t.id,row.triage_reopen_version,triageAnnotations(row));
+      } else if (p.stage==='review') {
         db().prepare("UPDATE perf_details SET confirmation='pending',state='pending',assessment_json=NULL WHERE scan_id=? AND finding_id=?").run(j.scan_id,p.findingId);
         db().prepare('DELETE FROM perf_alternatives WHERE scan_id=? AND finding_id=?').run(j.scan_id,p.findingId);
       }
@@ -217,10 +312,18 @@ function create(h) {
   }
   function prepare(scan, f) {
     try { C.threshold(f['approval-threshold-usd'] ?? f['threshold-usd'] ?? 'inherit',true); } catch(e) { fail('invalid_configuration',e.message); }
-    const rows = selection(scan,f), plan = plans(scan,rows,f), type = isPerf(scan) ? 'perf' : 'bugs';
-    const configs = Object.fromEntries((type === 'perf' ? ['review','alternatives'] : ['triage']).map((s) => [s,profile(scan,{...f,profile:f.profile && (plan.some((p) => p.stage === s)) ? f.profile : undefined},s)]));
-    const preview = { scanId:scan.id,type,commit:scan.commit_sha,selection:plan,estimates:estimates(scan,plan,configs) };
-    if (f['dry-run']) return preview;
+    const type = isPerf(scan) ? 'perf' : 'bugs';
+    const resolve = () => {
+      const triage = type === 'bugs' ? profile(scan,f,'triage') : null;
+      const rows = selection(scan,f,triage), plan = plans(scan,rows,f,triage);
+      const configs = triage ? {triage} : Object.fromEntries(['review','alternatives'].map((s) =>
+        [s,profile(scan,{...f,profile:plan.some((p) => p.stage === s) ? f.profile : undefined},s)]));
+      return {rows,plan,configs};
+    };
+    if (f['dry-run']) {
+      const {plan,configs} = resolve();
+      return {scanId:scan.id,type,commit:scan.commit_sha,selection:plan,estimates:estimates(scan,plan,configs)};
+    }
     const concurrency = h.parseConcurrency(f.concurrency || 1), groupSize = Number(f['group-size'] || 5);
     if (!Number.isInteger(groupSize) || groupSize < 1 || groupSize > 50) fail('invalid_configuration','--group-size must be 1..50');
     const maxUsd = f['max-usd'] === undefined ? null : Number(f['max-usd']);
@@ -228,6 +331,7 @@ function create(h) {
     const j = tx(() => {
       const current = db().prepare('SELECT status FROM scans WHERE id=?').get(scan.id);
       if (!current || current.status === 'deleted') fail('not_found',`unknown scan ${scan.id}`);
+      const {rows,plan,configs} = resolve();
       remember(scan,rows.map((r) => r.id));
       const config = { stages:configs,concurrency,groupSize,maxUsd };
       const id = db().prepare(`INSERT INTO stage_jobs(scan_id,commit_sha,type,target,selection_json,config_json,status,created,updated)
@@ -248,7 +352,8 @@ function create(h) {
       if (t?.state === 'completed' && JSON.parse(t.payload_json).confirmation === 'confirmed') attach(j,{findingId:p.findingId,stage:'alternatives',parentId:t.id},j.config.stages.alternatives);
     }
   }
-  function items(j) { return db().prepare('SELECT t.*,r.payload_json FROM stage_job_items i JOIN stage_tasks t ON t.id=i.task_id LEFT JOIN stage_results r ON r.task_id=t.id WHERE i.job_id=? ORDER BY t.id').all(j.id); }
+  function items(j) { return db().prepare(`SELECT t.*,r.payload_json,owner.commit_sha FROM stage_job_items i JOIN stage_tasks t ON t.id=i.task_id
+    JOIN stage_jobs owner ON owner.id=t.job_id LEFT JOIN stage_results r ON r.task_id=t.id WHERE i.job_id=? ORDER BY t.id`).all(j.id); }
   function status(ref) {
     return tx(() => {
       const j = job(ref); expand(j);
@@ -495,6 +600,31 @@ function create(h) {
     if (approvals.length && !work.length) db().prepare("UPDATE stage_jobs SET status='awaiting_approval' WHERE id=?").run(j.id);
     return {...status(ref),work,approvals};
   }
+  function applyTriage(j, t, result) {
+    const row = db().prepare('SELECT * FROM findings WHERE id=?').get(t.finding_id);
+    const last = db().prepare(`SELECT s.id,s.commit_sha FROM seen x JOIN scans s ON s.id=x.scan_id
+      WHERE x.finding_id=? AND s.status!='deleted' ORDER BY s.id DESC LIMIT 1`).get(t.finding_id);
+    if (!row || !last || last.commit_sha !== j.commit_sha || row.gone_scan > last.id) return;
+    const snapshot = db().prepare('SELECT * FROM stage_triage_snapshots WHERE task_id=?').get(t.id);
+    if (last.id !== t.scan_id) {
+      const shared = db().prepare('SELECT 1 FROM stage_job_items WHERE task_id=? AND job_id!=? LIMIT 1').get(t.id,j.id);
+      const identity = triageIdentity(savedObservation(t.scan_id,t.finding_id),j.commit_sha);
+      if (!shared || !snapshot || !identity || identity !== triageIdentity(savedObservation(last.id,t.finding_id),last.commit_sha)) return;
+    }
+    if (snapshot && (snapshot.reopen_version !== row.triage_reopen_version || snapshot.annotations_json !== triageAnnotations(row))) return;
+    const newer = db().prepare(`SELECT 1 FROM stage_tasks t JOIN stage_jobs j ON j.id=t.job_id
+      WHERE t.finding_id=? AND t.stage='triage' AND t.id>? AND j.commit_sha=? LIMIT 1`).get(t.finding_id,t.id,j.commit_sha);
+    if (newer) return;
+    db().prepare(`UPDATE findings SET triage=?,confirmation=?,severity=?,severity_locked=1,type=?,type_locked=1,fix_loc=?,note=?,updated=? WHERE id=?`)
+      .run(({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[result.verdict],
+        result.verdict === 'real' ? 'confirmed' : result.verdict === 'unsure' ? null : 'not_confirmed',
+        result.severity,result.type,result.fix_loc,result.note,now(),t.finding_id);
+    // A fresh verdict may itself reopen the finding. Future requests can reuse that verdict.
+    db().prepare(`UPDATE stage_triage_snapshots SET reopen_version=(SELECT triage_reopen_version FROM findings WHERE id=?) WHERE task_id=?`)
+      .run(t.finding_id,t.id);
+    for (const issue of result.issues) db().prepare("INSERT OR IGNORE INTO filings(finding_id,tracker,key,url,kind,filed_at) VALUES(?,?,?,?,'linked',?)")
+      .run(t.finding_id,issue.tracker,issue.key,issue.url,now());
+  }
   function submit(ref, id, owner, a) {
     const j = job(ref), t = task(Number(id));
     if (!t || t.job_id !== j.id || t.owner !== owner || t.state !== 'running') fail('ownership_lost','task is not owned by this worker');
@@ -505,6 +635,10 @@ function create(h) {
       if (t.stage === 'alternatives' && a.scoring) db().prepare('INSERT INTO perf_scores VALUES(?,?,?,?,?,?,?,?)').run(t.scan_id,t.finding_id,t.parent_id,t.id,j.commit_sha,SCORE.POLICY_VERSION,JSON.stringify(a.scoring),now());
       db().prepare('INSERT INTO stage_results VALUES(?,?,?)').run(t.id,JSON.stringify(a),now());
       db().prepare("UPDATE stage_tasks SET state='completed',owner=NULL,error=NULL,updated=? WHERE id=?").run(now(),t.id);
+      if (t.stage === 'triage') {
+        applyTriage(j,t,a);
+        return;
+      }
       const newest = latest(j.scan_id,t.finding_id,t.stage);
       if (newest?.id === t.id && current(j.scan_id,t.finding_id,t.stage)?.id===t.id) {
         if (t.stage === 'review') {
@@ -516,9 +650,6 @@ function create(h) {
           a.alternatives.forEach((alt,i) => db().prepare('INSERT INTO perf_alternatives VALUES(?,?,?,?)').run(t.finding_id,j.scan_id,i,JSON.stringify(alt)));
         }
         const last = db().prepare('SELECT MAX(scan_id) id FROM seen WHERE finding_id=?').get(t.finding_id).id;
-        if (last === j.scan_id && t.stage === 'triage') db().prepare('UPDATE findings SET triage=?,confirmation=?,severity=?,severity_locked=1,type=?,type_locked=1,fix_loc=?,note=?,updated=? WHERE id=?')
-          .run(({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[a.verdict],a.verdict === 'real' ? 'confirmed' : a.verdict === 'unsure' ? null : 'not_confirmed',a.severity,a.type,a.fix_loc,a.note,now(),t.finding_id);
-        if (last===j.scan_id && t.stage==='triage') for (const issue of a.issues) db().prepare("INSERT OR IGNORE INTO filings(finding_id,tracker,key,url,kind,filed_at) VALUES(?,?,?,?,'linked',?)").run(t.finding_id,issue.tracker,issue.key,issue.url,now());
         if (last === j.scan_id && t.stage === 'review') db().prepare('UPDATE findings SET confirmation=?,updated=? WHERE id=?')
           .run(a.confirmation === 'confirmed' ? 'confirmed' : a.confirmation === 'rejected' ? 'not_confirmed' : null,now(),t.finding_id);
       }
@@ -541,7 +672,8 @@ function create(h) {
     let j = job(ref);
     budget(j,f['max-usd']);
     if (f['approval-threshold-usd']!==undefined || f['threshold-usd']!==undefined) h.costConfig(`job-${j.id}`,f['approval-threshold-usd'] ?? f['threshold-usd']);
-    if (status(ref).status==='completed') return status(ref);
+    const saved = status(ref);
+    if (saved.status==='completed' || (j.type==='bugs' && !items(j).some((t) => t.job_id===j.id && t.state!=='completed'))) return saved;
     if (f.prepare) {
       tx(() => {
         if (h.pidAlive(j.runner_task)) fail('already_running',`job-${j.id} has a runner`);
@@ -621,7 +753,12 @@ function create(h) {
     return status(ref);
   }
   function list(scan) { return db().prepare('SELECT id FROM stage_jobs WHERE scan_id=? ORDER BY id').all(scan.id).map((r) => status(r.id)); }
-  function history(scan,id) { return db().prepare('SELECT t.*,r.payload_json FROM stage_tasks t JOIN stage_results r ON r.task_id=t.id WHERE t.scan_id=? AND t.finding_id=? ORDER BY t.id').all(scan.id,id).map(publicTask); }
+  function history(scan,id) {
+    return db().prepare(`SELECT t.*,r.payload_json,owner.commit_sha FROM stage_tasks t JOIN stage_results r ON r.task_id=t.id
+      JOIN stage_jobs owner ON owner.id=t.job_id WHERE t.finding_id=? AND (t.scan_id=? OR (t.stage='triage' AND EXISTS
+        (SELECT 1 FROM stage_job_items i JOIN stage_jobs j ON j.id=i.job_id WHERE i.task_id=t.id AND j.scan_id=?)))
+      ORDER BY t.id`).all(id,scan.id,scan.id).map(publicTask);
+  }
   return {usage,load,claimGroup,groupPrompt,submitGroup,work,prepare,selection,plans,state,filter,job,status,list,run,stop,claim,submit,release,prompt,descriptor,estimates,profile,observe,history};
 }
 module.exports = {create,migrate,fail,REVIEW,TRIAGE,ALTERNATIVES};

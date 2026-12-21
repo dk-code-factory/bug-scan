@@ -496,6 +496,13 @@ function db() {
   DIAGNOSTICS.migrate(DB);
   addCols('scans', [['profile_id', 'INTEGER'], ['label', 'TEXT'], ['run_json', 'TEXT']]);
   addCols('findings', [['sync_triage', 'TEXT']]);
+  addCols('findings', [['triage_reopen_version', 'INTEGER NOT NULL DEFAULT 0']]);
+  DB.exec(`CREATE TRIGGER IF NOT EXISTS findings_triage_reopened AFTER UPDATE OF triage ON findings
+    WHEN (NEW.triage='open' AND OLD.triage!='open')
+      OR (NEW.triage='confirmed' AND OLD.triage IN ('fixed','wontfix','duplicate','false_positive'))
+    BEGIN
+      UPDATE findings SET triage_reopen_version=triage_reopen_version+1 WHERE id=NEW.id;
+    END;`);
   addCols('triage_groups', [['owner', 'TEXT']]);
   addCols('chunks', [['context_json', 'TEXT'], ['prompt_sha', 'TEXT'], ['owner', 'TEXT']]);
   // what each scan itself reported for a finding (the findings row is the merged, triaged record)
@@ -897,8 +904,9 @@ function pickScan(f, { fallbackLatest = false } = {}) {
 
 // ----------------------------------------------------------------- inventory
 
-function lsTree(commit) {
-  const raw = git(['ls-tree', '-r', '-l', '-z', '--full-tree', commit]);
+function lsTree(commit, { allowFail = false } = {}) {
+  const raw = git(['ls-tree', '-r', '-l', '-z', '--full-tree', commit], { allowFail });
+  if (raw === null) return null;
   const rows = [];
   for (const rec of raw.split('\0')) {
     if (!rec) continue;
@@ -6516,7 +6524,7 @@ function nativeStageRows(j,stage) {
 const stages = STAGES.create({db,tx,getScan,scanSpec,isPerf,now,listFlag,loadFindings,runnableProfile,parseConcurrency,
   diagnostic:recordDiagnostic,
   forecast:(d) => costs.forecast(d),costConfig:(op,flag) => costs.config(op,flag),notice:(s) => process.stderr.write(s+'\n'),
-  lsTree,catBlob,repoRoot,stateDir,agentCall,perfContext:(s,items) => perf.reviewContext(s,items),perfView:(s,r)=>perf.findingView(r,perf.details(r.id,s.id)),
+  lsTree,catBlob,normTitle,repoRoot,stateDir,agentCall,perfContext:(s,items) => perf.reviewContext(s,items),perfView:(s,r)=>perf.findingView(r,perf.details(r.id,s.id)),
   severities:SEVERITIES,types:TYPES,nativeRows:nativeStageRows,runnerTask,pidAlive,killRunner,detachSelf,onStopSignals,stopping:() => STOPPING});
 const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runnableProfile,defaultProfileRef,specFromFlags,registerSpec,
   hostModel:() => { const runner=preferredRunner(), choice=defaultModelChoice(runner); return { model:choice.model || (runner && RN.defaultModel(runner) ? RN.joinModel(runner,RN.defaultModel(runner)) : null),effort:choice.effort }; },

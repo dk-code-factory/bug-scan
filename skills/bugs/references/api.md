@@ -30,6 +30,19 @@ Use `--rerun` for a fresh historical result. It defaults to review (perf) or tri
 Alternatives reference a particular review task. A later completed review makes old alternatives
 historical. Completed results are append-only; mutable task leases hold execution state.
 
+Bug triage selections include an `action` of `run`, `reuse`, `share`, or `skip`. `reuse` and `share`
+include a `source` with `scanId`, `commit`, `jobId`, and `taskId`. A reused verdict keeps the
+current finding annotations and adds no spend to the new job. The owning job keeps the claims,
+costs, and retries for shared work. Only `run` selections contribute to cost estimates and worker
+groups.
+
+Triage reuses the latest conclusive verdict for the same finding ID, reported path, line range,
+category, and normalized title. A reopened finding or incomplete report needs fresh review.
+Every requested `--trackers` search must have succeeded. When `--profile` is given, its execution
+configuration must match. Reuse across commits requires validated citations and matching Git blob
+IDs and modes for the reported and cited files. Use `--ids ... --rerun` to check changes outside
+those files or force fresh triage for a finding marked duplicate.
+
 ## Start and control
 
 ```text
@@ -38,7 +51,7 @@ scan [--type bugs|perf] [--profile REF] [--commit REV] [--label NAME]
      [--approval-threshold-usd N|off|inherit] [--prepare|--detach|--dry-run] [--json]
 advance --scan REF (--ids ID,ID | FILTERS | --all-ready)
         [--to end|triage|review|alternatives] [--profile STAGE_PROFILE]
-        [--concurrency N] [--group-size N] [--rerun] [--max-usd N]
+        [--concurrency N] [--group-size N] [--trackers TRACKER,...] [--rerun] [--max-usd N]
         [--approval-threshold-usd N|off|inherit] [--prepare|--detach|--dry-run] [--json]
 status (--scan REF | --job job-N) [--json]
 resume (--scan REF | --job job-N) [--detach|--prepare] [--reclaim] [--max-usd N|off] [--json]
@@ -93,6 +106,8 @@ Shared selection: `--ids`, `--severity` (including `high+`), `--category`, `--pa
 `--triage`, `--confirmation`, `--ready-for triage|review|alternatives`, `--reported`, `--unreported`,
 `--type` (finding type), `--min-confidence`, `--limit`. Filters combine with AND; comma lists within
 a filter combine with OR. Explicit IDs outside the chosen scan or filters are errors.
+For bugs, `--ready-for triage` selects findings awaiting a verdict, including work that can be
+shared. It accepts the same tracker and triage profile options as `advance`.
 Performance filters: `--recommendation assessed|investigate|pending`, `--min-loc`, `--max-loc`,
 `--benefit-evidence static-work-reduction|modeled|measured|unknown`.
 
