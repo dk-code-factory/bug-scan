@@ -290,13 +290,17 @@ test('untracked measurement evidence retains its stage API error code', t => {
   assert.equal(error.code,'invalid_evidence');
   assert.match(error.message,/alternatives\[0\].benefit.artifact: source not tracked/);
 });
+function candidateReports(type) {
+  return ['Serialization round trip per item','Repeated work while copying the request','Buffer ownership validation is missing']
+    .map((title,i) => ({...candidate,title,category:`separate-${i}`,type:type==='perf'?'performance':'logic'}));
+}
 function candidates(t, type='perf', runner='codex') {
   const f=fixture(t,runner);
   f.run(['profile','register','chosen','--type',type,'--stage','scan','--prompt',type==='perf'?'performance':'default','--model',runner==='claude'?'opus':`${runner}:m1`,'--no-plan']);
   const id=api(f,['scan','--type',type,'--profile','chosen','--prepare']).scanId;
   if (type==='perf') f.apply(id);
   const c=f.claim(id);
-  const rows=Array.from({length:3},(_,i)=>({...candidate,title:['Serialization round trip per item','Repeated work while copying the request','Buffer ownership validation is missing'][i],category:`separate-${i}`,type:type==='perf'?'performance':'logic'}));
+  const rows=candidateReports(type);
   f.run(['submit',id,c,'--owner','reviewer'],type==='perf'?{'src/a.js':rows}:{'src/a.js':rows,'src/b.js':[]});
   const ids=f.sql('SELECT finding_id FROM seen WHERE scan_id=? ORDER BY finding_id',id).map(r=>r.finding_id);
   assert.equal(ids.length,3); return {f,id,ids};
@@ -373,6 +377,278 @@ test('bug triage groups selected findings and never runs on scan completion', t=
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='triage'")[0].n,2);
   assert.ok(api(f,['findings','list','--scan',id,'--triage','confirmed']).results.every(r=>r.stages.triage.result.verdict==='real'));
   assert.equal(api(f,['findings','list','--scan',id,'--ready-for','triage']).count,0);
+});
+const triageVerdict = (overrides={}) => ({
+  verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'verified in pinned source',
+  evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[],...overrides
+});
+const triageJobs = (f,scan,ids,...flags) => ['advance','--scan',scan,'--ids',[ids].flat().join(','),...flags];
+function finishTriage(f,scan,id,result,...flags) {
+  const job=api(f,triageJobs(f,scan,id,'--prepare',...flags)).jobs[0];
+  const task=api(f,['job','claim',job.jobId,'--owner','reviewer']).task;
+  api(f,['job','submit',job.jobId,task.taskId,'--owner','reviewer'],result);
+  return job;
+}
+function reportBugs(f,{repeat,rows=candidateReports('bugs')}={}) {
+  const args=repeat ? ['repeat','--scan',repeat] : ['scan','--profile','chosen','--force'];
+  const scan=api(f,[...args,'--prepare']).scanId;
+  if (f.sql('SELECT state FROM files WHERE scan_id=? AND path=?',scan,'src/b.js')[0]?.state === 'pending') {
+    f.run(['submit',scan,f.claim(scan),'--owner','reviewer'],{'src/a.js':rows,'src/b.js':[]});
+  } else {
+    f.submit(scan,f.claim(scan),rows);
+  }
+  return scan;
+}
+const triageCalls = (f) => f.sql("SELECT cost_operation,unit,usd FROM agent_runs WHERE kind='triage' ORDER BY id");
+
+test('bug triage reuses a verdict on repeat and after an unrelated commit, preserving annotations',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  const original=api(f,triageJobs(f,id,finding)).jobs[0];
+  const source={scanId:id,commit:original.commit,jobId:original.jobId,taskId:original.results[0].taskId};
+  f.run(['findings','update','--ids',finding,'--triage','wontfix','--note','manual decision']);
+  const repeated=reportBugs(f,{repeat:id});
+  fs.writeFileSync(path.join(f.repo,'README.md'),'Unrelated documentation\n');
+  f.commit();
+  const later=reportBugs(f);
+  for (const scan of [id,repeated,later]) {
+    const ready=api(f,['findings','list','--scan',scan,'--ready-for','triage']);
+    assert.deepEqual(ready.results.map(r=>r.id).sort((a,b)=>a-b),ids.slice(1));
+    for (const destination of [[],['--to','triage']]) {
+      const args=triageJobs(f,scan,finding,...destination);
+      const preview=api(f,[...args,'--dry-run']);
+      assert.equal(preview.selection[0].action,'reuse');
+      assert.deepEqual(preview.selection[0].source,source);
+      assert.deepEqual(preview.estimates,[]);
+      const job=api(f,[...args,'--detach','--approval-threshold-usd','0']).jobs[0];
+      assert.equal(job.status,'completed');
+      assert.deepEqual(job.spend,{knownUsd:0,unpricedCalls:0});
+      assert.deepEqual(job.selection,preview.selection);
+      assert.deepEqual(job.results[0].source,source);
+      assert.deepEqual(api(f,['job','plan',job.jobId]).work,[]);
+      assert.deepEqual(api(f,['cost','status','--job',job.jobId]).results,[]);
+      assert.equal(f.sql('SELECT task_id FROM stage_job_items WHERE job_id=?',Number(job.jobId.slice(4)))[0].task_id,source.taskId);
+    }
+    const row=api(f,['findings','show',finding,'--scan',scan]).results[0];
+    assert.equal(row.annotations.triage,'wontfix');
+    assert.match(row.note,/manual decision/);
+    assert.equal(row.stages.triage.result.verdict,'real');
+    assert.deepEqual(row.stages.triage.source,source);
+  }
+  assert.notEqual(f.sql('SELECT commit_sha FROM scans WHERE id=?',later)[0].commit_sha,source.commit);
+  assert.equal(triageCalls(f).length,1);
+});
+
+for (const change of ['reported file','cited file','removed citation','renamed citation','file mode','unavailable commit','no citations']) {
+  test(`cross-commit triage runs again with ${change}`,t=>{
+    const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+    const evidence=[...triageVerdict().evidence,{path:'src/b.js',line:1,quote:'function background() { return 1; }'}];
+    const result=change==='no citations' ? triageVerdict({verdict:'false_positive',evidence:[]}) : triageVerdict({evidence});
+    const original=finishTriage(f,id,finding,result);
+    if (change==='no citations') assert.equal(api(f,[...triageJobs(f,id,finding),'--dry-run']).selection[0].action,'reuse');
+    const reported=path.join(f.repo,'src/a.js'), cited=path.join(f.repo,'src/b.js');
+    if (change==='reported file') fs.appendFileSync(reported,'// changed elsewhere in the file\n');
+    else if (change==='cited file') fs.appendFileSync(cited,'// changed elsewhere in the cited file\n');
+    else if (change==='removed citation') fs.unlinkSync(cited);
+    else if (change==='renamed citation') fs.renameSync(cited,path.join(f.repo,'background.txt'));
+    else if (change==='file mode') fs.chmodSync(cited,0o755);
+    else fs.writeFileSync(path.join(f.repo,'README.md'),'Unrelated\n');
+    f.commit();
+    const scan=reportBugs(f);
+    if (change==='unavailable commit') {
+      // Move the old commit object away after both observations have been saved.
+      const object=path.join(f.repo,'.git','objects',original.commit.slice(0,2),original.commit.slice(2));
+      fs.renameSync(object,path.join(f.dir,'missing-commit'));
+    }
+    const preview=api(f,[...triageJobs(f,scan,finding,'--to','triage'),'--dry-run']);
+    assert.equal(preview.selection[0].action,'run');
+    assert.equal(preview.estimates.length,1);
+    assert.equal(api(f,['findings','list','--scan',scan,'--ids',finding,'--ready-for','triage']).count,1);
+    const fresh=api(f,triageJobs(f,scan,finding)).jobs[0];
+    assert.equal(fresh.status,'completed');
+    assert.equal(fresh.selection[0].action,'run');
+    assert.notEqual(fresh.results[0].taskId,original.results[0].taskId);
+    assert.deepEqual(triageCalls(f).map(r=>r.cost_operation),[fresh.jobId]);
+  });
+}
+
+test('bug triage skips explicit duplicates and reruns only explicitly selected IDs',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), [duplicate,finding]=ids;
+  finishTriage(f,id,duplicate,triageVerdict());
+  f.run(['findings','update','--ids',duplicate,'--triage','duplicate','--of',finding]);
+  const args=triageJobs(f,id,duplicate,'--to','triage');
+  const preview=api(f,[...args,'--dry-run']);
+  assert.equal(preview.selection[0].action,'skip');
+  assert.deepEqual(preview.estimates,[]);
+  const skipped=api(f,[...args,'--approval-threshold-usd','0']).jobs[0];
+  assert.equal(skipped.status,'completed');
+  assert.deepEqual(skipped.results,[]);
+  assert.equal(api(f,['findings','list','--scan',id,'--triage','duplicate']).count,1);
+  assert.equal(api(f,['findings','list','--scan',id,'--ids',duplicate,'--ready-for','triage']).count,0);
+  const fresh=api(f,[...args,'--rerun']).jobs[0];
+  assert.equal(fresh.selection[0].action,'run');
+  assert.equal(fresh.status,'completed');
+  const forced=api(f,[...args,'--rerun']).jobs[0];
+  assert.equal(forced.selection[0].action,'run');
+  assert.notEqual(fresh.results[0].taskId,forced.results[0].taskId);
+  assert.equal(api(f,['advance','--scan',id,'--triage','confirmed','--rerun','--dry-run']).selection[0].action,'reuse');
+});
+
+test('triage uses the newest verdict and invalidates it when a finding reopens',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  finishTriage(f,id,finding,triageVerdict());
+  finishTriage(f,id,finding,triageVerdict({verdict:'unsure',evidence:[]}),'--rerun');
+  const preview=(scan)=>api(f,[...triageJobs(f,scan,finding),'--dry-run']).selection[0];
+  assert.equal(preview(id).action,'run');
+  const triaged=api(f,triageJobs(f,id,finding)).jobs[0];
+  assert.equal(preview(id).source.taskId,triaged.results[0].taskId);
+  f.run(['findings','update','--ids',finding,'--triage','fixed']);
+  const repeated=reportBugs(f,{repeat:id});
+  assert.equal(api(f,['findings','show',finding,'--scan',repeated]).results[0].annotations.triage,'open');
+  assert.equal(preview(repeated).action,'run');
+  assert.equal(preview(id).action,'run');
+  const after=api(f,triageJobs(f,repeated,finding)).jobs[0];
+  assert.equal(preview(repeated).source.taskId,after.results[0].taskId);
+  f.run(['findings','update','--ids',finding,'--triage','open']);
+  assert.equal(preview(repeated).action,'run');
+});
+
+test('triage distinguishes normalized titles from fuzzy or incomplete reports',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  finishTriage(f,id,finding,triageVerdict());
+  const [report]=candidateReports('bugs');
+  const preview=(scan)=>api(f,[...triageJobs(f,scan,finding),'--dry-run']).selection[0];
+  const normalized=reportBugs(f,{repeat:id,rows:[{...report,title:'SERIALIZATION  round trip per item',end_line:2}]});
+  assert.equal(preview(normalized).action,'reuse');
+  for (const changes of [{title:'Serialization round trip for each item'},{category:'serialization'},{line:1,end_line:2}]) {
+    const scan=reportBugs(f,{repeat:id,rows:[{...report,...changes}]});
+    assert.equal(preview(scan).action,'run');
+  }
+  f.exec(`UPDATE finding_observations SET payload_json=json_set(payload_json,'$.historyIncomplete',json('true')) WHERE scan_id=${normalized}`);
+  assert.equal(preview(normalized).action,'run');
+});
+
+test('bug triage requires the requested tracker coverage and explicit profile configuration',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  for (const model of ['m1','m2']) f.run(['profile','register',model,'--type','bugs','--stage','triage','--prompt','default','--model',`codex:${model}`]);
+  const trackers=['gh:example/demo','jira:DEMO'];
+  const issue_search={
+    [trackers[0]]:{status:'done',queries:['serialization']},
+    [trackers[1]]:{status:'failed',queries:[],error:'unavailable'},
+    'jira:UNREQUESTED':{status:'done',queries:['serialization']}
+  };
+  const original=finishTriage(f,id,finding,triageVerdict({issue_search}),'--profile','m1','--trackers',trackers.join(','));
+  const preview=(...flags)=>api(f,[...triageJobs(f,id,finding,...flags),'--dry-run']).selection[0];
+  assert.equal(preview('--profile','m1','--trackers',trackers[0]).source.jobId,original.jobId);
+  assert.equal(preview('--trackers',trackers[0]).action,'reuse');
+  const fresh=[['--profile','m2'],['--trackers',trackers.join(',')],['--trackers','jira:OTHER'],['--trackers','jira:UNREQUESTED']];
+  for (const flags of fresh) {
+    assert.equal(preview(...flags).action,'run');
+    assert.equal(api(f,['findings','list','--scan',id,'--ids',finding,'--ready-for','triage',...flags]).count,1);
+    assert.equal(preview('--ready-for','triage',...flags).action,'run');
+  }
+  assert.equal(api(f,['findings','list','--scan',id,'--ids',finding,'--ready-for','triage','--profile','m1','--trackers',trackers[0]]).count,0);
+});
+
+test('concurrent same-commit triage requests share one task, worker and owning job',async t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  const repeat=reportBugs(f,{repeat:id});
+  const jobs=await Promise.all([id,repeat].map(async (scan) => {
+    const child=spawn(process.execPath,[CLI,...triageJobs(f,scan,finding,'--prepare','--json').map(String)],{cwd:f.repo,env:f.env});
+    let output='', errors='';
+    child.stdout.on('data',b=>output+=b);
+    child.stderr.on('data',b=>errors+=b);
+    const [status]=await once(child,'close');
+    assert.equal(status,0,errors||output);
+    return JSON.parse(output).jobs[0];
+  }));
+  const owner=jobs.find(j=>j.selection[0].action==='run'), waiter=jobs.find(j=>j.selection[0].action==='share');
+  assert.ok(owner && waiter);
+  assert.equal(waiter.selection[0].source.jobId,owner.jobId);
+  assert.equal(waiter.results[0].taskId,owner.results[0].taskId);
+  const task=api(f,['job','claim',owner.jobId,'--owner','abandoned']).task;
+  const joining=api(f,triageJobs(f,repeat,finding,'--detach','--approval-threshold-usd','0')).jobs[0];
+  assert.equal(joining.selection[0].action,'share');
+  assert.equal(joining.results[0].status,'running');
+  assert.equal(api(f,['job','claim',waiter.jobId,'--owner','waiting']).task,null);
+  assert.deepEqual(api(f,['job','plan',waiter.jobId]).work,[]);
+  api(f,['resume','--job',waiter.jobId,'--prepare','--reclaim']);
+  assert.equal(f.sql('SELECT owner FROM stage_tasks WHERE id=?',task.taskId)[0].owner,'abandoned');
+  const done=api(f,['resume','--job',owner.jobId,'--reclaim']).jobs[0];
+  assert.equal(done.status,'completed');
+  assert.ok(done.spend.knownUsd>0);
+  assert.deepEqual(triageCalls(f).map(r=>r.cost_operation),[owner.jobId]);
+  for (const waiting of [waiter,joining]) {
+    const shared=api(f,['resume','--job',waiting.jobId]).jobs[0];
+    assert.equal(shared.status,'completed');
+    assert.deepEqual(shared.selection,waiting.selection);
+    assert.deepEqual(shared.spend,{knownUsd:0,unpricedCalls:0});
+  }
+  assert.equal(api(f,['findings','show',finding,'--scan',repeat]).results[0].annotations.triage,'confirmed');
+});
+
+test('mixed triage plans group only fresh work and keep shared selections on resume',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), [reuse,share,run]=ids;
+  finishTriage(f,id,reuse,triageVerdict());
+  const owner=api(f,triageJobs(f,id,share,'--prepare')).jobs[0];
+  const repeat=reportBugs(f,{repeat:id});
+  assert.deepEqual(api(f,['findings','list','--scan',repeat,'--ready-for','triage']).results.map(r=>r.id).sort((a,b)=>a-b),[share,run]);
+  const args=triageJobs(f,repeat,ids,'--group-size','1');
+  const preview=api(f,[...args,'--dry-run']);
+  assert.deepEqual(Object.fromEntries(preview.selection.map(p=>[p.findingId,p.action])),{[reuse]:'reuse',[share]:'share',[run]:'run'});
+  assert.equal(preview.estimates[0].workload,'1 selected findings');
+  const job=api(f,[...args,'--prepare']).jobs[0];
+  assert.deepEqual(job.selection,preview.selection);
+  assert.equal(api(f,['job','plan',job.jobId]).work.length,1);
+  const task=api(f,['job','claim',job.jobId,'--owner','native','--group']).task;
+  assert.deepEqual(task.tasks.map(t=>t.findingId),[run]);
+  api(f,['job','submit',job.jobId,task.taskId,'--owner','native'],triageVerdict());
+  const waiting=api(f,['resume','--job',job.jobId]).jobs[0];
+  assert.deepEqual(waiting.selection,job.selection);
+  assert.ok(waiting.nextActions.some(a=>a.args.includes(owner.jobId)));
+  api(f,['resume','--job',owner.jobId]);
+  assert.equal(api(f,['status','--job',job.jobId]).jobs[0].status,'completed');
+  assert.deepEqual(triageCalls(f).map(r=>r.unit),[String(share)]);
+});
+
+for (const change of ['annotations','newer task','latest observation']) test(`shared triage respects changed ${change}`,t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  const owner=api(f,triageJobs(f,id,finding,'--prepare')).jobs[0];
+  const task=api(f,['job','claim',owner.jobId,'--owner','worker']).task;
+  const repeat=reportBugs(f,{repeat:id});
+  const waiter=api(f,triageJobs(f,repeat,finding,'--prepare')).jobs[0];
+  assert.equal(waiter.selection[0].action,'share');
+  let latest=repeat;
+  if (change==='annotations') {
+    f.run(['findings','update','--ids',finding,'--triage','wontfix','--note','manual change while queued']);
+  } else if (change==='newer task') {
+    api(f,triageJobs(f,repeat,finding,'--prepare','--rerun'));
+  } else {
+    latest=reportBugs(f,{repeat:id,rows:[{...candidateReports('bugs')[0],category:'different-category'}]});
+  }
+  api(f,['job','submit',owner.jobId,task.taskId,'--owner','worker'],triageVerdict());
+  const row=api(f,['findings','show',finding,'--scan',latest]).results[0];
+  assert.equal(row.annotations.triage,change==='annotations'?'wontfix':'open');
+  const shared=api(f,['status','--job',waiter.jobId]).jobs[0];
+  assert.equal(shared.status,'completed');
+  assert.equal(shared.results[0].result.verdict,'real');
+});
+
+test('pending triage shares only the same commit and execution configuration',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  api(f,triageJobs(f,id,finding,'--prepare'));
+  f.run(['profile','register','other','--type','bugs','--stage','triage','--prompt','default','--model','codex:m2']);
+  const custom=['--profile','other'];
+  const tracker=['--trackers','gh:example/repo'];
+  assert.equal(api(f,triageJobs(f,id,finding,...custom,'--dry-run')).selection[0].action,'run');
+  assert.equal(api(f,triageJobs(f,id,finding,...tracker,'--dry-run')).selection[0].action,'run');
+  const tracked=api(f,triageJobs(f,id,finding,...custom,...tracker,'--prepare')).jobs[0];
+  finishTriage(f,id,finding,triageVerdict(),...custom);
+  const preview=api(f,triageJobs(f,id,finding,...custom,...tracker,'--dry-run'));
+  assert.equal(preview.selection[0].action,'share');
+  assert.equal(preview.selection[0].source.jobId,tracked.jobId);
+  fs.writeFileSync(path.join(f.repo,'README.md'),'Unrelated documentation\n');
+  f.commit();
+  assert.equal(api(f,triageJobs(f,reportBugs(f),finding,...custom,...tracker,'--dry-run')).selection[0].action,'run');
 });
 test('malformed grouped replies retain the syntax error and raw response for recovery', t=>{
   const {f,id,ids}=candidates(t,'bugs');

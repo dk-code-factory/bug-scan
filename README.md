@@ -483,6 +483,12 @@ commit and configuration. Completed matching work is reused; `--rerun` creates a
 result. Alternatives belong to one particular review, so old recommendations do not become current
 after re-review. Manual annotations do not manufacture independent review results.
 
+Bug triage previews and jobs label each selection `run`, `reuse`, `share`, or `skip`. Reuse and
+sharing show the original scan, commit, job, and task. Cross-commit reuse requires an exact finding
+match and unchanged Git blobs and file modes for the reported file and every cited source file.
+Changes elsewhere can still affect a verdict. Use `--ids ... --rerun` for a fresh check, including
+for findings marked duplicate.
+
 Discovery defaults to the evaluated bidirectional procedure; `entry-points`, `cost-centers` and
 `ensemble` remain available through scan profiles. Discovery preserves qualified functions, source
 regions, hotness hypotheses, complete call paths and literal source evidence. Candidate detection
