@@ -29,7 +29,10 @@ function create(h) {
         const rr=h.hostModel();
         if (!template?.model && !rr.model) fail('configuration_required','configure a scan profile or select a host runner/model; benchmarking is optional');
         const spec=h.specFromFlags({prompt:type==='perf'?'performance':'default',model:template?.model || rr.model,effort:template?.effort || rr.effort,type,stage:'scan'}).spec;
-        if (template) { spec.chunkKb=template.chunkKb;spec.scope=structuredClone(template.scope);spec.runnerArgs=structuredClone(template.runnerArgs || []);spec.dismissedContext=template.dismissedContext; }
+        if (template) {
+          spec.chunkKb=template.chunkKb;spec.scope=structuredClone(template.scope);spec.runnerArgs=structuredClone(template.runnerArgs || []);
+          spec.dismissedContext=template.dismissedContext;spec.validationConcurrency=template.validationConcurrency;
+        }
         p = a.f['dry-run'] ? {name:`${type}-${spec.runner}`,spec} : h.registerSpec(`${type}-${spec.runner}`,spec,{promptSource:type==='perf'?'performance':'default'}).p;
       }
     }

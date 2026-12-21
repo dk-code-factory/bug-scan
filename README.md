@@ -1,7 +1,7 @@
 # bug-scan
 
 Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI, Gemini CLI,
-Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.7.6.
+Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.8.0.
 
 Almost all coordination is done by a deterministic CLI (`bin/bug-scan.js`, Node 22.5+, no
 dependencies, SQLite via `node:sqlite`), so tokens go to reviewing code rather than orchestrating it.
@@ -359,12 +359,13 @@ A scan runs a registered review profile — an immutable spec of everything that
 | reviewer instructions | the plugin's reviewer instructions at registration (runner reviewers and `--rules` get this copy) |
 | runner, model, effort, runner args | e.g. `codex` / `codex:gpt-6.2-sol` / `--effort high` / `BUGSCAN_CODEX_ARGS` at registration |
 | chunk size | the repo's calibration for that model, or `--chunk-kb` |
+| validation workers | `--validation-concurrency N` caps parallel workers in follow-up jobs (1–32, default 3) |
 | scope | `--only`, `--include`, `--exclude`, `--include-tests` |
 | planner, dismissed context | `--no-plan`, `--no-dismissed` |
 
 ```text
 bug-scan.js profile register sec-opus  --prompt security --model opus
-bug-scan.js profile register sec-codex --prompt security --model codex:gpt-6.2-sol --only src/
+bug-scan.js profile register sec-codex --prompt security --model codex:gpt-6.2-sol --only src/ --validation-concurrency 5
 bug-scan.js profile list | show <ref> | diff sec-opus sec-codex | default <ref> | retire <ref>
 ```
 
@@ -483,6 +484,10 @@ job without execution. Select findings by IDs, filters, or explicit `--all-ready
 commit and configuration. Completed matching work is reused; `--rerun` creates a fresh historical
 result. Alternatives belong to one particular review, so old recommendations do not become current
 after re-review. Manual annotations do not manufacture independent review results.
+
+New follow-up jobs use the selected stage profile's validation concurrency, then the scan profile's
+setting, then 3. `advance --concurrency N` overrides the limit for that job. The job keeps its limit
+on resume. Initial scan workers use the scan's own `--concurrency` setting.
 
 Bug triage previews and jobs label each selection `run`, `reuse`, `share`, or `skip`. Reuse and
 sharing show the original scan, commit, job, and task. Cross-commit reuse requires an exact finding

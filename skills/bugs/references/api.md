@@ -64,12 +64,15 @@ Default type is bugs. An existing open scan returns `already_exists`, its ID, an
 it never silently switches commits. Restart uses HEAD (or explicit revision); repeat uses the original
 commit and frozen profile/plan. Both request initial scanning only. A stage profile must declare the
 same type and stage. For `--to end`, an explicitly supplied stage profile applies to the initial
-destination; the remaining stage configuration is separately frozen from the scan defaults.
+destination. The job gets the remaining stage's model and prompt from the scan defaults.
 
 `--dry-run` previews destinations and estimates without creating a job or launching agents.
 `--prepare` saves work without launching it. `--group-size` defaults to 5 for triage (1–50);
-review and alternatives use one independent worker per finding. `--concurrency` controls parallel
-workers. Worker source is the pinned commit, even when the checkout changes.
+review and alternatives use one independent worker per finding. The job's parallel worker limit
+comes from `advance --concurrency`, the selected stage profile's `--validation-concurrency`, the scan
+profile's `--validation-concurrency`, or 3, in that order. It is exposed as `execution.concurrency`
+and saved with the job for resume. All stages in a job share that worker limit. Worker source is the
+pinned commit, even when the checkout changes.
 
 A scan control target includes its initial scan and existing stage jobs. A job target controls
 only that batch. Graceful stop accepts in-flight validated results; `--now` also terminates the
