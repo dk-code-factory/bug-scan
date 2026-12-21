@@ -6326,6 +6326,27 @@ function cmdInstall(a) {
 
 // ---------------------------------------------------------------------- main
 
+function cmdStarPrompt(args) {
+  const [action] = args;
+  if (args.length !== 1 || !['status', 'record'].includes(action)) {
+    die('usage: star-prompt status|record');
+  }
+  const config = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  const file = path.join(config, 'bug-scan', 'star-prompt-answered');
+  try {
+    if (action === 'status') {
+      out(fs.statSync(file, { throwIfNoEntry: false }) ? 'answered' : 'unanswered');
+      return;
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    try { fs.writeFileSync(file, '', { flag: 'wx', mode: 0o600 }); }
+    catch (e) { if (e.code !== 'EEXIST') throw e; }
+    out('answered');
+  } catch (e) {
+    die(`cannot ${action === 'status' ? 'read' : 'record'} the star prompt preference: ${e.message}`);
+  }
+}
+
 const HELP = `bug-scan.js [-C repo] <command> [...]
 scan:      scan --type bugs|perf [--profile p] [--commit rev] [--prepare|--detach] [--json]
            scan stops at candidates; follow-up stages are explicitly selected:
@@ -6340,6 +6361,7 @@ cost API:  cost estimate --scan N (--ids ...|filters|--all-ready) [--to end|stag
            cost status --scan N|--job job-N [--json]; cost approve job-N [stage]
 config:    config show [--json]; config set|unset cost.approval-threshold-usd [N|off] --user|--repo
            runtime --approval-threshold-usd N|off|inherit (alias --threshold-usd); --max-usd is separate
+           star-prompt status|record (local user preference for the bug-scan star offer)
 profiles:  profile register NAME --type bugs|perf --stage scan|triage|review|alternatives --prompt P --model M
 benchmark: benchmark models start|status|resume|report|pick; calibrate start|status|resume|report|set
 workers:   job plan|claim|submit|release job-N (structured native Workflow API; --owner on claim/submit)
@@ -6572,6 +6594,7 @@ function main() {
   }
   const cmd = argv[0];
   if (!cmd || cmd === 'help' || cmd === '--help') { out(HELP); return; }
+  if (cmd === 'star-prompt') return cmdStarPrompt(argv.slice(1));
   const canonical = ['scan','advance','resume','findings','config','job','benchmark','report','verify','doctor','uninstall'];
   API_ACTIVE = canonical.includes(cmd);
   const parsed = parseArgs(argv.slice(1),cmd);
