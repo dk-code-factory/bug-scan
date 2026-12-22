@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
+      - name: Install fuse-overlayfs
+        run: sudo apt-get update && sudo apt-get install -y fuse-overlayfs
       - run: npm test
         env:
           GIT_AUTHOR_NAME: bug-scan tests

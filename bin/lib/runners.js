@@ -9,6 +9,7 @@
  * (verify) gives the agent the host's unattended full-access mode instead.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -519,12 +520,162 @@ function extractJson(text) {
 
 const live = new Set();
 const terminating = new Set();
+const codexMounts = new Set();
 const networkScratchDirs = new Set();
 const promptDirs = new Set();
 // The runner exits synchronously on stop signals, before child close callbacks can clean up.
 process.once('exit', () => {
+  for (const m of [...codexMounts]) { try { m.unmount(); } catch (e) { /* best effort */ } }
   for (const dir of [...networkScratchDirs, ...promptDirs, ...stdinDirs]) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ } }
 });
+
+function escRe(s) { return String(s).replace(/[.+^$()|[\]\\{}*?]/g, '\\$&'); }
+
+function findSystemBin(name) {
+  const hit = onPath(name);
+  if (hit) return hit;
+  for (const dir of ['/usr/bin', '/bin', '/usr/local/bin']) {
+    const p = path.join(dir, name);
+    try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch (e) { /* next */ }
+  }
+  return null;
+}
+
+function codexTmpBase() {
+  try { if (fs.statSync('/tmp').isDirectory()) return '/tmp'; } catch (e) { /* fallback */ }
+  return os.tmpdir();
+}
+
+function randomTmpDir() {
+  const base = codexTmpBase();
+  for (let i = 0; i < 16; i++) {
+    const dir = path.join(base, crypto.randomBytes(12).toString('hex'));
+    try {
+      fs.mkdirSync(dir, { mode: 0o700 });
+      return dir;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+  }
+  throw new Error(`failed to create random mount directory in ${base}`);
+}
+
+function unmountDir(dir) {
+  const attempts = [];
+  const fm3 = findSystemBin('fusermount3');
+  const fm = findSystemBin('fusermount');
+  const um = findSystemBin('umount');
+  if (fm3) attempts.push([fm3, ['-u', dir]], [fm3, ['-uz', dir]]);
+  if (fm) attempts.push([fm, ['-u', dir]], [fm, ['-uz', dir]]);
+  if (um) attempts.push([um, [dir]], [um, ['-l', dir]]);
+  for (const [bin, args] of attempts) {
+    const r = spawnSync(bin, args, { encoding: 'utf8', timeout: 10000 });
+    if (r.status === 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Mount `origCwd` at a fresh random directory directly under `/tmp/` using fuse-overlayfs so Codex
+ * never sees the original repository path. Fails closed if mounting is unavailable.
+ */
+function codexRepoMount(origCwd, { writable = false } = {}) {
+  const resolved = path.resolve(origCwd || process.cwd());
+  let real = resolved;
+  try { real = fs.realpathSync(resolved); } catch (e) {
+    throw new Error(`codex repo mount source is inaccessible: ${e.message}`);
+  }
+  if (!fs.statSync(real).isDirectory()) throw new Error('codex repo mount source is not a directory');
+  const fuseOverlay = findSystemBin('fuse-overlayfs');
+  if (!fuseOverlay) throw new Error('codex repo isolation requires fuse-overlayfs on PATH');
+
+  const mountDir = randomTmpDir();
+  let stageDir = null;
+  const needLink = /[:,]/.test(real);
+  let mounted = false;
+  try {
+    if (writable || needLink) stageDir = randomTmpDir();
+    let lower = real;
+    if (needLink) {
+      lower = path.join(stageDir, 'l');
+      fs.symlinkSync(real, lower);
+    }
+    let opts;
+    if (writable) {
+      const upper = path.join(stageDir, 'u');
+      const work = path.join(stageDir, 'w');
+      fs.mkdirSync(upper, { mode: 0o700 });
+      fs.mkdirSync(work, { mode: 0o700 });
+      opts = `lowerdir=${lower},upperdir=${upper},workdir=${work}`;
+    } else {
+      opts = `lowerdir=${lower},ro`;
+    }
+    const r = spawnSync(fuseOverlay, ['-o', opts, mountDir], { encoding: 'utf8', timeout: 15000 });
+    if (r.status !== 0) {
+      const msg = (r.stderr || r.stdout || (r.error && r.error.message) || `exit ${r.status}`).trim();
+      throw new Error(`codex repo mount failed: ${msg}`);
+    }
+    mounted = true;
+  } catch (e) {
+    if (mounted) unmountDir(mountDir);
+    try { fs.rmdirSync(mountDir); } catch (e2) { /* best effort */ }
+    if (stageDir) { try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (e2) { /* best effort */ } }
+    throw e;
+  }
+
+  const variants = new Set();
+  for (const p of [resolved, real]) {
+    if (!p || p === '/' || p === path.parse(p).root) continue;
+    variants.add(p);
+    if (p.includes("'")) variants.add(p.replace(/'/g, "'\\''"));
+  }
+  const origPaths = [...variants].sort((a, b) => b.length - a.length);
+
+  let cleaned = false;
+  const handle = {
+    mountDir,
+    origResolved: resolved,
+    origPaths,
+    unmount() {
+      if (cleaned) return;
+      cleaned = true;
+      codexMounts.delete(handle);
+      if (unmountDir(mountDir)) {
+        try { fs.rmdirSync(mountDir); } catch (e) { /* best effort */ }
+      }
+      if (stageDir) {
+        try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
+      }
+    },
+  };
+  codexMounts.add(handle);
+  return handle;
+}
+
+function replacePathVariants(text, paths, replacement) {
+  let s = String(text);
+  for (const p of paths) {
+    if (!p || !s.includes(p)) continue;
+    const re = new RegExp(`(^|[^A-Za-z0-9._/-])${escRe(p)}(?=$|[/\\s'"\`\\)\\]},;:!?]|\\.(?:[\\s'"\`\\)\\]},;:]|$))`, 'g');
+    s = s.replace(re, (_, pre) => `${pre}${replacement}`);
+  }
+  return s;
+}
+
+const CODEX_PROTECTED_ENV = new Set(['HOME', 'CODEX_HOME', 'USER', 'LOGNAME', 'SHELL']);
+function scrubCodexEnv(baseEnv, origPaths, mountDir, spawnCwd) {
+  const env = { ...baseEnv };
+  env.PWD = spawnCwd;
+  delete env.OLDPWD;
+  delete env.INIT_CWD;
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v !== 'string' || k === 'PWD' || CODEX_PROTECTED_ENV.has(k)) continue;
+    if (!origPaths.some((p) => v.includes(p))) continue;
+    if (k === 'TMPDIR') { env[k] = codexTmpBase(); continue; }
+    env[k] = replacePathVariants(v, origPaths, mountDir);
+  }
+  return env;
+}
 
 /** Process birth identity, independent of a reusable numeric PID. */
 function processIdentity(pid) {
@@ -602,6 +753,16 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
   const bin = binOf(runner);
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
   prompt = readOnlyPrompt(runner, prompt, full);
+  let codexMount = null;
+  if (runner === 'codex') {
+    try {
+      codexMount = codexRepoMount(cwd, { writable: !!full });
+    } catch (e) {
+      return Promise.resolve({ ok: false, error: e.message, exit: null, ms: 0 });
+    }
+    cwd = codexMount.mountDir;
+    prompt = replacePathVariants(prompt, codexMount.origPaths, codexMount.mountDir);
+  }
   let p = prompt, promptFile = null, ownDir = null;
   if (!r.stdin && Buffer.byteLength(p) > ARG_PROMPT_MAX) {
     // too long for one argv string: hand it over as a file the agent reads first
@@ -616,18 +777,23 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
   }
   let scratch = null;
   if (network && !full && r.networkScratchCwd) {
-    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-net-'));
+    scratch = fs.mkdtempSync(path.join(runner === 'codex' ? codexTmpBase() : os.tmpdir(), 'bug-scan-net-'));
     networkScratchDirs.add(scratch);
     cwd = scratch;
   }
   const cleanup = () => {
+    if (codexMount) { try { codexMount.unmount(); } catch (e) { /* best effort */ } }
     if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true }); } catch (e) { /* already gone */ } networkScratchDirs.delete(scratch); }
     if (promptFile) { try { fs.unlinkSync(promptFile); } catch (e) { /* already gone */ } }
     if (ownDir) { try { fs.rmSync(ownDir, { recursive: true, force: true }); } catch (e) { /* already gone */ } promptDirs.delete(ownDir); }
   };
   const o = { prompt: p, model, effort, cwd, full, network, extra };
-  const args = r.argv(o);
-  const env = { ...process.env, ...(r.env ? r.env(o) : {}) };
+  let args = r.argv(o);
+  let env = { ...process.env, ...(r.env ? r.env(o) : {}) };
+  if (codexMount) {
+    args = args.map((arg) => replacePathVariants(arg, codexMount.origPaths, codexMount.mountDir));
+    env = scrubCodexEnv(env, codexMount.origPaths, codexMount.mountDir, cwd);
+  }
   const t0 = Date.now();
   return new Promise((res) => {
     let child, sin = null;
@@ -693,7 +859,8 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
       const stderr = Buffer.concat(se).toString('utf8');
       let parsed = {};
       try { parsed = r.parse(stdout) || {}; } catch (e) { parsed = { text: stdout }; }
-      const text = parsed.text || '';
+      const rawText = parsed.text || '';
+      const text = codexMount ? replacePathVariants(rawText, [codexMount.mountDir], codexMount.origResolved) : rawText;
       const error = failure || errMsg || parsed.error || (code !== 0 ? `exit ${code}: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : null);
       res({ ok: code === 0 && !!text && !error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
         model: parsed.model || model || null, exit: code, error, ms: Date.now() - t0, pid: child.pid, stderrTail: stderr.slice(-2000) });
