@@ -689,7 +689,7 @@ test('evidence errors identify the offending item, path and effective range', t=
   const c=api(f,['job','claim',j.jobId,'--owner','native']).task;
   const good={path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'};
   const result={verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'checked',evidence:[good],issue_search:{},issues:[]};
-  for (const entry of [null,[],{}, {...good,path:'src/untracked.js'}, {...good,line:0}, {...good,line:1,end_line:0}, {...good,line:1.5}, {...good,end_line:3}, {...good,quote:''}, {...good,line:1,end_line:1,quote:source.trimEnd()}]) {
+  for (const entry of [null,[],{}, {...good,path:'src/untracked.js'}, {...good,line:0}, {...good,line:1,end_line:0}, {...good,line:1.5}, {...good,end_line:3}, {...good,quote:''}, {...good,line:1,end_line:1,quote:'not in pinned source'}]) {
     const submitted=f.cmd(['job','submit',j.jobId,c.taskId,'--owner','native','--json'],{...result,evidence:[good,entry]});
     const {error}=JSON.parse(submitted.stdout);
     assert.equal(error.code,'invalid_evidence');
@@ -698,9 +698,11 @@ test('evidence errors identify the offending item, path and effective range', t=
     assert.ok(error.message.includes(`evidence[1] (path=${JSON.stringify(details.path)}, line=${JSON.stringify(details.line)}, end_line=${JSON.stringify(details.end_line)}):`),error.message);
     if (entry?.path==='src/untracked.js') assert.match(error.message,/source not tracked/);
   }
-  // Existing inline source snippets remain valid as well as full-line quotes.
-  api(f,['job','submit',j.jobId,c.taskId,'--owner','native'],result);
-  assert.equal(api(f,['status','--job',j.jobId]).jobs[0].status,'completed');
+  // Off-by-one verbatim multi-line quote snaps to exact pinned bounds.
+  api(f,['job','submit',j.jobId,c.taskId,'--owner','native'],{...result,evidence:[{path:'src/a.js',line:1,end_line:1,quote:source.trimEnd()}]});
+  const doneJob=api(f,['status','--job',j.jobId]).jobs[0];
+  assert.equal(doneJob.status,'completed');
+  assert.deepEqual(doneJob.results[0].result.evidence[0],{path:'src/a.js',line:1,end_line:2,quote:source.trimEnd()});
 });
 test('mixed finding states resolve separately; an end job never adds unselected findings', t=>{
   const {f,id,ids}=candidates(t);
@@ -721,7 +723,7 @@ test('native grouped submission preserves valid siblings and a live claim cannot
   const result={verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'checked',evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]};
   assert.match(c.prompt,/taskId must be the integer N from the == TASK N == heading, never the candidate's id/);
   const payload=c.tasks.map(t=>({taskId:String(t.taskId),result:{...result}}));
-  payload[1].result={...result,evidence:[{path:'src/a.js',line:2,quote:source.trimEnd()}]};
+  payload[1].result={...result,evidence:[{path:'src/a.js',line:2,quote:'not in pinned source'}]};
   const submitted=api(f,['job','submit',j.jobId,'group','--owner','native'],payload).result;
   assert.deepEqual(submitted.map(r=>r.status),['completed','failed','completed']);
   assert.match(submitted[1].error,new RegExp(`invalid_evidence: task ${c.tasks[1].taskId}:`));
@@ -1232,4 +1234,56 @@ test('frozen protocol v2 jobs retain their historical unknown-score contract',t=
   const finding=api(f,['findings','list','--scan',id]).results[0];
   assert.equal(finding.score,null);assert.equal(finding.score_status,'unavailable');
   assert.equal(f.sql('SELECT COUNT(*) n FROM perf_scores')[0].n,1);
+});
+
+test('evidence line snapping handles off-by-few shifts and rejects ambiguous, distant, or trailing-newline false matches',t=>{
+  const f=fixture(t,'codex');
+  const fileLines=[
+    'const header = 1;',
+    'const dup = true;',
+    'const mid = 3;',
+    'const dup = true;',
+    'const uniqueA = 5;',
+    'const uniqueB = 6;',
+    'const pad7 = 7;',
+    'const pad8 = 8;',
+    'const pad9 = 9;',
+    'const pad10 = 10;',
+    'const pad11 = 11;',
+    'const farAway = 12;',
+  ];
+  fs.writeFileSync(path.join(f.repo,'src/a.js'),fileLines.join('\n')+'\n');
+  f.commit();
+  f.run(['profile','register','bug','--type','bugs','--stage','scan','--prompt','default','--model','codex:m1','--no-plan']);
+  const scan=api(f,['scan','--type','bugs','--profile','bug','--prepare']).scanId;
+  const chunk=f.claim(scan,'seed');
+  f.submit(scan,chunk,[{line:5,severity:'high',type:'logic',category:'c',title:'t',detail:'d',evidence:'e',confidence:0.9}],'seed');
+  const fid=api(f,['findings','list','--scan',scan]).results[0].id;
+  const j=api(f,['advance','--scan',scan,'--ids',fid,'--prepare']).jobs[0];
+  const claim=api(f,['job','claim',j.jobId,'--owner','snap']).task;
+  const base={verdict:'real',severity:'high',type:'logic',fix_loc:1,note:'checked',issue_search:{},issues:[]};
+
+  // Equidistant duplicate matches (lines 2 and 4 when reported at line 3) must be rejected.
+  let bad=f.cmd(['job','submit',j.jobId,claim.taskId,'--owner','snap','--json'],{...base,evidence:[{path:'src/a.js',line:3,quote:'const dup = true;'}]});
+  assert.equal(JSON.parse(bad.stdout).error.code,'invalid_evidence');
+
+  // Matches more than 5 lines away (line 12 reported at line 6 -> shift 6) must be rejected.
+  bad=f.cmd(['job','submit',j.jobId,claim.taskId,'--owner','snap','--json'],{...base,evidence:[{path:'src/a.js',line:6,quote:'const farAway = 12;'}]});
+  assert.equal(JSON.parse(bad.stdout).error.code,'invalid_evidence');
+
+  // A trailing newline must not vacuously match a non-empty adjacent line.
+  bad=f.cmd(['job','submit',j.jobId,claim.taskId,'--owner','snap','--json'],{...base,evidence:[{path:'src/a.js',line:5,end_line:5,quote:'const uniqueA = 5;\n'}]});
+  assert.equal(JSON.parse(bad.stdout).error.code,'invalid_evidence');
+
+  // Unique off-by-3 single-line shift and off-by-2 multi-line quote snap to exact pinned bounds.
+  api(f,['job','submit',j.jobId,claim.taskId,'--owner','snap'],{...base,evidence:[
+    {path:'src/a.js',line:8,quote:'const uniqueA = 5;'},
+    {path:'src/a.js',line:4,end_line:4,quote:'const uniqueA = 5;\nconst uniqueB = 6;'},
+  ]});
+  const doneJob=api(f,['status','--job',j.jobId]).jobs[0];
+  assert.equal(doneJob.status,'completed');
+  assert.deepEqual(doneJob.results[0].result.evidence,[
+    {path:'src/a.js',line:5,end_line:5,quote:'const uniqueA = 5;'},
+    {path:'src/a.js',line:5,end_line:6,quote:'const uniqueA = 5;\nconst uniqueB = 6;'},
+  ]);
 });

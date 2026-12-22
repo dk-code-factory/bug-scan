@@ -21,7 +21,7 @@ Use available tracker tools to search configured trackers for existing issues/PR
 Return JSON {verdict,severity,type,fix_loc,note,evidence:[{path,line,end_line,quote}],issue_search:{},issues:[]}.
 severity is critical|high|medium|low; type is ${types.join('|')}; fix_loc is a nonnegative integer or null.
 Evidence line and end_line are 1-based inclusive bounds; omitted end_line defaults to line.
-Copy quote exactly from those pinned source lines, joined with newline characters, without an extra trailing newline. Include every quoted line in the range.
+Copy quote exactly from those pinned source lines, joined with newline characters, without an extra trailing newline. Include every quoted line in the range. Prefer concise 1-4 line quotes and verify end_line = line + number of newlines in quote.
 Each configured tracker requires {status:done|failed,queries:[strings],error?}. issues are {tracker,key,url}.
 Never file issues. A real verdict needs source evidence; unsure means the finding could not be confirmed.`;
 const ALTERNATIVES = `Develop alternatives for the independently confirmed finding below. Its review is fixed input.
@@ -446,7 +446,41 @@ function create(h) {
         try { lines = read(e.path); }
         catch (error) { if (error.code === 'invalid_evidence') invalid(error.message); throw error; }
         const end = e.end_line ?? e.line;
-        if (!Number.isInteger(e.line) || !Number.isInteger(end) || e.line < 1 || end < e.line || end > lines.length || typeof e.quote !== 'string' || !e.quote.trim() || !lines.slice(e.line-1,end).join('\n').includes(e.quote)) invalid('quote must match its pinned source range (1-based inclusive line/end_line bounds)');
+        const validQuote = typeof e.quote === 'string' && e.quote.trim().length > 0;
+        const inBounds = Number.isInteger(e.line) && Number.isInteger(end) && e.line >= 1 && end >= e.line && end <= lines.length;
+        if (!validQuote || !inBounds) {
+          invalid('quote must match its pinned source range (1-based inclusive line/end_line bounds)');
+        }
+        if (!lines.slice(e.line - 1, end).join('\n').includes(e.quote)) {
+          // Snap off-by-few line/end_line bounds when quote matches pinned source verbatim within ±5 lines.
+          const MAX_SHIFT = 5;
+          const qLines = e.quote.split('\n');
+          const span = qLines.length;
+          const minS = Math.max(0, e.line - 1 - MAX_SHIFT);
+          const maxS = Math.min(lines.length - span, e.line - 1 + MAX_SHIFT);
+          const matches = [];
+          for (let s = minS; s <= maxS; s++) {
+            const candStart = s + 1, candEnd = s + span;
+            if (Math.abs(candStart - e.line) > MAX_SHIFT || Math.abs(candEnd - end) > MAX_SHIFT) continue;
+            let ok = false;
+            if (span === 1) {
+              ok = lines[s].includes(qLines[0]);
+            } else {
+              const firstOk = qLines[0] === '' ? lines[s] === '' : lines[s].endsWith(qLines[0]);
+              const lastOk = qLines[span - 1] === '' ? lines[s + span - 1] === '' : lines[s + span - 1].startsWith(qLines[span - 1]);
+              ok = firstOk && lastOk;
+              for (let k = 1; ok && k < span - 1; k++) ok = lines[s + k] === qLines[k];
+            }
+            if (ok) matches.push({ start: candStart, end: candEnd, dist: Math.abs(candStart - e.line) + Math.abs(candEnd - end) });
+          }
+          matches.sort((x, y) => x.dist - y.dist);
+          if (matches.length === 1 || (matches.length > 1 && matches[0].dist < matches[1].dist)) {
+            e.line = matches[0].start;
+            e.end_line = matches[0].end;
+          } else {
+            invalid('quote must match its pinned source range (1-based inclusive line/end_line bounds)');
+          }
+        }
       }
     };
     if (t.stage === 'review') {
