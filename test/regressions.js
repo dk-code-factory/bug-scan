@@ -2845,3 +2845,112 @@ test('historical source fields control sorting before finding and stage selectio
     assert.equal(selected.selection[0].findingId,id);
   }
 });
+
+test('codex mounts repo into a random /tmp dir and never leaks the original folder', async (t) => {
+  const f = fixture(t);
+  const realRepo = fs.realpathSync(f.repo);
+  const linkRepo = path.join(f.dir, 'secret-symlink-name');
+  fs.symlinkSync(f.repo, linkRepo);
+  const capture = path.join(f.dir, 'codex-capture.json');
+  t.after(installRunner(f, 'codex', `
+    const fs = require('node:fs'), path = require('node:path'), { spawnSync } = require('node:child_process');
+    const prompt = fs.readFileSync(0, 'utf8');
+    const cwd = process.cwd(), realCwd = fs.realpathSync(cwd);
+    const gitTop = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).stdout.trim();
+    const fileOk = fs.existsSync(path.join(cwd, 'src/a.js'));
+    let writeErr = null;
+    try { fs.writeFileSync(path.join(cwd, 'probe.txt'), 'x'); } catch (e) { writeErr = e.code; }
+    const mountinfo = fs.existsSync('/proc/self/mountinfo') ? fs.readFileSync('/proc/self/mountinfo', 'utf8') : '';
+    fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ cwd, realCwd, argv: process.argv.slice(2), prompt, env: process.env, gitTop, fileOk, writeErr, mountinfo }));
+    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ seen: path.join(cwd, 'src/a.js') }) } }));
+  `));
+  const prevEnv = { PWD: process.env.PWD, OLDPWD: process.env.OLDPWD, INIT_CWD: process.env.INIT_CWD, CUSTOM_REPO: process.env.CUSTOM_REPO };
+  process.env.PWD = linkRepo;
+  process.env.OLDPWD = realRepo;
+  process.env.INIT_CWD = linkRepo;
+  process.env.CUSTOM_REPO = `${linkRepo}/sub:${realRepo}`;
+  t.after(() => {
+    for (const [k, v] of Object.entries(prevEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  });
+  const prompt = `Repository: ${linkRepo}\nAlso real: ${realRepo}\nRead ${linkRepo}/src/a.js\ngit -C '${linkRepo}' show HEAD:src/a.js\n(repo ${realRepo})\n`;
+  const result = await RN.runAgent({ runner: 'codex', prompt, cwd: linkRepo, extra: [], timeoutMs: 10000 });
+  assert.equal(result.ok, true, result.error);
+  const seen = JSON.parse(fs.readFileSync(capture, 'utf8'));
+  const flagC = seen.argv[seen.argv.indexOf('-C') + 1];
+  assert.match(seen.cwd, /^\/tmp\/[0-9a-f]{24}$/);
+  assert.equal(seen.realCwd, seen.cwd);
+  assert.equal(flagC, seen.cwd);
+  assert.equal(seen.gitTop, seen.cwd);
+  assert.equal(seen.fileOk, true);
+  assert.equal(seen.writeErr, 'EROFS');
+  assert.equal(seen.env.PWD, seen.cwd);
+  assert.equal(seen.env.OLDPWD, undefined);
+  assert.equal(seen.env.INIT_CWD, undefined);
+  assert.equal(seen.env.CUSTOM_REPO, `${seen.cwd}/sub:${seen.cwd}`);
+  for (const leaked of [linkRepo, realRepo, path.basename(linkRepo)]) {
+    assert.ok(!seen.cwd.includes(leaked), `cwd leaked ${leaked}`);
+    assert.ok(!seen.realCwd.includes(leaked), `realCwd leaked ${leaked}`);
+    assert.ok(!seen.argv.join(' ').includes(leaked), `argv leaked ${leaked}`);
+    assert.ok(!seen.prompt.includes(leaked), `prompt leaked ${leaked}: ${seen.prompt}`);
+    assert.ok(!seen.mountinfo.includes(leaked), `mountinfo leaked ${leaked}`);
+  }
+  for (const [k, v] of Object.entries(seen.env)) {
+    if (typeof v !== 'string') continue;
+    assert.ok(!v.includes(linkRepo), `env.${k} leaked ${linkRepo}`);
+    assert.ok(!v.includes(realRepo), `env.${k} leaked ${realRepo}`);
+  }
+  // Mount directory must be unmounted and removed after codex exits.
+  assert.equal(fs.existsSync(seen.cwd), false);
+  // Mount path returned by codex is normalized back to the caller's repo path.
+  assert.equal(JSON.parse(result.text).seen, path.join(linkRepo, 'src/a.js'));
+});
+
+test('codex network triage and full modes isolate repo under /tmp and leave non-codex runners unchanged', async (t) => {
+  const f = fixture(t);
+  const realRepo = fs.realpathSync(f.repo);
+  const capture = path.join(f.dir, 'capture.json');
+  t.after(installRunner(f, 'codex', `
+    const fs = require('node:fs'), path = require('node:path');
+    const prompt = fs.readFileSync(0, 'utf8');
+    const m = prompt.match(/Repository: (\\S+)/);
+    const repoArg = m ? m[1] : null;
+    let writable = false;
+    if (repoArg) { try { fs.writeFileSync(path.join(repoArg, 'cow.txt'), 'ok'); writable = true; } catch (e) { writable = false; } }
+    fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2), prompt, repoArg, repoReadable: !!(repoArg && fs.existsSync(path.join(repoArg, 'src/a.js'))), writable }));
+    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));
+  `));
+  // Network triage: -C is scratch, repo is mounted read-only at random /tmp dir
+  let res = await RN.runAgent({ runner: 'codex', prompt: `Repository: ${f.repo}\n`, cwd: f.repo, network: true, full: false, timeoutMs: 10000 });
+  assert.equal(res.ok, true, res.error);
+  let seen = JSON.parse(fs.readFileSync(capture, 'utf8'));
+  assert.match(seen.cwd, /^\/tmp\/bug-scan-net-/);
+  assert.match(seen.repoArg, /^\/tmp\/[0-9a-f]{24}$/);
+  assert.equal(seen.repoReadable, true);
+  assert.equal(seen.writable, false);
+  assert.ok(!seen.prompt.includes(f.repo) && !seen.prompt.includes(realRepo));
+  assert.equal(fs.existsSync(seen.cwd), false);
+  assert.equal(fs.existsSync(seen.repoArg), false);
+
+  // Full mode: CoW mount allows writes without mutating original repo or leaking path
+  res = await RN.runAgent({ runner: 'codex', prompt: `Repository: ${f.repo}\n`, cwd: f.repo, full: true, timeoutMs: 10000 });
+  assert.equal(res.ok, true, res.error);
+  seen = JSON.parse(fs.readFileSync(capture, 'utf8'));
+  assert.match(seen.cwd, /^\/tmp\/[0-9a-f]{24}$/);
+  assert.equal(seen.repoArg, seen.cwd);
+  assert.equal(seen.writable, true);
+  assert.equal(fs.existsSync(path.join(f.repo, 'cow.txt')), false);
+  assert.equal(fs.existsSync(seen.cwd), false);
+
+  // Non-codex runner keeps original repo directory directly
+  const claudeCap = path.join(f.dir, 'claude-capture.json');
+  t.after(installRunner(f, 'claude', `
+    const fs = require('node:fs');
+    fs.writeFileSync(${JSON.stringify(claudeCap)}, JSON.stringify({ cwd: process.cwd(), prompt: fs.readFileSync(0, 'utf8') }));
+    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }));
+  `));
+  res = await RN.runAgent({ runner: 'claude', prompt: `Repository: ${f.repo}\n`, cwd: f.repo, timeoutMs: 10000 });
+  assert.equal(res.ok, true, res.error);
+  const claudeSeen = JSON.parse(fs.readFileSync(claudeCap, 'utf8'));
+  assert.equal(fs.realpathSync(claudeSeen.cwd), realRepo);
+  assert.ok(claudeSeen.prompt.includes(f.repo));
+});
