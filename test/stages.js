@@ -27,7 +27,7 @@ async function waitFor(predicate, message) {
 }
 const workerBarrier = (f, parties) => ({ FAKE_WORKER_BARRIER: path.join(f.dir, 'worker-barrier'), FAKE_WORKER_PARTIES: JSON.stringify(parties) });
 
-function fixture(t, runner = 'codex') {
+function fixture(t, runner = 'codex', timeout) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bugscan-perf-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo'), store = path.join(dir, 'store'), bin = path.join(dir, 'agent');
@@ -39,11 +39,11 @@ function fixture(t, runner = 'codex') {
     NODE_NO_WARNINGS: '1', CODEX_HOME: path.join(dir, 'codex'), CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
   for (const k of Object.keys(env)) if (k.startsWith('CODESCAN_') || k.startsWith('FAKE_')) delete env[k];
   for (const k of ['CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED']) delete env[k];
-  const git = (...args) => { const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const git = (...args) => { const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8', timeout }); assert.equal(r.status, 0, r.error || r.stderr); return r.stdout.trim(); };
   git('init', '-q', '-b', 'main'); git('config', 'user.email', 'test@example.com'); git('config', 'user.name', 'Test');
   const commit = () => { git('add', '.'); git('commit', '-qm', 'fixture'); return git('rev-parse', 'HEAD'); }; commit();
-  const cmd = (args, input, extra = {}) => RN.spawnSyncIn(process.execPath, [CLI, ...args.map(String),...((args[0]==='scan' && args.includes('perf') || args[0]==='perf' && args[1]==='scan') && !args.includes('--hot-paths') ? ['--hot-paths','all'] : [])], { cwd: repo, env: { ...env, ...extra }, input: input == null ? '' : JSON.stringify(input), encoding: 'utf8', maxBuffer: 8 << 20 });
-  const run = (args, input, extra) => { const r = cmd(args, input, extra); assert.equal(r.status, 0, r.stderr || r.stdout); return r.stdout; };
+  const cmd = (args, input, extra = {}) => RN.spawnSyncIn(process.execPath, [CLI, ...args.map(String),...((args[0]==='scan' && args.includes('perf') || args[0]==='perf' && args[1]==='scan') && !args.includes('--hot-paths') ? ['--hot-paths','all'] : [])], { cwd: repo, env: { ...env, ...extra }, input: input == null ? '' : JSON.stringify(input), encoding: 'utf8', maxBuffer: 8 << 20, timeout });
+  const run = (args, input, extra) => { const r = cmd(args, input, extra); assert.equal(r.status, 0, r.error || r.stderr || r.stdout); return r.stdout; };
   const sql = (q, ...args) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { d.exec('PRAGMA busy_timeout=5000'); return d.prepare(q).all(...args); } finally { d.close(); } };
   const exec = (q) => { const d = new DatabaseSync(path.join(store, 'codescan.db')); try { d.exec(q); } finally { d.close(); } };
   const profile = (name = 'perf', strategy = 'bidirectional', extra = []) => run(['profile', 'register', name, '--prompt', 'performance', '--model', runner === 'claude' ? 'opus' : `${runner}:m1`, '--chunk-kb', '40', '--strategy', strategy, ...extra]);
@@ -56,7 +56,31 @@ function fixture(t, runner = 'codex') {
 
 
 const api = (f,args,input,env) => JSON.parse(f.run([...args,'--json'],input,env));
-function ready(t) { const f=fixture(t); f.profile(); const s=api(f,['scan','--type','perf','--profile','perf']); return {f,id:s.scanId}; }
+function ready(t,timeout) { const f=fixture(t,'codex',timeout); f.profile(); const s=api(f,['scan','--type','perf','--profile','perf']); return {f,id:s.scanId}; }
+test('scan resume preparation retains pending work without launching workers',t=>{
+  const f=fixture(t);f.profile();
+  const id=api(f,['scan','--type','perf','--profile','perf','--prepare']).scanId;
+  const resumed=api(f,['resume','--scan',id,'--prepare']);
+  assert.equal(resumed.status,'active');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,0);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?',id)[0].plan_json,null);
+  assert.ok(f.sql("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='pending'",id)[0].n>0);
+  assert.equal(api(f,['resume','--scan',id]).status,'done');
+  assert.ok(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n>0);
+});
+for (const limit of ['3','off']) test(`scan resume applies the ${limit} spending limit before restarting`,t=>{
+  const f=fixture(t);f.profile();
+  const id=api(f,['scan','--type','perf','--profile','perf','--prepare','--max-usd','1']).scanId;
+  f.exec(`INSERT INTO agent_runs(scan_id,kind,runner,started,usd) VALUES(${id},'review','codex','2026-01-01',2); UPDATE scans SET status='stopped' WHERE id=${id}`);
+  const stillStopped=api(f,['resume','--scan',id,'--prepare']);
+  assert.equal(stillStopped.status,'stopped');
+  const resumed=api(f,['resume','--scan',id,'--prepare','--max-usd',limit,'--concurrency','2']);
+  assert.equal(resumed.status,'active');
+  const opts=JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=?',id)[0].options_json);
+  assert.equal(opts.maxUsd,limit==='off'?null:3);assert.equal(opts.lanes,2);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,1);
+  assert.equal(api(f,['resume','--scan',id]).status,'done');
+});
 test('scan stops at candidates; next advances one stage and end completes selected remainder', t => {
   const {f,id}=ready(t);
   assert.deepEqual(f.sql('SELECT kind FROM agent_runs').map(r=>r.kind),['discovery','review']);
@@ -76,6 +100,49 @@ test('end explicitly runs review then alternatives; rejected and inconclusive st
     const r=api(f,['advance','--scan',id,'--all-ready','--to','end'],null,env).jobs[0];
     assert.equal(r.status,'completed'); assert.equal(r.results.length,Object.keys(env).length?1:2);
     assert.equal(r.counts.blocked,env.FAKE_PERF_INCONCLUSIVE?1:0);
+  }
+});
+test('recommendation filters match completed review projections before alternatives', t => {
+  for (const confirmation of ['confirmed','inconclusive','rejected']) {
+    const {f,id}=ready(t,10000);
+    const pending=api(f,['findings','list','--scan',id,'--recommendation','pending']).results[0];
+    assert.equal(pending.recommendation.status,'pending');
+    assert.equal(api(f,['findings','list','--scan',id,'--recommendation','investigate']).count,0);
+    assert.equal(api(f,['findings','list','--scan',id,'--recommendation','pending','--min-loc',0]).count,0);
+    api(f,['advance','--scan',id,'--all-ready'],null,confirmation==='confirmed'?{}:
+      confirmation==='inconclusive'?{FAKE_PERF_INCONCLUSIVE:'1'}:{FAKE_PERF_REJECT:'1'});
+    const shown=api(f,['findings','show',pending.id,'--scan',id]).results[0];
+    const expected=confirmation==='rejected'?'rejected':'investigate';
+    assert.equal(shown.recommendation.status,expected);
+    assert.equal(api(f,['findings','list','--scan',id,'--recommendation','pending']).count,0);
+    assert.equal(api(f,['findings','list','--scan',id,'--recommendation','investigate']).count,confirmation==='rejected'?0:1);
+    if (confirmation==='confirmed') {
+      const preview=api(f,['advance','--scan',id,'--recommendation','investigate','--ready-for','alternatives','--dry-run']);
+      assert.equal(preview.selection.length,1);assert.equal(preview.selection[0].stage,'alternatives');
+      api(f,['advance','--scan',id,'--all-ready']);
+      assert.equal(api(f,['findings','list','--scan',id,'--recommendation','assessed']).count,1);
+      assert.equal(api(f,['findings','list','--scan',id,'--recommendation','investigate']).count,0);
+      api(f,['advance','--scan',id,'--ids',pending.id,'--rerun','--prepare']);
+      assert.equal(api(f,['findings','list','--scan',id,'--recommendation','pending']).count,1);
+      assert.equal(api(f,['findings','list','--scan',id,'--recommendation','assessed']).count,0);
+    }
+  }
+});
+test('non-confirmed reviews with optional partial context remain readable', t => {
+  for (const confirmation of ['rejected','inconclusive']) {
+    for (const context of [{},{area_ids:null},{area_ids:7}]) {
+      const {f,id}=ready(t,10000);
+      const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+      const claim=api(f,['job','claim',job.jobId,'--owner','context']).task;
+      const review={confirmation,context,rationale:'not established',evidence:assessment().evidence};
+      api(f,['job','submit',job.jobId,claim.taskId,'--owner','context'],review);
+      const modern=api(f,['findings','list','--scan',id]).results[0];
+      assert.equal(modern.confirmation,confirmation);assert.deepEqual(modern.area_ids,[]);assert.deepEqual(modern.areas,[]);
+      assert.deepEqual(api(f,['findings','show',modern.id,'--scan',id]).results[0].areas,[]);
+      const legacy=JSON.parse(f.run(['perf','findings','--scan',id,'--json']))[0];
+      assert.deepEqual(legacy.area_ids,[]);assert.deepEqual(legacy.areas,[]);
+      assert.deepEqual(JSON.parse(f.run(['perf','show',modern.id,'--scan',id,'--json'])).views[0].areas,[]);
+    }
   }
 });
 test('selection, preview, immutable re-review history and revision binding', t => {
@@ -118,6 +185,98 @@ test('native claims require ownership and validated pinned evidence; duplicate j
   api(f,['job','submit',a.jobId,claim.taskId,'--owner','native'],review);
   assert.equal(api(f,['status','--job',b.jobId]).jobs[0].status,'completed');
 });
+test('detached resume preserves native claims until explicitly reclaimed',async t=>{
+  const {f,id}=ready(t);
+  const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+  const claimed=api(f,['job','claim',job.jobId,'--owner','native']).task;
+  const denied=f.cmd(['resume','--job',job.jobId,'--detach','--json']);
+  assert.notEqual(denied.status,0);assert.equal(JSON.parse(denied.stdout).error.code,'already_running');
+  assert.equal(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task,null);
+  assert.equal(f.sql('SELECT owner FROM stage_tasks')[0].owner,'native');
+  const stale='pid:2147483647:00000000000000000000';
+  f.exec(`UPDATE stage_jobs SET runner_task='${stale}'`);
+  for (const extra of [[],['--detach']]) {
+    const denied=f.cmd(['resume','--job',job.jobId,...extra,'--json']);
+    assert.notEqual(denied.status,0);assert.equal(JSON.parse(denied.stdout).error.code,'already_running');
+    assert.equal(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task,stale);
+    assert.equal(f.sql('SELECT owner FROM stage_tasks')[0].owner,'native');
+  }
+  api(f,claimed.submitArgs.filter(x=>x!=='--json'),JSON.parse(fake(claimed.prompt)));
+  assert.equal(api(f,['status','--job',job.jobId]).jobs[0].status,'completed');
+  const rerun=api(f,['advance','--scan',id,'--all-ready','--rerun','--prepare']).jobs[0];
+  api(f,['job','claim',rerun.jobId,'--owner','abandoned']);
+  let pid,identity;
+  try {
+    api(f,['resume','--job',rerun.jobId,'--detach','--reclaim']);
+    pid=Number(f.sql('SELECT runner_task FROM stage_jobs WHERE id=?',Number(rerun.jobId.slice(4)))[0].runner_task?.split(':')[1]);
+    identity=RN.processIdentity(pid);
+    await waitFor(()=>f.sql('SELECT status FROM stage_jobs WHERE id=?',Number(rerun.jobId.slice(4)))[0].status==='completed','detached reclaim did not complete');
+    assert.equal(api(f,['status','--job',rerun.jobId]).jobs[0].status,'completed');
+  } finally {
+    if (!pid) {
+      pid=Number(f.sql('SELECT runner_task FROM stage_jobs WHERE id=?',Number(rerun.jobId.slice(4)))[0].runner_task?.split(':')[1]);
+      identity=RN.processIdentity(pid);
+    }
+    api(f,['stop','--job',rerun.jobId,'--now']);
+    await waitFor(()=>!identity || RN.processIdentity(pid)!==identity,'detached reclaim runner survived cleanup');
+  }
+});
+for (const detached of [false,true]) test(`stale headless claims recover saved replies with detached=${detached}`,async t=>{
+  const {f,id}=ready(t);
+  const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+  const stale='pid:2147483647:00000000000000000000',owner=`${stale}:0:interrupted`;
+  const claimed=api(f,['job','claim',job.jobId,'--owner',owner]).task;
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  try {
+    d.prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(claimed.taskId,owner,fake(claimed.prompt),new Date().toISOString());
+    d.prepare("UPDATE stage_jobs SET status='queued',runner_task=? WHERE id=?").run(stale,Number(job.jobId.slice(4)));
+  } finally { d.close(); }
+  let pid,identity;
+  try {
+    api(f,['resume','--job',job.jobId,...(detached?['--detach']:[])]);
+    if (detached) {
+      pid=Number(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task?.split(':')[1]);
+      identity=RN.processIdentity(pid);
+      await waitFor(()=>f.sql('SELECT status FROM stage_jobs')[0].status==='completed','stale detached recovery did not complete');
+    }
+    assert.equal(api(f,['status','--job',job.jobId]).jobs[0].status,'completed');
+    assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs WHERE cost_operation=?',job.jobId)[0].n,0);
+  } finally {
+    if (detached) {
+      if (!pid) {
+        pid=Number(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task?.split(':')[1]);
+        identity=RN.processIdentity(pid);
+      }
+      api(f,['stop','--job',job.jobId,'--now']);
+      await waitFor(()=>!identity || RN.processIdentity(pid)!==identity,'stale recovery runner survived cleanup');
+    }
+  }
+});
+for (const [stage,field] of [['review','context'],['review','rationale'],['review','impact_description'],['alternatives','loc']]) test(`saved schema-invalid ${stage} ${field} replies permit a fresh worker on resume`,t=>{
+  const {f,id}=ready(t);
+  if (stage==='alternatives') api(f,['advance','--scan',id,'--all-ready']);
+  const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+  const claimed=api(f,['job','claim',job.jobId,'--owner','interrupted']).task;
+  assert.equal(claimed.stage,stage);
+  const invalid=JSON.parse(fake(claimed.prompt));
+  if (field==='context') delete invalid.context;
+  else if (field==='rationale') invalid.rationale={text:'invalid object'};
+  else if (field==='impact_description') invalid.impact_description=42;
+  else invalid.alternatives[0].loc={min:-1,max:2};
+  const submitted=f.cmd(claimed.submitArgs,invalid);
+  assert.equal(JSON.parse(submitted.stdout).error.code,'invalid_result');
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  try {
+    d.prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(claimed.taskId,'interrupted',JSON.stringify(invalid),new Date().toISOString());
+    d.prepare("UPDATE stage_tasks SET state='failed',owner=NULL WHERE id=?").run(claimed.taskId);
+    d.prepare("UPDATE stage_jobs SET status='failed' WHERE id=?").run(Number(job.jobId.slice(4)));
+  } finally { d.close(); }
+  const completed=api(f,['resume','--job',job.jobId]).jobs[0];
+  assert.equal(completed.status,'completed');
+  assert.equal(completed.results[0].status,'completed');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs WHERE cost_operation=? AND kind=?',job.jobId,stage)[0].n,1);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM stage_attempts WHERE task_id=?',claimed.taskId)[0].n,2);
+});
 test('untracked measurement evidence retains its stage API error code', t => {
   const {f,id}=ready(t);
   api(f,['advance','--scan',id,'--all-ready']);
@@ -131,17 +290,85 @@ test('untracked measurement evidence retains its stage API error code', t => {
   assert.equal(error.code,'invalid_evidence');
   assert.match(error.message,/alternatives\[0\].benefit.artifact: source not tracked/);
 });
-function candidates(t, type='perf', runner='codex') {
+function candidateReports(type) {
+  return ['Serialization round trip per item','Repeated work while copying the request','Buffer ownership validation is missing']
+    .map((title,i) => ({...candidate,title,category:`separate-${i}`,type:type==='perf'?'performance':'logic'}));
+}
+function candidates(t, type='perf', runner='codex', profileFlags=[]) {
   const f=fixture(t,runner);
-  f.run(['profile','register','chosen','--type',type,'--stage','scan','--prompt',type==='perf'?'performance':'default','--model',runner==='claude'?'opus':`${runner}:m1`,'--no-plan']);
+  f.run(['profile','register','chosen','--type',type,'--stage','scan','--prompt',type==='perf'?'performance':'default','--model',runner==='claude'?'opus':`${runner}:m1`,'--no-plan',...profileFlags]);
   const id=api(f,['scan','--type',type,'--profile','chosen','--prepare']).scanId;
   if (type==='perf') f.apply(id);
   const c=f.claim(id);
-  const rows=Array.from({length:3},(_,i)=>({...candidate,title:['Serialization round trip per item','Repeated work while copying the request','Buffer ownership validation is missing'][i],category:`separate-${i}`,type:type==='perf'?'performance':'logic'}));
+  const rows=candidateReports(type);
   f.run(['submit',id,c,'--owner','reviewer'],type==='perf'?{'src/a.js':rows}:{'src/a.js':rows,'src/b.js':[]});
   const ids=f.sql('SELECT finding_id FROM seen WHERE scan_id=? ORDER BY finding_id',id).map(r=>r.finding_id);
   assert.equal(ids.length,3); return {f,id,ids};
 }
+test('scan runner failure appears in persistent supervisor diagnostics without completing work',t=>{
+  const f=fixture(t);
+  f.run(['profile','register','bug','--type','bugs','--stage','scan','--prompt','default','--model','codex:m1','--no-plan']);
+  const id=api(f,['scan','--type','bugs','--profile','bug','--prepare']).scanId;
+  const r=api(f,['resume','--scan',id],null,{FAKE_FAIL:'synthetic adapter failure'});
+  assert.ok(r.diagnostics.some((d)=>d.phase==='review'));
+  assert.notEqual(r.status,'done');
+  const again=api(f,['status','--scan',id]);
+  assert.equal(again.diagnostics[0].signature,r.diagnostics[0].signature);
+  assert.ok(again.nextActions.some((a)=>a.command==='diagnostics'));
+  assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n,0);
+});
+test('selected stage failure is diagnosed while tasks and recovery stay failed',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const prepared=api(f,['advance','--scan',id,'--ids',ids.join(','),'--prepare']).jobs[0];
+  const r=api(f,['resume','--job',prepared.jobId],null,{FAKE_FAIL:'synthetic adapter failure'});
+  assert.equal(r.jobs[0].status,'failed');
+  assert.ok(r.diagnostics.some((d)=>d.phase==='triage'));
+  assert.ok(f.sql('SELECT state FROM stage_tasks').every((r)=>r.state==='failed'));
+  assert.equal(api(f,['status','--job',prepared.jobId]).jobs[0].status,'failed');
+});
+test('native rejected quote is recorded as expected, preserves ownership and does not request a report',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const job=api(f,['advance','--scan',id,'--ids',ids[0],'--prepare']).jobs[0];
+  const claim=api(f,['job','claim',job.jobId,'--owner','native']).task;
+  const bad=f.cmd(['job','submit',job.jobId,claim.taskId,'--owner','native','--json'],{verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'synthetic',evidence:[{path:'src/a.js',line:2,quote:'invented'}],issue_search:{},issues:[]});
+  const response=JSON.parse(bad.stdout);assert.equal(response.error.code,'invalid_evidence');assert.deepEqual(response.diagnostics,[]);
+  const saved=JSON.parse(f.run(['diagnostics','list','--all','--json'])).results;
+  assert.ok(saved.some((d)=>d.classification==='expected'));
+  assert.equal(f.sql('SELECT owner,state FROM stage_tasks WHERE id=?',claim.taskId)[0].owner,'native');
+  assert.equal(f.sql('SELECT COUNT(*) n FROM diagnostic_reports')[0].n,0);
+});
+test('native job-only failure remains visible in later job and scan status',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const job=api(f,['advance','--scan',id,'--ids',ids[0],'--prepare']).jobs[0];
+  const claim=api(f,['job','claim',job.jobId,'--owner','native']).task;
+  const file=path.join(f.dir,'malformed-submission');fs.writeFileSync(file,'{');
+  const bad=f.cmd(['job','submit',job.jobId,claim.taskId,'--owner','native','--file',file,'--json']);
+  const response=JSON.parse(bad.stdout);assert.equal(response.error.code,'internal_error');assert.equal(response.diagnostics.length,1);
+  const signature=response.diagnostics[0].signature;
+  assert.ok(api(f,['status','--job',job.jobId]).diagnostics.some((d)=>d.signature===signature));
+  assert.ok(api(f,['status','--scan',id]).diagnostics.some((d)=>d.signature===signature));
+  assert.equal(f.sql('SELECT owner FROM stage_tasks WHERE id=?',claim.taskId)[0].owner,'native');
+});
+test('exhausted performance discovery validation is captured with its saved scan',t=>{
+  const f=fixture(t);f.profile();
+  const file=path.join(f.dir,'invalid-discovery');fs.writeFileSync(file,'{}');
+  const failed=f.cmd(['scan','--type','perf','--profile','perf','--json'],null,{FAKE_PERF_DISCOVERY:file});
+  assert.equal(failed.status,1,failed.stderr);
+  const response=JSON.parse(failed.stdout);
+  assert.ok(response.diagnostics.some((d)=>d.phase==='discovery'));
+  assert.equal(f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?',response.scanId)[0].discovery_state,'failed');
+  assert.ok(api(f,['status','--scan',response.scanId]).diagnostics.some((d)=>d.phase==='discovery'));
+  assert.equal(f.sql('SELECT COUNT(*) n FROM diagnostic_reports')[0].n,0);
+});
+test('resume repeats of the same selected parser failure retain distinct local occurrences',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const job=api(f,['advance','--scan',id,'--ids',ids.join(','),'--group-size','3','--prepare']).jobs[0];
+  const file=path.join(f.dir,'malformed-reply');fs.writeFileSync(file,'{');
+  const first=api(f,['resume','--job',job.jobId],null,{FAKE_TRIAGE_REPLY:file});assert.equal(first.jobs[0].status,'failed');
+  const again=api(f,['resume','--job',job.jobId],null,{FAKE_TRIAGE_REPLY:file});assert.equal(again.jobs[0].status,'failed');
+  assert.ok(again.diagnostics.some((d)=>d.phase==='triage' && d.occurrences===2));
+  assert.equal(f.sql('SELECT COUNT(*) n FROM stage_attempts')[0].n,2);
+});
 test('bug triage groups selected findings and never runs on scan completion', t=>{
   const {f,id,ids}=candidates(t,'bugs');
   assert.equal(f.sql('SELECT COUNT(*) n FROM stage_jobs')[0].n,0);
@@ -150,6 +377,278 @@ test('bug triage groups selected findings and never runs on scan completion', t=
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='triage'")[0].n,2);
   assert.ok(api(f,['findings','list','--scan',id,'--triage','confirmed']).results.every(r=>r.stages.triage.result.verdict==='real'));
   assert.equal(api(f,['findings','list','--scan',id,'--ready-for','triage']).count,0);
+});
+const triageVerdict = (overrides={}) => ({
+  verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'verified in pinned source',
+  evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[],...overrides
+});
+const triageJobs = (f,scan,ids,...flags) => ['advance','--scan',scan,'--ids',[ids].flat().join(','),...flags];
+function finishTriage(f,scan,id,result,...flags) {
+  const job=api(f,triageJobs(f,scan,id,'--prepare',...flags)).jobs[0];
+  const task=api(f,['job','claim',job.jobId,'--owner','reviewer']).task;
+  api(f,['job','submit',job.jobId,task.taskId,'--owner','reviewer'],result);
+  return job;
+}
+function reportBugs(f,{repeat,rows=candidateReports('bugs')}={}) {
+  const args=repeat ? ['repeat','--scan',repeat] : ['scan','--profile','chosen','--force'];
+  const scan=api(f,[...args,'--prepare']).scanId;
+  if (f.sql('SELECT state FROM files WHERE scan_id=? AND path=?',scan,'src/b.js')[0]?.state === 'pending') {
+    f.run(['submit',scan,f.claim(scan),'--owner','reviewer'],{'src/a.js':rows,'src/b.js':[]});
+  } else {
+    f.submit(scan,f.claim(scan),rows);
+  }
+  return scan;
+}
+const triageCalls = (f) => f.sql("SELECT cost_operation,unit,usd FROM agent_runs WHERE kind='triage' ORDER BY id");
+
+test('bug triage reuses a verdict on repeat and after an unrelated commit, preserving annotations',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  const original=api(f,triageJobs(f,id,finding)).jobs[0];
+  const source={scanId:id,commit:original.commit,jobId:original.jobId,taskId:original.results[0].taskId};
+  f.run(['findings','update','--ids',finding,'--triage','wontfix','--note','manual decision']);
+  const repeated=reportBugs(f,{repeat:id});
+  fs.writeFileSync(path.join(f.repo,'README.md'),'Unrelated documentation\n');
+  f.commit();
+  const later=reportBugs(f);
+  for (const scan of [id,repeated,later]) {
+    const ready=api(f,['findings','list','--scan',scan,'--ready-for','triage']);
+    assert.deepEqual(ready.results.map(r=>r.id).sort((a,b)=>a-b),ids.slice(1));
+    for (const destination of [[],['--to','triage']]) {
+      const args=triageJobs(f,scan,finding,...destination);
+      const preview=api(f,[...args,'--dry-run']);
+      assert.equal(preview.selection[0].action,'reuse');
+      assert.deepEqual(preview.selection[0].source,source);
+      assert.deepEqual(preview.estimates,[]);
+      const job=api(f,[...args,'--detach','--approval-threshold-usd','0']).jobs[0];
+      assert.equal(job.status,'completed');
+      assert.deepEqual(job.spend,{knownUsd:0,unpricedCalls:0});
+      assert.deepEqual(job.selection,preview.selection);
+      assert.deepEqual(job.results[0].source,source);
+      assert.deepEqual(api(f,['job','plan',job.jobId]).work,[]);
+      assert.deepEqual(api(f,['cost','status','--job',job.jobId]).results,[]);
+      assert.equal(f.sql('SELECT task_id FROM stage_job_items WHERE job_id=?',Number(job.jobId.slice(4)))[0].task_id,source.taskId);
+    }
+    const row=api(f,['findings','show',finding,'--scan',scan]).results[0];
+    assert.equal(row.annotations.triage,'wontfix');
+    assert.match(row.note,/manual decision/);
+    assert.equal(row.stages.triage.result.verdict,'real');
+    assert.deepEqual(row.stages.triage.source,source);
+  }
+  assert.notEqual(f.sql('SELECT commit_sha FROM scans WHERE id=?',later)[0].commit_sha,source.commit);
+  assert.equal(triageCalls(f).length,1);
+});
+
+for (const change of ['reported file','cited file','removed citation','renamed citation','file mode','unavailable commit','no citations']) {
+  test(`cross-commit triage runs again with ${change}`,t=>{
+    const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+    const evidence=[...triageVerdict().evidence,{path:'src/b.js',line:1,quote:'function background() { return 1; }'}];
+    const result=change==='no citations' ? triageVerdict({verdict:'false_positive',evidence:[]}) : triageVerdict({evidence});
+    const original=finishTriage(f,id,finding,result);
+    if (change==='no citations') assert.equal(api(f,[...triageJobs(f,id,finding),'--dry-run']).selection[0].action,'reuse');
+    const reported=path.join(f.repo,'src/a.js'), cited=path.join(f.repo,'src/b.js');
+    if (change==='reported file') fs.appendFileSync(reported,'// changed elsewhere in the file\n');
+    else if (change==='cited file') fs.appendFileSync(cited,'// changed elsewhere in the cited file\n');
+    else if (change==='removed citation') fs.unlinkSync(cited);
+    else if (change==='renamed citation') fs.renameSync(cited,path.join(f.repo,'background.txt'));
+    else if (change==='file mode') fs.chmodSync(cited,0o755);
+    else fs.writeFileSync(path.join(f.repo,'README.md'),'Unrelated\n');
+    f.commit();
+    const scan=reportBugs(f);
+    if (change==='unavailable commit') {
+      // Move the old commit object away after both observations have been saved.
+      const object=path.join(f.repo,'.git','objects',original.commit.slice(0,2),original.commit.slice(2));
+      fs.renameSync(object,path.join(f.dir,'missing-commit'));
+    }
+    const preview=api(f,[...triageJobs(f,scan,finding,'--to','triage'),'--dry-run']);
+    assert.equal(preview.selection[0].action,'run');
+    assert.equal(preview.estimates.length,1);
+    assert.equal(api(f,['findings','list','--scan',scan,'--ids',finding,'--ready-for','triage']).count,1);
+    const fresh=api(f,triageJobs(f,scan,finding)).jobs[0];
+    assert.equal(fresh.status,'completed');
+    assert.equal(fresh.selection[0].action,'run');
+    assert.notEqual(fresh.results[0].taskId,original.results[0].taskId);
+    assert.deepEqual(triageCalls(f).map(r=>r.cost_operation),[fresh.jobId]);
+  });
+}
+
+test('bug triage skips explicit duplicates and reruns only explicitly selected IDs',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), [duplicate,finding]=ids;
+  finishTriage(f,id,duplicate,triageVerdict());
+  f.run(['findings','update','--ids',duplicate,'--triage','duplicate','--of',finding]);
+  const args=triageJobs(f,id,duplicate,'--to','triage');
+  const preview=api(f,[...args,'--dry-run']);
+  assert.equal(preview.selection[0].action,'skip');
+  assert.deepEqual(preview.estimates,[]);
+  const skipped=api(f,[...args,'--approval-threshold-usd','0']).jobs[0];
+  assert.equal(skipped.status,'completed');
+  assert.deepEqual(skipped.results,[]);
+  assert.equal(api(f,['findings','list','--scan',id,'--triage','duplicate']).count,1);
+  assert.equal(api(f,['findings','list','--scan',id,'--ids',duplicate,'--ready-for','triage']).count,0);
+  const fresh=api(f,[...args,'--rerun']).jobs[0];
+  assert.equal(fresh.selection[0].action,'run');
+  assert.equal(fresh.status,'completed');
+  const forced=api(f,[...args,'--rerun']).jobs[0];
+  assert.equal(forced.selection[0].action,'run');
+  assert.notEqual(fresh.results[0].taskId,forced.results[0].taskId);
+  assert.equal(api(f,['advance','--scan',id,'--triage','confirmed','--rerun','--dry-run']).selection[0].action,'reuse');
+});
+
+test('triage uses the newest verdict and invalidates it when a finding reopens',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  finishTriage(f,id,finding,triageVerdict());
+  finishTriage(f,id,finding,triageVerdict({verdict:'unsure',evidence:[]}),'--rerun');
+  const preview=(scan)=>api(f,[...triageJobs(f,scan,finding),'--dry-run']).selection[0];
+  assert.equal(preview(id).action,'run');
+  const triaged=api(f,triageJobs(f,id,finding)).jobs[0];
+  assert.equal(preview(id).source.taskId,triaged.results[0].taskId);
+  f.run(['findings','update','--ids',finding,'--triage','fixed']);
+  const repeated=reportBugs(f,{repeat:id});
+  assert.equal(api(f,['findings','show',finding,'--scan',repeated]).results[0].annotations.triage,'open');
+  assert.equal(preview(repeated).action,'run');
+  assert.equal(preview(id).action,'run');
+  const after=api(f,triageJobs(f,repeated,finding)).jobs[0];
+  assert.equal(preview(repeated).source.taskId,after.results[0].taskId);
+  f.run(['findings','update','--ids',finding,'--triage','open']);
+  assert.equal(preview(repeated).action,'run');
+});
+
+test('triage distinguishes normalized titles from fuzzy or incomplete reports',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  finishTriage(f,id,finding,triageVerdict());
+  const [report]=candidateReports('bugs');
+  const preview=(scan)=>api(f,[...triageJobs(f,scan,finding),'--dry-run']).selection[0];
+  const normalized=reportBugs(f,{repeat:id,rows:[{...report,title:'SERIALIZATION  round trip per item',end_line:2}]});
+  assert.equal(preview(normalized).action,'reuse');
+  for (const changes of [{title:'Serialization round trip for each item'},{category:'serialization'},{line:1,end_line:2}]) {
+    const scan=reportBugs(f,{repeat:id,rows:[{...report,...changes}]});
+    assert.equal(preview(scan).action,'run');
+  }
+  f.exec(`UPDATE finding_observations SET payload_json=json_set(payload_json,'$.historyIncomplete',json('true')) WHERE scan_id=${normalized}`);
+  assert.equal(preview(normalized).action,'run');
+});
+
+test('bug triage requires the requested tracker coverage and explicit profile configuration',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  for (const model of ['m1','m2']) f.run(['profile','register',model,'--type','bugs','--stage','triage','--prompt','default','--model',`codex:${model}`]);
+  const trackers=['gh:example/demo','jira:DEMO'];
+  const issue_search={
+    [trackers[0]]:{status:'done',queries:['serialization']},
+    [trackers[1]]:{status:'failed',queries:[],error:'unavailable'},
+    'jira:UNREQUESTED':{status:'done',queries:['serialization']}
+  };
+  const original=finishTriage(f,id,finding,triageVerdict({issue_search}),'--profile','m1','--trackers',trackers.join(','));
+  const preview=(...flags)=>api(f,[...triageJobs(f,id,finding,...flags),'--dry-run']).selection[0];
+  assert.equal(preview('--profile','m1','--trackers',trackers[0]).source.jobId,original.jobId);
+  assert.equal(preview('--trackers',trackers[0]).action,'reuse');
+  const fresh=[['--profile','m2'],['--trackers',trackers.join(',')],['--trackers','jira:OTHER'],['--trackers','jira:UNREQUESTED']];
+  for (const flags of fresh) {
+    assert.equal(preview(...flags).action,'run');
+    assert.equal(api(f,['findings','list','--scan',id,'--ids',finding,'--ready-for','triage',...flags]).count,1);
+    assert.equal(preview('--ready-for','triage',...flags).action,'run');
+  }
+  assert.equal(api(f,['findings','list','--scan',id,'--ids',finding,'--ready-for','triage','--profile','m1','--trackers',trackers[0]]).count,0);
+});
+
+test('concurrent same-commit triage requests share one task, worker and owning job',async t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  const repeat=reportBugs(f,{repeat:id});
+  const jobs=await Promise.all([id,repeat].map(async (scan) => {
+    const child=spawn(process.execPath,[CLI,...triageJobs(f,scan,finding,'--prepare','--json').map(String)],{cwd:f.repo,env:f.env});
+    let output='', errors='';
+    child.stdout.on('data',b=>output+=b);
+    child.stderr.on('data',b=>errors+=b);
+    const [status]=await once(child,'close');
+    assert.equal(status,0,errors||output);
+    return JSON.parse(output).jobs[0];
+  }));
+  const owner=jobs.find(j=>j.selection[0].action==='run'), waiter=jobs.find(j=>j.selection[0].action==='share');
+  assert.ok(owner && waiter);
+  assert.equal(waiter.selection[0].source.jobId,owner.jobId);
+  assert.equal(waiter.results[0].taskId,owner.results[0].taskId);
+  const task=api(f,['job','claim',owner.jobId,'--owner','abandoned']).task;
+  const joining=api(f,triageJobs(f,repeat,finding,'--detach','--approval-threshold-usd','0')).jobs[0];
+  assert.equal(joining.selection[0].action,'share');
+  assert.equal(joining.results[0].status,'running');
+  assert.equal(api(f,['job','claim',waiter.jobId,'--owner','waiting']).task,null);
+  assert.deepEqual(api(f,['job','plan',waiter.jobId]).work,[]);
+  api(f,['resume','--job',waiter.jobId,'--prepare','--reclaim']);
+  assert.equal(f.sql('SELECT owner FROM stage_tasks WHERE id=?',task.taskId)[0].owner,'abandoned');
+  const done=api(f,['resume','--job',owner.jobId,'--reclaim']).jobs[0];
+  assert.equal(done.status,'completed');
+  assert.ok(done.spend.knownUsd>0);
+  assert.deepEqual(triageCalls(f).map(r=>r.cost_operation),[owner.jobId]);
+  for (const waiting of [waiter,joining]) {
+    const shared=api(f,['resume','--job',waiting.jobId]).jobs[0];
+    assert.equal(shared.status,'completed');
+    assert.deepEqual(shared.selection,waiting.selection);
+    assert.deepEqual(shared.spend,{knownUsd:0,unpricedCalls:0});
+  }
+  assert.equal(api(f,['findings','show',finding,'--scan',repeat]).results[0].annotations.triage,'confirmed');
+});
+
+test('mixed triage plans group only fresh work and keep shared selections on resume',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), [reuse,share,run]=ids;
+  finishTriage(f,id,reuse,triageVerdict());
+  const owner=api(f,triageJobs(f,id,share,'--prepare')).jobs[0];
+  const repeat=reportBugs(f,{repeat:id});
+  assert.deepEqual(api(f,['findings','list','--scan',repeat,'--ready-for','triage']).results.map(r=>r.id).sort((a,b)=>a-b),[share,run]);
+  const args=triageJobs(f,repeat,ids,'--group-size','1');
+  const preview=api(f,[...args,'--dry-run']);
+  assert.deepEqual(Object.fromEntries(preview.selection.map(p=>[p.findingId,p.action])),{[reuse]:'reuse',[share]:'share',[run]:'run'});
+  assert.equal(preview.estimates[0].workload,'1 selected findings');
+  const job=api(f,[...args,'--prepare']).jobs[0];
+  assert.deepEqual(job.selection,preview.selection);
+  assert.equal(api(f,['job','plan',job.jobId]).work.length,1);
+  const task=api(f,['job','claim',job.jobId,'--owner','native','--group']).task;
+  assert.deepEqual(task.tasks.map(t=>t.findingId),[run]);
+  api(f,['job','submit',job.jobId,task.taskId,'--owner','native'],triageVerdict());
+  const waiting=api(f,['resume','--job',job.jobId]).jobs[0];
+  assert.deepEqual(waiting.selection,job.selection);
+  assert.ok(waiting.nextActions.some(a=>a.args.includes(owner.jobId)));
+  api(f,['resume','--job',owner.jobId]);
+  assert.equal(api(f,['status','--job',job.jobId]).jobs[0].status,'completed');
+  assert.deepEqual(triageCalls(f).map(r=>r.unit),[String(share)]);
+});
+
+for (const change of ['annotations','newer task','latest observation']) test(`shared triage respects changed ${change}`,t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  const owner=api(f,triageJobs(f,id,finding,'--prepare')).jobs[0];
+  const task=api(f,['job','claim',owner.jobId,'--owner','worker']).task;
+  const repeat=reportBugs(f,{repeat:id});
+  const waiter=api(f,triageJobs(f,repeat,finding,'--prepare')).jobs[0];
+  assert.equal(waiter.selection[0].action,'share');
+  let latest=repeat;
+  if (change==='annotations') {
+    f.run(['findings','update','--ids',finding,'--triage','wontfix','--note','manual change while queued']);
+  } else if (change==='newer task') {
+    api(f,triageJobs(f,repeat,finding,'--prepare','--rerun'));
+  } else {
+    latest=reportBugs(f,{repeat:id,rows:[{...candidateReports('bugs')[0],category:'different-category'}]});
+  }
+  api(f,['job','submit',owner.jobId,task.taskId,'--owner','worker'],triageVerdict());
+  const row=api(f,['findings','show',finding,'--scan',latest]).results[0];
+  assert.equal(row.annotations.triage,change==='annotations'?'wontfix':'open');
+  const shared=api(f,['status','--job',waiter.jobId]).jobs[0];
+  assert.equal(shared.status,'completed');
+  assert.equal(shared.results[0].result.verdict,'real');
+});
+
+test('pending triage shares only the same commit and execution configuration',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  api(f,triageJobs(f,id,finding,'--prepare'));
+  f.run(['profile','register','other','--type','bugs','--stage','triage','--prompt','default','--model','codex:m2']);
+  const custom=['--profile','other'];
+  const tracker=['--trackers','gh:example/repo'];
+  assert.equal(api(f,triageJobs(f,id,finding,...custom,'--dry-run')).selection[0].action,'run');
+  assert.equal(api(f,triageJobs(f,id,finding,...tracker,'--dry-run')).selection[0].action,'run');
+  const tracked=api(f,triageJobs(f,id,finding,...custom,...tracker,'--prepare')).jobs[0];
+  finishTriage(f,id,finding,triageVerdict(),...custom);
+  const preview=api(f,triageJobs(f,id,finding,...custom,...tracker,'--dry-run'));
+  assert.equal(preview.selection[0].action,'share');
+  assert.equal(preview.selection[0].source.jobId,tracked.jobId);
+  fs.writeFileSync(path.join(f.repo,'README.md'),'Unrelated documentation\n');
+  f.commit();
+  assert.equal(api(f,triageJobs(f,reportBugs(f),finding,...custom,...tracker,'--dry-run')).selection[0].action,'run');
 });
 test('malformed grouped submissions retain validation diagnostics for recovery', t=>{
   const {f,id,ids}=candidates(t,'bugs');
@@ -191,7 +690,7 @@ test('evidence errors identify the offending item, path and effective range', t=
   const c=api(f,['job','claim',j.jobId,'--owner','native']).task;
   const good={path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'};
   const result={verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'checked',evidence:[good],issue_search:{},issues:[]};
-  for (const entry of [null,[],{}, {...good,path:'src/untracked.js'}, {...good,line:0}, {...good,line:1,end_line:0}, {...good,line:1.5}, {...good,end_line:3}, {...good,quote:''}, {...good,line:1,end_line:1,quote:source.trimEnd()}]) {
+  for (const entry of [null,[],{}, {...good,path:'src/untracked.js'}, {...good,line:0}, {...good,line:1,end_line:0}, {...good,line:1.5}, {...good,end_line:3}, {...good,quote:''}, {...good,line:1,end_line:1,quote:'not in pinned source'}]) {
     const submitted=f.cmd(['job','submit',j.jobId,c.taskId,'--owner','native','--json'],{...result,evidence:[good,entry]});
     const {error}=JSON.parse(submitted.stdout);
     assert.equal(error.code,'invalid_evidence');
@@ -200,9 +699,11 @@ test('evidence errors identify the offending item, path and effective range', t=
     assert.ok(error.message.includes(`evidence[1] (path=${JSON.stringify(details.path)}, line=${JSON.stringify(details.line)}, end_line=${JSON.stringify(details.end_line)}):`),error.message);
     if (entry?.path==='src/untracked.js') assert.match(error.message,/source not tracked/);
   }
-  // Existing inline source snippets remain valid as well as full-line quotes.
-  api(f,['job','submit',j.jobId,c.taskId,'--owner','native'],result);
-  assert.equal(api(f,['status','--job',j.jobId]).jobs[0].status,'completed');
+  // Off-by-one verbatim multi-line quote snaps to exact pinned bounds.
+  api(f,['job','submit',j.jobId,c.taskId,'--owner','native'],{...result,evidence:[{path:'src/a.js',line:1,end_line:1,quote:source.trimEnd()}]});
+  const doneJob=api(f,['status','--job',j.jobId]).jobs[0];
+  assert.equal(doneJob.status,'completed');
+  assert.deepEqual(doneJob.results[0].result.evidence[0],{path:'src/a.js',line:1,end_line:2,quote:source.trimEnd()});
 });
 test('mixed finding states resolve separately; an end job never adds unselected findings', t=>{
   const {f,id,ids}=candidates(t);
@@ -223,11 +724,13 @@ test('native grouped submission preserves valid siblings and a live claim cannot
   const result={verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'checked',evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]};
   assert.match(c.prompt,/taskId must be the integer N from the == TASK N == heading, never the candidate's id/);
   const payload=c.tasks.map(t=>({taskId:String(t.taskId),result:{...result}}));
-  payload[1].result={...result,evidence:[{path:'src/a.js',line:2,quote:source.trimEnd()}]};
+  payload[1].result={...result,evidence:[{path:'src/a.js',line:2,quote:'not in pinned source'}]};
   const submitted=api(f,['job','submit',j.jobId,'group','--owner','native'],payload).result;
   assert.deepEqual(submitted.map(r=>r.status),['completed','failed','completed']);
   assert.match(submitted[1].error,new RegExp(`invalid_evidence: task ${c.tasks[1].taskId}:`));
   assert.match(submitted[1].error,/evidence\[0\] \(path="src\/a.js", line=2, end_line=2\)/);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM diagnostic_events WHERE code='invalid_evidence'")[0].n,1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM diagnostic_cases WHERE classification='expected'")[0].n,1);
   assert.equal(f.sql('SELECT COUNT(*) n FROM stage_results')[0].n,2);
   const retry=api(f,['resume','--job',j.jobId,'--prepare']).jobs[0];
   assert.equal(retry.counts.completed,2);
@@ -328,6 +831,39 @@ test('registering a triage profile does not install it as a scan default',t=>{
   const f=fixture(t);
   f.run(['profile','register','independent','--type','bugs','--stage','triage','--prompt','default','--model','codex:m2']);
   assert.equal(f.sql("SELECT COUNT(*) n FROM config WHERE key IN ('default_profile','default_profile:codex')")[0].n,0);
+});
+test('validation jobs default to three parallel workers',t=>{
+  const {f,id}=candidates(t,'bugs');
+  const args=['advance','--scan',id,'--all-ready','--group-size','1'];
+  assert.equal(api(f,[...args,'--dry-run']).execution.concurrency,3);
+  const job=api(f,[...args,'--prepare']).jobs[0];
+  assert.equal(job.execution.concurrency,3);
+  const result=api(f,['resume','--job',job.jobId],null,workerBarrier(f,{work:3})).jobs[0];
+  assert.equal(result.status,'completed');
+  assert.equal(result.counts.completed,3);
+});
+test('validation concurrency inherits the scan profile and respects stage and job overrides',t=>{
+  const {f,id,ids}=candidates(t,'perf','codex',['--validation-concurrency','2']);
+  const register=['profile','register','limited','--type','perf','--stage','review','--prompt','default','--model','codex:m2'];
+  const invalid=f.cmd([...register,'--validation-concurrency','33','--json']);
+  assert.equal(invalid.status,1);
+  assert.match(JSON.parse(invalid.stdout).error.message,/--validation-concurrency needs a whole number 1-32/);
+  f.run(register);
+  const args=['advance','--scan',id,'--ids',ids.join(','),'--profile','limited'];
+  assert.equal(api(f,[...args,'--dry-run']).execution.concurrency,2);
+  f.run([...register,'--validation-concurrency','1']);
+  assert.equal(api(f,['profile','show','limited']).spec.validationConcurrency,1);
+  assert.match(f.run(['profile','diff','limited@1','limited@2']),/validation concurrency/);
+  assert.equal(api(f,[...args,'--dry-run']).execution.concurrency,1);
+  const job=api(f,[...args,'--prepare','--concurrency','2']).jobs[0];
+  f.run([...register,'--validation-concurrency','3']);
+  assert.equal(api(f,['job','plan',job.jobId]).execution.concurrency,2);
+  for (const [i,owner] of ['first','second','third'].entries()) {
+    const {task}=api(f,['job','claim',job.jobId,'--owner',owner]);
+    assert.equal(Boolean(task),i<2);
+  }
+  api(f,['job','release',job.jobId,'--owner','first']);
+  assert.ok(api(f,['job','claim',job.jobId,'--owner','third']).task);
 });
 test('config namespace, complete JSON export, and current review filters work consistently',t=>{
   const {f,id}=ready(t);
@@ -524,7 +1060,7 @@ for (const malformed of ['unknown','duplicate','missing anchor']) test(`saved gr
 });
 test('a raised runtime budget resumes unfinished tasks without repeating completed work',t=>{
   const {f,id,ids}=candidates(t,'bugs');
-  const response=f.cmd(['advance','--scan',id,'--ids',ids.join(','),'--group-size','1','--max-usd','0.000001','--json']);
+  const response=f.cmd(['advance','--scan',id,'--ids',ids.join(','),'--group-size','1','--concurrency','1','--max-usd','0.000001','--json']);
   assert.equal(JSON.parse(response.stdout).error.code,'budget_exhausted');
   const ref=`job-${f.sql('SELECT id FROM stage_jobs')[0].id}`;
   let job=api(f,['status','--job',ref]).jobs[0];assert.equal(job.counts.completed,1);assert.equal(job.status,'failed');
@@ -937,4 +1473,56 @@ for(const family of ['job','match','legacy-triage','verification']) test(`${fami
   }
   if(family!=='verification') assert.equal(f.sql('SELECT COUNT(*) n FROM submission_receipts WHERE session_id=?',sessionId)[0].n,1);
   else assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,0);
+});
+
+test('evidence line snapping handles off-by-few shifts and rejects ambiguous, distant, or trailing-newline false matches',t=>{
+  const f=fixture(t,'codex');
+  const fileLines=[
+    'const header = 1;',
+    'const dup = true;',
+    'const mid = 3;',
+    'const dup = true;',
+    'const uniqueA = 5;',
+    'const uniqueB = 6;',
+    'const pad7 = 7;',
+    'const pad8 = 8;',
+    'const pad9 = 9;',
+    'const pad10 = 10;',
+    'const pad11 = 11;',
+    'const farAway = 12;',
+  ];
+  fs.writeFileSync(path.join(f.repo,'src/a.js'),fileLines.join('\n')+'\n');
+  f.commit();
+  f.run(['profile','register','bug','--type','bugs','--stage','scan','--prompt','default','--model','codex:m1','--no-plan']);
+  const scan=api(f,['scan','--type','bugs','--profile','bug','--prepare']).scanId;
+  const chunk=f.claim(scan,'seed');
+  f.submit(scan,chunk,[{line:5,severity:'high',type:'logic',category:'c',title:'t',detail:'d',evidence:'e',confidence:0.9}],'seed');
+  const fid=api(f,['findings','list','--scan',scan]).results[0].id;
+  const j=api(f,['advance','--scan',scan,'--ids',fid,'--prepare']).jobs[0];
+  const claim=api(f,['job','claim',j.jobId,'--owner','snap']).task;
+  const base={verdict:'real',severity:'high',type:'logic',fix_loc:1,note:'checked',issue_search:{},issues:[]};
+
+  // Equidistant duplicate matches (lines 2 and 4 when reported at line 3) must be rejected.
+  let bad=f.cmd(['job','submit',j.jobId,claim.taskId,'--owner','snap','--json'],{...base,evidence:[{path:'src/a.js',line:3,quote:'const dup = true;'}]});
+  assert.equal(JSON.parse(bad.stdout).error.code,'invalid_evidence');
+
+  // Matches more than 5 lines away (line 12 reported at line 6 -> shift 6) must be rejected.
+  bad=f.cmd(['job','submit',j.jobId,claim.taskId,'--owner','snap','--json'],{...base,evidence:[{path:'src/a.js',line:6,quote:'const farAway = 12;'}]});
+  assert.equal(JSON.parse(bad.stdout).error.code,'invalid_evidence');
+
+  // A trailing newline must not vacuously match a non-empty adjacent line.
+  bad=f.cmd(['job','submit',j.jobId,claim.taskId,'--owner','snap','--json'],{...base,evidence:[{path:'src/a.js',line:5,end_line:5,quote:'const uniqueA = 5;\n'}]});
+  assert.equal(JSON.parse(bad.stdout).error.code,'invalid_evidence');
+
+  // Unique off-by-3 single-line shift and off-by-2 multi-line quote snap to exact pinned bounds.
+  api(f,['job','submit',j.jobId,claim.taskId,'--owner','snap'],{...base,evidence:[
+    {path:'src/a.js',line:8,quote:'const uniqueA = 5;'},
+    {path:'src/a.js',line:4,end_line:4,quote:'const uniqueA = 5;\nconst uniqueB = 6;'},
+  ]});
+  const doneJob=api(f,['status','--job',j.jobId]).jobs[0];
+  assert.equal(doneJob.status,'completed');
+  assert.deepEqual(doneJob.results[0].result.evidence,[
+    {path:'src/a.js',line:5,end_line:5,quote:'const uniqueA = 5;'},
+    {path:'src/a.js',line:5,end_line:6,quote:'const uniqueA = 5;\nconst uniqueB = 6;'},
+  ]);
 });

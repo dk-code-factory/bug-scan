@@ -30,6 +30,19 @@ Use `--rerun` for a fresh historical result. It defaults to review (perf) or tri
 Alternatives reference a particular review task. A later completed review makes old alternatives
 historical. Completed results are append-only; mutable task leases hold execution state.
 
+Bug triage selections include an `action` of `run`, `reuse`, `share`, or `skip`. `reuse` and `share`
+include a `source` with `scanId`, `commit`, `jobId`, and `taskId`. A reused verdict keeps the
+current finding annotations and adds no spend to the new job. The owning job keeps the claims,
+costs, and retries for shared work. Only `run` selections contribute to cost estimates and worker
+groups.
+
+Triage reuses the latest conclusive verdict for the same finding ID, reported path, line range,
+category, and normalized title. A reopened finding or incomplete report needs fresh review.
+Every requested `--trackers` search must have succeeded. When `--profile` is given, its execution
+configuration must match. Reuse across commits requires validated citations and matching Git blob
+IDs and modes for the reported and cited files. Use `--ids ... --rerun` to check changes outside
+those files or force fresh triage for a finding marked duplicate.
+
 ## Start and control
 
 ```text
@@ -38,7 +51,7 @@ scan [--type bugs|perf] [--profile REF] [--commit REV] [--label NAME]
      [--approval-threshold-usd N|off|inherit] [--prepare|--detach|--dry-run] [--json]
 advance --scan REF (--ids ID,ID | FILTERS | --all-ready)
         [--to end|triage|review|alternatives] [--profile STAGE_PROFILE]
-        [--concurrency N] [--group-size N] [--rerun] [--max-usd N]
+        [--concurrency N] [--group-size N] [--trackers TRACKER,...] [--rerun] [--max-usd N]
         [--approval-threshold-usd N|off|inherit] [--prepare|--detach|--dry-run] [--json]
 status (--scan REF | --job job-N) [--json]
 resume (--scan REF | --job job-N) [--detach|--prepare] [--reclaim] [--max-usd N|off] [--json]
@@ -51,12 +64,15 @@ Default type is bugs. An existing open scan returns `already_exists`, its ID, an
 it never silently switches commits. Restart uses HEAD (or explicit revision); repeat uses the original
 commit and frozen profile/plan. Both request initial scanning only. A stage profile must declare the
 same type and stage. For `--to end`, an explicitly supplied stage profile applies to the initial
-destination; the remaining stage configuration is separately frozen from the scan defaults.
+destination. The job gets the remaining stage's model and prompt from the scan defaults.
 
 `--dry-run` previews destinations and estimates without creating a job or launching agents.
 `--prepare` saves work without launching it. `--group-size` defaults to 5 for triage (1–50);
-review and alternatives use one independent worker per finding. `--concurrency` controls parallel
-workers. Worker source is the pinned commit, even when the checkout changes.
+review and alternatives use one independent worker per finding. The job's parallel worker limit
+comes from `advance --concurrency`, the selected stage profile's `--validation-concurrency`, the scan
+profile's `--validation-concurrency`, or 3, in that order. It is exposed as `execution.concurrency`
+and saved with the job for resume. All stages in a job share that worker limit. Worker source is the
+pinned commit, even when the checkout changes.
 
 A scan control target includes its initial scan and existing stage jobs. A job target controls
 only that batch. Graceful stop accepts in-flight validated results; `--now` also terminates the
@@ -93,6 +109,8 @@ Shared selection: `--ids`, `--severity` (including `high+`), `--category`, `--pa
 `--triage`, `--confirmation`, `--ready-for triage|review|alternatives`, `--reported`, `--unreported`,
 `--type` (finding type), `--min-confidence`, `--limit`. Filters combine with AND; comma lists within
 a filter combine with OR. Explicit IDs outside the chosen scan or filters are errors.
+For bugs, `--ready-for triage` selects findings awaiting a verdict, including work that can be
+shared. It accepts the same tracker and triage profile options as `advance`.
 Performance filters: `--recommendation assessed|investigate|pending`, `--min-loc`, `--max-loc`,
 `--benefit-evidence static-work-reduction|modeled|measured|unknown`.
 
@@ -200,3 +218,13 @@ belong to `perf`. Settings belong to `config`. There are no compatibility skill 
 automatically requests the expensive follow-up stages.
 
 Performance area selection: `scan --type perf` returns a saved catalog and `performance.selection_required` until `resume --scan N --hot-paths ID,ID|all`. Inspect it with `perf areas --scan N --json`. Selection freezes at candidate detection; repeat preserves it. Performance list filters include `--area`, `--scoring-type Hot|Warm|Cold`, `--component`, `--group-by component`, and `--sort score:asc|desc`. The default is score descending with unavailable values last. Detail JSON exposes `scoring` (policy version, baseline, selected fix, alternatives, resource totals/assumptions/breakdown and stage identities). Estimated and negative scores remain explicit; unresolved results are unavailable. Reading findings never computes scores. Explicit review/alternatives reruns enrich old observations without a repository rescan.
+
+## Infrastructure diagnostics
+
+Scan, selected-stage and status responses include `diagnostics` and a diagnostics next action when
+failures need supervisor assessment. Error envelopes preserve the original error and recovery actions.
+The internal [reporting procedure](../../report-issue/references/supervision.md) defines diagnosis,
+publication authorization, persistent duplicate/uncertain-write handling and release verification.
+Use `diagnostics list [--scan N|--job job-N] --json`, `inspect SIGNATURE`, `assess SIGNATURE --file FILE`,
+`search SIGNATURE`, and `resolve SIGNATURE --match URL|none --rationale TEXT [--fix PR]
+[--authorized true]`. These commands never change scan/job/task success, claims or recovery state.

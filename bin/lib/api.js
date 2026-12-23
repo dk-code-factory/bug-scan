@@ -30,7 +30,10 @@ function create(h) {
         const rr=h.hostModel();
         if (!template?.model && !rr.model) fail('configuration_required','configure a scan profile or select a host runner/model; benchmarking is optional');
         const spec=h.specFromFlags({prompt:type==='perf'?'performance':'default',model:template?.model || rr.model,effort:template?.effort || rr.effort,type,stage:'scan'}).spec;
-        if (template) { spec.chunkKb=template.chunkKb;spec.scope=structuredClone(template.scope);spec.runnerArgs=structuredClone(template.runnerArgs || []);spec.dismissedContext=template.dismissedContext; }
+        if (template) {
+          spec.chunkKb=template.chunkKb;spec.scope=structuredClone(template.scope);spec.runnerArgs=structuredClone(template.runnerArgs || []);
+          spec.dismissedContext=template.dismissedContext;spec.validationConcurrency=template.validationConcurrency;
+        }
         p = a.f['dry-run'] ? {name:`${type}-${spec.runner}`,spec} : h.registerSpec(`${type}-${spec.runner}`,spec,{promptSource:type==='perf'?'performance':'default'}).p;
       }
     }
@@ -76,8 +79,8 @@ function create(h) {
       await h.legacy('stop',{...a,pos:[]});
     } else if (command==='resume') {
       if (s.status!=='done' && !h.pidAlive(s.workflow_task)) {
-        await h.legacy('continue',{pos:[],f:{scan:String(s.id),'hot-paths':a.f['hot-paths']}});
-        await h.runScan(getScan(s.id),a.f);
+        await h.legacy('continue',{pos:[],f:{...a.f,scan:String(s.id)}});
+        if (!a.f.prepare) await h.runScan(getScan(s.id),a.f);
       }
       for (const j of stages.list(s)) if (j.status!=='completed' && j.status!=='running') await stages.run(j.jobId,a.f);
     }
@@ -95,14 +98,22 @@ function create(h) {
     if (sub==='duplicates') return legacy('dupes',{pos:a.pos.slice(1),f:a.f});
     if (!['list','show'].includes(sub)) fail('invalid_command','findings list|show|update|confirm|retype|duplicates|link|unlink|sync-issues');
     const s=scanOf(a.f);
-    let rows=stages.load(s,{...a.f,...(sub==='show'?{ids:id}:{})});
+    const triageReady = !isPerf(s) && a.f['ready-for']==='triage';
+    const {profile,...flags} = {...a.f,...(sub==='show'?{ids:id}:{})};
+    const config = triageReady ? stages.profile(s,{...flags,profile},'triage') : undefined;
+    let rows=stages.load(s,{...flags,profile},config);
     if (sub==='show' && !rows.length) fail('not_found',`finding ${id} not observed in scan ${s.id}`);
     if (isPerf(s)) rows=VIEW.select(rows.map((r)=>h.perf.findingView({...stages.observe(s,r.id),...r},h.perf.details(r.id,s.id))),a.f);
     if (a.f.limit !== undefined) {
       const limit=Number(a.f.limit); if (!Number.isInteger(limit)||limit<1) fail('invalid_selection','--limit must be positive'); rows=rows.slice(0,limit);
     }
-    const results=rows.map((r) => ({...stages.observe(s,r.id),...r,triage:({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[stages.state(s,r.id).triage?.result?.verdict] || r.triage,annotations:{triage:r.triage,confirmation:r.confirmation,type:r.type},reported_as:r.reported_as,stages:stages.state(s,r.id),
-      ...(sub==='show'?{history:stages.history(s,r.id)}:{})}));
+    const results=rows.map((r) => {
+      const state=stages.state(s,r.id,{...flags,profile:triageReady?profile:undefined},config);
+      const verdict=({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[state.triage?.result?.verdict];
+      return {...stages.observe(s,r.id),...r,triage:r.triage==='duplicate'?r.triage:verdict || r.triage,
+        annotations:{triage:r.triage,confirmation:r.confirmation,type:r.type},reported_as:r.reported_as,stages:state,
+        ...(sub==='show'?{history:stages.history(s,r.id)}:{})};
+    });
     return {scanId:s.id,type:isPerf(s)?'perf':'bugs',results,count:results.length};
   }
   function config(a) {
@@ -210,7 +221,12 @@ function create(h) {
       content=[fields.join(','),...result.results.map((r)=>fields.map((k)=>cell(r[k])).join(','))].join('\n');
     } else if (format==='md' && Array.isArray(result.results)) content=['| ID | Severity | Path | Title |','| --- | --- | --- | --- |',...result.results.map((r)=>`| ${r.id} | ${r.severity} | ${r.path}:${r.line} | ${String(r.title).replace(/\|/g,'\\|')} |`)].join('\n');
     else if (format==='json' || f.out) content=JSON.stringify(result,null,2);
-    else if (result.jobs.length) content=result.jobs.map((j)=>`${j.jobId} scan ${j.scanId}: ${j.status}; ${j.counts.completed}/${j.counts.selected} findings completed${j.counts.blocked?`; ${j.counts.blocked} inconclusive`:''}`).join('\n');
+    else if (result.jobs.length) content=result.jobs.flatMap((j)=>[
+      `${j.jobId} scan ${j.scanId}: ${j.status}; ${j.counts.completed}/${j.counts.selected} findings completed${j.counts.blocked?`; ${j.counts.blocked} inconclusive`:''}`,
+      ...j.selection.filter((p) => p.source || p.action==='skip').map((p) => p.source
+        ? `  #${p.findingId} ${p.action} triage from scan ${p.source.scanId} @ ${p.source.commit}, ${p.source.jobId} task ${p.source.taskId}`
+        : `  #${p.findingId} skip triage (duplicate)`)
+    ]).join('\n');
     else if (Array.isArray(result.results)) content=result.results.map((r)=>r.id?`${r.id}\t${r.severity}\t${r.path}:${r.line}\t${r.title}\t${r.stages?.next || 'end'}`:JSON.stringify(r)).join('\n') || 'No results';
     else content=result.output || JSON.stringify(result,null,2);
     if (f.out) fs.writeFileSync(f.out,content+'\n'); else process.stdout.write(content+'\n');

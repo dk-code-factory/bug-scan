@@ -30,6 +30,17 @@ const API = require('./lib/api');
 const SUBMISSIONS = require('./lib/submissions');
 const SCHEMAS = require('./lib/submission-schemas');
 let SERVICE_ACTIVE = false;
+const DIAGNOSTICS = require('./lib/diagnostics');
+function packageVersion() {
+  try { const v=require('../package.json').version;return typeof v==='string'?v:null; }
+  catch { return null; }
+}
+const diagnostics = DIAGNOSTICS.create({db,installedVersion:packageVersion() || 'unknown'});
+let invocation = {phase:'startup'};
+function recordDiagnostic(event) {
+  try { return diagnostics.record(event); }
+  catch { process.stderr.write('bug-scan: local diagnostic persistence failed; original task state retained\n'); }
+}
 let API_ACTIVE = false, CAPTURE = null;
 const isPerf = (scan) => PERF.isPerformance(scanSpec(scan));
 const { repositoryKey } = require('./lib/repository');
@@ -495,8 +506,16 @@ function db() {
     (SELECT scan_id FROM stage_jobs WHERE submission_sessions.operation='job-' || stage_jobs.id AND submission_sessions.stage IN ('triage','review','alternatives')))`;
   if(DB.prepare(`SELECT 1 FROM submission_sessions WHERE scan_id IS NULL AND ${recoveredScan} IS NOT NULL LIMIT 1`).get())
     DB.exec(`UPDATE submission_sessions SET scan_id=${recoveredScan} WHERE scan_id IS NULL AND ${recoveredScan} IS NOT NULL`);
+  DIAGNOSTICS.migrate(DB);
   addCols('scans', [['profile_id', 'INTEGER'], ['label', 'TEXT'], ['run_json', 'TEXT']]);
   addCols('findings', [['sync_triage', 'TEXT']]);
+  addCols('findings', [['triage_reopen_version', 'INTEGER NOT NULL DEFAULT 0']]);
+  DB.exec(`CREATE TRIGGER IF NOT EXISTS findings_triage_reopened AFTER UPDATE OF triage ON findings
+    WHEN (NEW.triage='open' AND OLD.triage!='open')
+      OR (NEW.triage='confirmed' AND OLD.triage IN ('fixed','wontfix','duplicate','false_positive'))
+    BEGIN
+      UPDATE findings SET triage_reopen_version=triage_reopen_version+1 WHERE id=NEW.id;
+    END;`);
   addCols('triage_groups', [['owner', 'TEXT']]);
   addCols('chunks', [['context_json', 'TEXT'], ['prompt_sha', 'TEXT'], ['owner', 'TEXT']]);
   // what each scan itself reported for a finding (the findings row is the merged, triaged record)
@@ -650,7 +669,7 @@ function promptFromFlags(f, fallbackName = 'default') {
 // next version of that name. Run-time knobs (lanes, spending limits, commit) stay on the scan.
 
 const PROFILE_SPEC_FLAGS = ['model', 'runner', 'effort', 'runner-args', 'prompt', 'prompt-file', 'chunk-kb', 'only', 'include', 'exclude',
-  'include-tests', 'no-plan', 'no-dismissed', 'reset-scope', 'strategy'];
+  'include-tests', 'no-plan', 'no-dismissed', 'reset-scope', 'strategy', 'validation-concurrency'];
 
 function canon(v) {
   if (Array.isArray(v)) return v.map(canon);
@@ -738,6 +757,8 @@ function specFromFlags(f) {
     effort: effort ? String(effort) : undefined,
     runnerArgs: f['runner-args'] !== undefined ? String(f['runner-args']).split(/\s+/).filter(Boolean) : RN.extraArgs(r.runner),
     chunkKb: f['chunk-kb'] !== undefined ? Number(f['chunk-kb']) : cal ? Number(cal) : DEFAULT_CHUNK_KB,
+    validationConcurrency: f['validation-concurrency'] !== undefined
+      ? parseConcurrency(f['validation-concurrency'], 'validation-concurrency') : undefined,
     scope: { only: scopeList(f.only), include: scopeList(f.include), exclude: scopeList(f.exclude), includeTests: !!f['include-tests'] },
     planner: !f['no-plan'],
     dismissedContext: !f['no-dismissed'],
@@ -797,8 +818,7 @@ function rejectSpecFlags(f, verb) {
 }
 
 function pluginInfo() {
-  let version = null;
-  try { version = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8')).version; } catch (e) { /* not packaged */ }
+  const version = packageVersion();
   const top = spawnSync('git', ['-C', PLUGIN_ROOT, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
   let sha = null, dirty = null;
   if (top.status === 0 && path.resolve(top.stdout.trim()) === PLUGIN_ROOT) {
@@ -878,7 +898,7 @@ function scanByRef(ref, { open = false, done = false } = {}) {
   const st = open ? " AND status IN ('active','stopped')" : '';
   const order = done ? "ORDER BY (status='done') DESC, id DESC" : 'ORDER BY id DESC';
   if (/^\d+$/.test(s)) return getScan(s);
-  let r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND label=?${st} ${order} LIMIT 1`).get(s);
+  let r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND status!='deleted' AND label=?${st} ${order} LIMIT 1`).get(s);
   if (!r && !/[@#]/.test(s)) r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND profile_name=?${st} ${order} LIMIT 1`).get(s);
   if (!r) {
     const p = findProfile(s);
@@ -899,8 +919,9 @@ function pickScan(f, { fallbackLatest = false } = {}) {
 
 // ----------------------------------------------------------------- inventory
 
-function lsTree(commit) {
-  const raw = git(['ls-tree', '-r', '-l', '-z', '--full-tree', commit]);
+function lsTree(commit, { allowFail = false } = {}) {
+  const raw = git(['ls-tree', '-r', '-l', '-z', '--full-tree', commit], { allowFail });
+  if (raw === null) return null;
   const rows = [];
   for (const rec of raw.split('\0')) {
     if (!rec) continue;
@@ -1183,16 +1204,16 @@ function packPlan(files, budget, plan) {
     const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '.';
     // a file is never split: one file is always reviewed whole by one agent. A file larger than the
     // budget becomes a chunk of its own.
-    if (f.bytes > budget) { addAtom(`whole|${f.path}`, f.unit, dir, { path: f.path, bytes: f.bytes }); continue; }
+    if (f.bytes > budget) { addAtom(JSON.stringify(['whole', f.path]), f.unit, dir, { path: f.path, bytes: f.bytes }); continue; }
     const gi = groups.findIndex((m) => m(f.path));
-    const key = gi >= 0 ? `g${gi}|${f.unit}` : `${dir}|${stemKey(f.path)}`;
+    const key = gi >= 0 ? JSON.stringify(['group', gi, f.unit]) : JSON.stringify(['stem', dir, stemKey(f.path), f.unit]);
     addAtom(key, f.unit, dir, { path: f.path, bytes: f.bytes });
   }
   // a same-stem / planner group larger than the budget is reviewed file by file instead
   for (const [k, a] of [...atoms.entries()]) {
     if (a.items.length > 1 && a.bytes > budget) {
       atoms.delete(k);
-      for (const it of a.items) atoms.set(`${k}|${it.path}`, { unit: a.unit, dir: a.dir, items: [it], bytes: it.bytes });
+      for (const it of a.items) atoms.set(JSON.stringify(['split', k, it.path]), { unit: a.unit, dir: a.dir, items: [it], bytes: it.bytes });
     }
   }
   const prio = (u) => (unitMeta.get(u) && Number(unitMeta.get(u).priority)) || 0;
@@ -2208,6 +2229,13 @@ function cmdSubmit(a) {
         findingId = Number(r.lastInsertRowid);
         added++;
       }
+      if (!performance) {
+        // Persist the submitted report before the merged finding can replace its source fields.
+        const observation = { ...stages.observe(scan, findingId), ...f, snippet, blob_sha:fr.blob_sha, unit:fr.unit,
+          profile_id:scan.profile_id, profile_name:scan.profile_name };
+        delete observation.historyIncomplete;
+        d.prepare('INSERT OR IGNORE INTO finding_observations VALUES(?,?,?)').run(scan.id,findingId,JSON.stringify(observation));
+      }
       // Keep the report assigned to this identity, including after fuzzy historical reuse.
       // The first observation wins, matching seenIns and the assessment queue's insert semantics.
       if (performance && !submittedCandidates.has(findingId)) submittedCandidates.set(findingId, f);
@@ -2723,6 +2751,11 @@ function initDecideSize(cal, sc, io) {
  * (stage, pruned, done), so it can be called again after a crash.
  */
 function initNext(initId) {
+  // Serialize the stored-round snapshot and all decisions based on it across coordinators.
+  return tx(() => initAdvance(initId));
+}
+
+function initAdvance(initId) {
   const d = db();
   const notes = [];
   let cals = initCals(initId);
@@ -2803,9 +2836,11 @@ function initCompare(initId, truth) {
     let p = c.result_kb ? pts.find((x) => x.size === c.result_kb) : null;
     // not finished (pruned, failed, running): its best measured point
     if (!p && pts.length) p = [...pts].sort((x, y) => y.q - x.q || x.usd100 - y.usd100)[0];
-    const usdAll = sc.rounds.filter((r) => r.cal.id === c.id).reduce((x, r) => x + scanSpendUsd(getScan(r.id)), 0);
+    const spend=calibrationSpend(c.id);
+    const priced=p && COST.summarizeAttempts(p.rounds.flatMap((r) => scanAttemptRows(getScan(r.id)))).usd !== null;
     const row = { model: c.model, effort: c.effort || null, status: c.status, chunkKb: p ? p.size : null, qa: p ? p.qa : null, qb: p ? p.qb : null,
-      quality: p ? p.q : 0, usdPer100Kb: p ? p.usd100 : 0, usdPerKloc: p ? p.usdKloc : 0, calibrationUsd: usdAll, findings: p ? p.findings : 0, decision: c.decision };
+      quality: p ? p.q : 0, usdPer100Kb: priced ? p.usd100 : null, usdPerKloc: priced ? p.usdKloc : null, calibrationUsd: spend.usd,
+      spend, findings: p ? p.findings : 0, decision: c.decision };
     if (truth) {
       const ids = [...new Set(truth.map((t) => t.id))];
       const fs_ = p ? p.rounds.flatMap((r) => sc.round.get(r.id).findings) : [];
@@ -2813,12 +2848,12 @@ function initCompare(initId, truth) {
     }
     return row;
   });
-  rows.sort((x, y) => y.quality - x.quality || x.usdPer100Kb - y.usdPer100Kb);
+  rows.sort((x, y) => y.quality - x.quality || (x.usdPer100Kb ?? Infinity) - (y.usdPer100Kb ?? Infinity));
   const done = rows.filter((r) => r.status === 'done' && r.chunkKb);
   const pool = done.length ? done : rows.filter((r) => r.chunkKb);
   const best = pool.length ? Math.max(...pool.map((r) => r.quality)) : 0;
   // cheapest candidate within 10% of the best quality
-  const rec = pool.filter((r) => r.quality >= best * 0.9).sort((x, y) => x.usdPer100Kb - y.usdPer100Kb)[0] || null;
+  const rec = pool.filter((r) => r.usdPer100Kb !== null && r.quality >= best * 0.9).sort((x, y) => x.usdPer100Kb - y.usdPer100Kb)[0] || null;
   return { rows, rec, issues: sc.issues.a + sc.issues.b, batchIssues: sc.issues };
 }
 
@@ -2851,13 +2886,13 @@ function initCompareLegacy(initId, truth) {
     const clusters = new Set(all.map((f, i) => (atIds.has(f.round.scanId) ? find(i) : null)).filter((x) => x !== null));
     const quality = [...clusters].reduce((x, cl) => x + weight.get(cl), 0) / totalW;
     const usdAt = at.reduce((x, r) => x + scanSpendUsd(getScan(r.scanId)), 0) / Math.max(1, at.length);
-    const usdAll = d.prepare("SELECT id FROM scans WHERE kind='cal' AND cal_id=?").all(c.id)
-      .reduce((x, r) => x + scanSpendUsd(getScan(r.id)), 0);
+    const spend=calibrationSpend(c.id);
+    const priced=at.length && COST.summarizeAttempts(at.flatMap((r) => scanAttemptRows(getScan(r.scanId)))).usd !== null;
     const per100 = c.sample_bytes ? usdAt / (c.sample_bytes / 1024) * 100 : 0;
     const lines = sampleLines(c);
     const perKloc = lines ? usdAt / lines * 1000 : 0;
-    const row = { model: c.model, effort: null, status: c.status, chunkKb: size, qa: null, qb: null, quality, usdPer100Kb: per100, usdPerKloc: perKloc,
-      calibrationUsd: usdAll, findings: all.filter((f) => atIds.has(f.round.scanId)).length };
+    const row = { model: c.model, effort: null, status: c.status, chunkKb: size, qa: null, qb: null, quality, usdPer100Kb: priced ? per100 : null, usdPerKloc: priced ? perKloc : null,
+      calibrationUsd: spend.usd, spend, findings: all.filter((f) => atIds.has(f.round.scanId)).length };
     if (truth) {
       const ids = [...new Set(truth.map((t) => t.id))];
       const fs_ = all.filter((f) => atIds.has(f.round.scanId));
@@ -2868,8 +2903,12 @@ function initCompareLegacy(initId, truth) {
   rows.sort((x, y) => y.quality - x.quality);
   const done = rows.filter((r) => r.chunkKb);
   const best = done.length ? done[0].quality : 0;
-  const rec = done.filter((r) => r.quality >= best * 0.9).sort((x, y) => x.usdPer100Kb - y.usdPer100Kb)[0] || null;
+  const rec = done.filter((r) => r.usdPer100Kb !== null && r.quality >= best * 0.9).sort((x, y) => x.usdPer100Kb - y.usdPer100Kb)[0] || null;
   return { rows, rec, issues: weight.size, legacy: true };
+}
+
+function calibrationSpend(calId) {
+  return COST.summarizeAttempts(db().prepare("SELECT * FROM scans WHERE kind='cal' AND cal_id=? ORDER BY id").all(calId).flatMap(scanAttemptRows));
 }
 
 /** Effort candidates of one model: [{effort, role}]. */
@@ -2894,6 +2933,7 @@ function cmdInit(a) {
   if (sub === 'run') return cmdInitRun(a);
   const d = db();
   if (sub === 'start') {
+    if (a.f['threshold-usd'] !== undefined) COST.threshold(a.f['threshold-usd'], true);
     const models = [...new Set(listFlag(a.f.models ?? initDefaultModels()).map(modelId))];
     if (!models.length) die('--models: a nonempty comma-separated list of models');
     const prof = promptFromFlags(a.f);
@@ -2925,9 +2965,9 @@ function cmdInit(a) {
       const base = { profile_name: prof.name, commit_sha: commit, sample_json: sample, sample_bytes: smp.aBytes + smp.bBytes, medium_kb: medium,
         init_id: id, single, init_opts: JSON.stringify(io) };
       for (const p of plans) for (const x of p.list) initAddCal({ ...base, model: p.model }, x.effort, x.role, io.refine ? 'screen' : 'refined');
+      costs.config(`init-${id}`,a.f['threshold-usd']);
       return id;
     });
-    costs.config(`init-${initId}`,a.f['threshold-usd']);
     const { run, notes } = initNext(initId);
     const cands = initCals(initId);
     out(`init ${initId}: ${models.length} model(s), ${cands.length} candidate(s) [${cands.map(candLabel).join(', ')}]`);
@@ -2973,15 +3013,21 @@ function cmdInit(a) {
         `B ${s.b.length} small file(s) ${kb(batchBytes(c0, 'b'))} / ${sampleLines(c0, 'b')} lines${s.unit ? ` in ${s.unit}` : ''}, ${cmp.batchIssues.b} issues`);
     }
     const f2 = (v) => (v === null || v === undefined ? '-' : v.toFixed(2));
-    out(['model', 'effort', 'chunk', 'qA', 'qB', 'quality', '$/100KB', '$/1kLOC', 'findings', ...(truth ? ['recall'] : []), 'calibration $', 'status'].join('\t'));
+    out(['model', 'effort', 'chunk', 'qA', 'qB', 'quality', '$/100KB', '$/1kLOC', 'findings', ...(truth ? ['recall'] : []), 'calibration $', 'status',
+      'input', 'cache read', 'cache write', 'output+thinking', 'successful $', 'failed $', 'retry $', 'unclassified $', 'known $', 'missing usage', 'missing cost', 'price basis'].join('\t'));
     for (const r of cmp.rows) {
-      out([r.model, r.effort || '-', r.chunkKb ? `${r.chunkKb}KB` : '-', f2(r.qa), f2(r.qb), r.quality.toFixed(2), r.usdPer100Kb.toFixed(2), r.usdPerKloc.toFixed(3), r.findings,
-        ...(truth ? [r.recall.toFixed(2)] : []), r.calibrationUsd.toFixed(2), r.status].join('\t'));
+      const s=r.spend;
+      const labels={reported:'vendor-reported',list:'estimated list-price equivalent',fallback:'estimated fallback list-price equivalent (unknown model)',legacy:'legacy price source unknown'};
+      const basis=Object.entries(s.sourceCounts).filter(([,n]) => n).map(([k]) => labels[k]).join('; ') || (s.missingUsd ? 'unknown' : 'no paid attempts recorded');
+      out([r.model, r.effort || '-', r.chunkKb ? `${r.chunkKb}KB` : '-', f2(r.qa), f2(r.qb), r.quality.toFixed(2), f2(r.usdPer100Kb), r.usdPerKloc == null ? '-' : r.usdPerKloc.toFixed(3), r.findings,
+        ...(truth ? [r.recall.toFixed(2)] : []), f2(r.calibrationUsd), r.status,
+        s.usage.input, s.usage.cacheRead, s.usage.cacheWrite, s.usage.output, f2(s.successfulUsd), f2(s.failedUsd), f2(s.retryUsd), f2(s.unclassifiedUsd), f2(s.knownUsd), s.missingUsage, s.missingUsd, basis].join('\t'));
     }
+    out('Cost breakdown: successful + failed + unclassified = calibration total; successful/failed describe runner outcomes, not completed benchmark rounds. Retry is a subset (repeat chunk calls and validator repairs), not an extra charge. Missing cost makes totals unavailable (-); known $ and token totals retain reported subtotals. Workflow outcomes are unclassified. List-price equivalents are estimates, not subscription charges or quota usage; fallback uses conservative cap pricing for an unknown model.');
     if (cmp.rec) out(`recommended: ${candLabel(cmp.rec)} (cheapest within 10% of the best quality) — \`init pick ${cmp.rec.model}${cmp.rec.effort ? ` --effort ${cmp.rec.effort}` : ''}\``);
     out(cmp.legacy
-      ? 'quality = severity-weighted share of all distinct issues found by any model. Price = all tokens of every reviewer agent (preamble, coordination turns, re-reads, idle lanes) at the model\'s own chunk size, list price; a scan adds one planner agent and the session running it.'
-      : 'qA/qB = severity-weighted share of all distinct issues any candidate found in batch A (biggest files) / B (small files); quality and price weight A by the share of this repo\'s code in files bigger than the chunk size. Price = all tokens of every reviewer agent at that chunk size, list price; a scan adds one planner agent and the session running it.');
+      ? 'quality = severity-weighted share of all distinct issues found by any model. Price = recorded worker dollars at the model\'s own chunk size, using vendor-reported costs or estimated list-price equivalents; a scan adds one planner agent and the session running it.'
+      : 'qA/qB = severity-weighted share of all distinct issues any candidate found in batch A (biggest files) / B (small files); quality and price weight A by the share of this repo\'s code in files bigger than the chunk size. Price = recorded worker dollars at that chunk size, using vendor-reported costs or estimated list-price equivalents; a scan adds one planner agent and the session running it.');
     return;
   }
   if (sub === 'pick') {
@@ -3325,11 +3371,12 @@ function priceOf(model, runner) {
   const top = rows.length ? rows.sort((x, y) => y[1] - x[1])[0] : PRICE_MAX;
   return [...top, true];
 }
-/** Dollars for one runner agent from its normalized usage; {usd:null} when the CLI reported none. */
+/** List-price equivalent from normalized usage, never a vendor-reported charge. */
 function usageUsd(model, runner, u) {
-  if (!u) return { usd: null, estimated: true };
+  if (!u) return { usd: null, estimated: true, source: 'missing' };
   const [inp, outp, readMul, est] = priceOf(model, runner);
-  return { usd: ((u.input || 0) * inp + (u.cacheWrite || 0) * inp * 1.25 + (u.cacheRead || 0) * inp * readMul + (u.output || 0) * outp) / 1e6, estimated: est };
+  return { usd: ((u.input || 0) * inp + (u.cacheWrite || 0) * inp * 1.25 + (u.cacheRead || 0) * inp * readMul + (u.output || 0) * outp) / 1e6,
+    estimated: true, fallback: est, source: est ? 'fallback' : 'list' };
 }
 const HAIKU_55_LONG = [0.50, 2.50, 0.1]; // Haiku 5.5 with a prompt over 100k tokens
 
@@ -3390,6 +3437,31 @@ function scanSpendUsd(scan) {
   return transcriptSpendUsd(scan) + (db().prepare('SELECT SUM(usd) s FROM agent_runs WHERE scan_id=?').get(scan.id).s || 0);
 }
 
+function workflowCostRows(scan) {
+  transcriptSpendUsd(scan);
+  const keys=transcriptKeys(scan);
+  const files=db().prepare('SELECT path,scan_key FROM spend_files2 WHERE scan_key LIKE ?').all(`%|${scan.id}`)
+    .filter((r) => keys.has(r.scan_key));
+  return COST_WORKFLOW.rows(files.map((r) => ({...r,created:scan.updated})),messageUsd,
+    (model) => PRICES.some(([prefix]) => String(model || '').startsWith(prefix)) ? 'list' : 'fallback');
+}
+
+function scanAttemptRows(scan) {
+  const workflow=workflowCostRows(scan).map((r) => ({...r,scan_id:scan.id,
+    ...(r.input_tokens === null ? {usd:null,known_usd:r.usd} : {})}));
+  // Cached transcript costs can outlive their files. Retain those dollars without
+  // inventing token counts or successful outcomes for the unavailable transcript.
+  const keys=transcriptKeys(scan), parsed=new Map(workflow.map((r) => [r.path,r]));
+  for (const f of db().prepare('SELECT path,scan_key,usd FROM spend_files2 WHERE scan_key LIKE ?').all(`%|${scan.id}`)) {
+    if (!keys.has(f.scan_key)) continue;
+    const row=parsed.get(f.path), extra=f.usd-(row?.usd ?? row?.known_usd ?? 0);
+    if (!row || extra > 1e-8) workflow.push({scan_id:scan.id,usd:null,known_usd:Math.max(0,extra),usd_source:'legacy'});
+  }
+  const rows=[...db().prepare('SELECT * FROM agent_runs WHERE scan_id=? ORDER BY id').all(scan.id),...workflow];
+  if (!rows.length && scan.status === 'done') rows.push({scan_id:scan.id,usd:null});
+  return rows;
+}
+
 function transcriptKeys(scan) {
   const spendHome = process.env.BUGSCAN_READONLY_REPO === '1' && process.env.BUGSCAN_SPEND_HOME || process.env.BUGSCAN_HOME;
   const origins = JSON.parse(cfgGet('_upgrade_origins', '[]'));
@@ -3431,7 +3503,8 @@ function transcriptSpendUsd(scan) {
   let total = 0;
   for (const { p, size } of recentAgentTranscripts(since)) {
     const c = get.get(p);
-    if (c && c.size === size) { if (keys.has(c.scan_key)) total += c.usd; continue; }
+    // A concurrent reader may have consumed appended bytes after our file-size snapshot.
+    if (c && c.size >= size) { if (keys.has(c.scan_key)) total += c.usd; continue; }
     // ownership is decided once, from the task at the top of the file
     // scan_key NULL: the head did not show an owner yet (file still short); decide again now
     const decided = c && c.scan_key !== null;
@@ -3498,9 +3571,9 @@ function readRateLimits() {
 
 /** Reviewer agents running at once (lanes). The Workflow harness caps a workflow at 16; `run` allows 32. */
 const MAX_LANES = 32;
-function parseConcurrency(v) {
+function parseConcurrency(v, flag = 'concurrency') {
   const n = Number(v);
-  if (!Number.isInteger(n) || n < 1 || n > MAX_LANES) die(`--concurrency needs a whole number 1-${MAX_LANES}, got '${v}'`);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_LANES) die(`--${flag} needs a whole number 1-${MAX_LANES}, got '${v}'`);
   return n;
 }
 
@@ -3699,7 +3772,7 @@ function headBlobs() {
   return m;
 }
 
-function loadFindings(f, { defaultTriage = ['open', 'confirmed'] } = {}) {
+function loadFindings(f, { defaultTriage = ['open', 'confirmed'], project = (row) => row } = {}) {
   const d = db();
   const where = [];
   const params = [];
@@ -3782,6 +3855,7 @@ function loadFindings(f, { defaultTriage = ['open', 'confirmed'] } = {}) {
     FROM findings ${where.length ? 'WHERE ' + where.join(' AND ') : ''}`;
   let rows = d.prepare(sql).all(...params);
   rows.forEach((r) => { r.confirmation = r.observation_confirmation; delete r.observation_confirmation; });
+  rows = rows.map(project);
   const pm = pathMatcher(f.path);
   if (pm) rows = rows.filter((r) => pm(r.path));
   if (f.stale || f['no-stale'] || f.format === 'json' || f.format === 'csv' || f.format === 'md') {
@@ -3924,7 +3998,12 @@ function cmdTriage(a) {
     const st = d.prepare(`UPDATE findings SET triage=?, sync_triage=NULL, note=CASE WHEN ? IS NULL THEN note ELSE
       COALESCE(note || char(10), '') || ? END, updated=? WHERE id=?`);
     for (const id of ids) st.run(state, note, note, now(), id);
-    if (of !== null) mergeDupeGroup(d, [of, ...ids]);
+    if (of !== null) {
+      const members = [of, ...ids];
+      const siblings = d.prepare(`SELECT finding_id FROM dupe_groups WHERE group_id IN
+        (SELECT group_id FROM dupe_groups WHERE finding_id IN (${members.map(() => '?').join(',')}))`).all(...members);
+      mergeDupeGroup(d, [...new Set([...members, ...siblings.map((r) => r.finding_id)])]);
+    }
   });
   out(`${ids.length} finding(s) → ${state}${of !== null ? ` of #${of}` : ''}: ${ids.slice(0, 30).map((i) => '#' + i).join(' ')}${ids.length > 30 ? ' …' : ''}`);
 }
@@ -4031,6 +4110,11 @@ function scanProfileRef(s) {
   return p ? `${profileLabel(p)} ${p.hash}` : s.profile_name;
 }
 function specModel(spec) { return (spec.model || (spec.runner ? `${spec.runner}:(its default)` : '(session model)')) + (spec.effort ? ` effort=${spec.effort}` : ''); }
+function validationConcurrencyText(spec) {
+  return spec.validationConcurrency ?? (spec.stage && spec.stage !== 'scan'
+    ? 'inherited from the scan profile'
+    : `${STAGES.DEFAULT_VALIDATION_CONCURRENCY} (default)`);
+}
 function scopeText(sc) {
   if (!sc) return 'whole repo';
   const parts = [];
@@ -4041,7 +4125,8 @@ function scopeText(sc) {
   return parts.join(' ') || 'whole repo';
 }
 const SPEC_FIELDS = [['prompt', 'prompt text'], ['reviewer', 'reviewer instructions'], ['runner', 'runner'], ['model', 'model'], ['effort', 'reasoning effort'],
-  ['runnerArgs', 'runner CLI args'], ['chunkKb', 'chunk size'], ['scope', 'scope'], ['planner', 'planner'], ['dismissedContext', 'dismissed-findings context'], ['performance', 'performance discovery/assessment snapshot']];
+  ['runnerArgs', 'runner CLI args'], ['chunkKb', 'chunk size'], ['validationConcurrency', 'validation concurrency'], ['scope', 'scope'], ['planner', 'planner'],
+  ['dismissedContext', 'dismissed-findings context'], ['performance', 'performance discovery/assessment snapshot']];
 /** Fields that differ between two specs, as labels. */
 function specDiff(a, b) {
   return SPEC_FIELDS.filter(([k]) => JSON.stringify(canon(a[k] ?? null)) !== JSON.stringify(canon(b[k] ?? null))).map(([k, l]) => ({ key: k, label: l }));
@@ -4088,6 +4173,7 @@ function cmdProfile(a) {
     const { p, created } = registerSpec(name, spec, { promptSource, note: a.f.note || null });
     out(`${created ? 'registered' : 'unchanged, already registered as'} ${profileLabel(p)} #${p.id} ${p.hash}`);
     out(`  ${specModel(p.spec)} via ${p.spec.runner}${p.spec.runnerArgs && p.spec.runnerArgs.length ? ` (args: ${p.spec.runnerArgs.join(' ')})` : ''}; chunk ${p.spec.chunkKb}KB (${chunkSource}); ${scopeText(p.spec.scope)}; planner ${p.spec.planner ? 'on' : 'off'}; dismissed context ${p.spec.dismissedContext ? 'on' : 'off'}`);
+    out(`  validation concurrency: ${validationConcurrencyText(p.spec)}`);
     out(`  prompt: ${promptSource}`);
     if (created && p.version > 1) {
       const prev = findProfile(`${name}@${p.version - 1}`);
@@ -4110,6 +4196,7 @@ function cmdProfile(a) {
     if (p.note) out(`note: ${p.note}`);
     out(`model: ${specModel(s)} via ${s.runner || '-'}${s.runnerArgs && s.runnerArgs.length ? `; runner args: ${s.runnerArgs.join(' ')}` : ''}`);
     out(`chunk: ${s.chunkKb}KB; scope: ${scopeText(s.scope)}; planner: ${s.planner ? 'on' : 'off'}; dismissed context: ${s.dismissedContext ? 'on' : 'off'}`);
+    out(`validation concurrency: ${validationConcurrencyText(s)}`);
     if (s.performance) out(`performance discovery: ${s.performance.strategy} v${s.performance.version}; combined independent assessment frozen`);
     out(`reviewer instructions: ${s.reviewer ? `frozen copy (${sha1(s.reviewer.agent || '', 8)}/${sha1(s.reviewer.reply || '', 8)})` : 'not recorded (legacy)'}`);
     out(`prompt (${p.prompt_source || 'inline'}):`);
@@ -4146,7 +4233,7 @@ function cmdProfile(a) {
     return;
   }
   if (['add', 'rm'].includes(sub)) die(`review-focus texts are prompts now: \`prompt ${sub} …\`; a review profile is registered with \`profile register\``);
-  die('usage: profile list [--all-versions] [--retired] | register <name> --prompt p|--prompt-file f --model m [--effort e] [--runner-args "…"] [--chunk-kb N] [--only g] [--include g] [--exclude g] [--include-tests] [--no-plan] [--no-dismissed] [--note s] | show <ref> [--full] [--json] | diff <ref> <ref> | default [<ref>] | retire|unretire <ref>');
+  die('usage: profile list [--all-versions] [--retired] | register <name> --prompt p|--prompt-file f --model m [--effort e] [--runner-args "…"] [--chunk-kb N] [--validation-concurrency N] [--only g] [--include g] [--exclude g] [--include-tests] [--no-plan] [--no-dismissed] [--note s] | show <ref> [--full] [--json] | diff <ref> <ref> | default [<ref>] | retire|unretire <ref>');
 }
 
 function cmdPrompt(a) {
@@ -4247,19 +4334,22 @@ function cmdScans(a) {
     const label = a.pos[2];
     if (!label) die('usage: scans label <scan> <label>');
     if (/^\d+$/.test(label)) die('a label cannot be a number');
-    const clash = d.prepare("SELECT id FROM scans WHERE label=? AND id!=? AND status!='deleted'").get(label, s.id);
-    if (clash) die(`label ${label} is already scan ${clash.id}`);
-    d.prepare('UPDATE scans SET label=?, updated=? WHERE id=?').run(label, now(), s.id);
+    tx(() => {
+      if (getScan(s.id).status === 'deleted') throw new Error(`scan ${s.id} is deleted`);
+      const clash = d.prepare("SELECT id FROM scans WHERE label=? AND id!=? AND status!='deleted'").get(label, s.id);
+      if (clash) throw new Error(`label ${label} is already scan ${clash.id}`);
+      d.prepare('UPDATE scans SET label=?, updated=? WHERE id=?').run(label, now(), s.id);
+    });
     out(`scan ${s.id} labelled ${label}`);
     return;
   }
   if (sub === 'rm') {
-    if (d.prepare('SELECT 1 FROM stage_jobs WHERE scan_id=? LIMIT 1').get(s.id)) die('scan has persisted stage jobs; retain it to preserve selected work and historical results');
     const trial = d.prepare('SELECT benchmark_id FROM perf_trials WHERE scan_id=?').get(s.id);
     if (trial) die(`scan ${s.id} is a trial of performance benchmark ${trial.benchmark_id}; retain it for reproducible reports`);
     if (s.kind !== 'scan') die(`scan ${s.id} is a calibration round`);
     const { keep, drop } = tx(() => {
       const current = getScan(s.id);
+      if (d.prepare('SELECT 1 FROM stage_jobs WHERE scan_id=? LIMIT 1').get(s.id)) throw new Error('scan has persisted stage jobs; retain it to preserve selected work and historical results');
       if (current.status === 'active' || pidAlive(current.workflow_task)) throw new Error(`scan ${s.id} is ${current.status}${pidAlive(current.workflow_task) ? ' with a running runner' : ''} — \`stop --scan ${s.id} --now\` first`);
       const followers = d.prepare(`SELECT id FROM scans WHERE status!='deleted' AND json_extract(options_json,'$.planFrom')=?
         AND json_extract(options_json,'$.planAdopted') IS NULL`).all(s.id);
@@ -4288,7 +4378,7 @@ function cmdScans(a) {
       for (const t of ['files', 'chunks', 'reviewed']) del(`DELETE FROM ${t} WHERE scan_id=?`, s.id);
       del('DELETE FROM config WHERE key=?', `stop_reason:${s.id}`);
       // a scan whose triaged findings stay is kept as a 'deleted' stub so those findings still point to it
-      if (keep.length) del("UPDATE scans SET status='deleted', updated=? WHERE id=?", now(), s.id);
+      if (keep.length) del("UPDATE scans SET status='deleted', label=NULL, updated=? WHERE id=?", now(), s.id);
       else { del('DELETE FROM perf_scans WHERE scan_id=?', s.id); del('DELETE FROM agent_runs WHERE scan_id=?', s.id); del('DELETE FROM scans WHERE id=?', s.id); }
       return { keep, drop };
     });
@@ -5866,13 +5956,14 @@ Do not finish until accepted or attempts are exhausted. If required tools fail t
     if(!state.complete) r.error=`${r.error ? r.error+'; ' : ''}submission incomplete (${state.unresolved.join(', ')}): ${state.tasks.filter((t)=>!t.accepted).map((t)=>t.error?.explanation || 'required submission MCP did not accept a result; resume to retry').join('; ')}`;
   }
   if (!r.model) r.model = RN.defaultModel(ctx.runner);
-  const priced = typeof r.costUsd === 'number' ? { usd: r.costUsd, estimated: false } : usageUsd(r.model || ctx.model, ctx.runner, r.usage);
+  const priced = typeof r.costUsd === 'number' ? { usd: r.costUsd, estimated: false, source: 'reported' } : usageUsd(r.model || ctx.model, ctx.runner, r.usage);
   const u = r.usage || {};
-  db().prepare(`INSERT INTO agent_runs(scan_id,triage_run_id,kind,runner,model,unit,pid,started,ended,exit_code,ok,input_tokens,output_tokens,
-    cache_read,cache_write,usd,usd_estimated,error,cost_operation,cost_stage,submission_session_id,submission_outcome) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+  const savedRun = db().prepare(`INSERT INTO agent_runs(scan_id,triage_run_id,kind,runner,model,unit,pid,started,ended,exit_code,ok,input_tokens,output_tokens,
+    cache_read,cache_write,usd,usd_estimated,error,cost_operation,cost_stage,submission_session_id,submission_outcome,usd_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     ctx.scanId || null, ctx.triageRunId || null, kind, ctx.runner, r.model || ctx.model || null, unit == null ? null : String(unit), pid, started, now(),
     r.exit ?? null, (r.processOk ?? r.ok) ? 1 : 0, r.usage ? u.input || 0 : null, r.usage ? u.output || 0 : null, r.usage ? u.cacheRead || 0 : null,
-    r.usage ? u.cacheWrite || 0 : null, priced.usd, priced.estimated ? 1 : 0, r.error ? String(r.error).slice(0, 1000) : null, attribution.operation, attribution.stage,submissionSession?.id || null,r.submission ? r.submission.complete?'accepted':'incomplete' : null);
+    r.usage ? u.cacheWrite || 0 : null, priced.usd, priced.estimated ? 1 : 0, r.error ? String(r.error).slice(0, 1000) : null, attribution.operation, attribution.stage,submissionSession?.id || null,r.submission ? r.submission.complete?'accepted':'incomplete' : null,priced.source);
+  if (!r.ok) recordDiagnostic({key:`agent:${savedRun.lastInsertRowid}`,phase:kind,code:'runner_failure',message:r.error || 'agent failed',scanId:ctx.scanId || null,jobId:ctx.stageJob?`job-${ctx.stageJob}`:null});
   return r;
 }
 
@@ -6467,20 +6558,44 @@ function cmdInstall(a) {
 
 // ---------------------------------------------------------------------- main
 
+function cmdStarPrompt(args) {
+  const [action] = args;
+  if (args.length !== 1 || !['status', 'record'].includes(action)) {
+    die('usage: star-prompt status|record');
+  }
+  const config = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  const file = path.join(config, 'bug-scan', 'star-prompt-answered');
+  try {
+    if (action === 'status') {
+      out(fs.statSync(file, { throwIfNoEntry: false }) ? 'answered' : 'unanswered');
+      return;
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    try { fs.writeFileSync(file, '', { flag: 'wx', mode: 0o600 }); }
+    catch (e) { if (e.code !== 'EEXIST') throw e; }
+    out('answered');
+  } catch (e) {
+    die(`cannot ${action === 'status' ? 'read' : 'record'} the star prompt preference: ${e.message}`);
+  }
+}
+
 const HELP = `bug-scan.js [-C repo] <command> [...]
 scan:      scan --type bugs|perf [--profile p] [--commit rev] [--prepare|--detach] [--json]
            scan stops at candidates; follow-up stages are explicitly selected:
 advance:   advance --scan N (--ids 1,2|filters|--all-ready) [--to end|triage|review|alternatives]
-                 [--dry-run|--prepare|--detach] [--rerun] [--concurrency N] [--group-size N] [--json]
+                 [--profile p] [--dry-run|--prepare|--detach] [--rerun] [--concurrency N] [--group-size N] [--json]
            no --to: one next stage per finding; --to end: all remaining stages for the fixed selection
 control:   status|resume|stop (--scan N|--job job-N) [--json]; resume [--detach|--prepare] [--reclaim]; stop [--now]
+diagnose:  diagnostics list [--scan N|--job job-N] [--all] --json; inspect|assess|search|resolve SIGNATURE
 findings:  findings list --scan N [--ready-for triage|review|alternatives] [filters] [--format json|csv|md] [--out file]
            findings show ID --scan N [--json]; findings update|confirm|retype|duplicates|link|unlink|sync-issues
 cost API:  cost estimate --scan N (--ids ...|filters|--all-ready) [--to end|stage] [--json]
            cost status --scan N|--job job-N [--json]; cost approve job-N [stage]
 config:    config show [--json]; config set|unset cost.approval-threshold-usd [N|off] --user|--repo
            runtime --approval-threshold-usd N|off|inherit (alias --threshold-usd); --max-usd is separate
+           star-prompt status|record (local user preference for the bug-scan star offer)
 profiles:  profile register NAME --type bugs|perf --stage scan|triage|review|alternatives --prompt P --model M
+           --validation-concurrency N (1-32, default ${STAGES.DEFAULT_VALIDATION_CONCURRENCY}) sets the follow-up worker limit for advance
 benchmark: benchmark models start|status|resume|report|pick; calibrate start|status|resume|report|set
 workers:   job batch|batch-status|plan|claim|submit|release job-N (structured native Workflow API; --owner on claim/submit)
            Full contract: skills/bugs/references/api.md
@@ -6547,6 +6662,7 @@ report:    report-config show|set <k> <v>|unset <k> | render [filters] [--target
            drafts | file-gh [--drafts d1,d2] [--dry-run] | record-filing <draft> <tracker> <key> [url]`;
 
 const perf = PERF.create({
+  diagnostic:recordDiagnostic,
   db, tx, now, specHash, getScan, scanSpec, out, git, catBlob, pack, setScanStatus, agentCall, RN, lsTree, repoRoot, stateDir, recoverSubmission:(key)=>submissions.recover(key),
   hasClaimedChunks, pathMatcher, stopping: () => STOPPING, limitReason, cfgSet, log, runnerTask, loadFindings, listFlag, scanByRef, emit, cmdShow,
   runnableProfile, getProfile, rejectSpecFlags, defaultProfileRef, defaultModelChoice, preferredRunner, specFromFlags, builtinPrompt, pluginText, registerSpec,
@@ -6593,13 +6709,7 @@ const costs = COST_CONTEXT.create({ db, tx, cfgGet, cfgSet, catBlob, getScan, sc
       return path.resolve(ownerHome) === path.resolve(process.env.BUGSCAN_HOME || stateDir());
     });
     return COST_WORKFLOW.rows(files.map((f) => ({ path:f.p,created:run.created })),messageUsd).map((r) => ({ ...r,kind:'triage' }));
-  }, workflowRows:(scan) => {
-    transcriptSpendUsd(scan);
-    const keys=transcriptKeys(scan);
-    const files=db().prepare('SELECT path,scan_key FROM spend_files2 WHERE scan_key LIKE ?').all(`%|${scan.id}`)
-      .filter((r) => keys.has(r.scan_key));
-    return COST_WORKFLOW.rows(files.map((r) => ({ ...r,created:scan.updated })),messageUsd);
-  } });
+  }, workflowRows:workflowCostRows });
 
 function nextCostStage(scan) {
   if (isPerf(scan)) return perf.state(scan.id)?.discovery_state !== 'done' ? 'discovery' : 'review';
@@ -6673,8 +6783,9 @@ const submissions = SUBMISSIONS.create({db,tx,now});
 process.once('exit',()=>submissions.close());
 
 const stages = STAGES.create({db,tx,getScan,scanSpec,isPerf,now,listFlag,loadFindings,runnableProfile,parseConcurrency,
+  diagnostic:recordDiagnostic,
   forecast:(d) => costs.forecast(d),costConfig:(op,flag) => costs.config(op,flag),notice:(s) => process.stderr.write(s+'\n'),
-  lsTree,catBlob,repoRoot,stateDir,agentCall,submissions,perfContext:(s,items) => perf.reviewContext(s,items),perfView:(s,r)=>perf.findingView(r,perf.details(r.id,s.id)),
+  lsTree,catBlob,normTitle,repoRoot,stateDir,agentCall,submissions,perfContext:(s,items) => perf.reviewContext(s,items),perfView:(s,r)=>perf.findingView(r,perf.details(r.id,s.id)),
   severities:SEVERITIES,types:TYPES,nativeRows:nativeStageRows,runnerTask,pidAlive,killRunner,detachSelf,onStopSignals,stopping:() => STOPPING});
 const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runnableProfile,defaultProfileRef,specFromFlags,registerSpec,
   hostModel:() => { const runner=preferredRunner(), choice=defaultModelChoice(runner); return { model:choice.model || (runner && RN.defaultModel(runner) ? RN.joinModel(runner,RN.defaultModel(runner)) : null),effort:choice.effort }; },
@@ -6688,6 +6799,17 @@ const COMMANDS = {
     if(!['status','export'].includes(a.pos[0])) die('submission status|export [--session ID|--operation OP] [--out FILE]');
     const result=submissions.inspect({session:a.f.session,operation:a.f.operation},a.pos[0]==='export');
     if(a.f.out) fs.writeFileSync(a.f.out,JSON.stringify({submissionProtocol:1,sessions:result},null,2)+'\n',{mode:0o600}); else out(JSON.stringify({submissionProtocol:1,sessions:result}));
+  },
+  diagnostics:async(a)=>{
+    const [sub='list',id]=a.pos;
+    let result;
+    if (sub==='list') result=diagnostics.list({scanId:a.f.scan?Number(a.f.scan):null,jobId:a.f.job,all:!!a.f.all});
+    else if (sub==='inspect') result=diagnostics.inspect(id);
+    else if (sub==='assess') result=diagnostics.assess(id,JSON.parse(fs.readFileSync(a.f.file || 0,'utf8')));
+    else if (sub==='search') result=await diagnostics.search(id);
+    else if (sub==='resolve') result=await diagnostics.resolve(id,{match:a.f.match,fix:a.f.fix,authorized:a.f.authorized==='true',rationale:a.f.rationale});
+    else STAGES.fail('invalid_request','diagnostics list|inspect|assess|search|resolve');
+    process.stdout.write(JSON.stringify({apiVersion:1,results:result},null,2)+'\n');
   },
   'cost-config':cmdCostConfig, cost:cmdCost,
   perf: (a) => perf.command(a),
@@ -6716,12 +6838,22 @@ function main() {
   }
   const cmd = argv[0];
   if (!cmd || cmd === 'help' || cmd === '--help') { out(HELP); return; }
+  if (cmd === 'star-prompt') return cmdStarPrompt(argv.slice(1));
   const canonical = ['scan','advance','resume','findings','config','job','benchmark','report','verify','doctor','uninstall'];
   API_ACTIVE = canonical.includes(cmd);
   const parsed = parseArgs(argv.slice(1),cmd);
+  invocation={phase:cmd+(parsed.pos[0]?`:${parsed.pos[0]}`:''),scanId:parsed.f.scan?Number(parsed.f.scan):null,jobId:parsed.f.job || (cmd==='job'?parsed.pos[1]:null)};
   if (parsed.f.help) { API_ACTIVE=false;out(HELP);return; }
   const useApi = canonical.includes(cmd) || ['restart','repeat'].includes(cmd) && parsed.f.scan || cmd === 'profile' && (parsed.f.stage || ['bugs','perf'].includes(parsed.f.type)) || cmd === 'scans' && parsed.pos[0] === 'remove' || cmd === 'prompt' && parsed.pos[0] === 'remove' || cmd === 'compare' && parsed.f.scans || cmd === 'calibrate' && parsed.pos[0] === 'resume' || ['status','stop'].includes(cmd) && (parsed.f.json || parsed.f.job) || cmd === 'cost' && (['estimate'].includes(parsed.pos[0]) || parsed.f.scan || parsed.f.job || /^job-/.test(parsed.pos[1] || ''));
-  const fn = useApi ? async(a) => { API_ACTIVE=true; api.print(await api.execute(cmd,a),a.f); } : COMMANDS[cmd];
+  const fn = useApi ? async(a) => {
+    API_ACTIVE=true;
+    const result=await api.execute(cmd,a);
+    if (['scan','advance','resume','status'].includes(cmd)) {
+      result.diagnostics=diagnostics.list({scanId:invocation.jobId?null:result.scanId || invocation.scanId,jobId:invocation.jobId});
+      if (result.diagnostics.length) result.nextActions.push({command:'diagnostics',args:['list',...(invocation.jobId?['--job',invocation.jobId]:result.scanId?['--scan',String(result.scanId)]:[]),'--json']});
+    }
+    api.print(result,a.f);
+  } : COMMANDS[cmd];
   if (!fn) die(`unknown command '${cmd}'\n${HELP}`);
   if (cmd !== 'upgrade' && !process.env.BUGSCAN_HOME && process.env.BUGSCAN_READONLY_REPO !== '1') {
     upgradeCache({ automatic: true });
@@ -6732,9 +6864,17 @@ function main() {
 
 function fatal(e) {
   RN.killAll('SIGKILL');
+  let failureDiagnostics=[];
+  if (!invocation.phase.startsWith('diagnostics')) {
+    try {
+      const scanId=e.details?.scanId || invocation.scanId || (invocation.jobId?stages.job(invocation.jobId).scan_id:null);
+      diagnostics.record({key:`cli:${process.pid}:${crypto.randomUUID()}`,...invocation,scanId,code:e.code || 'internal_error',message:e.message || String(e)});
+      failureDiagnostics=diagnostics.list({scanId:invocation.jobId?null:scanId,jobId:invocation.jobId});
+    } catch { /* Diagnosis must never replace the original failure. */ }
+  }
   if (API_ACTIVE) {
     if (e.code==='COST_APPROVAL' && e.operation) e.details={...e.details,operation:e.operation,stage:e.stage,nextActions:[{command:'cost',args:['approve',e.operation,e.stage]},...(e.details?.nextActions || [])]};
-    process.stdout.write(JSON.stringify({apiVersion:1,jobs:[],nextActions:e.details?.nextActions || [],error:{code:e.code === 'COST_APPROVAL' ? 'approval_required' : e.code || 'internal_error',message:e.message || String(e),details:e.details}})+'\n');
+    process.stdout.write(JSON.stringify({apiVersion:1,jobs:[],diagnostics:failureDiagnostics,nextActions:[...(e.details?.nextActions || []),...(failureDiagnostics.length?[{command:'diagnostics',args:['list','--json']}]:[])],error:{code:e.code === 'COST_APPROVAL' ? 'approval_required' : e.code || 'internal_error',message:e.message || String(e),details:e.details}})+'\n');
     process.exitCode=['COST_APPROVAL','approval_required'].includes(e.code) ? 2 : 1; return;
   }
   die(e && e.message ? e.message : String(e),e.code === 'COST_APPROVAL' ? 2 : 1);

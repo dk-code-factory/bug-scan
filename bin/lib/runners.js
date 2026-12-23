@@ -9,6 +9,7 @@
  * (verify) gives the agent the host's unattended full-access mode instead.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -27,7 +28,27 @@ process.once('exit', () => { for (const config of submissionConfigs) config.clea
 const RO_CMDS = ['git blame', 'git ls-files', 'git rev-parse', 'git cat-file',
   'grep', 'cat', 'head', 'tail', 'wc', 'ls', 'cut', 'tr', 'nl',
   'gh search', 'gh issue list', 'gh issue view', 'gh pr list', 'gh pr view', 'gh label list'];
+const RO_NATIVE_TOOLS = {
+  agy: ['read_file'],
+  gemini: ['read_file', 'read_many_files', 'glob', 'search_file_content', 'list_directory'],
+  copilot: [],
+};
+/** Describe the same restricted command prefixes that the runner actually receives. */
+function readOnlyPrompt(runner, prompt, full) {
+  if (full || !Object.hasOwn(RO_NATIVE_TOOLS, runner)) return prompt;
+  const tools = RO_NATIVE_TOOLS[runner];
+  return `Read-only ${runner} worker permissions:\n`
+    + 'These runner permission constraints take precedence over any task instructions below that suggest other commands, pipes, or batching shell searches in one call. Perform those searches in separate simple calls instead.\n'
+    + (tools.length ? `Prefer these native read tools: ${tools.join(', ')}.\n` : '')
+    + `Shell commands may use only these command prefixes: ${RO_CMDS.join(', ')}.\n`
+    + 'Use one simple command per tool call, with literal paths and arguments. Do not use shell command substitution ($(...), backticks), process substitution (<(...), >(...)), arithmetic expansion ($((...))), brace expansion ({a,b}), pipes, command chaining, or redirects.\n'
+    + 'Do not run sed, awk, rg, find, sort, uniq, file, git grep, git log, git show, git diff, or other commands outside the list. These can require approval and cancel a headless worker.\n'
+    + 'For pinned source reads, use git cat-file -p COMMIT:path instead of git show. Count source lines from that output without a pipe; do not substitute current checkout contents for the pinned version.\n'
+    + 'Inspect code with grep, git ls-files, cat, head, tail, or the native read tools available above. If a lookup cannot be performed with permitted tools, state that limitation and continue with available evidence; do not request permission or retry the blocked command.\n\n'
+    + prompt;
+}
 const ARG_PROMPT_MAX = 96 * 1024; // one argv string is capped at 128KB on Linux
+const stdinDirs = new Set();
 
 /**
  * A child's stdin as a file descriptor holding `data`, instead of a pipe. Under the Codex CLI sandbox
@@ -37,10 +58,19 @@ const ARG_PROMPT_MAX = 96 * 1024; // one argv string is capped at 128KB on Linux
  */
 function stdinFd(data) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-in-'));
+  stdinDirs.add(dir);
   const f = path.join(dir, 'stdin');
-  fs.writeFileSync(f, data ?? '', { mode: 0o600 });
-  const fd = fs.openSync(f, 'r');
-  fs.rmSync(dir, { recursive: true, force: true });
+  let fd;
+  const remove = () => { fs.rmSync(dir, { recursive: true, force: true }); stdinDirs.delete(dir); };
+  try {
+    fs.writeFileSync(f, data ?? '', { mode: 0o600 });
+    fd = fs.openSync(f, 'r');
+    remove();
+  } catch (e) {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch (closeError) { /* best effort */ } }
+    try { remove(); } catch (removeError) { /* retry at exit */ }
+    throw e;
+  }
   let open = true;
   return { fd, close() { if (open) { open = false; try { fs.closeSync(fd); } catch (e) { /* closed */ } } } };
 }
@@ -190,7 +220,7 @@ const RUNNERS = {
     bins: ['gemini'], vendor: 'google', stdin: true,
     argv: (o) => ['-p', 'Follow the instructions given on standard input.', '-o', 'json',
       ...(o.full ? ['--approval-mode=yolo']
-        : ['--approval-mode=default', '--allowed-tools', ['read_file', 'read_many_files', 'glob', 'search_file_content', 'list_directory',
+        : ['--approval-mode=default', '--allowed-tools', [...RO_NATIVE_TOOLS.gemini,
           ...RO_CMDS.map((c) => `run_shell_command(${c})`)].join(',')]),
       ...(o.model ? ['-m', o.model] : []), ...extraArgs('gemini', o)],
     parse(stdout) {
@@ -212,7 +242,10 @@ const RUNNERS = {
   },
   agy: {
     bins: ['agy'], vendor: 'google', stdin: false,
-    argv: (o) => ['-p', o.prompt, '--output-format', 'json', ...(o.full ? ['--dangerously-skip-permissions'] : []),
+    argv: (o) => ['-p', o.prompt, '--output-format', 'json', ...(o.full ? ['--dangerously-skip-permissions']
+      : ['--settings', JSON.stringify({ agentMode: '', toolPermission: 'request-review', permissions: {
+        allow: [...RO_NATIVE_TOOLS.agy.map((tool) => `${tool}(*)`), ...RO_CMDS.map((c) => `command(${c})`)], deny: ['write_file(*)'],
+      } })]),
       ...(o.model ? ['--model', o.model] : []), ...extraArgs('agy', o)],
     parse(stdout) {
       const j = firstJson(stdout);
@@ -454,36 +487,198 @@ function resolve({ flagRunner, flagModel, storedModel, storedRunner }) {
 function extractJson(text) {
   const s = String(text || '').trim();
   try { return JSON.parse(s); } catch (e) { /* search */ }
-  for (let end = s.length - 1; end >= 0; end--) {
-    const c = s[end];
-    if (c !== '}' && c !== ']') continue;
-    const open = c === '}' ? '{' : '[';
-    let depth = 0, inStr = false;
-    for (let i = end; i >= 0; i--) {
+  const scan = (inStr) => {
+    const stack = [], candidates = [];
+    // Completed outer spans replace their children, keeping candidates disjoint within this pass.
+    for (let i = s.length - 1; i >= 0; i--) {
       const ch = s[i];
       if (ch === '"') {
-        let bs = 0;
-        while (i - 1 - bs >= 0 && s[i - 1 - bs] === '\\') bs++;
-        if (bs % 2 === 0) inStr = !inStr; // an even run of backslashes escapes itself, not the quote
+        let backslashes = 0;
+        while (i > 0 && s[i - 1] === '\\') { backslashes++; i--; }
+        if (backslashes % 2 === 0) inStr = !inStr;
+        continue;
       }
       if (inStr) continue;
-      if (ch === c) depth++;
-      else if (ch === open && --depth === 0) {
-        try { return JSON.parse(s.slice(i, end + 1)); } catch (e) { break; }
+      if (ch === '}' || ch === ']') stack.push({ ch, end: i + 1, children: candidates.length });
+      else if (ch === '{' || ch === '[') {
+        const close = stack.pop();
+        if (!close || close.ch !== (ch === '{' ? '}' : ']')) { stack.length = 0; continue; }
+        candidates.length = close.children;
+        candidates.push([i, close.end]);
       }
     }
+    return candidates;
+  };
+  // Prose can end inside or outside quotes. Try both states, merging candidates by their end.
+  const first = scan(false), second = scan(true);
+  let a = 0, b = 0;
+  while (a < first.length || b < second.length) {
+    const left = first[a], right = second[b];
+    const takeFirst = !right || (left && (left[1] > right[1] || (left[1] === right[1] && left[0] <= right[0])));
+    const [start, end] = takeFirst ? first[a++] : second[b++];
+    try { return JSON.parse(s.slice(start, end)); } catch (e) { /* earlier complete span */ }
   }
   return null;
 }
 
 const live = new Set();
 const terminating = new Set();
+const codexMounts = new Set();
 const networkScratchDirs = new Set();
 const promptDirs = new Set();
 // The runner exits synchronously on stop signals, before child close callbacks can clean up.
 process.once('exit', () => {
-  for (const dir of [...networkScratchDirs, ...promptDirs]) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ } }
+  for (const m of [...codexMounts]) { try { m.unmount(); } catch (e) { /* best effort */ } }
+  for (const dir of [...networkScratchDirs, ...promptDirs, ...stdinDirs]) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ } }
 });
+
+function escRe(s) { return String(s).replace(/[.+^$()|[\]\\{}*?]/g, '\\$&'); }
+
+function findSystemBin(name) {
+  const hit = onPath(name);
+  if (hit) return hit;
+  for (const dir of ['/usr/bin', '/bin', '/usr/local/bin']) {
+    const p = path.join(dir, name);
+    try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch (e) { /* next */ }
+  }
+  return null;
+}
+
+function codexTmpBase() {
+  try { if (fs.statSync('/tmp').isDirectory()) return '/tmp'; } catch (e) { /* fallback */ }
+  return os.tmpdir();
+}
+
+function randomTmpDir() {
+  const base = codexTmpBase();
+  for (let i = 0; i < 16; i++) {
+    const dir = path.join(base, crypto.randomBytes(12).toString('hex'));
+    try {
+      fs.mkdirSync(dir, { mode: 0o700 });
+      return dir;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+  }
+  throw new Error(`failed to create random mount directory in ${base}`);
+}
+
+function unmountDir(dir) {
+  const attempts = [];
+  const fm3 = findSystemBin('fusermount3');
+  const fm = findSystemBin('fusermount');
+  const um = findSystemBin('umount');
+  if (fm3) attempts.push([fm3, ['-u', dir]], [fm3, ['-uz', dir]]);
+  if (fm) attempts.push([fm, ['-u', dir]], [fm, ['-uz', dir]]);
+  if (um) attempts.push([um, [dir]], [um, ['-l', dir]]);
+  for (const [bin, args] of attempts) {
+    const r = spawnSync(bin, args, { encoding: 'utf8', timeout: 10000 });
+    if (r.status === 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Mount `origCwd` at a fresh random directory directly under `/tmp/` using fuse-overlayfs so Codex
+ * never sees the original repository path. Fails closed if mounting is unavailable.
+ */
+function codexRepoMount(origCwd, { writable = false } = {}) {
+  const resolved = path.resolve(origCwd || process.cwd());
+  let real = resolved;
+  try { real = fs.realpathSync(resolved); } catch (e) {
+    throw new Error(`codex repo mount source is inaccessible: ${e.message}`);
+  }
+  if (!fs.statSync(real).isDirectory()) throw new Error('codex repo mount source is not a directory');
+  const fuseOverlay = findSystemBin('fuse-overlayfs');
+  if (!fuseOverlay) throw new Error('codex repo isolation requires fuse-overlayfs on PATH');
+
+  const mountDir = randomTmpDir();
+  let stageDir = null;
+  const needLink = /[:,]/.test(real);
+  let mounted = false;
+  try {
+    if (writable || needLink) stageDir = randomTmpDir();
+    let lower = real;
+    if (needLink) {
+      lower = path.join(stageDir, 'l');
+      fs.symlinkSync(real, lower);
+    }
+    let opts;
+    if (writable) {
+      const upper = path.join(stageDir, 'u');
+      const work = path.join(stageDir, 'w');
+      fs.mkdirSync(upper, { mode: 0o700 });
+      fs.mkdirSync(work, { mode: 0o700 });
+      opts = `lowerdir=${lower},upperdir=${upper},workdir=${work}`;
+    } else {
+      opts = `lowerdir=${lower},ro`;
+    }
+    const r = spawnSync(fuseOverlay, ['-o', opts, mountDir], { encoding: 'utf8', timeout: 15000 });
+    if (r.status !== 0) {
+      const msg = (r.stderr || r.stdout || (r.error && r.error.message) || `exit ${r.status}`).trim();
+      throw new Error(`codex repo mount failed: ${msg}`);
+    }
+    mounted = true;
+  } catch (e) {
+    if (mounted) unmountDir(mountDir);
+    try { fs.rmdirSync(mountDir); } catch (e2) { /* best effort */ }
+    if (stageDir) { try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (e2) { /* best effort */ } }
+    throw e;
+  }
+
+  const variants = new Set();
+  for (const p of [resolved, real]) {
+    if (!p || p === '/' || p === path.parse(p).root) continue;
+    variants.add(p);
+    if (p.includes("'")) variants.add(p.replace(/'/g, "'\\''"));
+  }
+  const origPaths = [...variants].sort((a, b) => b.length - a.length);
+
+  let cleaned = false;
+  const handle = {
+    mountDir,
+    origResolved: resolved,
+    origPaths,
+    unmount() {
+      if (cleaned) return;
+      cleaned = true;
+      codexMounts.delete(handle);
+      if (unmountDir(mountDir)) {
+        try { fs.rmdirSync(mountDir); } catch (e) { /* best effort */ }
+      }
+      if (stageDir) {
+        try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
+      }
+    },
+  };
+  codexMounts.add(handle);
+  return handle;
+}
+
+function replacePathVariants(text, paths, replacement) {
+  let s = String(text);
+  for (const p of paths) {
+    if (!p || !s.includes(p)) continue;
+    const re = new RegExp(`(^|[^A-Za-z0-9._/-])${escRe(p)}(?=$|[/\\s'"\`\\)\\]},;:!?]|\\.(?:[\\s'"\`\\)\\]},;:]|$))`, 'g');
+    s = s.replace(re, (_, pre) => `${pre}${replacement}`);
+  }
+  return s;
+}
+
+const CODEX_PROTECTED_ENV = new Set(['HOME', 'CODEX_HOME', 'USER', 'LOGNAME', 'SHELL']);
+function scrubCodexEnv(baseEnv, origPaths, mountDir, spawnCwd) {
+  const env = { ...baseEnv };
+  env.PWD = spawnCwd;
+  delete env.OLDPWD;
+  delete env.INIT_CWD;
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v !== 'string' || k === 'PWD' || CODEX_PROTECTED_ENV.has(k)) continue;
+    if (!origPaths.some((p) => v.includes(p))) continue;
+    if (k === 'TMPDIR') { env[k] = codexTmpBase(); continue; }
+    env[k] = replacePathVariants(v, origPaths, mountDir);
+  }
+  return env;
+}
 
 /** Process birth identity, independent of a reusable numeric PID. */
 function processIdentity(pid) {
@@ -569,6 +764,18 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
       : `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
     cwd=submissionConfig.cwd;
   }
+  prompt = readOnlyPrompt(runner, prompt, full);
+  let codexMount = null;
+  if (runner === 'codex') {
+    try {
+      codexMount = codexRepoMount(cwd, { writable: !!full });
+    } catch (e) {
+      if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);}
+      return Promise.resolve({ ok: false, error: e.message, exit: null, ms: 0 });
+    }
+    cwd = codexMount.mountDir;
+    prompt = replacePathVariants(prompt, codexMount.origPaths, codexMount.mountDir);
+  }
   let p = prompt, promptFile = null, ownDir = null;
   if (!r.stdin && Buffer.byteLength(p) > ARG_PROMPT_MAX) {
     // too long for one argv string: hand it over as a file the agent reads first
@@ -583,18 +790,19 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
   }
   let scratch = null;
   if (network && !full && r.networkScratchCwd) {
-    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-net-'));
+    scratch = fs.mkdtempSync(path.join(runner === 'codex' ? codexTmpBase() : os.tmpdir(), 'bug-scan-net-'));
     networkScratchDirs.add(scratch);
     cwd = scratch;
   }
   const cleanup = () => {
     if(submissionConfig) { submissionConfig.cleanup(); submissionConfigs.delete(submissionConfig); }
+    if (codexMount) { try { codexMount.unmount(); } catch (e) { /* best effort */ } }
     if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true }); } catch (e) { /* already gone */ } networkScratchDirs.delete(scratch); }
     if (promptFile) { try { fs.unlinkSync(promptFile); } catch (e) { /* already gone */ } }
     if (ownDir) { try { fs.rmSync(ownDir, { recursive: true, force: true }); } catch (e) { /* already gone */ } promptDirs.delete(ownDir); }
   };
   const o = { prompt: p, model, effort, cwd, full, network, extra };
-  const args = r.argv(o);
+  let args = r.argv(o);
   if(submissionConfig) {
     // Keep the positional prompt last for Codex and OpenCode.
     const inject=[...submissionConfig.args];
@@ -604,7 +812,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
     }
     args.splice(runner==='codex' || runner==='opencode' ? args.length-1 : args.length,0,...inject);
   }
-  const env = { ...process.env, ...(r.env ? r.env(o) : {}) };
+  let env = { ...process.env, ...(r.env ? r.env(o) : {}) };
   if(submissionConfig) {
     // OpenCode permissions must include both its established read tools and the new tools.
     if(runner==='opencode') {
@@ -612,6 +820,10 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
       const permission={...base.agent?.['bug-scan-review']?.permission,...added.agent['bug-scan-review'].permission};
       Object.assign(env,submissionConfig.env,{OPENCODE_CONFIG_CONTENT:JSON.stringify({...base,mcp:added.mcp,agent:{...base.agent,'bug-scan-review':{...base.agent?.['bug-scan-review'],permission}}}),OPENCODE_PERMISSION:JSON.stringify(permission)});
     } else Object.assign(env,submissionConfig.env);
+  }
+  if (codexMount) {
+    args = args.map((arg) => replacePathVariants(arg, codexMount.origPaths, codexMount.mountDir));
+    env = scrubCodexEnv(env, codexMount.origPaths, codexMount.mountDir, cwd);
   }
   const t0 = Date.now();
   return new Promise((res) => {
@@ -688,7 +900,8 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
       const stderr = Buffer.concat(se).toString('utf8');
       let parsed = {};
       try { parsed = r.parse(stdout) || {}; } catch (e) { parsed = { text: stdout }; }
-      const text = parsed.text || '';
+      const rawText = parsed.text || '';
+      const text = codexMount ? replacePathVariants(rawText, [codexMount.mountDir], codexMount.origResolved) : rawText;
       const error = failure || errMsg || parsed.error || (code !== 0 ? `exit ${code}: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : null);
       res({ ok: code === 0 && (!!submission || !!text) && !error, processOk: code === 0 && !error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
         model: parsed.model || model || null, exit: code, error, ms: Date.now() - t0, pid: child.pid, stderrTail: stderr.slice(-2000) });

@@ -5,6 +5,12 @@ description: Scan for performance bottlenecks, independently review selected can
 
 Resolve `${CLAUDE_PLUGIN_ROOT}` to the plugin directory (two levels above this file) if the host has not expanded it. Use `node ${CLAUDE_PLUGIN_ROOT}/bin/bug-scan.js`, optionally with `-C <repo>` before the command. All hosts share the same repository store.
 
+On every operation failure or nonempty `diagnostics` response, automatically read and follow
+`${CLAUDE_PLUGIN_ROOT}/skills/report-issue/SKILL.md` as the supervising agent. Diagnose grouped failures,
+search existing reports and check verified release containment without waiting for another user request.
+Reporting uses existing infrastructure-report authorization; diagnosis never completes or reclaims failed work.
+
+
 Use `--json` and read `apiVersion`, `error`, `jobs` and `nextActions`. Do not scrape RUN/NEXT text. The full CLI and Workflow contract is in `${CLAUDE_PLUGIN_ROOT}/skills/bugs/references/api.md`; read the relevant section when needed.
 
 Read and apply [next-steps.md](../bugs/references/next-steps.md) at every stopping point, including area selection, candidates, follow-up results, approval waits and interruptions. Explain completed and remaining analysis, preview remaining costs locally and provide copyable prompts bound to the saved scan, findings or job. Keep the required per-finding score, Hot/Warm/Cold type, areas, trigger and production LOC table alongside this guidance.

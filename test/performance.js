@@ -595,6 +595,22 @@ test('benchmark checks every trial owner before starting parallel discovery', (t
   assert.equal(f.sql("SELECT COUNT(*) n FROM perf_scans WHERE discovery_state='pending'")[0].n, 3);
 });
 
+test('benchmark continuation reclaims review chunks from dead trial runners in one invocation', (t) => {
+  const f = fixture(t); f.profile('base');
+  f.run(['perf', 'benchmark', 'start', '--profile', 'base', '--commit', f.git('rev-parse', 'HEAD'), '--prepare']);
+  const trials = f.sql('SELECT scan_id FROM perf_trials');
+  for (const { scan_id: id } of trials) {
+    f.run(['run', id, '--discovery-only']);
+    assert.ok(f.claim(id, 'orphaned-reviewer'));
+    f.exec(`UPDATE scans SET workflow_task='pid:2147483647' WHERE id=${id}`);
+  }
+  assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE state='claimed'")[0].n, 3);
+  f.run(['perf', 'benchmark', 'continue', 1]);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE state='claimed'")[0].n, 0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM scans WHERE status='done'")[0].n, 3);
+  assert.equal(JSON.parse(f.run(['perf', 'benchmark', 'report', 1, '--json'])).complete, true);
+});
+
 test('Workflow performance entry uses the identical pinned executor with fake runners', async (t) => {
   const f = fixture(t, 'claude'); f.profile(); const id = f.start();
   const script = fs.readFileSync(path.resolve(__dirname, '../workflows/scan.js'), 'utf8').replace(/^export const meta =/, 'const meta =');
@@ -883,6 +899,8 @@ test('assessment recovery receives validator error and preserves raw replies pri
 for(const corrected of [true,false]) test(`assessment submission correction is bounded (${corrected})`,t=>{
   const f=fixture(t);f.profile();const id=f.start();f.trial(id);f.apply(id);f.submit(id,f.claim(id));
   const bad=assessment();bad.evidence[0].quote='invented source';delete bad.rationale;bad.impact='critical';
+  bad.evidence.push({ path: 'src/untracked.js', line: 1, quote: 'another invented quote' });
+  Object.assign(bad.alternatives[0].benefit, { evidence: 'measured', artifact: { path: 'src/a.js', line: 2, quote: 'invented measurement' } });
   const invalid=path.join(f.dir,'invalid.json'),valid=path.join(f.dir,'valid.json'),prompts=path.join(f.dir,'prompts.jsonl');
   fs.writeFileSync(invalid,JSON.stringify(bad));fs.writeFileSync(valid,JSON.stringify(assessment()));
   const r=f.cmd(['run',id],null,{FAKE_PERF_ASSESSMENT:invalid,...(corrected?{FAKE_PERF_ASSESSMENT_CORRECTED:valid}:{}),FAKE_PERF_PROMPTS:prompts,FAKE_REQUIRE_SOURCE_ONLY:'1'});
@@ -893,6 +911,9 @@ for(const corrected of [true,false]) test(`assessment submission correction is b
   assert.match(attempts[0].outcome_json,/rationale is required/);
   assert.equal(f.sql('SELECT state FROM perf_details')[0].state,corrected?'done':'failed');
   if(!corrected){assert.equal(f.sql('SELECT assessment_json FROM perf_details')[0].assessment_json,null);assert.equal(f.sql('SELECT COUNT(*) n FROM perf_alternatives')[0].n,0);}
+  assert.match(attempts[0].outcome_json,/untracked.js/);
+  assert.match(attempts[0].outcome_json,/benefit.artifact/);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM diagnostic_events WHERE phase='assessment'")[0].n,corrected?0:1);
 });
 test('assessment feedback reports invalid finding and measurement evidence together', () => {
   const a = assessment(); a.evidence[0].quote = 'invented finding evidence';

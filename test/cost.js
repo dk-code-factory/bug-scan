@@ -6,6 +6,66 @@ const C = require('../bin/lib/cost');
 const price = (model,runner,u) => ({ usd:(u.input*3+u.output*15+u.cacheRead*.3+u.cacheWrite*3.75)/1e6 });
 const desc = { operation:'scan-1', stage:'review', model:'m', runner:'codex', units:100, workload:'100 LOC' };
 function database() { const d = new DatabaseSync(':memory:'); d.exec('CREATE TABLE agent_runs(id INTEGER)'); C.migrate(d); return d; }
+test('cold forecasts preserve prompt tokens without inventing unsupported cache writes', () => {
+  const units=9240, raw=C.estimate({...desc,runner:'claude',units},[],[],price);
+  for (const runner of ['agy','gemini','codex','copilot']) {
+    const e=C.estimate({...desc,runner,units},[],[],price);
+    assert.equal(e.usage.cacheWrite,0,runner);
+    assert.equal(e.usage.input,raw.usage.input+raw.usage.cacheWrite,runner);
+    assert.equal(e.usage.cacheRead,raw.usage.cacheRead,runner);
+    assert.equal(e.tokens,raw.tokens,runner);
+    assert.match(e.basis,/pooled.*model\/effort/);
+    assert.match(e.basis,/thinking/);
+  }
+  for (const runner of ['claude','opencode','cursor']) assert.equal(C.estimate({...desc,runner,units},[],[],price).usage.cacheWrite,raw.usage.cacheWrite);
+  const e=C.estimate({...desc,runner:'agy'},[],[],()=>({usd:1,estimated:true,fallback:false,source:'list'}));
+  assert.match(e.basis,/list-price equivalent/); assert.doesNotMatch(e.basis,/unresolved model/);
+  assert.match(C.estimate(desc,[],[],()=>({usd:1,estimated:true,fallback:true,source:'fallback'})).basis,/unresolved model/);
+});
+
+test('attempt summaries separate charges, estimates, failures, retries and missing data', () => {
+  const row={scan_id:1,unit:'7',kind:'review',ok:1,input_tokens:10,output_tokens:20,cache_read:30,cache_write:0,usd:1,usd_source:'reported'};
+  const rows=[{...row,ok:0,usd:2,usd_source:'fallback'}, {...row,usd:3,usd_source:'list'},
+    {...row,unit:'8',usd:4}, {...row,unit:'8',kind:'fix',usd:5,usd_source:'list'},
+    {...row,scan_id:2,usd:6,usd_source:null}];
+  const s=C.summarizeAttempts(rows);
+  assert.equal(s.usd,20); assert.equal(s.successfulUsd,18); assert.equal(s.failedUsd,2);
+  assert.equal(s.retryUsd,8); assert.equal(s.unclassifiedUsd,0);
+  assert.deepEqual(s.sources,{reported:4,list:8,fallback:2,legacy:6});
+  assert.deepEqual(s.usage,{input:50,output:100,cacheRead:150,cacheWrite:0});
+  assert.equal(s.missingUsage,0); assert.equal(s.missingUsd,0);
+  const partial=C.summarizeAttempts([...rows,{...row,unit:'9',usd:null,input_tokens:null}]);
+  assert.equal(partial.usd,null); assert.equal(partial.knownUsd,20); assert.equal(partial.missingUsd,1); assert.equal(partial.missingUsage,1);
+  assert.equal(partial.successfulUsd,null);
+  const zero=C.summarizeAttempts([{...row,usd:0,input_tokens:0,output_tokens:0,cache_read:0}]);
+  assert.equal(zero.usd,0); assert.equal(zero.missingUsage,0);
+  assert.equal(C.summarizeAttempts([]).usd,0);
+  const charge=C.summarizeAttempts([{...row,input_tokens:null,output_tokens:null,usd:4}]);
+  assert.equal(charge.usd,4); assert.equal(charge.missingUsage,1); assert.equal(charge.sourceCounts.reported,1);
+  const workflow=C.summarizeAttempts([{...row,ok:undefined,input_tokens:null,usd:null,known_usd:2,usd_source:'list'}]);
+  assert.equal(workflow.usd,null); assert.equal(workflow.knownUsd,2); assert.equal(workflow.unclassifiedUsd,null);
+});
+
+test('agy forecasts use measured model/effort thinking rates before the pooled prior', () => {
+  const spec={...desc,runner:'agy',model:'agy:gemini-4-neon-high',effort:'high',protocol:'review-v1',units:200};
+  const record={signature:C.signature(spec),units:100,usage_json:JSON.stringify({input:1000,output:9000,cacheRead:2000,cacheWrite:0}),usd:2,missing:0};
+  const measured=C.estimate(spec,[record],[],price);
+  assert.equal(measured.observations,1); assert.equal(measured.usage.output,18000); assert.equal(measured.usage.cacheWrite,0); assert.equal(measured.usd,4);
+  for (const change of [{effort:'low'},{model:'agy:gemini-4-carbon-high'},{protocol:'review-v2'}]) {
+    assert.equal(C.estimate({...spec,...change},[record],[],price).observations,0);
+  }
+});
+
+test('pricing-source migration preserves historical dollars and unknown provenance', () => {
+  const d=new DatabaseSync(':memory:');
+  try {
+    d.exec('CREATE TABLE agent_runs(id INTEGER,usd REAL,usd_estimated INTEGER); INSERT INTO agent_runs VALUES(1,2,0)');
+    C.migrate(d); C.migrate(d);
+    const row=d.prepare('SELECT * FROM agent_runs').get();
+    assert.equal(row.usd,2); assert.equal(row.usd_source,null);
+    assert.equal(C.summarizeAttempts([row]).sources.legacy,2);
+  } finally { d.close(); }
+});
 test('threshold precedence, inheritance, disabled mode and input validation', () => {
   assert.deepEqual(C.effective(undefined,undefined,undefined),{ thresholdUsd:50,source:'default' });
   assert.equal(C.effective(undefined,undefined,10).source,'user');
@@ -75,10 +135,39 @@ test('Workflow usage counts repeated cached context once per message and keeps s
     const absent={type:'assistant',timestamp:'2026-12-02',message:{id:'missing',model:'m'}};
     fs.appendFileSync(file,'\n'+JSON.stringify(absent)+'\n'+JSON.stringify(absent));
     const [partial]=W.rows([{path:file}],()=>1);
-    assert.equal(partial.input_tokens,null); assert.equal(partial.usd,2);
+    assert.equal(partial.input_tokens,null); assert.equal(partial.known_input_tokens,10); assert.equal(partial.usd,2);
     fs.appendFileSync(file,'\n'+JSON.stringify({...message,message:{...message.message,id:'missing'}}));
     const [completed]=W.rows([{path:file}],()=>1);
     assert.equal(completed.input_tokens,15); assert.equal(completed.usd,3);
+    assert.equal(completed.usd_source,'list');
+    const [fallback]=W.rows([{path:file}],()=>1,()=> 'fallback');
+    assert.equal(fallback.usd_source,'fallback'); assert.equal(fallback.usd,3);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('Workflow readers ignore non-object JSONL entries and retain task and usage records', () => {
+  const W=require('../bin/lib/cost-workflow'), fs=require('node:fs'), os=require('node:os'), path=require('node:path');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-cost-records-')), file=path.join(dir,'a.jsonl');
+  try {
+    const task='Run node cli -C /repo plan-context 1';
+    fs.writeFileSync(file,[null,42,false,'usage',{type:'user',message:{content:task}},null,
+      {type:'assistant',message:{id:'one',model:'m',usage:{input_tokens:5,output_tokens:2}}},null].map(JSON.stringify).join('\n'));
+    assert.equal(W.task(file),task);
+    const [row]=W.rows([{path:file}],()=>1);
+    assert.equal(row.kind,'plan'); assert.equal(row.input_tokens,5); assert.equal(row.output_tokens,2); assert.equal(row.usd,1);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('Workflow null required counts stay incomplete while retaining known token subtotals', () => {
+  const W=require('../bin/lib/cost-workflow'), fs=require('node:fs'), os=require('node:os'), path=require('node:path');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-cost-null-')), file=path.join(dir,'a.jsonl');
+  try {
+    for (const usage of [{input_tokens:null,output_tokens:2},{input_tokens:5,output_tokens:null},{input_tokens:null,output_tokens:null}]) {
+      fs.writeFileSync(file,JSON.stringify({type:'assistant',message:{id:'one',model:'m',usage}}));
+      const [row]=W.rows([{path:file}],()=>1);
+      assert.equal(row.input_tokens,null); assert.equal(row.known_input_tokens,usage.input_tokens || 0);
+      assert.equal(row.output_tokens,usage.output_tokens || 0);
+    }
   } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 });
 

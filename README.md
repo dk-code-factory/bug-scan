@@ -1,7 +1,7 @@
 # bug-scan
 
 Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI, Gemini CLI,
-Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.7.4.
+Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.8.1.
 
 Almost all coordination is done by a deterministic CLI (`bin/bug-scan.js`, Node 22.5+, no
 dependencies, SQLite via `node:sqlite`), so tokens go to reviewing code rather than orchestrating it.
@@ -19,6 +19,17 @@ A scan stops at candidates. Bug triage, performance review and performance alter
 explicit selection. Use `/bug-scan:bugs` or `/bug-scan:perf`; both use the same persisted-job API.
 See the complete [CLI and skill contract](skills/bugs/references/api.md), including preparation,
 resume and cost approval.
+
+## Failure diagnosis
+
+Supervising skills automatically inspect failed operations and a persisted local diagnostics queue.
+They separate expected validation/model/environment failures from confirmed plugin defects, search
+open and closed bug-scan issues and PRs, and reuse reports across retries and concurrent supervisors
+of the same store. Public reports require infrastructure-report authorization and sanitized drafts.
+Uncertain creation is reconciled without issuing another create request. The supervisor verifies a
+linked fix against published release tags before recommending an upgrade, and investigates recurrence
+when the installed release already contains it. Diagnosis preserves failed work and never installs
+updates. See the [supervision procedure](skills/report-issue/references/supervision.md).
 
 ## Install
 
@@ -147,6 +158,19 @@ workers use the shared executor. Native Workflow triagers retain host MCP tools 
 transcripts supply separate usage observations. Supervising chat and Workflow launcher agents are
 outside scanner worker accounting.
 
+Cold forecasts adapt pooled prompt tokens to the runner's accounting: runners without cache-write
+usage count those tokens as uncached input. Output includes thinking tokens when the runner reports
+them. Without comparable model/effort history these remain pooled estimates, not measured rates
+for that candidate. Unknown models retain conservative fallback pricing for spending caps.
+
+`init report` shows token totals, successful and failed agent costs, and retry costs as a subset of
+those amounts. It labels vendor-reported dollars, estimated list-price equivalents, unknown-model
+fallback estimates and legacy records whose price source was not saved. Subscription charges and
+quota consumption cannot be inferred from list prices. Missing cost data displays `-` for affected
+totals and measured rates; `known $` retains the priced subtotal. Token totals are also subtotals
+when `missing usage` is nonzero. Candidates without a complete measured price are not recommended
+as the cheapest. Workflow transcript outcomes remain unclassified.
+
 `cost check scan-12 next` preflights the next scan stage without launching workers. `cost status
 --json` exposes saved estimates and their configuration. `cost replay --json` replays completed
 local stages in start-time order using only observations already completed at each start and reports approvals,
@@ -219,6 +243,15 @@ Reasoning effort: `profile register --effort <level>` (frozen into the profile) 
 `models_cache.json`, e.g. gpt-6.1-sol: low … ultra), OpenCode v2 `-m provider/model#<effort>` (requires an
 explicit model and replaces any variant already in its ID); Workflow agents get it as
 their `effort`. Other runners have no effort setting.
+
+Read-only Antigravity, Gemini, and Copilot workers receive prompt guidance listing their allowed
+shell command prefixes and unsupported shell constructs. Use native read tools where available,
+or simple commands such as `grep`, `git ls-files`, `head`, and `tail`. Commands such as `rg`, `sed`,
+and `git show` are deliberately absent from the default allowlist. Antigravity print mode can cancel
+an entire worker when a tool needs approval. The guidance reduces avoidable approval requests but
+cannot guarantee that a model follows it; it does not expand permissions or enable terminal sandbox
+writes. If a lookup is unavailable, workers are instructed to report the limitation and continue
+with the evidence they can read.
 
 OpenCode reviewers use native read tools with shell access disabled, since command-prefix permissions
 cannot block shell redirection. OpenCode auto-triage agents must report unavailable GitHub searches as
@@ -309,11 +342,12 @@ Use actual saved scan, job and finding IDs. A plain scan ends at candidates; fol
 an explicit selection. Settings requests use `config`; manual marking uses `findings`.
 
 After successfully filing an issue for a bug finding or completing a verified fix, the supervising
-AI can offer to star [bug-scan](https://github.com/dk-code-factory/bug-scan), at most once per
-conversation, using the host's native question dialog with **No thanks** and **Star repo** choices.
-Starring uses your GitHub account only after an explicit yes or submitted **Star repo** choice;
-declining or ignoring the offer has no effect on your work. If the host has no permitted dialog
-tool, the AI provides the repository link instead. Installation and ordinary scanning do not trigger it.
+AI can offer to star [bug-scan](https://github.com/dk-code-factory/bug-scan) using the host's
+native dialog. Choosing **No thanks** or **Star repo** stops future offers on this machine
+across conversations and scanned repositories. The AI also skips the offer if your current
+GitHub account has already starred the repository. Starring requires an explicit yes or a
+submitted **Star repo** choice. Ignoring the dialog leaves the choice open for a later conversation.
+If the host has no permitted dialog, the AI provides the repository link.
 
 ## Review profiles
 
@@ -325,12 +359,13 @@ A scan runs a registered review profile — an immutable spec of everything that
 | reviewer instructions | the plugin's reviewer instructions at registration (runner reviewers and `--rules` get this copy) |
 | runner, model, effort, runner args | e.g. `codex` / `codex:gpt-6.2-sol` / `--effort high` / `BUGSCAN_CODEX_ARGS` at registration |
 | chunk size | the repo's calibration for that model, or `--chunk-kb` |
+| validation workers | `--validation-concurrency N` caps parallel workers in follow-up jobs (1–32, default 3) |
 | scope | `--only`, `--include`, `--exclude`, `--include-tests` |
 | planner, dismissed context | `--no-plan`, `--no-dismissed` |
 
 ```text
 bug-scan.js profile register sec-opus  --prompt security --model opus
-bug-scan.js profile register sec-codex --prompt security --model codex:gpt-6.2-sol --only src/
+bug-scan.js profile register sec-codex --prompt security --model codex:gpt-6.2-sol --only src/ --validation-concurrency 5
 bug-scan.js profile list | show <ref> | diff sec-opus sec-codex | default <ref> | retire <ref>
 ```
 
@@ -449,6 +484,16 @@ job without execution. Select findings by IDs, filters, or explicit `--all-ready
 commit and configuration. Completed matching work is reused; `--rerun` creates a fresh historical
 result. Alternatives belong to one particular review, so old recommendations do not become current
 after re-review. Manual annotations do not manufacture independent review results.
+
+New follow-up jobs use the selected stage profile's validation concurrency, then the scan profile's
+setting, then 3. `advance --concurrency N` overrides the limit for that job. The job keeps its limit
+on resume. Initial scan workers use the scan's own `--concurrency` setting.
+
+Bug triage previews and jobs label each selection `run`, `reuse`, `share`, or `skip`. Reuse and
+sharing show the original scan, commit, job, and task. Cross-commit reuse requires an exact finding
+match and unchanged Git blobs and file modes for the reported file and every cited source file.
+Changes elsewhere can still affect a verdict. Use `--ids ... --rerun` for a fresh check, including
+for findings marked duplicate.
 
 Discovery defaults to the evaluated bidirectional procedure; `entry-points`, `cost-centers` and
 `ensemble` remain available through scan profiles. Discovery preserves qualified functions, source

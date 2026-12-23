@@ -13,12 +13,294 @@ const ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(ROOT, 'bin/bug-scan.js');
 const bug = { line: 1, severity: 'high', type: 'logic', category: 'logic', title: 'missing validation allows invalid data' };
 
+for (const bytes of [100, 5000]) test(`same-stem files retain their planned units at ${bytes} bytes`, (t) => {
+  const f = fixture(t, { 'src/foo.c': ' '.repeat(bytes), 'src/foo.h': ' '.repeat(bytes) });
+  f.profile(); const scan = f.start();
+  f.run(['apply-plan', scan], { units: [
+    { name: 'implementation', globs: ['src/foo.c'], priority: 1, hint: 'Inspect implementation details' },
+    { name: 'interface', globs: ['src/foo.h'], priority: 2, hint: 'Inspect public declarations' },
+  ] });
+  const chunks = f.sql("SELECT unit,items_json FROM chunks WHERE scan_id=? AND state='pending' ORDER BY ord", scan);
+  assert.deepEqual(chunks.map((c) => [c.unit, JSON.parse(c.items_json).map((i) => i.path)]),
+    [['interface', ['src/foo.h']], ['implementation', ['src/foo.c']]]);
+  const claim = f.run(['claim', scan]);
+  assert.match(claim, /unit interface/); assert.match(claim, /Inspect public declarations/);
+});
+
+test('delimiter characters in stems and unit names preserve distinct packing atoms', (t) => {
+  const f = fixture(t, { 'src/foo.c': ' '.repeat(100), 'src/foo|a.h': ' '.repeat(100) });
+  f.profile(); const scan = f.start();
+  f.run(['apply-plan', scan], { units: [
+    { name: 'a|b', globs: ['src/foo.c'], priority: 1, hint: 'Inspect implementation details' },
+    { name: 'b', globs: ['src/foo|a.h'], priority: 2, hint: 'Inspect public declarations' },
+  ] });
+  const chunks = f.sql("SELECT unit,items_json FROM chunks WHERE scan_id=? AND state='pending' ORDER BY ord", scan);
+  assert.deepEqual(chunks.map((c) => [c.unit, JSON.parse(c.items_json).map((i) => i.path)]),
+    [['b', ['src/foo|a.h']], ['a|b', ['src/foo.c']]]);
+  assert.match(f.run(['claim', scan]), /Inspect public declarations/);
+});
+
+test('splitting planner groups preserves delimiter-bearing units and every file', (t) => {
+  const f = fixture(t, { 'src/foo.c': ' '.repeat(5000), 'src/foo.h': ' '.repeat(5000), 'src/foo.js': ' '.repeat(100) });
+  f.profile(); const scan = f.start();
+  f.run(['apply-plan', scan], { groups: ['src/'], units: [
+    { name: 'a', globs: ['src/foo.c', 'src/foo.h'], priority: 1, hint: 'Inspect implementation details' },
+    { name: 'a|src/foo.c', globs: ['src/foo.js'], priority: 2, hint: 'Inspect public declarations' },
+  ] });
+  const chunks = f.sql("SELECT unit,items_json FROM chunks WHERE scan_id=? AND state='pending' ORDER BY ord", scan);
+  assert.deepEqual(chunks.map((c) => [c.unit, JSON.parse(c.items_json).map((i) => i.path)]),
+    [['a|src/foo.c', ['src/foo.js']], ['a', ['src/foo.c']], ['a', ['src/foo.h']]]);
+  const claim = f.run(['claim', scan]); assert.match(claim, /Inspect public declarations/);
+  const chunk = Number(claim.match(/^CHUNK (\d+)/)[1]);
+  f.run(['submit', scan, chunk, '--file', 'src/foo.js'], []); f.drain(scan);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'done');
+});
+
+for (const threshold of ['invalid', '-1', 'Infinity']) test(`invalid init threshold ${threshold} preserves the running benchmark`, (t) => {
+  const f = fixture(t); f.run(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8']);
+  const before = f.sql('SELECT * FROM calibrations'), scans = f.sql('SELECT * FROM scans'), config = f.sql('SELECT * FROM config ORDER BY key');
+  const profiles = f.sql('SELECT * FROM profiles'), promptFile = path.join(f.dir, 'replacement-prompt.md');
+  fs.writeFileSync(promptFile, 'Replacement prompt must not change a rejected benchmark.');
+  const r = f.cmd(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8', '--prompt', 'default', '--prompt-file', promptFile, `--threshold-usd=${threshold}`]);
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /threshold-usd/);
+  assert.deepEqual(f.sql('SELECT * FROM calibrations'), before);
+  assert.deepEqual(f.sql('SELECT * FROM scans'), scans);
+  assert.deepEqual(f.sql('SELECT * FROM config ORDER BY key'), config);
+  assert.deepEqual(f.sql('SELECT * FROM profiles'), profiles);
+  assert.match(f.run(['init', 'next', 1]), /RUN/);
+  assert.ok(!f.run(['claim', scans[0].id]).includes('Replacement prompt must not change a rejected benchmark.'));
+});
+
+test('spend readers reuse costs cached after their transcript-size snapshot', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start('p', ['--max-usd', '1']);
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'agent-review.jsonl');
+  fs.writeFileSync(file, [
+    { type: 'user', message: { content: `Run: BUGSCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${scan}` } },
+    { type: 'assistant', message: { id: 'cost', model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } },
+  ].map(JSON.stringify).join('\n') + '\n');
+  assert.match(f.run(['limits', '--scan', scan]), /spend: \$1\.20/);
+  const cached = f.sql('SELECT * FROM spend_files2'), d = f.db(); t.after(() => d.close());
+  const source = fs.readFileSync(CLI, 'utf8');
+  const fn = source.slice(source.indexOf('function transcriptSpendUsd('), source.indexOf('/** One snapshot per Claude config dir'));
+  const context = { fs, Buffer, db: () => d, cfgGet: () => '4', transcriptKeys: () => new Set([cached[0].scan_key]),
+    SHW_RE: '\\S+', recentAgentTranscripts: () => [{ p: file, size: cached[0].size - 10 }], scan: f.sql('SELECT * FROM scans WHERE id=?', scan)[0] };
+  assert.equal(vm.runInNewContext(fn + '\ntranscriptSpendUsd(scan)', context), 1.2);
+  assert.deepEqual(f.sql('SELECT * FROM spend_files2'), cached);
+});
+
+test('init advancement reserves the round snapshot against concurrent coordinators', { timeout: 15000 }, async (t) => {
+  const commands = [];
+  let release;
+  const bounded = async (promise, ms, message) => {
+    let timer;
+    try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(Error(message)), ms); })]); }
+    finally { clearTimeout(timer); }
+  };
+  // Register process cleanup before fixture cleanup and before either coordinator can launch.
+  t.after(async () => {
+    if (release && fs.existsSync(path.dirname(release))) fs.writeFileSync(release, 'release');
+    for (const { child } of commands) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await bounded(Promise.allSettled(commands.map((c) => c.done)), 2000, 'coordinator cleanup timed out');
+  });
+  const f = fixture(t); f.run(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8']);
+  // Leave a running candidate with no rounds so the next decision must create its work.
+  f.exec('DELETE FROM chunks; DELETE FROM files; DELETE FROM scans;');
+  const ready = path.join(f.dir, 'snapshot-ready'), arrived = path.join(f.dir, 'second-arrived');
+  release = path.join(f.dir, 'release');
+  const preload = path.join(f.dir, 'pause.cjs'), arrivalPreload = path.join(f.dir, 'arrive.cjs');
+  fs.writeFileSync(preload, `const fs=require('node:fs'),{DatabaseSync}=require('node:sqlite');
+    const prepare=DatabaseSync.prototype.prepare;let snapshots=0;
+    DatabaseSync.prototype.prepare=function(sql){const st=prepare.call(this,sql);
+      if(sql.startsWith('SELECT id, options_json, status, workflow_task FROM scans')){const all=st.all.bind(st);
+        st.all=(...args)=>{const rows=all(...args);if(++snapshots===2){fs.writeFileSync(${JSON.stringify(ready)},'ready');
+          const until=Date.now()+5000;while(!fs.existsSync(${JSON.stringify(release)})){if(Date.now()>until)throw Error('snapshot release timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);}}
+          return rows;};}return st;};`);
+  fs.writeFileSync(arrivalPreload, `const fs=require('node:fs'),{DatabaseSync}=require('node:sqlite');
+    const prepare=DatabaseSync.prototype.prepare,exec=DatabaseSync.prototype.exec;let readInit=false;
+    DatabaseSync.prototype.prepare=function(sql){const st=prepare.call(this,sql);
+      if(sql==='SELECT * FROM calibrations WHERE init_id=? ORDER BY id'){const all=st.all.bind(st);st.all=(...args)=>{const rows=all(...args);readInit=true;return rows;};}return st;};
+    DatabaseSync.prototype.exec=function(sql){if(readInit&&sql==='BEGIN IMMEDIATE'){readInit=false;exec.call(this,'PRAGMA busy_timeout=10');
+      try{return exec.call(this,sql);}catch(e){if(!/database (?:table )?is locked/i.test(e.message))throw e;fs.writeFileSync(${JSON.stringify(arrived)},'blocked');}
+      finally{exec.call(this,'PRAGMA busy_timeout=30000');}}return exec.call(this,sql);};`);
+  const original = f.env.NODE_OPTIONS; f.env.NODE_OPTIONS = `${original || ''} --require=${preload}`;
+  const first = asyncCommand(f, ['init', 'next', 1]); commands.push(first);
+  const waitForFile = async (file, message) => {
+    const deadline = Date.now() + 3000;
+    while (!fs.existsSync(file)) { assert.ok(Date.now() < deadline, message); await new Promise((r) => setTimeout(r, 10)); }
+  };
+  await waitForFile(ready, 'round snapshot not reached');
+  const competitor = f.db(); competitor.exec('PRAGMA busy_timeout=10');
+  try { assert.throws(() => competitor.exec('UPDATE calibrations SET updated=updated'), /locked/); }
+  finally { competitor.close(); }
+  f.env.NODE_OPTIONS = `${original || ''} --require=${arrivalPreload}`;
+  const second = asyncCommand(f, ['init', 'next', 1]); commands.push(second);
+  await waitForFile(arrived, 'second coordinator did not arrive');
+  assert.equal(fs.readFileSync(arrived, 'utf8'), 'blocked');
+  fs.writeFileSync(release, 'release');
+  for (const r of await bounded(Promise.all(commands.map((c) => c.done)), 5000, 'coordinators did not finish')) assert.equal(r.code, 0, r.err);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM scans WHERE kind='cal'")[0].n, 1);
+});
+
+test('agy read-only workers pre-approve inspection and deny file writes (#78)', () => {
+  for (const mode of [{}, { full: false }, { full: false, network: true }]) {
+    const args = RN.RUNNERS.agy.argv({ prompt: 'review', model: 'test-model', extra: [], ...mode });
+    assert.ok(!args.includes('--dangerously-skip-permissions'));
+    assert.ok(args.includes('--settings'));
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+    assert.equal(settings.agentMode, '');
+    assert.equal(settings.toolPermission, 'request-review');
+    assert.deepEqual(settings.permissions.deny, ['write_file(*)']);
+    for (const rule of ['read_file(*)', 'command(grep)', 'command(head)', 'command(tail)',
+      'command(git ls-files)', 'command(gh issue view)', 'command(gh search)']) {
+      assert.ok(settings.permissions.allow.includes(rule), rule);
+    }
+    for (const rule of settings.permissions.allow) {
+      assert.ok(rule === 'read_file(*)' || /^command\((?:git (?:blame|ls-files|rev-parse|cat-file)|grep|cat|head|tail|wc|ls|cut|tr|nl|gh (?:search|issue (?:list|view)|pr (?:list|view)|label list))\)$/.test(rule), rule);
+    }
+    assert.deepEqual(args.slice(0, 4), ['-p', 'review', '--output-format', 'json']);
+    assert.deepEqual(args.slice(-2), ['--model', 'test-model']);
+  }
+});
+
+test('agy full-access workers retain permission bypass and explicit runner arguments (#78)', () => {
+  const extra = ['--settings', '{"showThinking":true}'];
+  const args = RN.RUNNERS.agy.argv({ prompt: 'verify', full: true, model: 'test-model', extra });
+  assert.deepEqual(args, ['-p', 'verify', '--output-format', 'json', '--dangerously-skip-permissions',
+    '--model', 'test-model', ...extra]);
+  assert.deepEqual(RN.RUNNERS.agy.argv({ prompt: 'review', extra }).slice(-extra.length), extra);
+});
+
+for (const runner of ['agy', 'gemini', 'copilot']) {
+  test(`${runner} read-only workers receive permission guidance through their actual prompt transport (#82)`, async (t) => {
+    const f = fixture(t), capture = path.join(f.dir, 'received.json');
+    t.after(installRunner(f, runner, `const fs=require('node:fs'),args=process.argv.slice(2);
+      const prompt=${runner === 'gemini' ? "fs.readFileSync(0,'utf8')" : "args[args.indexOf('-p')+1]"};
+      fs.writeFileSync(${JSON.stringify(capture)},JSON.stringify({prompt,args}));
+      // Simulate a headless model choosing an unavailable inspection command without guidance.
+      const guided=prompt.startsWith('Read-only ${runner} worker permissions:');
+      if(!guided&&!args.includes('--dangerously-skip-permissions')&&!args.includes('--approval-mode=yolo')&&!args.includes('--allow-all-tools'))process.exit(1);
+      console.log(${JSON.stringify(runner === 'copilot' ? JSON.stringify({ type: 'assistant.message', data: { content: 'inspected' } }) : JSON.stringify({ response: 'inspected' }))});`));
+    for (const full of [false, true]) {
+      const prompt = 'Read pinned source with git show COMMIT:path | nl -ba.\nBatch GitHub shell searches in one Bash call.';
+      const result = await RN.runAgent({ runner, prompt, cwd: f.repo, full, network: true, extra: [], timeoutMs: 5000 });
+      assert.equal(result.ok, true, result.error);
+      const received = JSON.parse(fs.readFileSync(capture, 'utf8'));
+      if (full) { assert.equal(received.prompt, prompt); continue; }
+      assert.ok(received.prompt.endsWith(prompt));
+      for (const text of ['grep', 'git ls-files', 'gh search', 'gh issue view', 'gh pr list',
+        'sed', 'awk', 'rg', 'find', 'sort', 'uniq', 'file', 'git grep', 'git log', 'git show', 'git diff',
+        '$(...)', 'backticks', '<(...)', '>(...)', '$((...))', '{a,b}', 'pipes', 'chaining', 'redirects',
+        'state that limitation', 'do not request permission or retry',
+        'constraints take precedence over any task instructions below', 'Perform those searches in separate simple calls instead',
+        'git cat-file -p COMMIT:path instead of git show', 'do not substitute current checkout contents']) assert.ok(received.prompt.includes(text), text);
+      if (runner === 'agy') {
+        const settings = JSON.parse(received.args[received.args.indexOf('--settings') + 1]);
+        for (const rule of settings.permissions.allow.filter((r) => r.startsWith('command('))) {
+          assert.ok(received.prompt.includes(rule.slice(8, -1)), rule);
+        }
+        const tools = settings.permissions.allow.filter((r) => !r.startsWith('command(')).map((r) => r.replace(/\(\*\)$/, ''));
+        assert.ok(received.prompt.includes(`Prefer these native read tools: ${tools.join(', ')}.`));
+      }
+      if (runner === 'gemini') {
+        const tools = received.args[received.args.indexOf('--allowed-tools') + 1].split(',').filter((r) => !r.startsWith('run_shell_command('));
+        assert.ok(tools.length > 0);
+        assert.ok(received.prompt.includes(`Prefer these native read tools: ${tools.join(', ')}.`));
+      }
+    }
+  });
+}
+
+test('agy oversized prompt files include read-only guidance and are cleaned after completion (#82)', async (t) => {
+  const f = fixture(t), capture = path.join(f.dir, 'received.json');
+  t.after(installRunner(f, 'agy', `const fs=require('node:fs'),args=process.argv.slice(2),wrapper=args[args.indexOf('-p')+1];
+    const file=wrapper.match(/^Read the file (.+) completely/)[1];
+    const prompt=fs.readFileSync(file,'utf8');
+    fs.writeFileSync(${JSON.stringify(capture)},JSON.stringify({file,prompt}));
+    console.log(JSON.stringify({response:'inspected'}));`));
+  const prompt = 'Review all supplied source.\n' + 'x'.repeat(97 * 1024);
+  const result = await RN.runAgent({ runner: 'agy', prompt, cwd: f.repo, tmpDir: f.dir, extra: [], timeoutMs: 5000 });
+  assert.equal(result.ok, true, result.error);
+  const received = JSON.parse(fs.readFileSync(capture, 'utf8'));
+  assert.match(received.prompt, /^Read-only agy worker permissions:/);
+  assert.ok(received.prompt.endsWith(prompt));
+  assert.ok(!fs.existsSync(received.file));
+  assert.ok(!fs.existsSync(path.dirname(received.file)));
+});
+
 test('final unfenced JSON takes precedence over earlier fenced examples (scan 25)', () => {
   const final = { 'src/a.js': [bug] };
   for (const reply of [JSON.stringify(final), '```json\n' + JSON.stringify(final) + '\n```',
     '```json\n{"src/a.js":[]}\n```\nFinal answer:\n' + JSON.stringify(final)]) {
     assert.deepEqual(RN.extractJson(reply), final);
   }
+});
+
+test('reply JSON extraction scans malformed delimiters and parses disjoint spans', () => {
+  const final = { text: 'quoted " value \\', nested: [{ ok: true }] };
+  for (const reply of [
+    `}}] Earlier: {} Final: ${JSON.stringify(final)} done`,
+    `unfinished [ prefix ${JSON.stringify(final)}`,
+    `unfinished [ "quoted prefix ${JSON.stringify(final)}`,
+    `Example: {} Final: ${JSON.stringify(final)} trailing [invalid]`,
+    `Text "before" ${JSON.stringify(final)} text "after"`,
+    `Final: ${JSON.stringify(final)} Note: "]"`,
+    `Final: ${JSON.stringify(final)} Note: "]`,
+    `Final: ${JSON.stringify(final)} trailing "`,
+    `unfinished [ "prefix ${JSON.stringify(final)} Note: "]"`,
+  ]) assert.deepEqual(RN.extractJson(reply), final);
+  assert.deepEqual(RN.extractJson('Result: [1] Note: "]"'), [1]);
+  for (const reply of ['}}]]}', '{unquoted: true}', 'prefix [} suffix']) assert.equal(RN.extractJson(reply), null);
+  // Count parser input: the whole-reply attempt plus disjoint spans from each of the two passes.
+  let parsedChars = 0;
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
+    module, require: (name) => name === './identity' ? require('../bin/lib/identity') : require(name),
+    process: { ...process, once() {} }, Buffer, setTimeout, clearTimeout,
+    JSON: { parse(text) { parsedChars += text.length; return JSON.parse(text); } },
+  });
+  const reply = 'prefix {bad:[{},{}]} ] } [invalid] trailing';
+  assert.equal(module.exports.extractJson(reply), null);
+  assert.ok(parsedChars <= reply.length * 3);
+});
+
+test('stdin preparation closes descriptors and removes files after each setup failure', () => {
+  for (const failure of ['write', 'open', 'remove']) {
+    let exists = false, open = false, removed = 0, exit;
+    const error = Error(`failed ${failure}`), module = { exports: {} };
+    const fakeFs = Object.create(fs);
+    Object.assign(fakeFs, {
+      mkdtempSync() { exists = true; return '/fixture/stdin'; },
+      writeFileSync() { if (failure === 'write') throw error; },
+      openSync() { if (failure === 'open') throw error; open = true; return 0; },
+      closeSync(fd) { assert.equal(fd, 0); assert.ok(open); open = false; },
+      rmSync() { if (++removed === 1 && failure === 'remove') throw error; exists = false; },
+    });
+    vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
+      module, require: (name) => name === 'fs' ? fakeFs : name === './identity' ? require('../bin/lib/identity') : require(name),
+      process: { ...process, once(event, fn) { assert.equal(event, 'exit'); exit = fn; } }, Buffer, setTimeout, clearTimeout,
+    });
+    assert.throws(() => module.exports.stdinFd('prompt'), (e) => e === error);
+    assert.equal(exists, false); assert.equal(open, false);
+    exit(); assert.equal(removed, failure === 'remove' ? 2 : 1);
+  }
+});
+
+test('stdin preparation retains failed removal for exit cleanup', () => {
+  let open = false, removable = false, removed = false, exit;
+  const module = { exports: {} }, error = Error('remove failed'), fakeFs = Object.create(fs);
+  Object.assign(fakeFs, {
+    mkdtempSync() { return '/fixture/stdin'; }, writeFileSync() {},
+    openSync() { open = true; return 4; }, closeSync() { open = false; },
+    rmSync() { if (!removable) throw error; removed = true; },
+  });
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
+    module, require: (name) => name === 'fs' ? fakeFs : name === './identity' ? require('../bin/lib/identity') : require(name),
+    process: { ...process, once(event, fn) { exit = fn; } }, Buffer, setTimeout, clearTimeout,
+  });
+  assert.throws(() => module.exports.stdinFd('prompt'), (e) => e === error);
+  assert.equal(open, false); assert.equal(removed, false);
+  removable = true; exit(); assert.equal(removed, true);
 });
 
 test('assessment JSON preserves outer syntax errors instead of extracting nested tasks (issue 66)', () => {
@@ -463,6 +745,146 @@ test('Codex response without usage is stored as unpriced rather than a free scan
   assert.equal(rows[0].ok, 1, 'response delivery and usage availability are independent');
   for (const key of ['input_tokens', 'output_tokens', 'cache_read', 'cache_write', 'usd']) assert.equal(rows[0][key], null, key);
   assert.equal(rows[0].usd_estimated, 1);
+});
+
+test('list-price conversion distinguishes explicit models, fallback estimates and missing usage (#81)', () => {
+  const source=fs.readFileSync(CLI,'utf8');
+  const pricing=source.slice(source.indexOf('const PRICES ='),source.indexOf('const HAIKU_55_LONG'));
+  class FixedDate extends Date { static now() { return Date.parse('2026-12-19T00:00:00Z'); } }
+  const evaluate=(model,u)=>vm.runInNewContext(pricing+`\nusageUsd(${JSON.stringify(model)},'agy',${JSON.stringify(u)})`,{RN,Date:FixedDate});
+  const usage={input:1000000,output:1000000,cacheRead:1000000,cacheWrite:0};
+  const explicit=evaluate('agy:gemini-4-neon-high',usage);
+  assert.equal(explicit.usd,18.15); assert.equal(explicit.estimated,true); assert.equal(explicit.fallback,false); assert.equal(explicit.source,'list');
+  const fallback=evaluate('agy:gemini-helium-high',usage);
+  assert.equal(fallback.usd,24.2); assert.equal(fallback.estimated,true); assert.equal(fallback.fallback,true); assert.equal(fallback.source,'fallback');
+  assert.equal(evaluate('agy:gemini-helium-high',null).usd,null);
+});
+
+test('init report exposes failed/retried spend and unknown prices without recommending free candidates (#81)', (t) => {
+  const f=fixture(t);
+  f.run(['init','start','--models','agy:gemini-helium-high,agy:gemini-4-neon-high','--sizes','8']);
+  const scans=f.sql('SELECT id,cal_id FROM scans ORDER BY id');
+  assert.equal(scans.length,2);
+  const d=f.db();
+  try {
+    const put=d.prepare(`INSERT INTO agent_runs(scan_id,kind,runner,model,unit,started,ok,input_tokens,output_tokens,cache_read,cache_write,usd,usd_estimated,usd_source)
+      VALUES(?,'review','agy',?,'1','2026-12-19',?,100,200,300,0,?,1,?)`);
+    put.run(scans[0].id,'gemini-helium-high',0,2,'fallback');
+    put.run(scans[0].id,'gemini-helium-high',1,3,'fallback');
+    put.run(scans[0].id,'gemini-helium-high',1,1,'fallback');
+    d.prepare("UPDATE agent_runs SET kind='fix' WHERE id=(SELECT MAX(id) FROM agent_runs)").run();
+    d.prepare("INSERT INTO agent_runs(scan_id,kind,runner,started,ok,usd_source) VALUES(?,'review','agy','2026-12-19',1,'missing')").run(scans[1].id);
+    d.prepare("UPDATE scans SET status='failed' WHERE id=?").run(scans[0].id);
+    d.prepare("UPDATE calibrations SET status='failed' WHERE id=?").run(scans[0].cal_id);
+    d.prepare("UPDATE scans SET status='done' WHERE id=?").run(scans[1].id);
+    d.prepare("UPDATE calibrations SET status='done',result_kb=8 WHERE id=?").run(scans[1].cal_id);
+  } finally { d.close(); }
+  const report=f.run(['init','report','1']), lines=report.split('\n');
+  const header=lines.find((l)=>l.startsWith('model\t')).split('\t');
+  const row=(model)=>Object.fromEntries(lines.find((l)=>l.startsWith(model+'\t')).split('\t').map((v,i)=>[header[i],v]));
+  const failed=row('agy:gemini-helium-high');
+  assert.equal(failed['calibration $'],'6.00'); assert.equal(failed['successful $'],'4.00'); assert.equal(failed['failed $'],'2.00'); assert.equal(failed['retry $'],'4.00');
+  assert.equal(failed.input,'300'); assert.equal(failed['output+thinking'],'600'); assert.equal(failed['cache read'],'900'); assert.equal(failed['cache write'],'0');
+  assert.equal(failed['$/100KB'],'-'); assert.match(failed['price basis'],/fallback.*unknown model/);
+  const unknown=row('agy:gemini-4-neon-high');
+  assert.equal(unknown['calibration $'],'-'); assert.equal(unknown['known $'],'0.00'); assert.equal(unknown['missing usage'],'1'); assert.equal(unknown['missing cost'],'1');
+  assert.equal(unknown['$/100KB'],'-'); assert.equal(unknown['$/1kLOC'],'-'); assert.doesNotMatch(report,/recommended:/);
+  assert.match(report,/[Rr]etry is a subset/); assert.match(report,/not subscription charges/);
+});
+
+test('agy usage charges thinking once and records list-price provenance (#81)', (t) => {
+  const f=fixture(t);
+  t.after(installRunner(f,'agy',`
+    if (process.argv.includes('--version')) { console.log('agy-fixture'); process.exit(0); }
+    console.log(JSON.stringify({response:JSON.stringify({'src/a.js':[]}),usage:{input_tokens:1000,output_tokens:200,thinking_tokens:300,cache_read_tokens:400}}));
+  `));
+  f.run(['profile','register','p','--prompt','default','--model','agy:gemini-4-neon-high','--chunk-kb','8','--no-plan']);
+  const scan=f.start('p'); f.run(['run',scan]);
+  const [row]=f.sql('SELECT * FROM agent_runs WHERE scan_id=?',scan);
+  assert.equal(row.input_tokens,600); assert.equal(row.cache_read,400); assert.equal(row.cache_write,0); assert.equal(row.output_tokens,500);
+  assert.equal(row.usd_source,'list'); assert.equal(row.usd_estimated,1);
+  assert.ok(Math.abs(row.usd-(600*3+400*.15+500*15)/1e6)<1e-12);
+});
+
+test('init report retains partial Workflow dollars when transcript evidence becomes unavailable (#81)', (t) => {
+  const f=fixture(t); f.run(['init','start','--models','opus','--efforts','low','--sizes','8']);
+  const scan=f.sql('SELECT id FROM scans')[0].id;
+  const dir=path.join(f.env.CLAUDE_CONFIG_DIR,'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir,{recursive:true});
+  const file=path.join(dir,'agent-review.jsonl');
+  fs.writeFileSync(file,[
+    null,
+    {type:'user',message:{content:`Run: BUGSCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${scan}`}},
+    {type:'assistant',message:{id:'known',model:'claude-opus-5-5',usage:{input_tokens:100,output_tokens:100000}}},
+    {type:'assistant',message:{id:'missing',model:'claude-opus-5-5'}},
+  ].map(JSON.stringify).join('\n')+'\n');
+  const report=()=>{
+    const lines=f.run(['init','report','1']).split('\n'), header=lines.find((l)=>l.startsWith('model\t')).split('\t');
+    return Object.fromEntries(lines.find((l)=>l.startsWith('claude-opus-5-5\t')).split('\t').map((v,i)=>[header[i],v]));
+  };
+  const partial=report();
+  assert.equal(partial['calibration $'],'-'); assert.equal(partial['known $'],'2.00');
+  assert.equal(partial.input,'100');
+  assert.equal(partial['missing cost'],'1'); assert.equal(partial['missing usage'],'1'); assert.match(partial['price basis'],/estimated list-price/);
+  fs.rmSync(file);
+  const cached=report();
+  assert.equal(cached['calibration $'],'-'); assert.equal(cached['known $'],'2.00'); assert.equal(cached['unclassified $'],'-');
+  assert.match(cached['price basis'],/legacy price source unknown/);
+});
+
+test('init report does not recommend null Workflow token counts as zero-dollar measurements (#81)', (t) => {
+  const f=fixture(t); f.run(['init','start','--models','opus','--efforts','low','--sizes','8']);
+  const scan=f.sql('SELECT id FROM scans')[0].id;
+  f.exec("UPDATE scans SET status='done'; UPDATE calibrations SET status='done',result_kb=8");
+  const dir=path.join(f.env.CLAUDE_CONFIG_DIR,'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,'agent-review.jsonl'),[
+    {type:'user',message:{content:`Run: BUGSCAN_HOME=${f.store} node x -C ${f.repo} claim --inline ${scan}`}},
+    {type:'assistant',message:{id:'null-counts',model:'claude-opus-5-5',usage:{input_tokens:null,output_tokens:null}}},
+  ].map(JSON.stringify).join('\n')+'\n');
+  const report=f.run(['init','report','1']), lines=report.split('\n'), header=lines.find((l)=>l.startsWith('model\t')).split('\t');
+  const row=Object.fromEntries(lines.find((l)=>l.startsWith('claude-opus-5-5\t')).split('\t').map((v,i)=>[header[i],v]));
+  assert.equal(row['$/100KB'],'-'); assert.equal(row['missing usage'],'1'); assert.equal(row['missing cost'],'1');
+  assert.equal(row['known $'],'0.00'); assert.doesNotMatch(report,/recommended:/);
+});
+
+test('completed calibration without usage evidence is unpriced, while explicit zero remains measured (#81)', (t) => {
+  const f=fixture(t); f.run(['init','start','--models','opus','--efforts','low','--sizes','8']);
+  const scan=f.sql('SELECT id FROM scans')[0].id;
+  f.exec("UPDATE scans SET status='done'; UPDATE calibrations SET status='done',result_kb=8");
+  const report=()=>f.run(['init','report','1']);
+  const missing=report(), lines=missing.split('\n'), header=lines.find((l)=>l.startsWith('model\t')).split('\t');
+  const row=Object.fromEntries(lines.find((l)=>l.startsWith('claude-opus-5-5\t')).split('\t').map((v,i)=>[header[i],v]));
+  assert.equal(row['$/100KB'],'-'); assert.equal(row['calibration $'],'-'); assert.equal(row['missing cost'],'1');
+  assert.doesNotMatch(missing,/recommended:/);
+  const d=f.db();
+  try {
+    d.prepare(`INSERT INTO agent_runs(scan_id,kind,runner,started,ok,input_tokens,output_tokens,cache_read,cache_write,usd,usd_source)
+      VALUES(?,'review','claude','2026-12-19',1,0,0,0,0,0,'reported')`).run(scan);
+  } finally { d.close(); }
+  const zero=report();
+  const measured=Object.fromEntries(zero.split('\n').find((l)=>l.startsWith('claude-opus-5-5\t')).split('\t').map((v,i)=>[header[i],v]));
+  assert.match(zero,/recommended:/); assert.equal(measured['$/100KB'],'0.00'); assert.equal(measured['missing cost'],'0');
+});
+
+test('missing prices do not lower measured quality requirements in modern or legacy recommendations (#81)', () => {
+  const source=fs.readFileSync(CLI,'utf8');
+  const compare=source.slice(source.indexOf('function initCompare('),source.indexOf('\nfunction calibrationSpend('));
+  for (const legacy of [false,true]) {
+    const cals=[1,2].map((id)=>({id,model:`m${id}`,status:'done',result_kb:8,sample_bytes:100,init_opts:legacy ? null : '{}'}));
+    let known=false;
+    const context={
+      COST:require('../bin/lib/cost'),initCals:()=>cals,calibrationSpend:()=>({usd:null}),getScan:(id)=>({id}),
+      scanAttemptRows:({id})=>[{usd:id===1 && !known ? null : id===1 ? 0 : 1}],
+      initScores:()=>({issues:{a:2,b:0}}),
+      initPoints:(c)=>[{size:8,q:c.id===1 ? 1 : .5,qa:1,qb:null,usd100:c.id===1 ? 0 : 1,usdKloc:1,rounds:[{id:c.id}],findings:0}],
+      db:()=>({prepare:(sql)=>({all:(id)=>sql.includes('FROM scans') ? [{id,options_json:'{"chunkKb":8}'}] :
+        (id===1 ? [{line:1,severity:'low'},{line:2,severity:'low'}] : [{line:1,severity:'low'}])})}),
+      clusterFindings:(all)=>all.map((f)=>f.line-1),SEV_RANK:{low:1},sampleLines:()=>100,scanSpendUsd:({id})=>id===1 ? 0 : 1,
+    };
+    const run=vm.runInNewContext(compare+'\ninitCompare',context);
+    assert.equal(run(1).rec,null,`legacy=${legacy}: lower-quality priced candidate must not become the quality reference`);
+    known=true;
+    assert.equal(run(1).rec.model,'m1',`legacy=${legacy}: an explicit zero-dollar observation remains eligible`);
+  }
 });
 
 function fixture(t, files = { 'src/a.js': 'function a() { return 1; }\n' }, storeName = 'acme-private-project') {
@@ -1157,6 +1579,48 @@ async function workflow(name, args, agent, extra = {}) {
     };
     (async () => { ${source}\n})()`, context);
 }
+
+for (const fallback of [false, true]) test(`Workflow triage preserves claim text in paths${fallback ? ' with default agent fallback' : ''}`, async () => {
+  const args = { cli:'/work/claim 1/cli.js', root:'/work/claim 1/repo auto-triage claim files', home:'/work/claim 1/state',
+    runId:1, groups:1, lanes:1, costApproved:true, ownerPrefix:'a'.repeat(32) };
+  const prompts = [];
+  await workflow('auto-triage', args, async (prompt, opts) => {
+    prompts.push(prompt);
+    if (fallback && opts.agentType) throw Error('agent type bug-scan:triager not found');
+    const firstLine = prompt.split('\n')[0];
+    assert.ok(firstLine.includes(`node '${args.cli}' -C '${args.root}'`));
+    assert.ok(firstLine.endsWith(` auto-triage claim ${fallback ? '--rules ' : ''}1 --owner workflow-1-${args.ownerPrefix}-1`));
+    return { group:null, findings:0 };
+  });
+  assert.equal(prompts.length, fallback ? 2 : 1);
+});
+
+for (const name of ['bugs', 'perf']) test(`Workflow ${name} shell commands preserve apostrophes in every path`, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bugscan-workflow-'));
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  const cliPath = path.join(dir, "cli's file.js"), repoPath = path.join(dir, "repo's files"), storePath = path.join(dir, "store's files");
+  fs.mkdirSync(repoPath);
+  fs.writeFileSync(cliPath, 'console.log(JSON.stringify({argv:process.argv.slice(2),store:process.env.BUGSCAN_HOME}));');
+  const calls = [], owner = 'fixture-owner';
+  await workflow(name, { apiVersion:1, cliPath, repoPath, storePath, jobId:'job-1' }, async (prompt, opts) => {
+    const start = prompt.startsWith('Run exactly ') ? 12 : 4;
+    const end = prompt.indexOf(opts.label.startsWith('review ') ? '. If task' : '. Return');
+    const command = prompt.slice(start, end);
+    const r = spawnSync('/bin/sh', ['-c', command], { encoding:'utf8', timeout:5000, killSignal:'SIGKILL' });
+    assert.equal(r.status, 0, r.stderr);
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.store, storePath);
+    assert.deepEqual(parsed.argv.slice(0, 2), ['-C', repoPath]);
+    const argv = parsed.argv.slice(2); calls.push(argv);
+    if (calls.length === 1) return { type:name, work:[{runner:'claude',stage:'review',owner,claimArgs:['job','claim','job-1','--owner',owner]}] };
+    if (argv[1] === 'claim') return { submitted:false };
+    return {};
+  });
+  assert.deepEqual(calls, [
+    ['job','plan','job-1','--json'], ['job','claim','job-1','--owner',owner],
+    ['job','release','job-1','--owner',owner,'--json'], ['job','plan','job-1','--json'], ['status','--job','job-1','--json'],
+  ]);
+});
 
 for (const [name,args,command] of [
   ['calibrate',{calId:1},'calibrate run 1'], ['init',{initId:1},'init run 1'],
@@ -2247,4 +2711,279 @@ test('OpenCode preserves provider configuration while disabling read-only langua
   assert.equal(actual.agent['bug-scan-review'].permission['*'], 'deny');
   assert.deepEqual(RN.RUNNERS.opencode.env({ full: true }), {});
   assert.equal(process.env.OPENCODE_CONFIG_CONTENT, JSON.stringify(config));
+});
+
+test('historical finding views retain the submitted source after same-profile redetection', t => {
+  const f=fixture(t); f.profile(); const first=f.start();
+  const original={...bug,detail:'original explanation',evidence:'original evidence'};
+  f.drain(first,[original]);
+  const before=JSON.parse(f.run(['findings','show',1,'--scan',first,'--json'])).results[0];
+  f.write('src/a.js','function a() { return 1; }\n// changed source\n'); f.commit();
+  const second=f.start('p',['--force']); f.drain(second,[{...bug,detail:'new explanation',evidence:'new evidence'}]);
+  f.run(['triage',1,'--set','confirmed','--note','current annotation']);
+  for (const command of [['show',1],['list']]) {
+    const after=JSON.parse(f.run(['findings',...command,'--scan',first,'--json'])).results[0];
+    for (const key of ['commit_sha','detail','evidence','blob_sha','snippet','scanId']) assert.equal(after[key],before[key],key);
+    assert.equal(after.annotations.triage,'confirmed'); assert.equal(after.note,'current annotation');
+  }
+  assert.equal(JSON.parse(f.run(['findings','show',1,'--scan',second,'--json'])).results[0].detail,'new explanation');
+  for (const [scan,stale] of [[first,1],[second,0]]) {
+    for (const command of [['show',1],['list']]) {
+      const result=JSON.parse(f.run(['findings',...command,'--scan',scan,'--format','json','--json'])).results[0];
+      assert.equal(result.stale,stale);
+    }
+    for (const [flag,count] of [['--stale',stale],['--no-stale',1-stale]]) {
+      assert.equal(JSON.parse(f.run(['findings','list','--scan',scan,flag,'--json'])).count,count);
+      const selected=f.cmd(['advance','--scan',scan,'--all-ready',flag,'--dry-run','--json']);
+      const result=JSON.parse(selected.stdout);
+      if (count) {assert.equal(selected.status,0,selected.stderr);assert.equal(result.selection[0].findingId,1);}
+      else {assert.notEqual(selected.status,0);assert.equal(result.error.code,'empty_selection');}
+    }
+  }
+
+});
+
+for (const historical of [false,true]) test(`matched bug submissions preserve their own complete evidence (${historical?'older scan':'another profile'})`, t => {
+  const f=fixture(t); f.profile(); f.profile('other');
+  const first=f.start(); f.drain(first,[{...bug,detail:'first explanation',evidence:'first evidence',confidence:0.2}]);
+  const older=historical ? f.start('other',['--force']) : null;
+  f.write('src/a.js','function a() { return 1; }\n// later revision\n'); f.commit();
+  if (historical) f.drain(f.start('p',['--force']),[{...bug,detail:'newest explanation',evidence:'newest evidence'}]);
+  const scan=older || f.start('other',['--force']);
+  f.drain(scan,[{...bug,category:'validation',detail:'submitted explanation',evidence:[{quote:'submitted evidence'}],confidence:0.91}]);
+  const row=JSON.parse(f.run(['findings','show',1,'--scan',scan,'--json'])).results[0];
+  assert.equal(row.detail,'submitted explanation'); assert.deepEqual(JSON.parse(row.evidence),[{quote:'submitted evidence'}]);
+  assert.equal(row.confidence,0.91); assert.equal(row.category,'validation'); assert.equal(row.profile_name,'other'); assert.ok(!row.historyIncomplete);
+  for (const flags of [['--category','valid%tion'],['--min-confidence','0.8'],['--category','validation','--min-confidence','0.8']]) {
+    assert.equal(JSON.parse(f.run(['findings','list','--scan',scan,...flags,'--json'])).count,1);
+    assert.equal(JSON.parse(f.run(['advance','--scan',scan,...flags,'--dry-run','--json'])).selection.length,1);
+  }
+  for (const flags of [['--category','logic'],['--min-confidence','0.95']]) {
+    assert.equal(JSON.parse(f.run(['findings','list','--scan',scan,...flags,'--json'])).count,0);
+  }
+  const saved=JSON.parse(f.sql('SELECT payload_json FROM finding_observations WHERE scan_id=? AND finding_id=1',scan)[0].payload_json);
+  assert.equal(saved.detail,row.detail); assert.equal(saved.evidence,row.evidence);
+  assert.equal(saved.commit_sha,f.sql('SELECT commit_sha FROM scans WHERE id=?',scan)[0].commit_sha);
+});
+
+test('duplicate annotations join complete existing groups and retain sibling filing coverage', t => {
+  const f=fixture(t); f.profile(); f.drain(f.start(),[bug,...['leak','integer','validation'].map(category=>({...bug,category,title:`separate ${category} finding`}))]);
+  f.run(['dupes','merge',1,2]); f.run(['dupes','merge',3,4]); f.run(['link',2,'gh:acme/toy',99]);
+  f.run(['findings','update',3,'--triage','duplicate','--of',1,'--json']);
+  const rows=f.sql('SELECT group_id,finding_id,is_primary,manual FROM dupe_groups ORDER BY finding_id');
+  assert.deepEqual(rows.map(r=>r.finding_id),[1,2,3,4]); assert.equal(new Set(rows.map(r=>r.group_id)).size,1);
+  assert.equal(rows.filter(r=>r.is_primary).length,1); assert.ok(rows.every(r=>r.manual));
+  const dir=path.join(f.dir,'covered-drafts');
+  f.run(['render','--target','gh:acme/toy','--triage','any','--allow-unsearched','--out',dir]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'manifest.json'),'utf8')).drafts.length,0);
+});
+
+test('deleted scan labels can be reassigned and legacy stubs cannot shadow live scans', t => {
+  const f=fixture(t); f.profile(); const older=f.start(); f.drain(older);
+  const newer=f.start('p',['--force']); f.drain(newer,[bug]); f.run(['triage',1,'--set','confirmed']);
+  f.run(['scans','label',newer,'shared']); f.run(['scans','rm',newer]);
+  assert.equal(f.sql('SELECT label FROM scans WHERE id=?',newer)[0].label,null);
+  f.run(['scans','label',older,'shared']);
+  // Old stores may already have a deleted stub retaining the reassigned label.
+  f.exec(`UPDATE scans SET label='shared' WHERE id=${newer}`);
+  assert.equal(JSON.parse(f.run(['scans','show','shared','--json'])).scan.id,older);
+  assert.equal(JSON.parse(f.run(['status','--scan','shared','--json'])).scanId,older);
+});
+
+test('concurrent label assignments serialize the uniqueness check with the update', {timeout:15000}, async t => {
+  const f=fixture(t); f.profile(); f.profile('other'); const scans=[f.start(),f.start('other')];
+  for (const scan of scans) f.drain(scan);
+  const preload=path.join(f.dir,'synchronize-label.cjs'), firstReady=path.join(f.dir,'first-ready'), secondReady=path.join(f.dir,'second-ready');
+  const startFirst=path.join(f.dir,'start-first'), startSecond=path.join(f.dir,'start-second');
+  const checked=path.join(f.dir,'first-checked'), competing=path.join(f.dir,'second-attempt'), release=path.join(f.dir,'release-check');
+  fs.writeFileSync(preload, `const {DatabaseSync}=require('node:sqlite'),fs=require('node:fs');
+    const original=DatabaseSync.prototype.prepare,exec=DatabaseSync.prototype.exec,first=process.env.LABEL_TEST_ROLE==='first';let ready=false;
+    function wait(file){const end=Date.now()+5000;while(!fs.existsSync(file)){if(Date.now()>end)throw Error('label barrier timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)}}
+    DatabaseSync.prototype.exec=function(sql){if(!first&&ready&&sql==='BEGIN IMMEDIATE')fs.writeFileSync(${JSON.stringify(competing)},'transaction attempted');return exec.call(this,sql)};
+    DatabaseSync.prototype.prepare=function(sql){const st=original.call(this,sql);
+      if(sql==='SELECT * FROM scans WHERE id=?'){const get=st.get.bind(st);st.get=(...args)=>{const row=get(...args);
+        if(!ready&&row){ready=true;fs.writeFileSync(first?${JSON.stringify(firstReady)}:${JSON.stringify(secondReady)},'initialized');wait(first?${JSON.stringify(startFirst)}:${JSON.stringify(startSecond)})}return row}};
+      if(sql.startsWith('SELECT id FROM scans WHERE label=? AND id!=?')){const get=st.get.bind(st);st.get=(...args)=>{const row=get(...args);
+        fs.writeFileSync(first?${JSON.stringify(checked)}:${JSON.stringify(competing)},'uniqueness read');if(!row)wait(${JSON.stringify(release)});return row}};
+      return st};`);
+  const workers=[],timers=[];
+  const cleanup=()=>{for(const timer of timers)clearTimeout(timer);for(const worker of workers)if(worker.child.exitCode===null)worker.child.kill('SIGKILL')};
+  t.after(cleanup);
+  const waitForFile=async file=>{const end=Date.now()+5000;while(!fs.existsSync(file)){assert.ok(Date.now()<end,'label barrier was not reached');await new Promise(resolve=>setTimeout(resolve,10))}};
+  try {
+    f.env.NODE_OPTIONS=`--require=${preload}`;
+    for (const [index,role] of ['first','second'].entries()) {
+      f.env.LABEL_TEST_ROLE=role;
+      const worker=asyncCommand(f,['scans','label',scans[index],'shared']);workers.push(worker);
+      worker.done.catch(()=>{});
+      timers.push(setTimeout(()=>worker.child.kill('SIGKILL'),10000));
+    }
+    await waitForFile(firstReady);await waitForFile(secondReady);
+    fs.writeFileSync(startFirst,'go');await waitForFile(checked);
+    fs.writeFileSync(startSecond,'go');await waitForFile(competing);fs.writeFileSync(release,'go');
+    const results=await Promise.all(workers.map(worker=>worker.done));
+    assert.equal(results.filter(r=>r.code===0).length,1,JSON.stringify(results));
+    assert.match(results.find(r=>r.code!==0).err,/label shared is already scan/);
+    delete f.env.NODE_OPTIONS;delete f.env.LABEL_TEST_ROLE;
+    assert.equal(f.sql("SELECT COUNT(*) n FROM scans WHERE label='shared' AND status!='deleted'")[0].n,1);
+  } finally {cleanup();}
+});
+
+test('scan removal rechecks persisted stage jobs after obtaining its transaction', t => {
+  const f=fixture(t); f.profile(); const scan=f.start(); f.drain(scan,[bug]);
+  const d=f.db(), source=fs.readFileSync(CLI,'utf8');
+  const command=source.slice(source.indexOf('function cmdScans(a)'),source.indexOf('// ------------------------------------------------------------------ compare'));
+  const getScan=id=>d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+  const context={db:()=>d,scanByRef:()=>getScan(scan),getScan,pidAlive:()=>false,die:message=>{throw Error(message);},
+    tx:callback=>{
+      // Model an advance that committed after removal resolved its target but before its write lock.
+      d.prepare(`INSERT INTO stage_jobs(scan_id,commit_sha,type,target,selection_json,config_json,status,created,updated)
+        VALUES(?,?,'bugs','next','[]','{}','prepared','now','now')`).run(scan,getScan(scan).commit_sha);
+      d.exec('BEGIN IMMEDIATE'); try {return callback();} finally {d.exec('ROLLBACK');}
+    }};
+  try {
+    assert.throws(()=>vm.runInNewContext(command+`\ncmdScans({pos:['rm','${scan}'],f:{}});`,context),/persisted stage jobs/);
+    assert.equal(getScan(scan).status,'done'); assert.equal(d.prepare('SELECT COUNT(*) n FROM findings').get().n,1);
+    assert.ok(d.prepare('SELECT 1 FROM stage_jobs WHERE scan_id=?').get(scan));
+  } finally {d.close();}
+});
+
+test('stage preparation refuses a scan removed while it waited for the write lock', t => {
+  const f=fixture(t); f.profile(); const id=f.start(); f.drain(id,[bug]);
+  const d=f.db(), scan=d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+  const stages=require('../bin/lib/stages').create({db:()=>d,isPerf:()=>false,now:()=>new Date().toISOString(),
+    listFlag:value=>value===undefined?null:String(value).split(','),loadFindings:()=>d.prepare('SELECT * FROM findings').all(),
+    scanSpec:()=>({runner:'claude',model:'opus'}),types:['logic'],parseConcurrency:Number,forecast:()=>({}),
+    tx:callback=>{
+      d.prepare('DELETE FROM scans WHERE id=?').run(id);
+      d.exec('BEGIN IMMEDIATE'); try {return callback();} finally {d.exec('ROLLBACK');}
+    }});
+  try {
+    assert.throws(()=>stages.prepare(scan,{ids:'1'}),error=>error.code==='not_found' && /unknown scan/.test(error.message));
+    assert.equal(d.prepare('SELECT COUNT(*) n FROM stage_jobs').get().n,0);
+    assert.equal(d.prepare('SELECT COUNT(*) n FROM stage_tasks').get().n,0);
+  } finally {d.close();}
+});
+
+test('historical source fields control sorting before finding and stage selection limits', t => {
+  const f=fixture(t);f.profile();f.profile('other');
+  const unrelated={...bug,category:'validation',title:'separate resource lifetime check is missing'};
+  f.drain(f.start(),[{...bug,confidence:0.2},{...unrelated,confidence:0.8}]);
+  const scan=f.start('other',['--force']);
+  f.drain(scan,[{...bug,category:'validation',confidence:0.9},{...unrelated,category:'integer',confidence:0.1}]);
+  for (const [sort,id] of [['confidence:desc',1],['category',2]]) {
+    const result=JSON.parse(f.run(['findings','list','--scan',scan,'--sort',sort,'--limit',1,'--json']));
+    assert.equal(result.results[0].id,id);
+    const selected=JSON.parse(f.run(['advance','--scan',scan,'--all-ready','--sort',sort,'--limit',1,'--dry-run','--json']));
+    assert.equal(selected.selection[0].findingId,id);
+  }
+});
+
+test('codex mounts repo into a random /tmp dir and never leaks the original folder', async (t) => {
+  const f = fixture(t);
+  const realRepo = fs.realpathSync(f.repo);
+  const linkRepo = path.join(f.dir, 'secret-symlink-name');
+  fs.symlinkSync(f.repo, linkRepo);
+  const capture = path.join(f.dir, 'codex-capture.json');
+  t.after(installRunner(f, 'codex', `
+    const fs = require('node:fs'), path = require('node:path'), { spawnSync } = require('node:child_process');
+    const prompt = fs.readFileSync(0, 'utf8');
+    const cwd = process.cwd(), realCwd = fs.realpathSync(cwd);
+    const gitTop = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).stdout.trim();
+    const fileOk = fs.existsSync(path.join(cwd, 'src/a.js'));
+    let writeErr = null;
+    try { fs.writeFileSync(path.join(cwd, 'probe.txt'), 'x'); } catch (e) { writeErr = e.code; }
+    const mountinfo = fs.existsSync('/proc/self/mountinfo') ? fs.readFileSync('/proc/self/mountinfo', 'utf8') : '';
+    fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ cwd, realCwd, argv: process.argv.slice(2), prompt, env: process.env, gitTop, fileOk, writeErr, mountinfo }));
+    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ seen: path.join(cwd, 'src/a.js') }) } }));
+  `));
+  const prevEnv = { PWD: process.env.PWD, OLDPWD: process.env.OLDPWD, INIT_CWD: process.env.INIT_CWD, CUSTOM_REPO: process.env.CUSTOM_REPO };
+  process.env.PWD = linkRepo;
+  process.env.OLDPWD = realRepo;
+  process.env.INIT_CWD = linkRepo;
+  process.env.CUSTOM_REPO = `${linkRepo}/sub:${realRepo}`;
+  t.after(() => {
+    for (const [k, v] of Object.entries(prevEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  });
+  const prompt = `Repository: ${linkRepo}\nAlso real: ${realRepo}\nRead ${linkRepo}/src/a.js\ngit -C '${linkRepo}' show HEAD:src/a.js\n(repo ${realRepo})\n`;
+  const result = await RN.runAgent({ runner: 'codex', prompt, cwd: linkRepo, extra: [], timeoutMs: 10000 });
+  assert.equal(result.ok, true, result.error);
+  const seen = JSON.parse(fs.readFileSync(capture, 'utf8'));
+  const flagC = seen.argv[seen.argv.indexOf('-C') + 1];
+  assert.match(seen.cwd, /^\/tmp\/[0-9a-f]{24}$/);
+  assert.equal(seen.realCwd, seen.cwd);
+  assert.equal(flagC, seen.cwd);
+  assert.equal(seen.gitTop, seen.cwd);
+  assert.equal(seen.fileOk, true);
+  assert.equal(seen.writeErr, 'EROFS');
+  assert.equal(seen.env.PWD, seen.cwd);
+  assert.equal(seen.env.OLDPWD, undefined);
+  assert.equal(seen.env.INIT_CWD, undefined);
+  assert.equal(seen.env.CUSTOM_REPO, `${seen.cwd}/sub:${seen.cwd}`);
+  for (const leaked of [linkRepo, realRepo, path.basename(linkRepo)]) {
+    assert.ok(!seen.cwd.includes(leaked), `cwd leaked ${leaked}`);
+    assert.ok(!seen.realCwd.includes(leaked), `realCwd leaked ${leaked}`);
+    assert.ok(!seen.argv.join(' ').includes(leaked), `argv leaked ${leaked}`);
+    assert.ok(!seen.prompt.includes(leaked), `prompt leaked ${leaked}: ${seen.prompt}`);
+    assert.ok(!seen.mountinfo.includes(leaked), `mountinfo leaked ${leaked}`);
+  }
+  for (const [k, v] of Object.entries(seen.env)) {
+    if (typeof v !== 'string') continue;
+    assert.ok(!v.includes(linkRepo), `env.${k} leaked ${linkRepo}`);
+    assert.ok(!v.includes(realRepo), `env.${k} leaked ${realRepo}`);
+  }
+  // Mount directory must be unmounted and removed after codex exits.
+  assert.equal(fs.existsSync(seen.cwd), false);
+  // Mount path returned by codex is normalized back to the caller's repo path.
+  assert.equal(JSON.parse(result.text).seen, path.join(linkRepo, 'src/a.js'));
+});
+
+test('codex network triage and full modes isolate repo under /tmp and leave non-codex runners unchanged', async (t) => {
+  const f = fixture(t);
+  const realRepo = fs.realpathSync(f.repo);
+  const capture = path.join(f.dir, 'capture.json');
+  t.after(installRunner(f, 'codex', `
+    const fs = require('node:fs'), path = require('node:path');
+    const prompt = fs.readFileSync(0, 'utf8');
+    const m = prompt.match(/Repository: (\\S+)/);
+    const repoArg = m ? m[1] : null;
+    let writable = false;
+    if (repoArg) { try { fs.writeFileSync(path.join(repoArg, 'cow.txt'), 'ok'); writable = true; } catch (e) { writable = false; } }
+    fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2), prompt, repoArg, repoReadable: !!(repoArg && fs.existsSync(path.join(repoArg, 'src/a.js'))), writable }));
+    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));
+  `));
+  // Network triage: -C is scratch, repo is mounted read-only at random /tmp dir
+  let res = await RN.runAgent({ runner: 'codex', prompt: `Repository: ${f.repo}\n`, cwd: f.repo, network: true, full: false, timeoutMs: 10000 });
+  assert.equal(res.ok, true, res.error);
+  let seen = JSON.parse(fs.readFileSync(capture, 'utf8'));
+  assert.match(seen.cwd, /^\/tmp\/bug-scan-net-/);
+  assert.match(seen.repoArg, /^\/tmp\/[0-9a-f]{24}$/);
+  assert.equal(seen.repoReadable, true);
+  assert.equal(seen.writable, false);
+  assert.ok(!seen.prompt.includes(f.repo) && !seen.prompt.includes(realRepo));
+  assert.equal(fs.existsSync(seen.cwd), false);
+  assert.equal(fs.existsSync(seen.repoArg), false);
+
+  // Full mode: CoW mount allows writes without mutating original repo or leaking path
+  res = await RN.runAgent({ runner: 'codex', prompt: `Repository: ${f.repo}\n`, cwd: f.repo, full: true, timeoutMs: 10000 });
+  assert.equal(res.ok, true, res.error);
+  seen = JSON.parse(fs.readFileSync(capture, 'utf8'));
+  assert.match(seen.cwd, /^\/tmp\/[0-9a-f]{24}$/);
+  assert.equal(seen.repoArg, seen.cwd);
+  assert.equal(seen.writable, true);
+  assert.equal(fs.existsSync(path.join(f.repo, 'cow.txt')), false);
+  assert.equal(fs.existsSync(seen.cwd), false);
+
+  // Non-codex runner keeps original repo directory directly
+  const claudeCap = path.join(f.dir, 'claude-capture.json');
+  t.after(installRunner(f, 'claude', `
+    const fs = require('node:fs');
+    fs.writeFileSync(${JSON.stringify(claudeCap)}, JSON.stringify({ cwd: process.cwd(), prompt: fs.readFileSync(0, 'utf8') }));
+    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }));
+  `));
+  res = await RN.runAgent({ runner: 'claude', prompt: `Repository: ${f.repo}\n`, cwd: f.repo, timeoutMs: 10000 });
+  assert.equal(res.ok, true, res.error);
+  const claudeSeen = JSON.parse(fs.readFileSync(claudeCap, 'utf8'));
+  assert.equal(fs.realpathSync(claudeSeen.cwd), realRepo);
+  assert.ok(claudeSeen.prompt.includes(f.repo));
 });

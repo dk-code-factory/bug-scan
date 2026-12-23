@@ -2,6 +2,7 @@
 const SCHEMAS=require('./submission-schemas');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const BUILTIN_STRATEGIES = require('./performance-strategies.json').strategies;
 const VIEW = require('./performance-findings');
 
@@ -748,6 +749,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     } catch (e) {
       db().prepare("UPDATE perf_details SET state='failed',error=?,owner=NULL,updated=? WHERE scan_id=? AND finding_id=? AND owner=?")
         .run(e.message, now(), scan.id, detail.finding_id, owner);
+      h.diagnostic?.({key:`assessment:${scan.id}:${detail.finding_id}:${crypto.randomUUID()}`,phase:'assessment',scanId:scan.id,code:e.code || 'assessment_failure',message:e.message});
       h.log(`assessment #${detail.finding_id} failed: ${e.message}`);
     }
   }
@@ -947,6 +949,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           h.log(e.message); process.exitCode=2; return;
         }
         db().prepare("UPDATE perf_scans SET discovery_state='failed',error=? WHERE scan_id=?").run(e.message, scan.id);
+        h.diagnostic?.({key:`discovery:${scan.id}:${crypto.randomUUID()}`,phase:'discovery',scanId:scan.id,code:e.code || 'discovery_failure',message:e.message});
         h.log(`discovery failed: ${e.message}; continue --scan ${scan.id} retries discovery`);
         process.exitCode = 1;
         return;
@@ -1082,8 +1085,9 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const score=proposed && db().prepare('SELECT * FROM perf_scores WHERE alternatives_task_id=? AND review_task_id=? AND scan_id=? AND finding_id=? AND commit_sha=?').get(alternative.id,review.id,p.scan_id,r.id,p.commit_sha);
     const scoring=score ? {...JSON.parse(score.payload_json),scan_id:p.scan_id,commit_sha:p.commit_sha,review_task_id:review.id,alternatives_task_id:alternative.id} : null;
     const context=p?.assessment?.context || null;
+    const areaIds=Array.isArray(context?.area_ids) ? context.area_ids : [];
     const plan=p && getScan(p.scan_id).plan_json ? catalogPlan(JSON.parse(getScan(p.scan_id).plan_json)) : null;
-    const areas=plan?.areas.filter((a)=>context?.area_ids.includes(a.id)) || [];
+    const areas=plan?.areas.filter((a)=>areaIds.includes(a.id)) || [];
     const evaluated=scoring?.alternatives.find((a)=>a.alternative_id===scoring.selected_fix);
     const o = p && db().prepare('SELECT severity,title,line,end_line,category,confidence FROM seen WHERE finding_id=? AND scan_id=?').get(r.id, p.scan_id);
     const recommendation = VIEW.recommendation(p);
@@ -1099,7 +1103,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       confirmation: p?.confirmation || 'pending', recommendation, next_action: recommendation.action,
       benefit: alt?.benefit || { evidence: 'unknown' }, estimated_loc: alt?.loc || null,
       score:scoring?.score ?? null,baseline_score:0,scoring,scoring_type:context?.scoring_type || null,areas,
-      area_ids:context?.area_ids || [],components:[...new Set(areas.map((a)=>a.component))],
+      area_ids:areaIds,components:[...new Set(areas.map((a)=>a.component))],
       trigger:context?.trigger || null,hot_path_relationship:context?.relationship || null,
       production_loc:evaluated?.inputs.production_loc || alt?.production_loc || null,score_status:scoring?.status || (reviewed?.confirmation==='inconclusive'?'unresolved':'unavailable') };
   }
@@ -1255,7 +1259,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       const results = await Promise.allSettled(discoveries.slice(i, i + phaseLanes).map(async (t) => {
         let s = getScan(t.scan_id);
         if (h.pidAlive(s.workflow_task)) throw new Error(`trial scan ${s.id} already has a runner`);
-        if (s.status === 'stopped' || s.status === 'active' && !s.workflow_task) h.cmdContinue({ pos: [], f: { scan: String(s.id) } });
+        if (s.status === 'stopped' || s.status === 'active') h.cmdContinue({ pos: [], f: { scan: String(s.id) } });
         s = getScan(s.id);
         if (s.status === 'active') await h.cmdRun({ pos: [String(s.id)], f: { 'discovery-only': true } });
       }));
@@ -1270,7 +1274,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       // A failed discovery is resumable on the next invocation, never immediately retried
       // or converted to a repository-wide review by this execution.
       if (state(s.id)?.discovery_state !== 'done') return;
-      if (s.status === 'stopped' || s.status === 'active' && !s.workflow_task) h.cmdContinue({ pos: [], f: { scan: String(s.id) } });
+      if (s.status === 'stopped' || s.status === 'active') h.cmdContinue({ pos: [], f: { scan: String(s.id) } });
       s = getScan(s.id);
       if (s.status === 'active') await h.cmdRun({ pos: [String(s.id)], f: {} }, acquire);
     }));

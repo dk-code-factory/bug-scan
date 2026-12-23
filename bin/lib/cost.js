@@ -45,7 +45,7 @@ function migrate(d) {
     }
   }
   const cols = d.prepare('PRAGMA table_info(agent_runs)').all().map((c) => c.name);
-  for (const name of ['cost_operation', 'cost_stage']) if (!cols.includes(name)) {
+  for (const name of ['cost_operation', 'cost_stage', 'usd_source']) if (!cols.includes(name)) {
     try { d.exec(`ALTER TABLE agent_runs ADD COLUMN ${name} TEXT`); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
   }
 }
@@ -71,13 +71,49 @@ function estimate(spec, local = [], shared = [], price) {
     const prior=EMPIRICAL.rates[`${spec.mode || 'bug'}:${candidateStage ? 'assessment' : proxy ? 'triage' : spec.stage}`] || EMPIRICAL.rates['bug:review'];
     basis = `bundled empirical token rates (${prior.observations} observations) scaled by production LOC/candidates${proxy ? '; triage proxy for uncalibrated isolated verification' : ''}`;
     usage = Object.fromEntries(TOKEN_KEYS.map((k) => [k,Math.round(units*prior.usage[k])]));
+    // These adapters report cache reads but no separately billed cache creation. Preserve
+    // the pooled prompt volume by charging those tokens as ordinary uncached input.
+    const runner=spec.runner || String(spec.model || '').split(':')[0];
+    if (['codex','gemini','agy','copilot'].includes(runner)) {
+      usage.input+=usage.cacheWrite; usage.cacheWrite=0;
+    }
+    basis+='; pooled cold-start rates, no comparable model/effort history; output includes thinking when reported by the runner';
     const priced=price(spec.model,spec.runner,usage);
     if (candidateStage) basis+='; legacy combined-assessment proxy until separate-stage history is available';
-    if (priced.estimated) basis+='; fallback list pricing for unresolved model';
+    if (priced.source) basis+='; estimated list-price equivalent, not a vendor-reported charge';
+    if (priced.fallback ?? priced.estimated) basis+='; fallback list pricing for unresolved model';
     usd = priced.usd; range = [usd * .25, usd * 4];
   }
   return { ...spec, signature: key, usage, tokens: TOKEN_KEYS.reduce((n,k) => n + usage[k], 0), usd, range,
     basis, observations: history.length, missingObservations: [...local, ...shared].filter((x) => x.signature === key && x.missing > 0).length };
+}
+// Input order is ledger order. Repeated calls for the same chunk and validator repair
+// calls are retry spend, a subset of the successful/failed totals, never added twice.
+function summarizeAttempts(rows) {
+  const result={usage:{input:0,output:0,cacheRead:0,cacheWrite:0},knownUsd:0,missingUsage:0,missingUsd:0,
+    successfulUsd:0,failedUsd:0,unclassifiedUsd:0,retryUsd:0,sources:{reported:0,list:0,fallback:0,legacy:0},sourceCounts:{reported:0,list:0,fallback:0,legacy:0}};
+  const seen=new Set(), incomplete=new Set();
+  for (const r of rows) {
+    const key=r.unit == null ? null : JSON.stringify([r.scan_id,r.unit]);
+    const retry=r.kind === 'fix' || key !== null && seen.has(key);
+    if (key !== null) seen.add(key);
+    const category=r.ok === 1 ? 'successfulUsd' : r.ok === 0 ? 'failedUsd' : 'unclassifiedUsd';
+    const counts={input:r.input_tokens,output:r.output_tokens,cacheRead:r.cache_read,cacheWrite:r.cache_write};
+    if (TOKEN_KEYS.some((k) => counts[k] == null)) result.missingUsage++;
+    for (const k of TOKEN_KEYS) result.usage[k]+=(k === 'input' ? counts[k] ?? r.known_input_tokens : counts[k]) || 0;
+    if (r.usd == null) {
+      result.missingUsd++; incomplete.add(category); if (retry) incomplete.add('retryUsd');
+    }
+    const amount=r.usd ?? r.known_usd;
+    if (amount == null) continue;
+    result.knownUsd+=amount; result[category]+=amount;
+    if (retry) result.retryUsd+=amount;
+    const source=r.usd_source || (r.usd_estimated ? 'fallback' : 'legacy');
+    const resolved=Object.hasOwn(result.sources,source) ? source : 'legacy';
+    result.sources[resolved]+=amount; result.sourceCounts[resolved]++;
+  }
+  for (const category of incomplete) result[category]=null;
+  return {...result,usd:result.missingUsd ? null : result.knownUsd};
 }
 class ApprovalRequired extends Error {
   constructor(operation, stage) { super(`cost approval required: run cost approve ${operation} ${stage}, then resume the original command`); this.code = 'COST_APPROVAL'; this.operation=operation; this.stage=stage; }
@@ -148,4 +184,4 @@ function replay(observations, price, limit = DEFAULT_THRESHOLD, options = {}) {
   }
   return result;
 }
-module.exports = { EMPIRICAL, DEFAULT_THRESHOLD, threshold, userFile, readUser, writeUser, effective, migrate, signature, estimate, admit, notice, ApprovalRequired, replay };
+module.exports = { EMPIRICAL, DEFAULT_THRESHOLD, threshold, userFile, readUser, writeUser, effective, migrate, signature, estimate, summarizeAttempts, admit, notice, ApprovalRequired, replay };
