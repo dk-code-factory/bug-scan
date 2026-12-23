@@ -22,7 +22,24 @@ function prepare(runner,submission,{repository,sourceDirectories=[]}={}) {
   if(runner==='copilot') args.push('--additional-mcp-config',`@${config}`,...tools.flatMap((t)=>['--allow-tool',`${NAME}(${t})`]));
   if(['gemini','agy','cursor'].includes(runner)) {
     cwd=path.join(directory,'workspace'); fs.mkdirSync(cwd,{mode:0o700});
-    const relative={gemini:'.gemini/settings.json',agy:'.agents/mcp_config.json',cursor:'.cursor/mcp.json'}[runner];
+  }
+  if(runner==='agy') {
+    // agy 1.6.3 ignores workspace MCP files. Give each embedded server its own
+    // global config and reuse only the CLI's sign-in, without copying credentials.
+    const home=os.homedir();
+    env.HOME=path.join(directory,'home');
+    const gemini=path.join(env.HOME,'.gemini');
+    fs.mkdirSync(path.join(gemini,'config'),{recursive:true,mode:0o700});
+    fs.copyFileSync(config,path.join(gemini,'config','mcp_config.json'));
+    const session='antigravity-unified-session';
+    const login=path.join(home,'.gemini',session);
+    if(fs.existsSync(login)) fs.symlinkSync(login,path.join(gemini,session));
+    // Keep gh issue lookups working in triage after changing HOME.
+    env.GH_CONFIG_DIR=process.env.GH_CONFIG_DIR || path.join(process.env.XDG_CONFIG_HOME || path.join(home,'.config'),'gh');
+    args.push('--no-server');
+  }
+  if(runner==='gemini' || runner==='cursor') {
+    const relative={gemini:'.gemini/settings.json',cursor:'.cursor/mcp.json'}[runner];
     const file=path.join(cwd,relative);fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
     const included=runner==='gemini' ? [...new Set([repository,...sourceDirectories].filter(Boolean).map((dir)=>fs.realpathSync(dir)))] : [];
     fs.writeFileSync(file,JSON.stringify({mcpServers:{[NAME]:{...server,...(runner==='gemini'?{trust:true,includeTools:tools}:{})}},
@@ -39,7 +56,7 @@ function prepare(runner,submission,{repository,sourceDirectories=[]}={}) {
     env.OPENCODE_CONFIG_CONTENT=JSON.stringify({...base,mcp:{...base.mcp,[NAME]:{type:'local',command:[server.command,...server.args],enabled:true}},agent:{...base.agent,'bug-scan-review':{...base.agent?.['bug-scan-review'],mode:'primary',permission}}});
     env.OPENCODE_PERMISSION=JSON.stringify(permission);
   }
-  return {directory,credentialFile,server,args,env,cwd,cleanup:()=>fs.rmSync(directory,{recursive:true,force:true})};
+  return {directory,credentialFile,server,tools,args,env,cwd,cleanup:()=>fs.rmSync(directory,{recursive:true,force:true})};
   } catch(error) {fs.rmSync(directory,{recursive:true,force:true});throw error;}
 }
 function probe(config) {

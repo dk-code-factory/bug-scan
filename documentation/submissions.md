@@ -14,6 +14,12 @@ in-flight sessions finish and sibling scans keep their sessions. Configuration i
 Claude `--mcp-config`; Codex per-invocation `mcp_servers` overrides; Copilot
 `--additional-mcp-config`; private scratch workspaces for Gemini, Antigravity and Cursor;
 and OpenCode's isolated configuration. Shared settings and scanned repositories are not edited.
+
+Antigravity workers run with `--no-server` and a temporary `HOME` so each worker loads its own
+`~/.gemini/config/mcp_config.json`. They link the existing Antigravity unified sign-in file
+and preserve the GitHub CLI configuration path for triage. User MCP servers and plugins
+under the original home are unavailable in these sessions.
+
 Gemini's scratch settings include the repository and explicit supervisor-supplied pinned-source
 directories as workspace roots for native reads, including prepared verification worktrees. Scan
 workers receive a pinned tracked-source mirror. The parent state directory is not included, and

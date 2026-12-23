@@ -264,7 +264,8 @@ const RUNNERS = {
     bins: ['agy'], vendor: 'google', stdin: false,
     argv: (o) => ['-p', o.prompt, '--output-format', 'json', ...(o.full ? ['--dangerously-skip-permissions']
       : ['--settings', JSON.stringify({ agentMode: '', toolPermission: 'request-review', permissions: {
-        allow: [...RO_NATIVE_TOOLS.agy.map((tool) => `${tool}(*)`), ...RO_CMDS.map((c) => `command(${c})`)], deny: ['write_file(*)'],
+        allow: [...RO_NATIVE_TOOLS.agy.map((tool) => `${tool}(*)`), ...RO_CMDS.map((c) => `command(${c})`),
+          ...(o.submissionTools || []).map((tool) => `mcp(${SUBMISSION_CONFIG.NAME}/${tool})`)], deny: ['write_file(*)'],
       } })]),
       ...(o.model ? ['--model', o.model] : []), ...extraArgs('agy', o)],
     parse(stdout) {
@@ -850,7 +851,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
     if (promptFile) { try { fs.unlinkSync(promptFile); } catch (e) { /* already gone */ } }
     if (ownDir) { try { fs.rmSync(ownDir, { recursive: true, force: true }); } catch (e) { /* already gone */ } promptDirs.delete(ownDir); }
   };
-  const o = { prompt: p, model, effort, cwd, full, network, extra };
+  const o = { prompt: p, model, effort, cwd, full, network, extra, submissionTools: submissionConfig?.tools };
   let args = r.argv(o);
   if (runner === 'codex' && !model) model = codexArgumentModel(extraArgs(runner, o));
   if(submissionConfig) {

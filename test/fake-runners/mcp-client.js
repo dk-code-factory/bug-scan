@@ -10,7 +10,7 @@ function config(runner,args) {
     return entries.length?Object.fromEntries(entries):null;
   }
   if(runner==='opencode') {const s=JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}').mcp?.bug_scan_submission;return s?{command:s.command[0],args:s.command.slice(1)}:null;}
-  const file={gemini:'.gemini/settings.json',agy:'.agents/mcp_config.json',cursor:'.cursor/mcp.json'}[runner];
+  const file={gemini:'.gemini/settings.json',agy:path.join(require('node:os').homedir(),'.gemini/config/mcp_config.json'),cursor:'.cursor/mcp.json'}[runner];
   if(file && fs.existsSync(path.resolve(file)))return JSON.parse(fs.readFileSync(file)).mcpServers.bug_scan_submission;
   return null;
 }
