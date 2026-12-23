@@ -2906,7 +2906,7 @@ function initCompare(initId, truth) {
     // not finished (pruned, failed, running): its best measured point
     if (!p && pts.length) p = [...pts].sort((x, y) => y.q - x.q || x.usd100 - y.usd100)[0];
     const spend=calibrationSpend(c.id);
-    const priced=p && Number.isFinite(p.usd100);
+    const priced=p && Number.isFinite(p.usd100) && COST.summarizeAttempts(p.rounds.flatMap((r) => scanAttemptRows(getScan(r.id)))).usd !== null;
     const row = { model: c.model, effort: c.effort || null, status: c.status, chunkKb: p ? p.size : null, qa: p ? p.qa : null, qb: p ? p.qb : null,
       quality: p ? p.q : 0, usdPer100Kb: priced ? p.usd100 : null, usdPerKloc: priced ? p.usdKloc : null, calibrationUsd: spend.usd,
       spend, findings: p ? p.findings : 0, decision: c.decision };
