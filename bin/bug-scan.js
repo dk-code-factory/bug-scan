@@ -850,6 +850,10 @@ function runRecord(p, extra = {}) {
 
 /** The registered spec of a scan (null for calibration rounds). */
 function scanSpec(scan) { const p = profileById(scan.profile_id); return p ? p.spec : null; }
+/** Effective runner of a scan (profile spec, stored options, or model prefix for calibration rounds). */
+function scanRunner(scan, spec = scanSpec(scan), so = JSON.parse(scan.options_json)) {
+  return spec?.runner || so.runner || RN.splitModel(spec?.model || so.model).runner || null;
+}
 /** Review-focus text a scan's reviewers get: the profile's frozen copy; calibration rounds use the prompt library. */
 function scanPromptText(scan) {
   const s = scanSpec(scan);
@@ -1911,6 +1915,8 @@ function cmdClaim(a) {
   const { scan, c, items } = got;
   const spec = scanSpec(scan);
   const so = JSON.parse(scan.options_json);
+  const codex = scanRunner(scan, spec, so) === 'codex';
+  const performance = isPerf(scan);
   // the whole prompt is assembled first: its hash and its non-code context are recorded with the chunk
   const buf = [];
   const emitL = (s) => buf.push(s);
@@ -1956,10 +1962,11 @@ function cmdClaim(a) {
     // a headless runner agent (--reply) gets the variant that answers instead of submitting. A registered
     // profile carries its own copy, so a plugin upgrade does not change a profile's review.
     const frozen = spec && spec.reviewer ? (a.f.reply ? spec.reviewer.reply : spec.reviewer.agent) : null;
-    const text = frozen || pluginText(a.f.reply ? 'prompts/reviewer.md' : 'agents/reviewer.md');
+    let text = frozen || pluginText(a.f.reply ? 'prompts/reviewer.md' : 'agents/reviewer.md');
+    if (text && codex && !performance) text = text.replace(/,\s*type\s*\(one of the[\s\S]*?fixed types[^)]*\)/i, '');
     if (text) { emitL('== REVIEWER INSTRUCTIONS =='); emitL(text); }
   }
-  renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emitL });
+  renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emitL, codex, performance });
   const text = buf.join('\n');
   db().prepare('UPDATE chunks SET context_json=COALESCE(?,context_json), prompt_sha=? WHERE id=?').run(
     so.replay && prevCtx ? null : JSON.stringify({ ...(isPerf(scan) ? { discovery: perf.state(scanId).plan_hash, callPaths: perf.reviewContext(scan, items) } : {}), unitHint: unit && unit.hint ? unit.hint : null, dismissed: dismissedText || null }),
@@ -1968,7 +1975,11 @@ function cmdClaim(a) {
 }
 
 /** Code (inline or as files to read) and the submit/reply instructions of a claimed chunk. */
-function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emitL }) {
+function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emitL, codex = false, performance = isPerf(scan) }) {
+  const typeField = codex ? (performance ? '"type":"performance",' : '') : '"type":"<type>",';
+  const typeAndCategory = codex
+    ? 'category: your own short free-form tag (e.g. "nil-deref", "fd-leak").'
+    : `type: exactly one of\n${typeList()}\ncategory: your own short free-form tag (e.g. "nil-deref", "fd-leak").`;
   if (a.f.inline) {
     const keys = `{${items.map((it) => JSON.stringify(it.slice !== undefined ? `${it.path}#${it.slice}` : it.path) + ': [ ]').join(', ')}}`;
     const submitHelp = () => {
@@ -1979,8 +1990,8 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
         emitL('== SUBMIT (once, after reviewing everything) ==');
         emitL(`${cliPrefix()} submit ${scanId} ${c.id}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''} <<'EOF'\n${keys}\nEOF`);
       }
-      emitL('Each key maps to that file\'s confirmed findings: [] if none, else objects {"line":N,"end_line":N,"severity":"critical|high|medium|low","type":"<type>","category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0}.');
-      emitL(`type: exactly one of\n${typeList()}\ncategory: your own short free-form tag (e.g. "nil-deref", "fd-leak").`);
+      emitL(`Each key maps to that file's confirmed findings: [] if none, else objects {"line":N,"end_line":N,"severity":"critical|high|medium|low",${typeField}"category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0}.`);
+      emitL(typeAndCategory);
     };
     const texts = items.map((it) => {
       const lines = catBlob(blobs.get(it.path)).split('\n');
@@ -2019,9 +2030,9 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
     emitL(`- ${it.path}${rng}\n    read: ${how}`);
   }
   emitL('== SUBMIT (once per file/slice above, as soon as you finish it) ==');
-  emitL(`${cliPrefix()} submit ${scanId} ${c.id}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''} --file <path> [--slice <k>] <<'EOF'\n[ {"path":"...","line":N,"end_line":N,"severity":"critical|high|medium|low","type":"<type>","category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0} ]\nEOF`);
+  emitL(`${cliPrefix()} submit ${scanId} ${c.id}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''} --file <path> [--slice <k>] <<'EOF'\n[ {"path":"...","line":N,"end_line":N,"severity":"critical|high|medium|low",${typeField}"category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0} ]\nEOF`);
   emitL('Submit [] for a file with no confirmed issues.');
-  emitL(`type: exactly one of\n${typeList()}\ncategory: your own short free-form tag (e.g. "nil-deref", "fd-leak").`);
+  emitL(typeAndCategory);
 }
 
 function normTitle(t) { return String(t).toLowerCase().replace(/[`'"]/g, '').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim(); }
@@ -3684,7 +3695,7 @@ function limitLines(scan) {
       : `5-hour window: unknown — no status-line snapshot (limit ${o.max5hPct}%)`);
   }
   const why = cfgGet(`stop_reason:${scan.id}`);
-  if (why) lines.push(`stopped by limit: ${why}`);
+  if (why) lines.push(/^Codex Daybreak\b/.test(why) ? `stopped: ${why}` : `stopped by limit: ${why}`);
   return lines;
 }
 
@@ -5998,9 +6009,18 @@ function submitCommand(args, payload) {
     return {output:CAPTURE.join('\n'),payload};
   } finally { CAPTURE=saved; SERVICE_ACTIVE=active; }
 }
+const CODEX_DAYBREAK_RE = /flagged for possible cybersecurity[\s-]risk|apply for daybreak access|\bcybersecurity[\s-]risk\b[\s\S]{0,300}\bdaybreak\b|\bdaybreak\b[\s\S]{0,300}\bcybersecurity[\s-]risk\b|cybersecurity[\s-]risk\s+(?:classifier|filter|policy|refusal|block)|request(?:\s+was)?\s+(?:blocked|flagged|rejected)\s+(?:for|due to)\s+(?:possible\s+)?cybersecurity[\s-]risk/i;
+const DAYBREAK_MIN_SAMPLES = 10;
+const DAYBREAK_MAX_PCT = 30;
+
+function isCodexDaybreakFailure(runner, r) {
+  if (runner !== 'codex' || !r || r.ok) return false;
+  return [r.error, r.text, r.stderrTail].some((s) => typeof s === 'string' && CODEX_DAYBREAK_RE.test(s));
+}
+
 async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, produce = null }) {
   if(produce) {
-    const r=await produce(); if(!r.ok) return r;
+    const r=await produce(); if(!r.ok) return { ...r, daybreak: isCodexDaybreakFailure(ctx.runner, r) };
     // Ensemble results already came through independently validated tools.
     try { return {ok:true,json:r.result,out:submitCommand(submitArgs,r.result).output}; }
     catch(e) { return {ok:false,error:e.message,invalidReply:true}; }
@@ -6019,7 +6039,7 @@ async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, produce = nul
     tasks=ids.map((id)=>({id,schema:{type:'object'},submit:(payload)=>submitCommand([...submitArgs,'--partial'],[payload])}));
   }
   const r=await agentCall({ctx,prompt,kind,unit,submission:{owner,tasks,format}});
-  if(!r.ok) return {ok:false,error:r.error,invalidReply:!!r.submission,exhausted:r.submission?.tasks.some((t)=>!t.accepted && t.attempts>=3)};
+  if(!r.ok) return {ok:false,error:r.error,text:r.text,stderrTail:r.stderrTail,invalidReply:!!r.submission,exhausted:r.submission?.tasks.some((t)=>!t.accepted && t.attempts>=3),daybreak:isCodexDaybreakFailure(ctx.runner, r)};
   const json=format==='map'?Object.fromEntries(r.submitted.map((t)=>[t.taskId,t.result.payload])):r.submitted.flatMap((t)=>t.result.payload);
   return {ok:true,json,out:r.submitted.map((t)=>t.result.output).join('\n')};
 }
@@ -6069,22 +6089,44 @@ function onStopSignals() {
 
 /** Reviewer lanes over one scan until no chunk is left (or 2 failures in a row on a lane). */
 async function reviewLanes(scanId, ctx, lanes) {
-  const res = { chunks: 0, findings: 0, failed: 0 };
+  const res = { chunks: 0, findings: 0, failed: 0, daybreak: 0, daybreakStopped: false, daybreakStopReason: null };
   const at = costs.parent({ ...ctx, scanId }, 'review');
   costs.ensure(at.operation, at.stage);
-  log(`reviewing ${pendingChunks(scanId)} chunk(s) in ${lanes} lane(s)`);
+  const initialPending = pendingChunks(scanId);
+  const laneCount = Math.max(1, lanes);
+  const daybreakMinSamples = Math.min(Math.max(DAYBREAK_MIN_SAMPLES, laneCount), Math.max(1, initialPending));
+  log(`reviewing ${initialPending} chunk(s) in ${lanes} lane(s)`);
   const attempts = new Map();
   let started = 0;
   const c0 = { ...ctx, scanId };
-  await Promise.all(Array.from({ length: Math.max(1, lanes) }, async () => {
+  const checkDaybreakThreshold = () => {
+    if (res.daybreakStopped || !res.daybreak) return false;
+    const total = res.chunks + res.failed;
+    if (total < daybreakMinSamples) return false;
+    if (res.daybreak * 100 < total * DAYBREAK_MAX_PCT) return false;
+    const pct = ((res.daybreak / total) * 100).toFixed(1).replace(/\.0$/, '');
+    const reason = `Codex Daybreak/cybersecurity-risk failure rate ${pct}% (${res.daybreak}/${total} runs) reached or exceeded the ${DAYBREAK_MAX_PCT}% tolerance threshold`;
+    res.daybreakStopped = true;
+    res.daybreakStopReason = reason;
+    if (getScan(scanId)?.status === 'active') setScanStatus(scanId, 'stopped');
+    cfgSet(`stop_reason:${scanId}`, reason);
+    recordDiagnostic({ key: `daybreak-threshold:scan-${scanId}:${Date.now()}`, phase: 'review', code: 'daybreak_threshold', message: reason, scanId });
+    log(`stopped: ${reason}`);
+    return true;
+  };
+  await Promise.all(Array.from({ length: laneCount }, async () => {
     let failures = 0;
-    while (started < MAX_WORKERS_PER_RUN && !STOPPING) {
+    while (started < MAX_WORKERS_PER_RUN && !STOPPING && !res.daybreakStopped) {
       started++;
       const owner = `${runnerTask()}:review:${scanId}:${started}`;
       const c = self(['claim', '--inline', '--rules', '--reply', String(scanId), '--owner', owner]);
       if (!c.ok) { log(`claim failed: ${c.err}`); if (++failures >= 2) break; continue; }
       if (/^NONE/.test(c.out.trim())) { const why = c.out.trim().match(/^NONE \((.*)\)/); if (why) log(`no more chunks: ${why[1]}`); break; }
       const chunkId = Number((c.out.match(/^CHUNK (\d+)/m) || [])[1]);
+      if (res.daybreakStopped) {
+        if (!STOPPING) releaseChunk(scanId, chunkId, new Map(), owner);
+        break;
+      }
       INFLIGHT.chunks.set(chunkId, { scanId, owner });
       const keys = unresolvedChunkItems(scanId,JSON.parse(db().prepare('SELECT items_json FROM chunks WHERE id=?').get(chunkId).items_json)).map((it)=>it.path+(it.slice!==undefined?'#'+it.slice:''));
       const scan = getScan(scanId), ensemble = isPerf(scan) && scanSpec(scan).performance.strategy === 'ensemble';
@@ -6097,12 +6139,27 @@ async function reviewLanes(scanId, ctx, lanes) {
         const n = Object.values(r.json).reduce((s, v) => s + (Array.isArray(v) ? v.length : 0), 0);
         res.findings += n;
         log(`chunk ${chunkId}: ${keys.length} file(s), ${n} finding(s)`);
+        if (checkDaybreakThreshold()) break;
       } else {
+        if (res.daybreakStopped && /^scan \d+ is stopped\b/.test(String(r.error || ''))) {
+          if (!STOPPING) releaseChunk(scanId, chunkId, new Map(), owner);
+          break;
+        }
         if (ensemble && r.invalidReply) perf.invalidateReviews(scan, chunkId);
         res.failed++;
-        log(`chunk ${chunkId} failed: ${String(r.error).split('\n')[0].slice(0, 300)}`);
-        if (!STOPPING) releaseChunk(scanId, chunkId, r.exhausted ? new Map([[chunkId,1]]) : attempts, owner);
-        if (++failures >= 2) { log('lane stops after 2 failures in a row'); break; }
+        if (r.daybreak) {
+          res.daybreak++;
+          const total = res.chunks + res.failed;
+          const detail = [r.error, r.text, r.stderrTail].find((s) => typeof s === 'string' && CODEX_DAYBREAK_RE.test(s)) || r.error;
+          log(`chunk ${chunkId} skipped (Codex Daybreak/cybersecurity-risk refusal; ${res.daybreak}/${total} runs): ${String(detail).split('\n')[0].slice(0, 300)}`);
+          if (!STOPPING) releaseChunk(scanId, chunkId, new Map([[chunkId, 1]]), owner);
+          if (checkDaybreakThreshold()) break;
+        } else {
+          log(`chunk ${chunkId} failed: ${String(r.error).split('\n')[0].slice(0, 300)}`);
+          if (!STOPPING) releaseChunk(scanId, chunkId, r.exhausted ? new Map([[chunkId, 1]]) : attempts, owner);
+          if (checkDaybreakThreshold()) break;
+          if (++failures >= 2) { log('lane stops after 2 failures in a row'); break; }
+        }
       }
     }
   }));
@@ -6205,9 +6262,15 @@ async function cmdRun(a, acquire = null) {
   if (isPerf(scan)) {
     ctx.discoveryOnly = !!a.f['discovery-only'];
     if (acquire) ctx.acquire = acquire;
-    await perf.execute(scan, ctx, lanesMax, (sharedCtx) => reviewLanes(scan.id, sharedCtx, lanesMax));
+    let reviewResult = null;
+    await perf.execute(scan, ctx, lanesMax, async (sharedCtx) => {
+      reviewResult = await reviewLanes(scan.id, sharedCtx, lanesMax);
+      return reviewResult;
+    });
     if (getScan(scan.id).workflow_task === runnerTask()) db().prepare('UPDATE scans SET workflow_task=NULL WHERE id=?').run(scan.id);
+    if (reviewResult?.daybreakStopped) process.exitCode = 1;
     scanSummary(getScan(scan.id)).forEach(out);
+    limitLines(getScan(scan.id)).forEach(out);
     return;
   }
   if (so.planFrom && !so.planAdopted) {
@@ -6247,12 +6310,14 @@ async function cmdRun(a, acquire = null) {
   }
   const workers = pendingChunks(scan.id);
   const lanes = Math.min(lanesMax, Math.max(1, workers));
-  const r = workers ? await reviewLanes(scan.id, ctx, lanes) : { chunks: 0, findings: 0, failed: 0 };
+  const r = workers ? await reviewLanes(scan.id, ctx, lanes) : { chunks: 0, findings: 0, failed: 0, daybreak: 0, daybreakStopped: false };
   const cur = getScan(scan.id);
   if (cur.workflow_task === runnerTask()) db().prepare('UPDATE scans SET workflow_task=NULL WHERE id=?').run(scan.id);
-  log(`done: ${r.chunks} chunk(s) reviewed, ${r.findings} finding(s), ${r.failed} failed agent(s)`);
+  const dbk = r.daybreak ? `, ${r.daybreak} Daybreak-skipped` : '';
+  log(`done: ${r.chunks} chunk(s) reviewed, ${r.findings} finding(s), ${r.failed} failed agent(s)${dbk}`);
   scanSummary(getScan(scan.id)).forEach((l) => out(l));
   limitLines(getScan(scan.id)).forEach((l) => out(l));
+  if (r.daybreakStopped) { process.exitCode = 1; return; }
   if (pendingChunks(scan.id) && getScan(scan.id).status === 'active') out('chunks remain — `continue` then `run` again');
 }
 

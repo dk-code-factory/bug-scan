@@ -905,7 +905,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       const r=await agentCall({ctx,prompt:pass.prompt,kind:'review',unit:`${chunkId}:${pass.strategy}`,
         submission:{owner:chunk.owner,cacheKey:recoveryKey,tasks:[{id:`${chunkId}:${pass.strategy}`,schema:pass.units ? {type:'object',required:['findings','coverage'],properties:{findings:SCHEMAS.findings(keys),coverage:{type:'array'}}} : SCHEMAS.findings(keys),
           owns:()=>!!db().prepare("SELECT 1 FROM chunks WHERE id=? AND scan_id=? AND state='claimed' AND owner=?").get(chunkId,scan.id,chunk.owner),submit:(payload)=>{parse(payload);return payload;}}]}});
-      if(!r.ok) throw Object.assign(Error(r.error || 'component submission failed'),{exhausted:r.submission?.tasks.some((t)=>!t.accepted && t.attempts>=3)});
+      if(!r.ok) throw Object.assign(Error(r.error || 'component submission failed'),{exhausted:r.submission?.tasks.some((t)=>!t.accepted && t.attempts>=3),text:r.text,stderrTail:r.stderrTail});
       const payload=r.submitted[0].result, reply=parse(payload);
       fs.mkdirSync(directory,{recursive:true});
       const record={key,strategy:pass.strategy,result:payload,submission:r.submission,saved:now(),...(pass.units?{coverage_units:pass.units,coverage_checks:pass.checks,validated_coverage:pass.coverage}:{})};
@@ -914,7 +914,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       return reply;
     }));
     const failed = results.find((r) => r.status === 'rejected');
-    return failed ? { ok: false, error: failed.reason.message,exhausted:failed.reason.exhausted } : { ok: true, result: mergeCandidates(results.map((r) => r.value), keys) };
+    return failed ? { ok: false, error: failed.reason.message, text: failed.reason.text, stderrTail: failed.reason.stderrTail, exhausted:failed.reason.exhausted } : { ok: true, result: mergeCandidates(results.map((r) => r.value), keys) };
   }
   function invalidateReviews(scan, chunkId) {
     if (scanSpec(scan).performance.strategy !== 'ensemble') return;
