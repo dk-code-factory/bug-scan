@@ -383,7 +383,7 @@ test('current manual confirmation and severity take precedence over an earlier u
         VALUES(1,1,1,1,'triage','hash','{}','completed','2026-12-02','2026-12-02');
       INSERT INTO stage_job_items VALUES(1,1,'triage',1);
       INSERT INTO stage_results VALUES(1,'{"verdict":"unsure","severity":"low"}','2026-12-02');
-      UPDATE findings SET triage='confirmed',severity='high',updated='2026-12-03' WHERE id=1;`);
+      UPDATE findings SET triage='confirmed',severity='high',severity_locked=1,updated='2026-12-03' WHERE id=1;`);
   });
   const [scan] = data.repos[0].scans;
   assert.deepEqual([scan.confirmed, scan.confirmedSeverity.high, scan.triage.confirmed], [1, 1, 1]);
@@ -466,4 +466,45 @@ test('combinations retain distinct members even when model routing is removed', 
   assert.match(await picker(data, 'most'), /<b>5\.0<\/b>agent-minutes/);
   study.combos[0].runs[0].rowIndex = 99;
   assert.throws(() => anonymizeSiteData(raw), /Invalid study row/);
+});
+
+test('cross-profile re-reports bind manual and duplicate decisions to the latest scan revision', (t) => {
+  const data = exportFixture(t, {}, (db) => {
+    db.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
+      VALUES (1,'old','a','a','{"model":"codex:a"}','done','2026-12-02','2026-12-02'),
+             (2,'new','b','b','{"model":"codex:b"}','done','2026-12-02','2026-12-02');
+      INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,state) VALUES
+        (1,'a.js','sha','100644',110000,'js','reviewed'), (2,'a.js','sha','100644',110000,'js','reviewed');
+      INSERT INTO findings(id,fingerprint,first_scan,last_scan,commit_sha,profile_name,path,line,severity,severity_locked,category,title,created,updated,triage,confirmation)
+        VALUES (1,'a',1,2,'old','a','a.js',1,'high',1,'logic','first','2026-12-02','2026-12-03','confirmed',NULL),
+               (2,'b',1,2,'old','a','a.js',99,'low',0,'logic','second','2026-12-02','2026-12-03','duplicate','confirmed'),
+               (3,'c',1,2,'old','a','a.js',200,'low',0,'logic','third','2026-12-02','2026-12-03','confirmed',NULL);
+      INSERT INTO seen(finding_id,scan_id,severity) VALUES
+        (1,1,'medium'),(1,2,'low'),(2,1,'low'),(2,2,'low'),(3,1,'low'),(3,2,'critical');
+      INSERT INTO stage_jobs(id,scan_id,commit_sha,type,target,selection_json,config_json,status,created,updated)
+        VALUES(1,1,'old','bugs','triage','[]','{}','completed','2026-12-02','2026-12-02');
+      INSERT INTO stage_tasks(id,job_id,scan_id,finding_id,stage,config_hash,config_json,state,created,updated)
+        VALUES(1,1,1,2,'triage','hash','{}','completed','2026-12-02','2026-12-02');
+      INSERT INTO stage_job_items VALUES(1,2,'triage',1);
+      INSERT INTO stage_results VALUES(1,'{"verdict":"real","severity":"medium"}','2026-12-02');`);
+  });
+  const [latest, older] = data.repos[0].scans;
+  assert.deepEqual(latest.triage, { confirmed: 2, duplicate: 1 });
+  assert.equal(latest.confirmed, 2);
+  assert.deepEqual(latest.confirmedSeverity, { high: 1, critical: 1 });
+  assert.deepEqual(older.triage, { open: 2, confirmed: 1 });
+  assert.deepEqual(older.confirmedSeverity, { medium: 1 });
+  assert.deepEqual(older.severity, { low: 2, medium: 1 });
+});
+
+test('rounded unit price ties use dollars per confirmed issue before total spend', async () => {
+  const raw = source(), study = raw.repos[0].efforts[0];
+  study.rows = [
+    { id: 7, model: 'codex:a', usd: 1.04, confirmed: 10, usdPerConfirmed: .10 },
+    { id: 8, model: 'codex:b', usd: 1.92, confirmed: 20, usdPerConfirmed: .10 },
+  ];
+  const html = await picker(anonymizeSiteData(raw), 'value');
+  assert.match(html, /--model codex:b/);
+  assert.doesNotMatch(html, /--model codex:a/);
+  assert.match(html, /excluding gaps and counting overlapping intervals once/);
 });

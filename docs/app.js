@@ -345,13 +345,17 @@
       most: [x => x.confirmedRecall, 'Highest measured severity-weighted recall among runs and recorded combinations.'],
     };
     const [measure, why] = measures[goal];
-    const options = rows.map((x) => ({ parts: [x], score: measure(x), usd: x.usd }));
+    // Older snapshots rounded per-finding prices to cents. Break ties with
+    // the measured total divided by the number confirmed when both are known.
+    const options = rows.map((x) => ({ parts: [x], score: measure(x), usd: x.usd,
+      unit: goal === 'value' && x.usd != null && x.confirmed > 0 ? x.usd / x.confirmed : null }));
     if (goal === 'most') for (const c of study.e.combos || []) {
       const parts = comboParts(study.e, c);
       if (parts.length && parts.every((x) => rows.includes(x))) options.push({ parts, score: c.recall, usd: c.usd });
     }
     const best = options.filter((o) => Number.isFinite(o.score)).sort((a, b) =>
-      (goal === 'most' ? b.score - a.score : a.score - b.score) || (a.usd ?? Infinity) - (b.usd ?? Infinity))[0];
+      (goal === 'most' ? b.score - a.score : a.score - b.score)
+      || (a.unit ?? a.score) - (b.unit ?? b.score) || (a.usd ?? Infinity) - (b.usd ?? Infinity))[0];
     return best && { ...best, why };
   }
   const NOTES = {
@@ -401,7 +405,7 @@
         <dt>Recall</dt><dd>severity-weighted share of the ${study.e.confirmedIssues} confirmed issues all runs found together</dd>
         <dt>Per 100KB</dt><dd>API list price of every token every agent used (code, preamble, coordination; cached input at the cache-read rate), same basis for Codex and Claude</dd>
         <dt>Per confirmed bug</dt><dd>price ÷ confirmed findings (checked by ${triager})</dd>
-        <dt>Wall clock</dt><dd>start to finish of this run; reviewers busy = agent-minutes ÷ wall clock</dd>
+        <dt>Wall clock</dt><dd>time covered by completed chunks from claim to submission, excluding gaps and counting overlapping intervals once. Average busy reviewers = agent-minutes ÷ wall clock</dd>
         <dt>Agent-minutes</dt><dd>agent time summed across parallel reviewers</dd>
         <dt>Precision</dt><dd>confirmed ÷ (confirmed + false positives)</dd>
       </dl></details>`;

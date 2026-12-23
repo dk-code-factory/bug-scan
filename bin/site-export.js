@@ -133,13 +133,20 @@ function scanVerdicts(db, scanId) {
     WHERE j.scan_id=? AND i.stage='triage' ORDER BY i.task_id`).all(scanId)
     .map((x) => [x.finding_id, JSON.parse(x.payload_json)]));
   const verdicts = new Map();
-  for (const f of db.prepare(`SELECT f.id, f.last_scan, f.severity, f.triage, f.confirmation, f.commit_sha=s.commit_sha current
-      FROM seen x JOIN findings f ON f.id=x.finding_id JOIN scans s ON s.id=x.scan_id WHERE x.scan_id=?`).all(scanId)) {
-    const result = f.current && f.last_scan === scanId ? null : results.get(f.id);
+  // A different profile advances last_scan without changing the original
+  // profile's commit or reviewer severity. Resolve the revision via the scan.
+  for (const f of db.prepare(`SELECT f.id, f.last_scan, f.triage, f.confirmation,
+      latest.commit_sha=s.commit_sha current, x.severity observed, f.severity, f.severity_locked
+      FROM seen x JOIN findings f ON f.id=x.finding_id JOIN scans s ON s.id=x.scan_id
+      LEFT JOIN scans latest ON latest.id=f.last_scan WHERE x.scan_id=?`).all(scanId)) {
+    const duplicate = f.current && f.triage === 'duplicate';
+    const result = duplicate || f.last_scan === scanId ? null : results.get(f.id);
     const triage = result ? ({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[result.verdict]
       : f.current ? f.triage : 'open';
-    const confirmed = ['confirmed','fixed','wontfix'].includes(triage) || (!result && f.current && f.confirmation === 'confirmed');
-    verdicts.set(f.id, { triage, confirmed, falsePositive: !confirmed && triage === 'false_positive', severity: result?.severity ?? f.severity });
+    const confirmed = ['confirmed','fixed','wontfix'].includes(triage)
+      || (!result && f.current && triage === 'open' && f.confirmation === 'confirmed');
+    const severity = result?.severity ?? (f.current && f.severity_locked ? f.severity : f.observed ?? f.severity);
+    verdicts.set(f.id, { triage, confirmed, falsePositive: triage === 'false_positive', severity });
   }
   return verdicts;
 }
@@ -373,7 +380,7 @@ function exportStore(key, home) {
         confirmed: x.confirmed, falsePositive: x.falsePositive, untriaged: x.findings - x.confirmed - x.falsePositive,
         precision: round(x.precision), confirmedRecall: realW ? round(gotW / realW) : null,
         highPlus: mine.filter((k) => k.severity === 'critical' || k.severity === 'high').length,
-        usd: sc.usd, usdPer100Kb: sc.usdPer100Kb, usdPerConfirmed: sc.usd != null && x.confirmed ? round(sc.usd / x.confirmed) : null,
+        usd: sc.usd, usdPer100Kb: sc.usdPer100Kb, usdPerConfirmed: u != null && x.confirmed ? u / x.confirmed : null,
         agents: tok.agents || 0, failedAgents: tok.failed || 0, outputTokens: tok.o || null, inputTokens: (tok.i || 0) + (tok.cr || 0) + (tok.cw || 0) || null,
         agentMinutes: tok.secs ? round(tok.secs / 60, 1) : null, wallMinutes: sc.wallMinutes ?? null,
       };
