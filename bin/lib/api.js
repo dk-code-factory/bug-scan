@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const SUBMISSIONS = require('./submissions');
 const VIEW = require('./performance-findings');
-const { fail } = require('./stages');
+const { fail, checkSelection } = require('./stages');
 function create(h) {
   const {db,stages,getScan,isPerf,scanSpec} = h;
   const envelope = (x) => ({apiVersion:1,jobs:[],nextActions:[],...x});
@@ -118,22 +118,17 @@ function create(h) {
     const triageReady = !isPerf(s) && a.f['ready-for']==='triage';
     const {profile,...flags} = {...a.f,...(sub==='show'?{ids:id}:{})};
     const config = triageReady ? stages.profile(s,{...flags,profile},'triage') : undefined;
-    const ids=flags.ids===undefined ? null : (h.listFlag(flags.ids) || []).map(Number);
-    if (ids && (!ids.length || ids.some((id) => !Number.isSafeInteger(id) || id<1))) fail('invalid_selection','--ids must contain positive finding IDs');
+    if (sub==='show' && id===undefined) fail('invalid_selection','findings show requires a finding ID');
     let rows=stages.load(s,{...flags,profile},config);
     if (sub==='show' && !rows.length) fail('not_found',`finding ${id} not observed in scan ${s.id}`);
     if (isPerf(s)) rows=VIEW.select(rows.map((r)=>h.perf.findingView({...stages.observe(s,r.id),...r},h.perf.details(r.id,s.id))),a.f);
-    if (ids) {
-      const found=new Set(rows.map((r) => r.id));
-      const missing=ids.filter((id) => !found.has(id));
-      if (missing.length) fail('invalid_selection',`findings outside this scan or filters: ${missing.join(',')}`);
-    }
+    checkSelection(flags.ids,rows);
     if (a.f.limit !== undefined) {
       const limit=Number(a.f.limit); if (!Number.isInteger(limit)||limit<1) fail('invalid_selection','--limit must be positive'); rows=rows.slice(0,limit);
     }
     const manual=db().prepare('SELECT confirmation FROM findings WHERE id=?');
     const results=rows.map((r) => {
-      const state=stages.state(s,r.id,{...flags,profile:triageReady?profile:undefined},config);
+      const state=stages.state(s,r.id,{...flags,profile:triageReady?profile:undefined},config,r);
       const verdict=({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[state.triage?.result?.verdict];
       return {...stages.observe(s,r.id),...r,triage:r.triage==='duplicate'?r.triage:verdict || r.triage,
         annotations:{triage:r.triage,confirmation:manual.get(r.id).confirmation,type:r.type},reported_as:r.reported_as,stages:state,

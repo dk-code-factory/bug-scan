@@ -34,6 +34,19 @@ Recommend only an assessed option with no unresolved correctness questions. Othe
 Unknown numerical benefit uses null/null. Static reduction may use paired symbolic strings or null/null.
 Measured benefits need a source-backed existing artifact {path,line,end_line,quote}; never run benchmarks or invent measurements.
 Do not change the review verdict. Do not implement a solution.`;
+function explicitIds(value) {
+  if (value===undefined) return null;
+  const ids=String(value).split(',').map(Number);
+  if (ids.some((id) => !Number.isSafeInteger(id) || id<1)) fail('invalid_selection','--ids must contain positive finding IDs');
+  return ids;
+}
+function checkSelection(value, rows) {
+  const ids=explicitIds(value);
+  if (!ids) return;
+  const found=new Set(rows.map((r) => r.id));
+  const missing=ids.filter((id) => !found.has(id));
+  if (missing.length) fail('invalid_selection',`findings outside this scan or filters: ${missing.join(',')}`);
+}
 function fail(code, message, details) { const e = Error(message); Object.assign(e, { code, details }); throw e; }
 function migrate(d) {
   d.exec(`CREATE TABLE IF NOT EXISTS stage_jobs(id INTEGER PRIMARY KEY,scan_id INTEGER NOT NULL,commit_sha TEXT NOT NULL,type TEXT NOT NULL,
@@ -90,12 +103,17 @@ function create(h) {
       ...(perf?.candidate_json ? JSON.parse(perf.candidate_json) : {}), id, scanId:scan.id, commit_sha:scan.commit_sha };
     return result;
   }
+  const projectedTriage=new WeakMap();
   function observationView(scan, row) {
     const observation=observe(scan,row.id);
     const sourceFields=['commit_sha','path','line','end_line','title','detail','evidence','snippet','blob_sha','category','confidence','unit','profile_id','profile_name','scanId','historyIncomplete'];
     const view={...observation,...row,...Object.fromEntries(sourceFields.filter((key) => Object.hasOwn(observation,key)).map((key) => [key,observation[key]]))};
     // Project the same severity used by filters before sorting and limiting the result.
-    if (!isPerf(scan)) view.severity=scanTriage(scan,row.id).result?.severity || observation.severity;
+    if (!isPerf(scan)) {
+      const triage=scanTriage(scan,row.id);
+      projectedTriage.set(view,triage);
+      view.severity=triage.result?.severity || observation.severity;
+    }
     return view;
   }
   function remember(scan, ids) {
@@ -108,10 +126,10 @@ function create(h) {
       ORDER BY j.id DESC LIMIT 1`).get(scan.id,id);
     return publicTask(t);
   }
-  function state(scan, id, f = {}, triageConfig) {
+  function state(scan, id, f = {}, triageConfig, view) {
     if (!isPerf(scan)) {
       const row = db().prepare('SELECT * FROM findings WHERE id=?').get(id);
-      return { next: needsTriage(triagePlan(scan,row,f,triageConfig || profile(scan,f,'triage'))) ? 'triage' : null, triage:scanTriage(scan,id) };
+      return { next: needsTriage(triagePlan(scan,row,f,triageConfig || profile(scan,f,'triage'))) ? 'triage' : null, triage:projectedTriage.get(view) || scanTriage(scan,id) };
     }
     const review = current(scan.id,id,'review');
     const alternatives = review && current(scan.id,id,'alternatives',review.id);
@@ -241,12 +259,7 @@ function create(h) {
     if (!f['all-ready'] && !selectors.some((k) => f[k] !== undefined)) fail('selection_required','select findings with --ids, filters, or --all-ready');
     // Here --profile configures the destination stage, not the candidate scan's profile.
     let rows = load(scan,triageConfig ? f : {...f,profile:undefined},triageConfig);
-    if (f.ids) {
-      const ids = h.listFlag(f.ids).map(Number);
-      if (ids.some((id) => !Number.isSafeInteger(id) || id < 1)) fail('invalid_selection','--ids must contain positive finding IDs');
-      const missing = ids.filter((id) => !rows.some((r) => r.id === id));
-      if (missing.length) fail('invalid_selection',`findings outside this scan or filters: ${missing.join(',')}`);
-    }
+    checkSelection(f.ids,rows);
     if (f['all-ready']) rows = isPerf(scan) ? rows.filter((r) => state(scan,r.id).next)
       : rows.filter((r) => needsTriage(triagePlan(scan,r,f,triageConfig || profile(scan,f,'triage'))));
     if (f.limit !== undefined) {
@@ -260,7 +273,7 @@ function create(h) {
   function filter(scan, rows, f, triageConfig) {
     const categories=h.listFlag(f.category), categoryMatch=categories && db().prepare('SELECT ? LIKE ? AS matches');
     rows=rows.filter((r) => {
-      const original=observe(scan,r.id), stages=isPerf(scan) ? state(scan,r.id) : {triage:scanTriage(scan,r.id)}, triage=stages.triage?.result;
+      const original=observe(scan,r.id), stages=isPerf(scan) ? state(scan,r.id) : {triage:projectedTriage.get(r) || scanTriage(scan,r.id)}, triage=stages.triage?.result;
       const confirmation=stages.review?.result?.confirmation || (triage ? triage.verdict==='real'?'confirmed':triage.verdict==='unsure'?'unchecked':'not_confirmed' : 'unchecked');
       const tri=triage && r.triage !== 'duplicate' ? ({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[triage.verdict] : r.triage;
       const severity=triage?.severity || (stages.review?.result?.confirmation==='confirmed' ? stages.review.result.impact : original.severity);
@@ -848,4 +861,4 @@ function create(h) {
   }
   return {nativeSession,nativeSubmit,batch,usage,load,claimGroup,groupPrompt,submitGroup,work,prepare,selection,plans,state,filter,job,status,list,run,stop,claim,submit,release,prompt,descriptor,estimates,profile,observe,history};
 }
-module.exports = {create,migrate,fail,DEFAULT_VALIDATION_CONCURRENCY,REVIEW,TRIAGE,ALTERNATIVES};
+module.exports = {create,migrate,fail,explicitIds,checkSelection,DEFAULT_VALIDATION_CONCURRENCY,REVIEW,TRIAGE,ALTERNATIVES};

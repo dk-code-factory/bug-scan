@@ -1043,20 +1043,28 @@ test('CLI retype respects filters, recheck visits confirmed rows and query repla
   f.run(['install','--project']); assert.ok(fs.existsSync(path.join(f.repo,'.agents','skills')));
 });
 
-test('CLI init screening retains a priced candidate against missing spend', (t) => {
-  const f=fixture(t);
+for (const weaker of [false,true]) test(`CLI init screening retains the quality bar with missing spend (weaker priced model=${weaker})`, (t) => {
+  const f=fixture(t,{'src/a.js':'a();\n','src/b.js':'b();\n'});
   f.run(['init','start','--models','unpriced-model,priced-model','--efforts','high','--keep','1']);
   for (let n=0;n<5;n++) {
     for (const scan of f.sql("SELECT s.id,c.model FROM scans s JOIN calibrations c ON c.id=s.cal_id WHERE s.status='active'")) {
-      f.drain(scan.id,[bug]);
+      const chunk=f.run(['claim',scan.id]).match(/^CHUNK (\d+)/)[1];
+      const second=weaker && scan.model==='priced-model' ? [] : [bug];
+      f.run(['submit',scan.id,chunk],{'src/a.js':[bug],'src/b.js':second});
       if (scan.model==='priced-model') f.exec(`INSERT INTO agent_runs(scan_id,kind,runner,started,ok,usd,usd_source)
         VALUES(${scan.id},'review','claude','2026-12-19',1,1,'reported')`);
     }
     if (f.run(['init','next',1]).startsWith('DONE')) break;
   }
-  assert.equal(f.sql("SELECT status FROM calibrations WHERE model='unpriced-model'")[0].status,'pruned');
-  assert.equal(f.sql("SELECT status FROM calibrations WHERE model='priced-model'")[0].status,'done');
-  assert.match(f.run(['init','report',1]),/recommended: priced-model/);
+  assert.deepEqual(f.sql("SELECT model FROM calibrations WHERE status='done'").map(r=>r.model),
+    [weaker ? 'unpriced-model' : 'priced-model']);
+  const report=f.run(['init','report',1]);
+  if (weaker) {
+    const line=report.split('\n').find(l=>l.startsWith('priced-model\t'));
+    assert.equal(line.split('\t')[5],'0.50');
+    assert.doesNotMatch(report,/recommended:/);
+  }
+  else assert.match(report,/recommended: priced-model/);
 });
 
 test('bug-scan accepts legacy settings and CLI while canonical settings take precedence', (t) => {

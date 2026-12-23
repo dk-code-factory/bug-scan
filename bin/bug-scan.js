@@ -1633,9 +1633,9 @@ function cmdStop(a) {
     const scan = tx((d) => {
       const scan = getScan(selected.id);
       // Legacy performance workers can claim an assessment after detection is done.
-      const assessing = scan.status === 'done' && isPerf(scan) && d.prepare(
-        "SELECT 1 FROM perf_details WHERE scan_id=? AND state IN ('confirming','alternatives') AND owner IS NOT NULL LIMIT 1"
-      ).get(scan.id);
+      const assessing = scan.status === 'done' && isPerf(scan) && d.prepare(`SELECT 1 FROM perf_details
+        WHERE scan_id=? AND ((state IN ('confirming','alternatives') AND owner IS NOT NULL)
+          OR (? AND state='pending')) LIMIT 1`).get(scan.id, Number(!!a.f.close));
       if (['active', 'stopped'].includes(scan.status) || assessing) {
         scan.status = a.f.close ? 'closed' : 'stopped';
         setScanStatus(scan.id, scan.status);
@@ -1955,7 +1955,19 @@ function cmdClaim(a) {
     return { scan, c, items };
   });
   if (!got) { out('NONE'); return; }
-  const { scan, c, items } = got;
+  try {
+    out(renderClaim(a, got, codex));
+  } catch (e) {
+    const { c } = got;
+    tx((d) => {
+      if (d.prepare('SELECT 1 FROM chunks WHERE id=? AND claimed_at=?').get(c.id, c.claimed_at)) releaseChunk(scanId, c.id, new Map(), c.owner);
+    });
+    throw e;
+  }
+}
+
+function renderClaim(a, { scan, c, items }, codex) {
+  const scanId = scan.id;
   const spec = scanSpec(scan);
   const so = JSON.parse(scan.options_json);
   const performance = isPerf(scan);
@@ -1969,7 +1981,8 @@ function cmdClaim(a) {
   emitL(`CHUNK ${c.id} (scan ${scanId}, unit ${c.unit}, ${kb(c.bytes)}) commit ${scan.commit_sha}`);
   emitL('== REVIEW PROFILE ==');
   emitL(scanPromptText(scan) || '(default)');
-  if (isPerf(scan)) emitL(perf.reviewContext(scan, items));
+  const callPaths = performance ? perf.reviewContext(scan, items) : null;
+  if (callPaths) emitL(callPaths);
   if (unit && unit.hint) { emitL('== SUBSYSTEM FOCUS =='); emitL(unit.hint); }
   // findings already judged not to be bugs (or not worth fixing) for these files: tell the reviewer, so a
   // rescan does not report them again under new wording unless the code has really changed. A repeated
@@ -2008,19 +2021,12 @@ function cmdClaim(a) {
     if (text && codex && !performance) text = text.replace(/,\s*type\s*\(one of the[\s\S]*?fixed types[^)]*\)/i, '');
     if (text) { emitL('== REVIEWER INSTRUCTIONS =='); emitL(text); }
   }
-  try {
-    renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emitL, codex, performance });
-  } catch (e) {
-    tx((d) => {
-      if (d.prepare('SELECT 1 FROM chunks WHERE id=? AND claimed_at=?').get(c.id, c.claimed_at)) releaseChunk(scanId, c.id, new Map(), c.owner);
-    });
-    throw e;
-  }
+  renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emitL, codex, performance });
   const text = buf.join('\n');
   db().prepare('UPDATE chunks SET context_json=COALESCE(?,context_json), prompt_sha=? WHERE id=?').run(
-    so.replay && prevCtx ? null : JSON.stringify({ ...(isPerf(scan) ? { discovery: perf.state(scanId).plan_hash, callPaths: perf.reviewContext(scan, items) } : {}), unitHint: unit && unit.hint ? unit.hint : null, dismissed: dismissedText || null }),
+    so.replay && prevCtx ? null : JSON.stringify({ ...(isPerf(scan) ? { discovery: perf.state(scanId).plan_hash, callPaths } : {}), unitHint: unit && unit.hint ? unit.hint : null, dismissed: dismissedText || null }),
     sha1(text, 16), c.id);
-  out(text);
+  return text;
 }
 
 /** Code (inline or as files to read) and the submit/reply instructions of a claimed chunk. */
@@ -2770,10 +2776,11 @@ function initPrune(cals, sc, io) {
   const pts = [];
   for (const c of live) for (const s of io.screen) { const p = initPoint(c, s, sc, true); if (p) pts.push({ c, ...p }); }
   if (!pts.length) return [];
-  // Only priced points can be recommended. With no prices, still screen on quality.
+  // Missing prices still count toward the quality bar. Prefer priced points
+  // when at least one could be recommended against the full screening pool.
+  const bestQ = Math.max(...pts.map((p) => p.q));
   const priced = pts.filter((p) => Number.isFinite(p.usd100));
-  const eligible = priced.length ? priced : pts;
-  const bestQ = Math.max(...eligible.map((p) => p.q));
+  const eligible = priced.some((p) => p.q >= 0.9 * bestQ) ? priced : pts;
   const floor = 0.9 * bestQ - CAL_DELTA;
   const dominated = (p) => eligible.some((o) => o.c.id !== p.c.id && o.q >= p.q && o.usd100 <= p.usd100 && (o.q > p.q || o.usd100 < p.usd100));
   const good = eligible.filter((p) => p.q >= floor && !dominated(p));
@@ -2787,7 +2794,7 @@ function initPrune(cals, sc, io) {
     if (keep.has(c.id)) { initSetCal(c, { stage: 'search' }); continue; }
     const mine = pts.filter((p) => p.c.id === c.id);
     const q = mine.length ? Math.max(...mine.map((p) => p.q)) : 0;
-    const why = priced.length && !priced.some((p) => p.c.id === c.id) ? 'missing cost' : cheapest.has(c.id) ? `outside the ${io.keep} kept` : q < floor ? `quality ${q.toFixed(2)} below ${floor.toFixed(2)} (best ${bestQ.toFixed(2)})` : 'dominated (another candidate is as good and cheaper)';
+    const why = eligible === priced && !priced.some((p) => p.c.id === c.id) ? 'missing cost' : cheapest.has(c.id) ? `outside the ${io.keep} kept` : q < floor ? `quality ${q.toFixed(2)} below ${floor.toFixed(2)} (best ${bestQ.toFixed(2)})` : 'dominated (another candidate is as good and cheaper)';
     initSetCal(c, { status: 'pruned', decision: `pruned after screening: ${why}` });
     notes.push(`pruned ${candLabel(c)}: ${why}`);
   }
@@ -2933,7 +2940,8 @@ function initCompare(initId, truth) {
   rows.sort((x, y) => y.quality - x.quality || (x.usdPer100Kb ?? Infinity) - (y.usdPer100Kb ?? Infinity));
   const done = rows.filter((r) => r.status === 'done' && r.chunkKb);
   const pool = done.length ? done : rows.filter((r) => r.chunkKb);
-  const best = pool.length ? Math.max(...pool.map((r) => r.quality)) : 0;
+  const best = Math.max(0, ...rows.filter((r) => r.status==='pruned' && r.usdPer100Kb===null).map((r) => r.quality),
+    ...pool.map((r) => r.quality));
   // cheapest candidate within 10% of the best quality
   const rec = pool.filter((r) => r.usdPer100Kb !== null && r.quality >= best * 0.9).sort((x, y) => x.usdPer100Kb - y.usdPer100Kb)[0] || null;
   return { rows, rec, issues: sc.issues.a + sc.issues.b, batchIssues: sc.issues };
@@ -3896,8 +3904,8 @@ function loadFindings(f, { defaultTriage = ['open', 'confirmed'], project = (row
     if (conf.includes('unchecked')) ors.push(`${confirmation} IS NULL`);
     where.push(`(${ors.join(' OR ')})`); params.push(...vals);
   }
-  if (f.ids) {
-    const ids = listFlag(f.ids).map(Number);
+  if (f.ids !== undefined) {
+    const ids = STAGES.explicitIds(f.ids);
     where.push(`id IN (${ids.map(() => '?').join(',')})`); params.push(...ids);
   }
   if (f.scan) {
