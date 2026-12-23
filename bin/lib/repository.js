@@ -22,7 +22,7 @@ function repositoryKey(cwd, remember = true) {
         const key = fs.readFileSync(file, 'utf8').trim();
         if (!/^[0-9a-f]{12}$/.test(key)) throw new Error(`invalid repository store key in ${file}`);
         return key;
-      } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      } catch (e) { if (!['ENOENT', 'EACCES', 'EPERM'].includes(e.code)) throw e; }
     }
     return null;
   };
@@ -32,8 +32,9 @@ function repositoryKey(cwd, remember = true) {
   // Only pin the CLI's path fallback for a genuinely unborn branch. A failed
   // history lookup on an existing branch must not replace the commit-based key.
   if (!roots.length) {
+    // An orphan branch can be unborn in a repository with established stores.
     const ref = marker && git(['symbolic-ref', '-q', 'HEAD']);
-    if (!ref || spawnSync('git', ['show-ref', '--verify', '--quiet', ref], { cwd }).status !== 1) return null;
+    if (!ref || spawnSync('git', ['show-ref', '--quiet'], { cwd }).status !== 1) return null;
   }
   const key = crypto.createHash('sha1').update(roots[0] || path.resolve(cwd)).digest('hex').slice(0, 12);
   if (remember && marker) {
@@ -46,7 +47,7 @@ function repositoryKey(cwd, remember = true) {
       if (!['EACCES', 'EROFS', 'EPERM'].includes(e.code)) throw e;
       return saved() || key;
     } finally { if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true }); }
-    return saved();
+    return saved() || key;
   }
   return key;
 }

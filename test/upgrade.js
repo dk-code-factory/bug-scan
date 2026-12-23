@@ -393,3 +393,30 @@ test('matching store links still require an independent snapshot', (t) => {
   fs.rmSync(external, { recursive: true });
   assert.deepEqual(f.rows(result.imported[0].destination), ['saved']);
 });
+
+test('an unreadable store marker in a shared checkout falls back to the root key', (t) => {
+  const f = checkout(t), { repositoryKey } = require('../bin/lib/repository');
+  f.git('commit', '--allow-empty', '-m', 'first');
+  const key = repositoryKey(f.cwd);
+  const marker = path.join(f.cwd, '.git/bug-scan-store-key');
+  const read = fs.readFileSync;
+  fs.readFileSync = (file, ...args) => {
+    if (file === marker) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    return read(file, ...args);
+  };
+  try {
+    assert.equal(repositoryKey(f.cwd), key);
+    assert.equal(repositoryKey(f.cwd, false), key);
+  } finally { fs.readFileSync = read; }
+});
+
+test('an unborn orphan branch cannot pin the path key over existing history', (t) => {
+  const f = checkout(t), { repositoryKey } = require('../bin/lib/repository');
+  f.git('commit', '--allow-empty', '-m', 'first');
+  const established = repositoryKey(f.cwd, false), branch = f.git('branch', '--show-current');
+  f.git('switch', '--orphan', 'new-history');
+  repositoryKey(f.cwd);
+  assert.ok(!fs.existsSync(path.join(f.cwd, '.git/bug-scan-store-key')));
+  f.git('switch', branch);
+  assert.equal(repositoryKey(f.cwd), established);
+});

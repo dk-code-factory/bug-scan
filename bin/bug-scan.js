@@ -38,6 +38,13 @@ function packageVersion() {
 const diagnostics = DIAGNOSTICS.create({db,installedVersion:packageVersion() || 'unknown'});
 let invocation = {phase:'startup'};
 let importingCache = false;
+function importCacheForCli(options) {
+  // Leave this set on throw so fatal() cannot open a legacy store for writing.
+  importingCache = true;
+  const result = upgradeCache(options);
+  importingCache = false;
+  return result;
+}
 function recordDiagnostic(event) {
   try { return diagnostics.record(event); }
   catch { process.stderr.write('bug-scan: local diagnostic persistence failed; original task state retained\n'); }
@@ -6934,9 +6941,7 @@ const COMMANDS = {
   drafts: cmdDrafts, calibrate: cmdCalibrate, 'verify-prompt': cmdVerifyPrompt, 'verification-submit':cmdVerificationSubmit, 'auto-triage': cmdAutoTriage, init: cmdInit, statusline: cmdStatusline, limits: cmdLimits, 'statusline-path': () => out(rateLimitsPath()), 'file-gh': cmdFileGh, 'record-filing': cmdRecordFiling,
   run: cmdRun, runners: cmdRunners, 'run-prompt': cmdRunPrompt, install: cmdInstall,
   upgrade: (a) => {
-    importingCache = true;
-    const result = upgradeCache();
-    importingCache = false;
+    const result = importCacheForCli();
     if (a.f.json) { out(JSON.stringify(result, null, 2)); return; }
     out(`imported ${result.imported.length} entries from ${result.source} into ${result.destination}; ${result.skipped} already imported`);
     for (const entry of result.imported) out(`${entry.name} → ${entry.destination}${entry.archived ? ' (existing destination preserved)' : ''}`);
@@ -6971,9 +6976,7 @@ function main() {
   } : COMMANDS[cmd];
   if (!fn) die(`unknown command '${cmd}'\n${HELP}`);
   if (cmd !== 'upgrade' && !process.env.BUGSCAN_HOME && process.env.BUGSCAN_READONLY_REPO !== '1') {
-    importingCache = true;
-    upgradeCache({ automatic: true });
-    importingCache = false;
+    importCacheForCli({ automatic: true });
   }
   if (parsed.f['approval-threshold-usd'] !== undefined) parsed.f['threshold-usd'] = parsed.f['approval-threshold-usd'];
   return fn(parsed);
