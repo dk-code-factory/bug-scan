@@ -175,7 +175,7 @@ const RUNNERS = {
       // codex rejects a repeated --sandbox: a sandbox given in the extra args replaces the read-only default
       const ownSandbox = extra.some((x) => /^(-s|--sandbox|--sandbox=.*|--dangerously-bypass-approvals-and-sandbox|--yolo)$/.test(x));
       // isolate headless workers from user MCP servers, built-in Codex apps, and plugins while preserving auth routing
-      const ownConfig = extra.some((x) => /^(-p|--profile|--profile=.*|--ignore-user-config)$/.test(x));
+      const ownConfig = extra.some((x) => /^(-p.*|--profile(?:=.*)?|--ignore-user-config)$/.test(x));
       const hasFeatureFlag = (feat) => extra.some((x, i) => (x === '--enable' || x === '--disable') && extra[i + 1] === feat)
         || extra.some((x) => x === `--enable=${feat}` || x === `--disable=${feat}`);
       const cleanProfile = [
