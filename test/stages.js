@@ -264,7 +264,7 @@ for (const [stage,field] of [['review','context'],['review','rationale'],['revie
   else if (field==='impact_description') invalid.impact_description=42;
   else invalid.alternatives[0].loc={min:-1,max:2};
   const submitted=f.cmd(claimed.submitArgs,invalid);
-  assert.equal(JSON.parse(submitted.stdout).error.code,'invalid_result');
+  assert.equal(JSON.parse(submitted.stdout).result.outcomes[0].error.code,'invalid_result');
   const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
   try {
     d.prepare('INSERT INTO stage_attempts(task_id,owner,text,created) VALUES(?,?,?,?)').run(claimed.taskId,'interrupted',JSON.stringify(invalid),new Date().toISOString());
@@ -275,7 +275,8 @@ for (const [stage,field] of [['review','context'],['review','rationale'],['revie
   assert.equal(completed.status,'completed');
   assert.equal(completed.results[0].status,'completed');
   assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs WHERE cost_operation=? AND kind=?',job.jobId,stage)[0].n,1);
-  assert.equal(f.sql('SELECT COUNT(*) n FROM stage_attempts WHERE task_id=?',claimed.taskId)[0].n,2);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM stage_attempts WHERE task_id=?',claimed.taskId)[0].n,1);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM submission_receipts r JOIN submission_sessions s ON s.id=r.session_id WHERE s.operation=? AND r.task_id=?",job.jobId,String(claimed.taskId))[0].n,1);
 });
 test('untracked measurement evidence retains its stage API error code', t => {
   const {f,id}=ready(t);
@@ -367,7 +368,7 @@ test('resume repeats of the same selected parser failure retain distinct local o
   const first=api(f,['resume','--job',job.jobId],null,{FAKE_TRIAGE_REPLY:file});assert.equal(first.jobs[0].status,'failed');
   const again=api(f,['resume','--job',job.jobId],null,{FAKE_TRIAGE_REPLY:file});assert.equal(again.jobs[0].status,'failed');
   assert.ok(again.diagnostics.some((d)=>d.phase==='triage' && d.occurrences===2));
-  assert.equal(f.sql('SELECT COUNT(*) n FROM stage_attempts')[0].n,2);
+  assert.equal(f.sql("SELECT COUNT(DISTINCT a.session_id) n FROM submission_attempts a JOIN submission_sessions s ON s.id=a.session_id WHERE s.operation=? AND a.task_id IS NULL",job.jobId)[0].n,2);
 });
 test('bug triage groups selected findings and never runs on scan completion', t=>{
   const {f,id,ids}=candidates(t,'bugs');
@@ -779,7 +780,7 @@ test('status keeps queued native tasks claimable after a group failure',t=>{
 test('polling detached status cannot stop subsequent batches after a task validation failure',async t=>{
   const {f,id,ids}=candidates(t,'bugs');
   const gate=path.join(f.dir,'triage-gate');
-  const j=api(f,['advance','--scan',id,'--ids',ids.join(','),'--group-size','2','--detach'],null,
+  const j=api(f,['advance','--scan',id,'--ids',ids.join(','),'--group-size','2','--concurrency','1','--detach'],null,
     {FAKE_TRIAGE_BAD_TASK:'1',FAKE_WORKER_GATE:gate,FAKE_WORKER_GATE_MATCH:'Buffer ownership validation is missing'}).jobs[0];
   const pid=Number(f.sql('SELECT runner_task FROM stage_jobs')[0].runner_task?.split(':')[1]);
   const identity=RN.processIdentity(pid);
@@ -1284,7 +1285,10 @@ test('verification outcomes validate assigned issue identity and record atomical
 });
 test('native batch recovery trusts stored receipts when an agent falsely claims submission',async t=>{
   const {f,id,ids}=candidates(t,'bugs','claude');
-  const job=api(f,['advance','--scan',id,'--ids',String(ids[0]),'--prepare']).jobs[0],batch=api(f,['job','batch',job.jobId]);
+  const job=api(f,['advance','--scan',id,'--ids',String(ids[0]),'--prepare']).jobs[0];
+  assert.notEqual(f.cmd(['job','batch-status',job.jobId,'--json']).status,0);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM native_batches')[0].n,0);
+  const batch=api(f,['job','batch',job.jobId]);
   const script=fs.readFileSync(path.resolve(__dirname,'../workflows/bugs.js'),'utf8').replace(/^export const meta =/,'const meta =');
   await new vm.Script(`(async()=>{${script}})()`).runInNewContext({args:batch,log:()=>{},phase:()=>{},parallel:xs=>Promise.all(xs.map(x=>x())),agent:async()=>({submitted:true})});
   assert.equal(api(f,['status','--job',job.jobId]).jobs[0].counts.completed,0);

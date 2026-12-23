@@ -166,7 +166,10 @@ function create(h) {
     else if (command==='job') {
       const [sub,ref]=a.pos;
       if(sub==='batch') result=stages.batch(ref);
-      else if(sub==='batch-status') result=stages.batch(ref,a.pos[2]);
+      else if(sub==='batch-status') {
+        if(!a.pos[2]) fail('invalid_request','job batch-status requires a batch ID');
+        result=stages.batch(ref,a.pos[2]);
+      }
       else if (sub==='plan') result=stages.work(ref);
       else if (sub==='claim') {
         const tasks=a.f.group ? stages.claimGroup(ref,a.f.owner,a.f.stage) : [stages.claim(ref,a.f.owner,a.f.stage)].filter(Boolean);

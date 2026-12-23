@@ -5509,7 +5509,7 @@ function atBatchStatus(a) {
   const run=atRun(a.pos[0]),batch=db().prepare('SELECT * FROM native_batches WHERE id=? AND job_id=?').get(a.pos[1],-run.id);
   if(!batch) die('unknown triage batch');
   if(!batch.recovered) tx(()=>{
-    for(const w of JSON.parse(batch.work_json)) atRelease({pos:[String(run.id)],f:{owner:w.owner}});
+    for(const w of JSON.parse(batch.work_json)) releaseTriageGroups(run.id,w.owner);
     db().prepare('UPDATE native_batches SET recovered=? WHERE id=?').run(now(),batch.id);
   });
   out(JSON.stringify({apiVersion:1,batchVersion:2,batchId:batch.id,operation:`triage-${run.id}`,run:atRun(run.id),groups:db().prepare('SELECT state,COUNT(*) count FROM triage_groups WHERE run_id=? GROUP BY state').all(run.id),submissions:submissions.inspect({operation:`triage-${run.id}`})}));
@@ -5587,12 +5587,16 @@ function atSetRun(a) {
   out(`auto-triage run ${run.id} → task ${a.pos[1]}`);
 }
 
+function releaseTriageGroups(runId, owner) {
+  db().prepare("UPDATE submission_sessions SET state='revoked' WHERE operation=? AND owner=? AND state='active'").run(`triage-${runId}`,owner);
+  return db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL, owner=NULL WHERE run_id=? AND owner=? AND state='claimed'")
+    .run(runId,owner).changes;
+}
+
 function atRelease(a) {
-  db().prepare("UPDATE submission_sessions SET state='revoked' WHERE operation=? AND owner=? AND state='active'").run(`triage-${Number(a.pos[0])}`,String(a.f.owner));
   if (!a.pos[0] || !a.f.owner) die('usage: auto-triage release <run> --owner <claim owner>');
-  const r = db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL, owner=NULL WHERE run_id=? AND owner=? AND state='claimed'")
-    .run(Number(a.pos[0]), String(a.f.owner));
-  out(`released ${r.changes} group(s)`);
+  const count = tx(() => releaseTriageGroups(Number(a.pos[0]),String(a.f.owner)));
+  out(`released ${count} group(s)`);
 }
 
 function atClaim(a, analysisCommit = null) {
@@ -5602,6 +5606,7 @@ function atClaim(a, analysisCommit = null) {
   const got = tx((d) => {
     const run = d.prepare('SELECT * FROM triage_runs WHERE id=?').get(runId);
     if (!run || run.status !== 'active') return null;
+    if (analysisCommit && d.prepare("SELECT COUNT(*) n FROM triage_groups WHERE run_id=? AND state='claimed'").get(runId).n >= (run.lanes || 10)) return null;
     // A slow live reviewer keeps its claim. Recovery uses release or continue --reclaim;
     // wall-clock expiry can race the reviewer's valid submission and its failure cleanup.
     const g = d.prepare("SELECT * FROM triage_groups WHERE run_id=? AND state='pending' ORDER BY gid LIMIT 1").get(runId);

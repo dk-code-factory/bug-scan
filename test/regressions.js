@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const { spawn, spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const RN = require('../bin/lib/runners');
+const runnerRequire = require('node:module').createRequire(require.resolve('../bin/lib/runners'));
 const ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(ROOT, 'bin/bug-scan.js');
 const bug = { line: 1, severity: 'high', type: 'logic', category: 'logic', title: 'missing validation allows invalid data' };
@@ -255,7 +256,7 @@ test('reply JSON extraction scans malformed delimiters and parses disjoint spans
   let parsedChars = 0;
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
-    module, require: (name) => name === './identity' ? require('../bin/lib/identity') : require(name),
+    module, require: (name) => runnerRequire(name),
     process: { ...process, once() {} }, Buffer, setTimeout, clearTimeout,
     JSON: { parse(text) { parsedChars += text.length; return JSON.parse(text); } },
   });
@@ -277,7 +278,7 @@ test('stdin preparation closes descriptors and removes files after each setup fa
       rmSync() { if (++removed === 1 && failure === 'remove') throw error; exists = false; },
     });
     vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
-      module, require: (name) => name === 'fs' ? fakeFs : name === './identity' ? require('../bin/lib/identity') : require(name),
+      module, require: (name) => name === 'fs' ? fakeFs : runnerRequire(name),
       process: { ...process, once(event, fn) { assert.equal(event, 'exit'); exit = fn; } }, Buffer, setTimeout, clearTimeout,
     });
     assert.throws(() => module.exports.stdinFd('prompt'), (e) => e === error);
@@ -295,7 +296,7 @@ test('stdin preparation retains failed removal for exit cleanup', () => {
     rmSync() { if (!removable) throw error; removed = true; },
   });
   vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8'), {
-    module, require: (name) => name === 'fs' ? fakeFs : name === './identity' ? require('../bin/lib/identity') : require(name),
+    module, require: (name) => name === 'fs' ? fakeFs : runnerRequire(name),
     process: { ...process, once(event, fn) { exit = fn; } }, Buffer, setTimeout, clearTimeout,
   });
   assert.throws(() => module.exports.stdinFd('prompt'), (e) => e === error);
@@ -339,7 +340,7 @@ for (const reason of ['output-limit', 'progress-error', 'null-progress-error', '
     module, Buffer, setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {},
     require: (name) => name === 'child_process' ? { spawn: () => child,
       spawnSync: () => ({ status: 0, stdout: `${child.pid} 1 ${child.pid} fixture` }) }
-      : name === './identity' ? require('../bin/lib/identity') : name === './submission-config' ? require('../bin/lib/submission-config') : require(name),
+      : runnerRequire(name),
     process: { platform: 'linux', env: { BUGSCAN_OPENCODE_BIN: process.execPath }, once() {}, kill: (pid, sig) => signals.push([pid, sig]) },
   });
   let callbacks = 0, settled = false;
@@ -1580,19 +1581,13 @@ async function workflow(name, args, agent, extra = {}) {
     (async () => { ${source}\n})()`, context);
 }
 
-for (const fallback of [false, true]) test(`Workflow triage preserves claim text in paths${fallback ? ' with default agent fallback' : ''}`, async () => {
+test('Workflow triage preserves claim text in paths', async () => {
   const args = { cli:'/work/claim 1/cli.js', root:'/work/claim 1/repo auto-triage claim files', home:'/work/claim 1/state',
-    runId:1, groups:1, lanes:1, costApproved:true, ownerPrefix:'a'.repeat(32) };
+    batchVersion:2, batchId:'batch-1', work:[{prompt:'triage',submitArgs:['auto-triage','validated-submit','session']}] };
   const prompts = [];
-  await workflow('auto-triage', args, async (prompt, opts) => {
-    prompts.push(prompt);
-    if (fallback && opts.agentType) throw Error('agent type bug-scan:triager not found');
-    const firstLine = prompt.split('\n')[0];
-    assert.ok(firstLine.includes(`node '${args.cli}' -C '${args.root}'`));
-    assert.ok(firstLine.endsWith(` auto-triage claim ${fallback ? '--rules ' : ''}1 --owner workflow-1-${args.ownerPrefix}-1`));
-    return { group:null, findings:0 };
-  });
-  assert.equal(prompts.length, fallback ? 2 : 1);
+  await workflow('auto-triage', args, async prompt => { prompts.push(prompt); });
+  assert.equal(prompts.length,1);
+  assert.ok(prompts[0].includes(`BUGSCAN_HOME='${args.home}' node '${args.cli}' -C '${args.root}' 'auto-triage' 'validated-submit' 'session'`));
 });
 
 for (const name of ['bugs', 'perf']) test(`Workflow ${name} shell commands preserve apostrophes in every path`, async (t) => {
@@ -1602,24 +1597,17 @@ for (const name of ['bugs', 'perf']) test(`Workflow ${name} shell commands prese
   fs.mkdirSync(repoPath);
   fs.writeFileSync(cliPath, 'console.log(JSON.stringify({argv:process.argv.slice(2),store:process.env.BUGSCAN_HOME}));');
   const calls = [], owner = 'fixture-owner';
-  await workflow(name, { apiVersion:1, cliPath, repoPath, storePath, jobId:'job-1' }, async (prompt, opts) => {
-    const start = prompt.startsWith('Run exactly ') ? 12 : 4;
-    const end = prompt.indexOf(opts.label.startsWith('review ') ? '. If task' : '. Return');
-    const command = prompt.slice(start, end);
+  const submitArgs=['job','submit','job-1','group','--owner',owner,'--session','session-1','--json'];
+  await workflow(name, { batchVersion:2,batchId:'batch-1',type:name,cliPath,repoPath,storePath,work:[{stage:'review',prompt:'review',submitArgs}] }, async prompt => {
+    const command = prompt.split('\n').find(line=>line.startsWith('BUGSCAN_HOME='));
     const r = spawnSync('/bin/sh', ['-c', command], { encoding:'utf8', timeout:5000, killSignal:'SIGKILL' });
     assert.equal(r.status, 0, r.stderr);
     const parsed = JSON.parse(r.stdout);
     assert.equal(parsed.store, storePath);
     assert.deepEqual(parsed.argv.slice(0, 2), ['-C', repoPath]);
     const argv = parsed.argv.slice(2); calls.push(argv);
-    if (calls.length === 1) return { type:name, work:[{runner:'claude',stage:'review',owner,claimArgs:['job','claim','job-1','--owner',owner]}] };
-    if (argv[1] === 'claim') return { submitted:false };
-    return {};
   });
-  assert.deepEqual(calls, [
-    ['job','plan','job-1','--json'], ['job','claim','job-1','--owner',owner],
-    ['job','release','job-1','--owner',owner,'--json'], ['job','plan','job-1','--json'], ['status','--job','job-1','--json'],
-  ]);
+  assert.deepEqual(calls,[submitArgs]);
 });
 
 for (const [name,args,command] of [
@@ -1640,9 +1628,16 @@ test('native triage batches retain ownership and host recovers unfinished work i
     const result=await workflow('auto-triage',first,async()=>{summaries.push(summary);return summary;});
     assert.equal(result.batchId,first.batchId);assert.equal(f.sql("SELECT COUNT(*) n FROM triage_groups WHERE state='claimed'")[0].n,1);
   }
-  f.run(['auto-triage','batch-status',1,first.batchId]);
+  assert.equal(JSON.parse(f.run(['auto-triage','batch-status',1,first.batchId])).batchId,first.batchId);
   assert.equal(f.sql("SELECT COUNT(*) n FROM triage_groups WHERE state='pending'")[0].n,1);
   const second=JSON.parse(f.run(['auto-triage','batch',1,'--json']));assert.notEqual(first.work[0].owner,second.work[0].owner);
+});
+test('repeated native triage preparation respects occupied lanes',t=>{
+  const f=fixture(t); f.profile();
+  f.drain(f.start(),[bug,{...bug,title:'another bug',category:'other'}]);
+  f.run(['auto-triage','start','--runner','claude','--group-size','1','--concurrency','1']);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM triage_groups')[0].n,2);
+  for (const n of [1,0]) assert.equal(JSON.parse(f.run(['auto-triage','batch',1,'--json'])).work.length,n);
 });
 test('native legacy triage pins the prepared HEAD for mixed-origin findings and later source reads',t=>{
   const f=fixture(t);f.profile();
@@ -2215,7 +2210,7 @@ test('initial cancellation does not adopt an unrelated reused child PID (#83)', 
     vm.runInNewContext(source + '\nkillTree(child, "SIGTERM");', {
       child, module: { exports: {} }, require: (name) => name === 'child_process' ? {
         spawnSync: () => ({ status: psOk ? 0 : 1, stdout: `${process.pid} 1 ${process.pid} fixture` }),
-      } : name === './identity' ? require('../bin/lib/identity') : name === './submission-config' ? require('../bin/lib/submission-config') : require(name),
+      } : runnerRequire(name),
       process: { platform: 'linux', env: {}, once() {}, kill: (...args) => signals.push(args) },
     });
     assert.deepEqual(signals, []);
@@ -2558,7 +2553,7 @@ test('cancellation never adopts unrelated processes sharing redirected stdio (#1
     require: (name) => name === 'fs' ? mockFs : name === 'child_process' ? {
       spawn: () => child,
       spawnSync: () => ({ status: 0, stdout: `${process.pid} 1 ${process.pid} child\n${unrelated} 1 ${unrelated} unrelated` }),
-    } : name === './identity' ? require('../bin/lib/identity') : name === './submission-config' ? require('../bin/lib/submission-config') : require(name),
+    } : runnerRequire(name),
     process: { platform: 'linux', env: { BUGSCAN_OPENCODE_BIN: process.execPath }, once() {}, kill: (pid) => signals.push(pid) },
   });
   const pending = module.exports.runAgent({ runner: 'opencode', cwd: ROOT, prompt: 'fixture' });
