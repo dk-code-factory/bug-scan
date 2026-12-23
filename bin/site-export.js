@@ -128,24 +128,34 @@ function hasSample(cwd, calibration) {
 // The latest occurrence owns the mutable row, including any manual corrections.
 // Older scans use their attached tasks (including reuse), ordered by task ID.
 function scanVerdicts(db, scanId) {
-  const results = new Map(db.prepare(`SELECT i.finding_id, r.payload_json FROM stage_jobs j
-    JOIN stage_job_items i ON i.job_id=j.id JOIN stage_results r ON r.task_id=i.task_id
+  const results = new Map(db.prepare(`SELECT i.finding_id, t.scan_id, r.payload_json, snap.reopen_version
+    FROM stage_jobs j JOIN stage_job_items i ON i.job_id=j.id
+    JOIN stage_tasks t ON t.id=i.task_id JOIN stage_results r ON r.task_id=t.id
+    LEFT JOIN stage_triage_snapshots snap ON snap.task_id=t.id
     WHERE j.scan_id=? AND i.stage='triage' ORDER BY i.task_id`).all(scanId)
-    .map((x) => [x.finding_id, JSON.parse(x.payload_json)]));
+    .map((x) => [x.finding_id, x]));
   const verdicts = new Map();
-  // A different profile advances last_scan without changing the original
-  // profile's commit or reviewer severity. Resolve the revision via the scan.
-  for (const f of db.prepare(`SELECT f.id, f.last_scan, f.triage, f.confirmation,
-      latest.commit_sha=s.commit_sha current, x.severity observed, f.severity, f.severity_locked
+  // Like applyTriage, resolve the latest surviving observation. A removed scan
+  // can leave last_scan dangling and cross-profile reports retain the old SHA.
+  for (const f of db.prepare(`SELECT f.id, f.triage, f.confirmation, f.triage_reopen_version,
+      latest.id latest_id, latest.commit_sha=s.commit_sha current, x.severity observed, f.severity, f.severity_locked
       FROM seen x JOIN findings f ON f.id=x.finding_id JOIN scans s ON s.id=x.scan_id
-      LEFT JOIN scans latest ON latest.id=f.last_scan WHERE x.scan_id=?`).all(scanId)) {
-    const duplicate = f.current && f.triage === 'duplicate';
-    const result = duplicate || f.last_scan === scanId ? null : results.get(f.id);
+      JOIN scans latest ON latest.id=(SELECT y.scan_id FROM seen y JOIN scans z ON z.id=y.scan_id
+        WHERE y.finding_id=x.finding_id AND z.status!='deleted' ORDER BY y.scan_id DESC LIMIT 1)
+      WHERE x.scan_id=?`).all(scanId)) {
+    const task = results.get(f.id);
+    // Reusing an already completed task attaches it without updating findings.
+    // Honor explicit decisions, including a reopening after that task.
+    const reused = task && task.scan_id !== scanId && f.triage === 'open' && !f.confirmation
+      && (task.reopen_version ?? 0) === f.triage_reopen_version;
+    const useTask = task && !(f.current && f.triage === 'duplicate') && (f.latest_id !== scanId || reused);
+    const result = useTask ? JSON.parse(task.payload_json) : null;
     const triage = result ? ({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[result.verdict]
       : f.current ? f.triage : 'open';
     const confirmed = ['confirmed','fixed','wontfix'].includes(triage)
       || (!result && f.current && triage === 'open' && f.confirmation === 'confirmed');
-    const severity = result?.severity ?? (f.current && f.severity_locked ? f.severity : f.observed ?? f.severity);
+    const severity = f.latest_id === scanId && f.severity_locked ? f.severity
+      : result?.severity ?? (f.current && f.severity_locked ? f.severity : f.observed ?? f.severity);
     verdicts.set(f.id, { triage, confirmed, falsePositive: triage === 'false_positive', severity });
   }
   return verdicts;
@@ -378,7 +388,7 @@ function exportStore(key, home) {
       return {
         id: x.id, model: sc.model || x.model, effort: sc.effort, kb: bytes / 1024, findings: x.findings, severity, confirmedSeverity, unique: x.unique, share: round(x.share),
         confirmed: x.confirmed, falsePositive: x.falsePositive, untriaged: x.findings - x.confirmed - x.falsePositive,
-        precision: round(x.precision), confirmedRecall: realW ? round(gotW / realW) : null,
+        precision: round(x.precision), confirmedRecall: realW ? gotW / realW : null,
         highPlus: mine.filter((k) => k.severity === 'critical' || k.severity === 'high').length,
         usd: sc.usd, usdPer100Kb: sc.usdPer100Kb, usdPerConfirmed: u != null && x.confirmed ? u / x.confirmed : null,
         agents: tok.agents || 0, failedAgents: tok.failed || 0, outputTokens: tok.o || null, inputTokens: (tok.i || 0) + (tok.cr || 0) + (tok.cw || 0) || null,
@@ -391,7 +401,7 @@ function exportStore(key, home) {
       const gotW = clusters.filter((k) => k.confirmed && ids.some((i) => k.seenBy[i])).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
       const parts = ids.map((i) => rows.find((r) => r.id === i)).filter(Boolean);
       const usd_ = parts.length === ids.length && parts.every((r) => r.usd != null) ? parts.reduce((s_, r) => s_ + r.usd, 0) : null;
-      return { runs: parts.map((r) => ({ rowIndex: rows.indexOf(r), model: r.model, effort: r.effort })), recall: realW ? round(gotW / realW) : null, usd: round(usd_) };
+      return { runs: parts.map((r) => ({ rowIndex: rows.indexOf(r), model: r.model, effort: r.effort })), recall: realW ? gotW / realW : null, usd: round(usd_) };
     });
     const repo = repoOf(sd.scans[0]);
     effortStudies.push({ store: key, combos, repo, title: sd.title || null, basisKb: Math.round(c.basis.bytes / 1024), basisFiles: c.basis.files, issues: clusters.length,

@@ -508,3 +508,60 @@ test('rounded unit price ties use dollars per confirmed issue before total spend
   assert.doesNotMatch(html, /--model codex:a/);
   assert.match(html, /excluding gaps and counting overlapping intervals once/);
 });
+
+test('latest surviving reports honor attached verdicts, manual decisions and reopenings', (t) => {
+  const data = exportFixture(t, {}, (db) => {
+    db.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
+      VALUES (1,'old','a','a','{}','done','2026-12-01','2026-12-01'),
+             (2,'new','b','b','{"model":"codex:b"}','done','2026-12-02','2026-12-02'),
+             (3,'gone','c','c','{}','done','2026-12-03','2026-12-03');
+      INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,state) VALUES (2,'a.js','sha','100644',110000,'js','reviewed');
+      INSERT INTO stage_jobs(id,scan_id,commit_sha,type,target,selection_json,config_json,status,created,updated)
+        VALUES(1,1,'old','bugs','triage','[]','{}','completed','2026-12-02','2026-12-02'),
+              (2,2,'new','bugs','triage','[]','{}','completed','2026-12-03','2026-12-03');
+      INSERT INTO findings(id,fingerprint,first_scan,last_scan,commit_sha,path,line,severity,category,title,created,updated)
+        SELECT id, CAST(id AS TEXT),1,2,'old','a.js',id,'low','logic','fixture','2026-12-02','2026-12-02'
+        FROM (SELECT 1 id UNION SELECT 2 UNION SELECT 3 UNION SELECT 4);
+      INSERT INTO seen(finding_id,scan_id,severity) SELECT f.id,s.id,'low' FROM findings f, scans s WHERE s.id<=2;
+      INSERT INTO stage_tasks(id,job_id,scan_id,finding_id,stage,config_hash,config_json,state,created,updated)
+        SELECT id,1,1,id,'triage','hash','{}','completed','2026-12-02','2026-12-02' FROM findings WHERE id<4;
+      INSERT INTO stage_results SELECT id,'{"verdict":"real","severity":"high"}','2026-12-02' FROM stage_tasks;
+      INSERT INTO stage_triage_snapshots SELECT id,0,'[]' FROM stage_tasks;
+      INSERT INTO stage_job_items SELECT j.id,t.finding_id,'triage',t.id FROM stage_jobs j, stage_tasks t;
+      UPDATE findings SET triage='false_positive' WHERE id=2;
+      UPDATE findings SET triage='confirmed' WHERE id IN (3,4);
+      UPDATE findings SET triage='open' WHERE id=3;
+      UPDATE findings SET last_scan=3,commit_sha='gone' WHERE id=4;
+      INSERT INTO seen(finding_id,scan_id,severity) VALUES(4,3,'low');
+      DELETE FROM seen WHERE scan_id=3;
+      DELETE FROM scans WHERE id=3;`);
+  });
+  const [scan] = data.repos[0].scans;
+  assert.deepEqual(scan.triage, {confirmed: 2, false_positive: 1, open: 1});
+  assert.deepEqual(scan.confirmedSeverity, {high: 1, low: 1});
+});
+
+test('most findings ranks single runs and combinations before rounding recall', async (t) => {
+  const studyConfig = { store: 'fixture', scans: [1, 2, 3], combos: [[1, 2], [1, 3]] };
+  const data = exportFixture(t, { effortStudies: [studyConfig] }, (db) => {
+    db.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
+      VALUES (1,'rev','a','a','{"model":"codex:a"}','done','2026-12-02','2026-12-02'),
+             (2,'rev','b','b','{"model":"codex:b"}','done','2026-12-02','2026-12-02'),
+             (3,'rev','c','c','{"model":"codex:c"}','done','2026-12-02','2026-12-02');
+      INSERT INTO agent_runs(scan_id,kind,runner,started,usd) SELECT id,'review','codex','2026-12-02',id FROM scans;
+      WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<250)
+      INSERT INTO findings(id,fingerprint,first_scan,last_scan,commit_sha,path,line,severity,category,title,created,updated,triage)
+        SELECT i,CAST(i AS TEXT),CASE WHEN i=250 THEN 3 ELSE 1 END,CASE WHEN i=250 THEN 3 WHEN i=1 THEN 2 ELSE 1 END,
+          'rev',i||'.js',1,'low','logic','finding','2026-12-02','2026-12-02','confirmed' FROM ids;
+      INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,state)
+        SELECT s.id,f.path,'sha','100644',1024,'js','reviewed' FROM findings f, scans s;
+      INSERT INTO seen(finding_id,scan_id,severity) SELECT id,first_scan,'low' FROM findings;
+      INSERT INTO seen(finding_id,scan_id,severity) VALUES (1,2,'low');`);
+  });
+  const [study] = data.repos[0].efforts;
+  assert.equal(study.rows[0].confirmedRecall, 249 / 250);
+  assert.deepEqual(study.combos.map((c) => c.recall), [249 / 250, 1]);
+  const html = await picker(data, 'most');
+  assert.match(html, /--model codex:c/);
+  assert.doesNotMatch(html, /--model codex:b/);
+});
