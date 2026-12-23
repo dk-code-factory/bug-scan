@@ -3041,6 +3041,32 @@ test('codex network triage and full modes isolate repo under /tmp and leave non-
   assert.ok(claudeSeen.prompt.includes(f.repo));
 });
 
+test('Codex parser preserves turn.failed and trailing errors after commentary text (#101)', () => {
+  const encode = (events) => events.map((e) => JSON.stringify(e)).join('\n');
+  const parse = (events) => RN.RUNNERS.codex.parse(encode(events));
+  const commentary = { type: 'item.completed', item: { type: 'agent_message', phase: 'commentary', text: 'Reading files...' } };
+  const finalMsg = { type: 'item.completed', item: { type: 'agent_message', phase: 'final_answer', text: '{"src/a.js":[]}' } };
+  const completed = { type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20 } };
+
+  // Commentary followed by turn.failed must preserve the failure reason
+  const failed = parse([commentary, { type: 'turn.failed', error: { message: '429 rate limit exceeded' } }]);
+  assert.equal(failed.error, '429 rate limit exceeded');
+
+  // Commentary followed by an unrecovered trailing error event must preserve it
+  const trailing = parse([commentary, { type: 'error', message: 'stream disconnected' }]);
+  assert.equal(trailing.error, 'stream disconnected');
+
+  // Transient error followed by final_answer and turn.completed succeeds cleanly
+  const recovered = parse([commentary, { type: 'error', message: 'Reconnecting...' }, finalMsg, completed]);
+  assert.equal(recovered.error, null);
+  assert.equal(recovered.text, '{"src/a.js":[]}');
+  const retry = { type: 'error', message: 'Reconnecting...' };
+  assert.equal(parse([completed, commentary, retry]).error, retry.message);
+  assert.equal(parse([retry, completed]).error, null);
+  assert.equal(parse([retry, commentary]).error, retry.message);
+  assert.equal(parse([retry, finalMsg]).error, null);
+});
+
 test('planner context stays structural and omits review-profile text', (t) => {
   const f = fixture(t, { 'src/a.js': 'const a=1;\n' });
   f.profile('p', ['--prompt', 'security']);
