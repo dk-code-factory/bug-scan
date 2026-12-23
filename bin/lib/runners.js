@@ -174,9 +174,18 @@ const RUNNERS = {
       const extra = extraArgs('codex', o);
       // codex rejects a repeated --sandbox: a sandbox given in the extra args replaces the read-only default
       const ownSandbox = extra.some((x) => /^(-s|--sandbox|--sandbox=.*|--dangerously-bypass-approvals-and-sandbox|--yolo)$/.test(x));
+      // isolate headless workers from user MCP servers, built-in Codex apps, and plugins while preserving auth routing
+      const ownConfig = extra.some((x) => /^(-p.*|--profile(?:=.*)?|--ignore-user-config)$/.test(x));
+      const hasFeatureFlag = (feat) => extra.some((x, i) => (x === '--enable' || x === '--disable') && extra[i + 1] === feat)
+        || extra.some((x) => x === `--enable=${feat}` || x === `--disable=${feat}`);
+      const cleanProfile = [
+        ...(ownConfig ? [] : ['--ignore-user-config']),
+        ...(hasFeatureFlag('apps') ? [] : ['--disable', 'apps']),
+        ...(hasFeatureFlag('plugins') ? [] : ['--disable', 'plugins']),
+      ];
       // read-only has no network; agents that must search issues (o.network) get workspace-write with network on,
       // run from scratch (runAgent), excluding other configured/temp roots so even /tmp checkouts stay read-only
-      return ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '-C', o.cwd,
+      return ['exec', '--json', '--skip-git-repo-check', '--ephemeral', ...cleanProfile, '-C', o.cwd,
         ...(o.full ? ['--dangerously-bypass-approvals-and-sandbox'] : ownSandbox ? []
           : o.network ? ['--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=true',
             '-c', 'sandbox_workspace_write.writable_roots=[]', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',

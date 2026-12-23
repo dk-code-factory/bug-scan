@@ -2888,6 +2888,27 @@ test('historical source fields control sorting before finding and stage selectio
   }
 });
 
+test('codex workers use a clean runtime config without user MCPs, apps, or plugins by default', () => {
+  const args = RN.RUNNERS.codex.argv({ cwd: '/tmp/repo', model: 'gpt-test', extra: [] });
+  assert.ok(args.includes('--ignore-user-config'));
+  assert.ok(args.some((x, i) => x === '--disable' && args[i + 1] === 'apps'));
+  assert.ok(args.some((x, i) => x === '--disable' && args[i + 1] === 'plugins'));
+
+  const custom = RN.RUNNERS.codex.argv({ cwd: '/tmp/repo', extra: ['-p', 'custom', '--enable', 'apps', '--enable', 'plugins'] });
+  assert.ok(!custom.includes('--ignore-user-config'));
+  assert.ok(!custom.some((x, i) => x === '--disable' && custom[i + 1] === 'apps'));
+  assert.ok(!custom.some((x, i) => x === '--disable' && custom[i + 1] === 'plugins'));
+
+  for (const flag of ['-pcustom', '-p=custom', '--profile=custom', '--ignore-user-config']) {
+    const extra = [flag, '--disable=apps', '--enable=plugins'];
+    const argv = RN.RUNNERS.codex.argv({ cwd: '/tmp/repo', extra });
+    assert.deepEqual(argv.filter(x => extra.includes(x) || ['--ignore-user-config', '--disable', '--enable'].includes(x)), extra);
+  }
+  const partial = RN.RUNNERS.codex.argv({ cwd: '/tmp/repo', extra: ['--enable', 'apps'] });
+  assert.ok(partial.includes('--ignore-user-config'));
+  assert.deepEqual(partial.filter((x, i) => partial[i - 1] === '--disable'), ['plugins']);
+});
+
 test('codex mounts repo into a random /tmp dir and never leaks the original folder', async (t) => {
   const f = fixture(t);
   const realRepo = fs.realpathSync(f.repo);
