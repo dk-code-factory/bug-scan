@@ -34,6 +34,18 @@
   // reviewed size, using a matching full scan for snapshots without row sizes.
   const studySize = (repo, row) => row.kb ?? repo.scans.find((s) => s.id === row.id)?.kb;
   const sumKnown = (values) => values.every(Number.isFinite) ? values.reduce((a, b) => a + b, 0) : null;
+  // Use original study order, never the sorted display rows. For old data
+  // avoid inventing a choice when only some of the matching runs participated.
+  function comboParts(study, combo) {
+    const same = (a, b) => a.model === b.model && a.effort === b.effort;
+    return combo.runs.map((r, i) => {
+      if (r.rowIndex != null) return study.rows[r.rowIndex];
+      const matches = study.rows.filter((x) => same(x, r));
+      const members = combo.runs.filter((x) => same(x, r));
+      if (members.length !== matches.length) return null;
+      return matches[combo.runs.slice(0, i).filter((x) => same(x, r)).length];
+    });
+  }
   const combinedPrice = (repo, rows, total) => {
     if (total == null) return '–';
     const sizes = rows.map((x) => x && studySize(repo, x));
@@ -335,8 +347,8 @@
     const [measure, why] = measures[goal];
     const options = rows.map((x) => ({ parts: [x], score: measure(x), usd: x.usd }));
     if (goal === 'most') for (const c of study.e.combos || []) {
-      const parts = c.runs.map((r) => rows.find((x) => x.model === r.model && x.effort === r.effort));
-      if (parts.length && parts.every(Boolean)) options.push({ parts, score: c.recall, usd: c.usd });
+      const parts = comboParts(study.e, c);
+      if (parts.length && parts.every((x) => rows.includes(x))) options.push({ parts, score: c.recall, usd: c.usd });
     }
     const best = options.filter((o) => Number.isFinite(o.score)).sort((a, b) =>
       (goal === 'most' ? b.score - a.score : a.score - b.score) || (a.usd ?? Infinity) - (b.usd ?? Infinity))[0];
@@ -362,7 +374,16 @@
     }
     const rs = pick.parts, one = rs.length === 1 ? rs[0] : null;
     const title = rs.map((x) => `${esc(family(x.model))}${effTag(x)}`).join(' + ');
-    const runs = rs.map((x, i) => [`study-${i + 1}`, x.model, x.effort]);
+    // Registration reuses an older version of an identical profile, while
+    // start by name picks the latest version. Keep setups in distinct profiles.
+    const encode = (s) => s.replace(/[^a-z0-9.-]/gi, (c) => '_' + c.charCodeAt(0).toString(16));
+    const counts = new Map();
+    const runs = rs.map((x) => {
+      const name = `study-${encode(x.model)}__${encode(x.effort || 'default')}`;
+      const n = (counts.get(name) || 0) + 1;
+      counts.set(name, n);
+      return [n === 1 ? name : `${name}__${n}`, x.model, x.effort];
+    });
     const minutesPer100 = sumKnown(rs.map((x) => {
       const size = studySize(study.r, x);
       return size && x.agentMinutes != null ? x.agentMinutes / size * 100 : null;
@@ -779,7 +800,7 @@
         sec.appendChild(h2);
         const t3 = document.createElement('div'); t3.className = 'table-wrap';
         const best = rows.reduce((a, r) => (r.confirmedRecall > (a ? a.confirmedRecall : -1) ? r : a), null);
-        const per100 = (c) => combinedPrice(st.repo, c.runs.map((r) => rows.find((x) => x.model === r.model && x.effort === r.effort)), c.usd);
+        const per100 = (c) => combinedPrice(st.repo, comboParts(st, c), c.usd);
         // "Codex high + xhigh", "Codex: all six levels": the model name once per group of runs
         const comboLabel = (runs) => {
           const groups = [];
@@ -839,7 +860,7 @@
       $('prov-effort-desc').innerHTML = `${kb(st.basisKb)} of ${esc(langsOf(st.repo).join(' + '))} in ${st.basisFiles} files (${repoLink(st.repo)}), shared across scans using ${esc([...new Set(st.repo.scans.filter((s) => st.rows.some((x) => x.id === s.id && x.model === s.model && x.effort === s.effort)).map((s) => s.chunkKb))].join('/'))}KB chunks (KB of code per reviewer agent).
         Together the runs found ${st.issues} distinct issues; triage (${esc(judgeSource(st).replace(/\s*\((\d+) findings confirmed earlier by hand\)/, ', plus $1 confirmed by hand'))}) confirmed ${st.confirmedIssues} (see the <a href="#prov-prec-note">precision caveat</a>). Recall = share of those ${st.confirmedIssues} a run found, weighting critical 4, high 3, medium 2, low 1 by the highest label any reviewer gave the issue, so Codex's harsher labelling raises its recall too. $/confirmed bug = the run's total price ÷ the number of its findings triage confirmed, unweighted.`;
       const combo = (st.combos || []).find((c) => c.runs.length === 2 && c.runs.some((r) => isOpenAI(r.model) && r.effort === 'xhigh') && c.runs.some((r) => !isOpenAI(r.model) && r.effort === 'max'));
-      const parts = combo?.runs.map((r) => rows.find((x) => x.model === r.model && x.effort === r.effort));
+      const parts = combo && comboParts(st, combo);
       const timings = parts?.map((x) => x && wall(x));
       const comboWall = timings?.every(Number.isFinite) ? Math.max(...timings) : null;
       $('prov-effort').innerHTML = `<tr><th class="l">model</th><th class="l">effort</th><th>recall</th><th>$/100KB</th><th>$/confirmed bug</th><th>wall clock</th></tr>` +

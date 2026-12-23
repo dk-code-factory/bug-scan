@@ -173,7 +173,9 @@ function exportStore(key, home) {
   for (const r of db.prepare("SELECT scan_id, SUM(usd) u, COUNT(*) n, COUNT(usd) priced FROM agent_runs WHERE kind IN ('plan','review') GROUP BY scan_id").all()) {
     usd.set(r.scan_id, r.priced === r.n ? r.u : null);
   }
-  for (const r of q(db, 'SELECT scan_key, SUM(usd) u FROM spend_files2 GROUP BY scan_key')) {
+  // A transcript seen while pricing another scan is cached with a zero
+  // placeholder before any usage has been read. It is not a measured price.
+  for (const r of q(db, 'SELECT scan_key, SUM(usd) u FROM spend_files2 WHERE usd > 0 OR last_id IS NOT NULL GROUP BY scan_key')) {
     const parts = (r.scan_key || '').split('|');
     if (parts.length === 3 && /^\d+$/.test(parts[2])) {
       const id = Number(parts[2]);
@@ -226,6 +228,15 @@ function exportStore(key, home) {
     return c;
   }
 
+  function chunkTiming(scanId) {
+    // The union of claim-to-submit intervals excludes pauses and counts overlapping chunks once.
+    const iv = q(db, "SELECT claimed_at a, done_at b FROM chunks WHERE scan_id=? AND state='done' AND claimed_at IS NOT NULL AND done_at IS NOT NULL", scanId)
+      .map((x) => [Date.parse(x.a), Date.parse(x.b)]).filter(([a, b]) => b >= a).sort((x, y) => x[0] - y[0]);
+    let wall = 0, end = -Infinity, chunkMin = 0;
+    for (const [a, b] of iv) { chunkMin += (b - a) / 60000; if (b > end) { wall += b - Math.max(a, end); end = b; } }
+    return { wallMinutes: wall ? round(wall / 60000, 1) : null, chunkMin };
+  }
+
   // full scans
   const excl = new Set((cfg.excludeScans || []).map(Number));
   for (const r of scanList.filter((x) => x.status === 'done' && !excl.has(x.id))) {
@@ -248,12 +259,7 @@ function exportStore(key, home) {
     // noPrice: scans whose spend record is known to be incomplete (lost transcripts) show no price
     const u = (cfg.noPrice || []).map(Number).includes(r.id) ? null : usd.get(r.id) ?? null;
     const ms = Date.parse(s.updated) - Date.parse(s.created);
-    // review time: reviewer-agent minutes (process time from the runner, else claim→submit per chunk) and wall clock
-    // as the union of chunk intervals, so pauses between runs (limits, restarts) do not count
-    const iv = q(db, "SELECT claimed_at a, done_at b FROM chunks WHERE scan_id=? AND state='done' AND claimed_at IS NOT NULL AND done_at IS NOT NULL", r.id)
-      .map((x) => [Date.parse(x.a), Date.parse(x.b)]).filter(([a, b]) => b >= a).sort((x, y) => x[0] - y[0]);
-    let wall = 0, end = -Infinity, chunkMin = 0;
-    for (const [a, b] of iv) { chunkMin += (b - a) / 60000; if (b > end) { wall += b - Math.max(a, end); end = b; } }
+    const { wallMinutes, chunkMin } = chunkTiming(r.id);
     const procMin = (q(db, "SELECT SUM((julianday(ended) - julianday(started)) * 1440) m FROM agent_runs WHERE scan_id=? AND kind='review' AND ended IS NOT NULL", r.id)[0] || {}).m;
     const agentMin = procMin || chunkMin || null;
     const repo = repoOf(r.id);
@@ -265,7 +271,7 @@ function exportStore(key, home) {
       usd: round(u), usdPer100Kb: u != null && bytes ? round(u / (bytes / 1024) * 100) : null, hours: ms > 0 ? round(ms / 3600000, 1) : null,
       confirmed: conf_, falsePositive: fp, untriaged: r.findings - conf_ - fp, confirmedSeverity: confSev,
       usdPerConfirmed: u != null && conf_ ? round(u / conf_) : null, agentMinutes: agentMin ? round(agentMin, 1) : null,
-      agentMinPer100Kb: agentMin && bytes ? round(agentMin / (bytes / 1024) * 100, 1) : null, wallMinutes: wall ? round(wall / 60000, 1) : null,
+      agentMinPer100Kb: agentMin && bytes ? round(agentMin / (bytes / 1024) * 100, 1) : null, wallMinutes,
     });
   }
 
@@ -346,7 +352,7 @@ function exportStore(key, home) {
       const sp = saved ? specOf(saved) : {};
       const u = (cfg.noPrice || []).map(Number).includes(x.id) ? null : usd.get(x.id) ?? null;
       const bytes = reviewedBytes(x.id);
-      const sc = all.find((y) => y.id === x.id) || { model: sp.model, effort: sp.effort,
+      const sc = all.find((y) => y.id === x.id) || { model: sp.model, effort: sp.effort, wallMinutes: chunkTiming(x.id).wallMinutes,
         usd: u == null ? null : round(u), usdPer100Kb: u == null || !bytes ? null : round(u / (bytes / 1024) * 100) };
       const tok = q(db, `SELECT COUNT(*) agents, SUM(input_tokens) i, SUM(output_tokens) o, SUM(cache_read) cr, SUM(cache_write) cw, SUM(1 - ok) failed,
         SUM((julianday(ended) - julianday(started)) * 86400) secs FROM agent_runs WHERE scan_id=? AND kind='review'`, x.id)[0] || {};
@@ -378,7 +384,7 @@ function exportStore(key, home) {
       const gotW = clusters.filter((k) => k.confirmed && ids.some((i) => k.seenBy[i])).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
       const parts = ids.map((i) => rows.find((r) => r.id === i)).filter(Boolean);
       const usd_ = parts.length === ids.length && parts.every((r) => r.usd != null) ? parts.reduce((s_, r) => s_ + r.usd, 0) : null;
-      return { runs: parts.map((r) => ({ model: r.model, effort: r.effort })), recall: realW ? round(gotW / realW) : null, usd: round(usd_) };
+      return { runs: parts.map((r) => ({ rowIndex: rows.indexOf(r), model: r.model, effort: r.effort })), recall: realW ? round(gotW / realW) : null, usd: round(usd_) };
     });
     const repo = repoOf(sd.scans[0]);
     effortStudies.push({ store: key, combos, repo, title: sd.title || null, basisKb: Math.round(c.basis.bytes / 1024), basisFiles: c.basis.files, issues: clusters.length,

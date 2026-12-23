@@ -96,12 +96,21 @@ function anonymizeSiteData(source) {
       efforts: (r.efforts || []).map((e) => {
         // Accept only this structured legacy provenance, never arbitrary source prose.
         const judge = /^(Codex gpt-[a-z0-9.-]+) auto-triage at (minimal|low|medium|high|xhigh|max|ultra) effort(?: \((\d+) findings confirmed earlier by hand\))?$/.exec(e.triagedBy || '');
+        // A study-local position keeps repeated setups distinct after redaction.
+        // Older snapshots carry just the model and effort.
+        const member = (x) => {
+          if (x.rowIndex === undefined) return setup(x);
+          assert.ok(Number.isSafeInteger(x.rowIndex) && x.rowIndex >= 0 && x.rowIndex < e.rows.length, 'Invalid study row');
+          const row = e.rows[x.rowIndex];
+          assert.ok(x.model === row.model && x.effort === row.effort, 'Mismatched study row');
+          return { ...setup(row), rowIndex: x.rowIndex };
+        };
         return { ...fields(e, 'basisKb basisFiles issues confirmedIssues'),
           triageModel: model(e.triageModel ?? (judge ? `codex:${judge[1].replace('Codex ', '')}` : null)),
           triageEffort: effort(e.triageEffort ?? judge?.[2]), ...fields({ handConfirmed: e.handConfirmed ?? Number(judge?.[3] || 0) }, 'handConfirmed'),
           rows: e.rows.map((x) => ({ id: scanId(x.id, e.store), ...setup(x), ...fields(x, 'kb ' + rowMetrics),
             severity: severity(x.severity), confirmedSeverity: severity(x.confirmedSeverity) })),
-          combos: (e.combos || []).map((c) => ({ runs: c.runs.map(setup), ...fields(c, 'recall usd') })) };
+          combos: (e.combos || []).map((c) => ({ runs: c.runs.map(member), ...fields(c, 'recall usd') })) };
       }),
     };
   });
