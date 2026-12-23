@@ -100,7 +100,11 @@ function create({db, installedVersion, provider = github(), identity = processId
       const candidates=await provider.search({marker:marker(r.cause),title:r.draft.title,cause:r.cause,queries:r.draft.queries});
       if (!Array.isArray(candidates) || candidates.some((c)=>!validURL(c.url))) fail('invalid tracker search response');
       db().prepare('UPDATE diagnostic_reports SET search_json=?,updated=? WHERE cause=?').run(JSON.stringify(candidates),stamp(),r.cause);
-      return {status:'searched',candidates,draft:r.draft,marker:marker(r.cause)};
+      // Bind a supervisor's decision to the exact draft and candidates they saw,
+      // even when another supervisor searches the same cause before resolution.
+      const rows=candidates.map(c=>JSON.stringify([c.url,c.title,c.body,c.state,c.kind])).sort();
+      const searchId=hash(JSON.stringify([id,r.cause,r.draft,rows]));
+      return {status:'searched',searchId,candidates,draft:r.draft,marker:marker(r.cause)};
     } catch {
       db().prepare('UPDATE diagnostic_reports SET search_json=NULL,updated=? WHERE cause=?').run(stamp(),r.cause);
       return {status:'search_failed',message:'Duplicate search failed; draft retained. No issue was created.',draft:r.draft};
@@ -128,7 +132,7 @@ function create({db, installedVersion, provider = github(), identity = processId
       return {...unknown,issue:issue.url,fix:pr.url,release:fixed.url,fixedVersion:fixed.tag.replace(/^v/,''),message:'A published release contains the fix, but containment in the installed build is unknown. Investigate recurrence before recommending an upgrade.'};
     } catch { return unknown; }
   }
-  async function resolve(id,{match,fix=null,authorized=false,rationale}={}) {
+  async function resolve(id,{match,searchId,fix=null,authorized=false,rationale}={}) {
     let r=report(id);
     const birth=identity(process.pid);
     if (!birth) return {status:'owner_identity_unknown',message:'Cannot verify supervisor process identity; no publication claim was taken.'};
@@ -152,7 +156,6 @@ function create({db, installedVersion, provider = github(), identity = processId
       let issue=r.issue_json?JSON.parse(r.issue_json):null;
       if (issue && provider.get) issue=await provider.get(issue.url);
       if (!issue) {
-        const prior=r.search_json?JSON.parse(r.search_json):null;
         const found=await search(id);
         if (found.status!=='searched') return found;
         const exact=found.candidates.filter((c)=>(c.body || '').includes(marker(r.cause)));
@@ -160,10 +163,10 @@ function create({db, installedVersion, provider = github(), identity = processId
         else if (exact.length>1) return {status:'needs_assessment',message:'Multiple signature matches need supervisor reconciliation.',candidates:exact};
         else if (['creating','uncertain'].includes(r.state)) return {status:'uncertain',message:'A previous create may have succeeded. No matching issue is visible; retain the draft and do not retry creation.',draft:r.draft};
         else {
-          if (!prior || typeof rationale!=='string' || !rationale.trim()) return {...found,status:'needs_assessment'};
-          const keys=(xs)=>xs.map((c)=>`${c.url}:${hash(c.body || '')}`).sort().join('\n');
-          if (keys(prior)!==keys(found.candidates)) return {...found,status:'needs_assessment',message:'Search results changed; compare the new triggers before publication.'};
-          db().prepare('UPDATE diagnostic_reports SET decision_json=? WHERE cause=?').run(JSON.stringify({match,rationale,fix}),r.cause);
+          if (!r.search_json || searchId!==found.searchId || typeof rationale!=='string' || !rationale.trim()) {
+            return {...found,status:'needs_assessment',message:'Review the returned candidates and draft, then resolve with --search-id and a rationale.'};
+          }
+          db().prepare('UPDATE diagnostic_reports SET decision_json=? WHERE cause=?').run(JSON.stringify({searchId,match,rationale,fix}),r.cause);
           if (match && match!=='none') {
             issue=found.candidates.find((c)=>c.url===match); if (!issue) fail('selected match is not in the current search results');
           } else if (match==='none') {

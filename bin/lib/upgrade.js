@@ -84,12 +84,19 @@ function signature(source) {
 
 function snapshot(source, dest, logicalSource, stamp, legacyRoot) {
   const dbs = databases(source);
+  // Compare committed images before adding import metadata. A WAL checkpoint
+  // rewrites the main file without changing the snapshot that SQLite exports.
+  const digest = crypto.createHash('sha256');
   const dirs = [];
   walk(source, (file, relative, stat) => {
     if (dbs.has(file) || (stat.isFile() && SIDECAR.test(path.basename(file)) && dbs.has(file.replace(/-(?:wal|shm|journal)$/, '')))) return;
     const target = path.join(dest, relative);
+    digest.update(JSON.stringify([relative, stat.mode, stat.isSymbolicLink() ? fs.readlinkSync(file) : null]));
     if (stat.isDirectory()) { fs.mkdirSync(target, { recursive: true }); dirs.push({ target, stat }); }
-    else fs.cpSync(file, target, { preserveTimestamps: true, verbatimSymlinks: true });
+    else {
+      fs.cpSync(file, target, { preserveTimestamps: true, verbatimSymlinks: true });
+      if (stat.isFile()) digest.update(hashFile(target).digest());
+    }
   });
   walk(source, (file, relative, stat) => {
     if (!dbs.has(file)) return;
@@ -99,6 +106,7 @@ function snapshot(source, dest, logicalSource, stamp, legacyRoot) {
       db.exec('PRAGMA busy_timeout=30000');
       db.prepare('VACUUM INTO ?').run(target);
     } finally { db.close(); }
+    digest.update(JSON.stringify([relative, stat.mode])).update(hashFile(target).digest());
     const copy = new DatabaseSync(target);
     try {
       const tables = new Set(copy.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name));
@@ -119,6 +127,21 @@ function snapshot(source, dest, logicalSource, stamp, legacyRoot) {
   for (const { target, stat } of dirs.reverse()) {
     fs.chmodSync(target, (stat.mode & 0o777) | 0o700); fs.utimesSync(target, stat.atime, stat.mtime);
   }
+  return digest.digest('hex');
+}
+
+function hasStores(source, dest) {
+  if (!exists(dest)) return false;
+  for (const file of databases(source)) {
+    let target = dest;
+    const relative = path.relative(source, file);
+    if (relative) for (const name of relative.split(path.sep)) {
+      if (!fs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) return false;
+      target = path.join(target, name);
+    }
+    if (!fs.lstatSync(target, { throwIfNoEntry: false })?.isFile()) return false;
+  }
+  return true;
 }
 
 function sameFile(source, dest) {
@@ -188,7 +211,15 @@ function importCache({ automatic = false, env = process.env } = {}) {
     if (typeof stage === 'string' && path.basename(stage) === stage && stage.startsWith(STAGE)) {
       removeStage(path.join(destination, stage));
     }
-    stage = null; save(false);
+    // Recover publication before another entry can replace the pending receipt,
+    // even if the source changed or disappeared after the rename.
+    if (typeof pending?.dest === 'string' && path.basename(pending.dest) === pending.dest &&
+        !['', '.', '..'].includes(pending.dest)) {
+      const { name, stamp, dest, digest, targetStamp } = pending;
+      const target = path.join(destination, dest);
+      if (exists(target) && signature(target) === targetStamp) entries.set(name, { name, stamp, dest, digest });
+    }
+    pending = null; stage = null; save(false);
     for (const name of fs.readdirSync(source).sort()) {
       if (SIDECAR.test(name) && !fs.lstatSync(path.join(source, name)).isDirectory() &&
           exists(path.join(source, 'codescan.db')) && fs.lstatSync(path.join(source, 'codescan.db')).isFile()) continue;
@@ -204,33 +235,41 @@ function importCache({ automatic = false, env = process.env } = {}) {
         }
       });
       const stamp = signature(content), prior = entries.get(name);
-      if (prior?.stamp === stamp && typeof prior.dest === 'string' && path.basename(prior.dest) === prior.dest && exists(path.join(destination, prior.dest))) {
+      const intact = typeof prior?.dest === 'string' && path.basename(prior.dest) === prior.dest &&
+        hasStores(content, path.join(destination, prior.dest));
+      if (intact && prior.stamp === stamp) {
         result.skipped++; continue;
       }
       let dest = name;
       const ownImport = (entry) => {
         const dir = path.join(destination, entry);
         if (!exists(dir)) return false;
-        if (pending?.name === name && pending.stamp === stamp && pending.dest === entry && signature(dir) === pending.targetStamp) return true;
-        if (!fs.lstatSync(dir).isDirectory()) return name === 'codescan.db' ? databaseImport(dir, from, stamp) : sameFile(from, dir);
+        if (!fs.lstatSync(dir).isDirectory()) return name === 'codescan.db' ? databaseImport(dir, from, stamp) : sameFile(content, dir);
         return false;
       };
       if (exists(path.join(destination, dest)) && !ownImport(dest)) dest = archiveName(name, stamp);
+      // A previous archive may still contain other stores. Preserve it and
+      // derive a distinct bounded name for a replacement snapshot.
+      if (!intact && prior?.stamp === stamp && dest !== name && exists(path.join(destination, dest))) {
+        dest = archiveName(name, crypto.createHash('sha256').update(JSON.stringify([stamp, prior.dest])).digest('hex'));
+      }
       const target = path.join(destination, dest);
       if (ownImport(dest)) {
-        if (pending?.name === name) pending = null;
         entries.set(name, { name, stamp, dest }); save(false); result.skipped++; continue;
       }
-      if (exists(target)) throw new Error(`upgrade destination already exists: ${target}`);
       const stageDir = fs.mkdtempSync(path.join(destination, STAGE)), staged = path.join(stageDir, 'entry');
       try {
         stage = path.basename(stageDir); save(false);
-        snapshot(content, staged, from, stamp, source);
-        pending = { name, stamp, dest, targetStamp: signature(staged) }; save(false);
+        const digest = snapshot(content, staged, from, stamp, source);
+        if (intact && prior.digest === digest) {
+          entries.set(name, { ...prior, stamp }); result.skipped++; continue;
+        }
+        if (exists(target)) throw new Error(`upgrade destination already exists: ${target}`);
+        pending = { name, stamp, dest, digest, targetStamp: signature(staged) }; save(false);
         // Directory publication is atomic; files use a no-replace link so a new destination is preserved.
         if (fs.lstatSync(staged).isDirectory()) fs.renameSync(staged, target);
         else fs.linkSync(staged, target);
-        entries.set(name, { name, stamp, dest }); pending = null; save(false);
+        entries.set(name, { name, stamp, dest, digest }); pending = null; save(false);
         result.imported.push({ name, destination: target, archived: dest !== name });
       } finally { removeStage(stageDir); stage = null; save(false); }
     }

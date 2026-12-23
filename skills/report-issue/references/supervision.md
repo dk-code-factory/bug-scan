@@ -29,7 +29,9 @@ Do not resume/reclaim live work, change permissions, approve costs or install up
    in `report.queries` (up to five), reassess with the same cause, and search again so the matching
    report appears in the command's candidate set. Drafts freeze once publication is attempted. Do not publish
    when the duplicate check is incomplete or uncertain.
-5. Run `diagnostics resolve SIGNATURE --match URL --rationale 'trigger comparison' --json` for an
+5. Keep the `searchId` from the exact successful search you reviewed. If resolution returns
+   `needs_assessment` with a new `searchId`, review the returned draft and candidates again
+   before using it. Run `diagnostics resolve SIGNATURE --search-id SEARCH_ID --match URL --rationale 'trigger comparison' --json` for an
    existing matching issue/PR. For a confirmed new defect use `--match none`; add `--authorized true`
    **only when this session already authorizes reports about bug-scan infrastructure**. Scan/finding
    authorization alone does not authorize this separate report. If authorization is missing, retain
