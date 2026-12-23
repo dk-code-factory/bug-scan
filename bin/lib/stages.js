@@ -9,6 +9,7 @@ const SCORE = require('./performance-scoring');
 const RN = require('./runners');
 const VIEW = require('./performance-findings');
 const SCHEMAS=require('./submission-schemas');
+const recovery = require('./stage-recovery');
 const VERSION = 3;
 const DEFAULT_VALIDATION_CONCURRENCY = 3;
 const REVIEW = `Independently check this performance candidate against the pinned source and complete call path.
@@ -836,11 +837,39 @@ function create(h) {
       db().prepare("UPDATE stage_jobs SET status='running',runner_task=?,error=NULL,updated=? WHERE id=?").run(h.runnerTask(),now(),j.id);
     });
     h.onStopSignals();
+    const failures = recovery.failureWindow();
+    const stopping = () => failures.tripped || h.stopping() || job(ref).status === 'stopped';
+    async function runBatch(owner,batch) {
+      for (let attempt=1; ; attempt++) {
+        const reminder = attempt === 1 ? '' :
+          '\nPrevious worker exited without a receipt. Call submit_result and check submission_status before finishing.';
+        const t=batch[0], cfg=JSON.parse(t.config_json);
+        const result = await h.agentCall({ctx:{ runner:cfg.runner,model:cfg.model,effort:cfg.effort,extra:cfg.runnerArgs,
+          scanId:j.scan_id,stageJob:j.id,sourceOnly:true,costOperation:`job-${j.id}`,costStage:t.stage,network:cfg.trackers.length>0 },prompt:groupPrompt(batch)+reminder,kind:t.stage,unit:batch.map((t) => t.finding_id).join(','),
+          submission:{owner,tasks:batch.map((member)=>({id:member.id,schema:SCHEMAS[member.stage],
+            owns:()=>{const row=task(member.id);return row?.owner===owner && row.state==='running';},
+            submit:(payload)=>submit(ref,member.id,owner,payload)}))}});
+        failures.record(result.ok);
+        if (result.ok) return;
+        const delay = recovery.retryDelay(result,attempt);
+        if (delay === null || failures.tripped) throw Error(result.error || 'stage submission failed');
+        if (delay) await new Promise(resolve => setTimeout(resolve,delay));
+        if (stopping()) return release(ref,owner);
+        // submit() commits each accepted sibling before the worker exits.
+        batch=batch.filter(member => {
+          const row=task(member.id);
+          return row.state==='running' && row.owner===owner;
+        });
+        if (!batch.length) return;
+        admit(j,t.stage);
+      }
+    }
+
     let approval = false;
     try {
       const executions=await Promise.allSettled(Array.from({length:j.config.concurrency},async (_,lane) => {
         for (;;) {
-          if (h.stopping() || job(ref).status === 'stopped') break;
+          if (stopping()) break;
           const owner = `${h.runnerTask()}:${lane}:${crypto.randomUUID()}`;
           let batch;
           try { batch = claimGroup(ref,owner); }
@@ -851,14 +880,13 @@ function create(h) {
           try {
             batch=replay(ref,owner,batch);
             if (!batch.length) continue;
-            const t=batch[0], cfg=JSON.parse(t.config_json);
-            const result = await h.agentCall({ctx:{ runner:cfg.runner,model:cfg.model,effort:cfg.effort,extra:cfg.runnerArgs,
-              scanId:j.scan_id,stageJob:j.id,sourceOnly:true,costOperation:`job-${j.id}`,costStage:t.stage,network:cfg.trackers.length>0 },prompt:groupPrompt(batch),kind:t.stage,unit:batch.map((t) => t.finding_id).join(','),
-              submission:{owner,tasks:batch.map((member)=>({id:member.id,schema:SCHEMAS[member.stage],
-                owns:()=>{const row=task(member.id);return row?.owner===owner && row.state==='running';},
-                submit:(payload)=>submit(ref,member.id,owner,payload)}))}});
-            if (!result.ok) throw Error(result.error || 'stage submission failed');
+            await runBatch(owner,batch);
           } catch (e) {
+            if (['budget_exhausted','approval_required'].includes(e.code)) {
+              release(ref,owner);
+              if (e.code==='approval_required') { approval=true; break; }
+              throw e;
+            }
             h.diagnostic?.({key:`stage:${j.id}:${batch.map((t)=>t.id).join(',')}:${crypto.randomUUID()}`,phase:batch[0]?.stage || 'selected-stage',scanId:j.scan_id,jobId:`job-${j.id}`,code:e.code || 'stage_failure',message:e.message});
             release(ref,owner,e.message);
           }
@@ -867,7 +895,14 @@ function create(h) {
       const failure=executions.find((r) => r.status==='rejected');
       if (failure) throw failure.reason;
       const s = status(ref);
-      if (s.status !== 'completed' && s.status !== 'stopped') db().prepare('UPDATE stage_jobs SET status=? WHERE id=?').run(approval ? 'awaiting_approval' : s.counts.failed ? 'failed' : 'queued',j.id);
+      if (s.status !== 'completed' && s.status !== 'stopped') {
+        if (failures.tripped) {
+          db().prepare("UPDATE stage_jobs SET status='failed',error=? WHERE id=? AND status='running'")
+            .run('Stopped scheduling after more than 3 of the last 10 worker calls failed. Resume to retry unfinished tasks.',j.id);
+        } else {
+          db().prepare('UPDATE stage_jobs SET status=? WHERE id=?').run(approval ? 'awaiting_approval' : s.counts.failed ? 'failed' : 'queued',j.id);
+        }
+      }
     } catch (e) {
       db().prepare("UPDATE stage_jobs SET status='failed',error=? WHERE id=?").run(e.message,j.id); throw e;
     } finally {

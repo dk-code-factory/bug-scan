@@ -62,7 +62,9 @@ const U = { in: 1000, out: 200, cache: 500 };
 async function emit() {
   const MCP=require('./mcp-client');
   const server=MCP.config(runner,args);
-  if(server && !process.env.FAKE_NO_SUBMISSION) {
+  const skip = process.env.FAKE_MISS_FIRST && !prompt.includes('Previous worker exited without a receipt');
+  if (skip) console.error('private diagnostic sample');
+  if(server && !skip && !process.env.FAKE_NO_SUBMISSION) {
     const c=await MCP.client(server);
     try {
       for(let attempt=0;attempt<3;attempt++) {

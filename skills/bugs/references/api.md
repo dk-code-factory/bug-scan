@@ -198,6 +198,21 @@ Analysis results use validated tool submissions, with three attempts per unresol
 same worker session. Accepted siblings persist; rejected members remain owned for correction.
 Receipts and results commit atomically. Final response text has no completion authority.
 
+For headless follow-up jobs, a worker that exits successfully without attempting
+submission gets up to two fresh sessions. The same limit applies to submission
+server startup failures and rate limits. Rate limits delay retries by one and
+then two seconds. Each worker call counts toward spend, and each retry checks
+the saved budget. Validation errors stay within the original session.
+
+When more than three of the last ten calls fail across a job's lanes, the runner
+stops scheduling and lets active workers finish. Use `status --job job-N --json`
+to check the saved error and unfinished tasks. Failed sessions include diagnostic
+metadata in `process_json` with the MCP preflight result, worker duration, and
+stream sizes and signals. The preflight checks the bridge independently of the
+worker. It cannot establish whether the model saw the tools. After resolving
+the failure, `resume --job job-N --json` starts a new failure window and keeps
+completed results.
+
 Native Workflows use separately versioned batch contract 2. The supervising host directly runs
 `job batch job-N --json`, passes that prepared object to `workflows/bugs.js` or `workflows/perf.js`,
 then directly runs `job batch-status job-N BATCH_ID --json` after the Workflow ends. Read persisted

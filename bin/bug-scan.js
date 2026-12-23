@@ -26,6 +26,7 @@ const COST = require('./lib/cost');
 const COST_CONTEXT = require('./lib/cost-context');
 const COST_WORKFLOW = require('./lib/cost-workflow');
 const STAGES = require('./lib/stages');
+const recovery = require('./lib/stage-recovery');
 const API = require('./lib/api');
 const SUBMISSIONS = require('./lib/submissions');
 const SCHEMAS = require('./lib/submission-schemas');
@@ -6076,7 +6077,10 @@ Do not finish until accepted or attempts are exhausted. If required tools fail t
   } catch(e) { r={ok:false,error:e.message || String(e),exit:null}; }
   finally { release(); }
   if(submissionSession) {
-    const state=submissions.finish(submissionSession.id,{ok:r.ok,exit:r.exit,error:r.error,usage:r.usage});
+    const outcome={ok:r.ok,exit:r.exit,error:r.error,usage:r.usage};
+    if (ctx.stageJob && !submissions.status(submissionSession.id).complete)
+      outcome.diagnostics=recovery.diagnostics(r,ctx,started);
+    const state=submissions.finish(submissionSession.id,outcome);
     r.processOk=r.ok; r.submission=state; r.submitted=state.tasks.filter((t)=>t.accepted);
     r.ok=state.complete;
     if(!state.complete) r.error=`${r.error ? r.error+'; ' : ''}submission incomplete (${state.unresolved.join(', ')}): ${state.tasks.filter((t)=>!t.accepted).map((t)=>t.error?.explanation || 'required submission MCP did not accept a result; resume to retry').join('; ')}`;
