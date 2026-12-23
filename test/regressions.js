@@ -84,7 +84,7 @@ test('spend readers reuse costs cached after their transcript-size snapshot', (t
   const cached = f.sql('SELECT * FROM spend_files2'), d = f.db(); t.after(() => d.close());
   const source = fs.readFileSync(CLI, 'utf8');
   const fn = source.slice(source.indexOf('function transcriptSpendUsd('), source.indexOf('/** One snapshot per Claude config dir'));
-  const context = { fs, Buffer, db: () => d, cfgGet: () => '4', transcriptKeys: () => new Set([cached[0].scan_key]),
+  const context = { fs, Buffer, db: () => d, cfgGet: (key) => d.prepare('SELECT value FROM config WHERE key=?').get(key)?.value, transcriptKeys: () => new Set([cached[0].scan_key]),
     SHW_RE: '\\S+', recentAgentTranscripts: () => [{ p: file, size: cached[0].size - 10 }], scan: f.sql('SELECT * FROM scans WHERE id=?', scan)[0] };
   assert.equal(vm.runInNewContext(fn + '\ntranscriptSpendUsd(scan)', context), 1.2);
   assert.deepEqual(f.sql('SELECT * FROM spend_files2'), cached);
