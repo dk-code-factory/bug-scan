@@ -31,7 +31,7 @@ function agentCallHarness({d,service,runner=RN,tx=fn=>fn(),...overrides}) {
   // Exercise the executor function with bounded in-process dependencies.
   return vm.runInNewContext(`(${source.slice(start,end)})`,{
     costs:{parent:()=>({operation:'scan-1',stage:'assessment'}),ensure(){}},PERF:{SOURCE_ONLY:'Read source only.'},
-    RN:runner,submissions:service,tx,repoRoot:()=>'/repo',isOwnedRepo:()=>false,stateDir:()=>os.tmpdir(),path,
+    RN:{needsSourceMirror:RN.needsSourceMirror,...runner},submissions:service,tx,repoRoot:()=>'/repo',isOwnedRepo:()=>false,stateDir:()=>os.tmpdir(),path,
     now:()=>new Date().toISOString(),runnerTask:()=>`pid:${process.pid}`,crypto:require('node:crypto'),
     recordDiagnostic(){},usageUsd:()=>({usd:0,estimated:true}),STOPPING:false,
     db:()=>({prepare:sql=>sql.startsWith('INSERT INTO agent_runs') ? {run(){return {lastInsertRowid:1};}} : d.prepare(sql)}),...overrides,
