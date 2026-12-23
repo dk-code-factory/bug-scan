@@ -137,11 +137,25 @@ test('wrong IDs, malformed requests and exhausted attempts cannot mutate state',
 });
 test('stale ownership, immediate revocation, expiry and credentials are enforced',t=>{
   const f=fixture(t),s=f.open([f.task('a',()=>false)]);
-  assert.equal(f.submit(s,{value:'bad'}).outcomes[0].error.code,'ownership_lost');
+  const lost=f.submit(s,{value:'bad'});
+  assert.equal(lost.outcomes[0].error.code,'ownership_lost');
+  assert.equal(lost.error.retryable,false);
   assert.equal(f.service.request(s.id,'wrong','submission_status').error.code,'unauthorized');
   f.service.revoke('scan-1');assert.equal(f.submit(s,{value:'bad'}).error.code,'expired_session');
   const expired=f.open([f.task('b')]);f.d.prepare("UPDATE submission_sessions SET expires='2000-01-01' WHERE id=?").run(expired.id);
+  assert.equal(f.service.inspect({session:expired.id})[0].state,'expired');
   assert.equal(f.submit(expired,{value:'bad'}).error.code,'expired_session');
+});
+test('performance schemas distinguish ensemble, discovery and combined review inputs',()=>{
+  const schemas=require('../bin/lib/submission-schemas');
+  const finding=schemas.findings(['src/a.js']).properties['src/a.js'].items;
+  assert.deepEqual(finding.properties.severity.enum,['high','medium','low']);
+  assert.deepEqual(finding.properties.type.enum,['performance']);
+  assert.ok(finding.required.includes('type') && finding.required.includes('line'));
+  assert.ok(schemas.discovery.required.includes('reason'));
+  assert.equal(schemas.discovery.properties.reason.type,'string');
+  assert.deepEqual(schemas.assessment.properties.confirmation.enum,['confirmed','rejected']);
+  assert.ok(schemas.review.properties.confirmation.enum.includes('inconclusive'));
 });
 test('progress is optional and cannot accept a task',t=>{
   const f=fixture(t);let phase;
@@ -201,6 +215,28 @@ test('Gemini scratch workspace includes only trusted repository and pinned sourc
     if(sourceDirectories.length) assert.ok(observed.prompt.includes(`Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}`));
   }
   assert.equal(fs.readFileSync(settings,'utf8'),'{"userSetting":"preserve"}');
+});
+test('agy triage reads a pinned file from scratch through an oversized prompt in a relative store',async t=>{
+  const f=fixture(t),dir=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-agy-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const repo=path.join(dir,'repo'),mirror=path.join(dir,'mirror'),fake=path.join(dir,'agy');
+  for(const root of [repo,mirror]) {fs.mkdirSync(root);fs.writeFileSync(path.join(root,'a.js'),root===repo?'moved':'pinned');}
+  fs.writeFileSync(fake,`#!${process.execPath}
+    const fs=require('node:fs'),path=require('node:path');
+    const wrapper=process.argv[process.argv.indexOf('-p')+1];
+    const prompt=fs.readFileSync(wrapper.match(/^Read the file (.+) completely/)[1],'utf8');
+    const roots=JSON.parse(prompt.match(/Pinned-source directories supplied by the supervisor: (\\[.*?\\])/)[1]);
+    console.log(JSON.stringify({response:fs.readFileSync(path.join(roots[0],'a.js'),'utf8')}));
+  `,{mode:0o755});
+  const previous=process.env.BUGSCAN_AGY_BIN;process.env.BUGSCAN_AGY_BIN=fake;
+  t.after(()=>{if(previous===undefined)delete process.env.BUGSCAN_AGY_BIN;else process.env.BUGSCAN_AGY_BIN=previous;});
+  const agentCall=agentCallHarness({d:f.d,service:f.service,getScan:()=>({id:7,commit_sha:'base'}),
+    repoRoot:()=>repo,stateDir:()=>path.relative(process.cwd(),dir),perf:{sourceDirectory:()=>path.relative(process.cwd(),mirror)}});
+  const r=await agentCall({ctx:{runner:'agy',scanId:7,stageJob:1,sourceOnly:true},
+    prompt:'triage\n'+'x'.repeat(97*1024),kind:'triage',submission:{tasks:[f.task('a')]}});
+  // The fake worker only exercises source reads, so it has no receipt.
+  assert.equal(r.processOk,true,r.error);
+  assert.equal(r.text,'pinned');
 });
 test('executor supplies Gemini source roots from scan context and verification context independently of prompt text',async t=>{
   const f=fixture(t),scan={id:7,commit_sha:'pinned'};let observed;

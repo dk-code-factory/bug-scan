@@ -59,7 +59,7 @@ function create({db, tx, now = () => new Date().toISOString()}) {
       const r=db().prepare('SELECT * FROM submission_receipts WHERE session_id=? AND task_id=?').get(id,t.task_id);
       return {taskId:t.task_id,attempts:t.attempts,...(r?receipt(r):{accepted:false,error:t.last_error_json?JSON.parse(t.last_error_json):null})};
     });
-    return {protocolVersion:VERSION,sessionId:id,state:s.state,complete:tasks.every((t)=>t.accepted),tasks,unresolved:tasks.filter((t)=>!t.accepted).map((t)=>t.taskId)};
+    return {protocolVersion:VERSION,sessionId:id,state:s.state==='active' && s.expires<=now()?'expired':s.state,complete:tasks.every((t)=>t.accepted),tasks,unresolved:tasks.filter((t)=>!t.accepted).map((t)=>t.taskId)};
   }
   function active(id,token,trustedOwner) {
     const s=db().prepare('SELECT * FROM submission_sessions WHERE id=?').get(id);
@@ -168,7 +168,7 @@ function create({db, tx, now = () => new Date().toISOString()}) {
         return status(id);
       });
       const rejected=outcomes.find((outcome)=>!outcome.accepted);
-      return {accepted:st.complete && !rejected,sessionId:id,outcomes,unresolved:st.unresolved,...(rejected && st.complete?{error:rejected.error}:st.complete?{}:{error:{code:'incomplete_submission',location:'result',explanation:'Correct rejected or missing tasks using these per-task outcomes.',retryable:st.tasks.some((t)=>!t.accepted && t.attempts<3)}})};
+      return {accepted:st.complete && !rejected,sessionId:id,outcomes,unresolved:st.unresolved,...(rejected && st.complete?{error:rejected.error}:st.complete?{}:{error:{code:'incomplete_submission',location:'result',explanation:'Correct rejected or missing tasks using these per-task outcomes.',retryable:st.tasks.some((t)=>!t.accepted && t.attempts<3 && t.error?.retryable!==false)}})};
     } catch(e) {
       const result=rejection(e);
       if (handlers.has(id)) {
