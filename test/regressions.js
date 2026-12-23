@@ -2276,13 +2276,15 @@ test('goal cards show unavailable metrics when effort studies are missing (#82)'
 test('initial cancellation does not adopt an unrelated reused child PID (#83)', () => {
   const source = fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8');
   for (const exitCode of [null, 0]) for (const psOk of [true, false]) {
+    let triedPs = false;
     const signals = [], child = { pid: process.pid, exitCode, signalCode: null, birthIdentity: 'stale' };
     vm.runInNewContext(source + '\nkillTree(child, "SIGTERM");', {
       child, module: { exports: {} }, require: (name) => name === 'child_process' ? {
-        spawnSync: () => ({ status: psOk ? 0 : 1, stdout: `${process.pid} 1 ${process.pid} fixture` }),
-      } : runnerRequire(name),
+        spawnSync: () => { triedPs = true; return { status: psOk ? 0 : 1, stdout: `${process.pid} 1 ${process.pid} fixture` }; },
+      } : name === 'fs' ? { ...fs, readdirSync: () => [] } : runnerRequire(name),
       process: { platform: 'linux', env: {}, once() {}, kill: (...args) => signals.push(args) },
     });
+    assert.ok(triedPs);
     assert.deepEqual(signals, []);
   }
 });
@@ -2549,7 +2551,9 @@ test('ownerless file reviews reject empty input, conflicting paths and retries',
   assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n,0);
   f.run(args,[bug]);
   assert.match(f.cmd(args,[bug]).stderr,/already submitted/);
-  f.run(['submit',scan,chunk,'--file','b.js'],[]);
+  const input = path.join(f.dir,'clean.json');
+  fs.writeFileSync(input,'\uFEFF[]');
+  f.run(['submit',scan,chunk,'--file','b.js','--input',input]);
   assert.match(f.cmd(args,[{...bug,title:'another bug'}]).stderr,/no longer owned/);
   assert.equal(f.sql('SELECT findings_n FROM files WHERE path=?','a.js')[0].findings_n,1);
   assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n,1);

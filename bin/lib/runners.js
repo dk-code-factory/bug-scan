@@ -729,6 +729,8 @@ function killAll(sig = 'SIGTERM') {
   }
 }
 
+function needsSourceMirror(runner) { return runner === 'gemini' || runner === 'agy'; }
+
 function processRows() {
   // Read the same process table used to match inherited pipes, even in images without ps.
   if (process.platform === 'linux') {
@@ -807,7 +809,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
   try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission,{repository:cwd,sourceDirectories}); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
   catch(e) { if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);} return {ok:false,error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
   if(submissionConfig?.cwd) {
-    prompt+=['gemini','agy'].includes(runner) ? `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`
+    prompt+=needsSourceMirror(runner) ? `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`
       : `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
     cwd=submissionConfig.cwd;
   }
@@ -988,4 +990,4 @@ function defaultModel(name) {
   return null;
 }
 
-module.exports = { EFFORT, effortLevels, effortError, stdinFd, spawnSyncIn, extraArgs, defaultModel, RUNNERS, ORDER, splitModel, joinModel, binOf, installed, version, detectHost, preferredRunner, resolve, extractJson, runAgent, killAll, processIdentity };
+module.exports = { needsSourceMirror, EFFORT, effortLevels, effortError, stdinFd, spawnSyncIn, extraArgs, defaultModel, RUNNERS, ORDER, splitModel, joinModel, binOf, installed, version, detectHost, preferredRunner, resolve, extractJson, runAgent, killAll, processIdentity };

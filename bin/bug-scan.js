@@ -2138,7 +2138,7 @@ function cmdSubmit(a) {
   let arr = a.arr;
   if (arr === undefined) {
     const raw = a.f.input ? fs.readFileSync(a.f.input, 'utf8') : fs.readFileSync(0, 'utf8');
-    try { arr = JSON.parse(raw); } catch (e) { die(`findings are not valid JSON: ${e.message}`); }
+    try { arr = JSON.parse(raw.trim()); } catch (e) { die(`findings are not valid JSON: ${e.message}`); }
   }
   if (!file) {
     // batch: {"path": [...], "path#slice": [...]} for the whole chunk in one call
@@ -5960,7 +5960,7 @@ async function agentCall({ ctx, prompt, kind, unit, full = false, submission = n
   let r;
   try {
     const sourceDirectories=[...(ctx.sourceDirectories || [])];
-    if (['gemini','agy'].includes(ctx.runner) && ctx.scanId) sourceDirectories.push(path.resolve(perf.sourceDirectory(getScan(ctx.scanId))));
+    if (RN.needsSourceMirror(ctx.runner) && ctx.scanId) sourceDirectories.push(path.resolve(perf.sourceDirectory(getScan(ctx.scanId))));
     if(submission) {
       const scan=ctx.scanId ? getScan(ctx.scanId) : null;
       const endpoint=await submissions.listen();
