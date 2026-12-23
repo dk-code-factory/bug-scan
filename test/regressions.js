@@ -926,6 +926,105 @@ function fixture(t, files = { 'src/a.js': 'function a() { return 1; }\n' }, stor
   return { dir, repo, store, env, git, write, commit, cmd, run, sql, exec, db, profile, start, drain };
 }
 
+test('CLI preview preserves execution options and restart supersedes only the open source', (t) => {
+  const f=fixture(t); f.profile();
+  const original=f.git('rev-parse','HEAD');
+  const args=['scan','--profile','p','--commit',original,'--prepare','--max-usd','5','--approval-threshold-usd','7',
+    '--force-path','src/a.js','--force-path','src/b.js','--concurrency','2','--json'];
+  const action=JSON.parse(f.run([...args,'--dry-run'])).nextActions[0];
+  f.write('src/b.js','new file'); f.commit();
+  const first=JSON.parse(f.run([action.command,...action.args]));
+  assert.equal(first.commit,original);
+  const opts=JSON.parse(f.sql('SELECT options_json FROM scans WHERE id=?',first.scanId)[0].options_json);
+  assert.equal(opts.maxUsd,5); assert.equal(opts.costThresholdUsd,7); assert.equal(opts.lanes,2);
+  assert.deepEqual(opts.forcePath,['src/a.js','src/b.js']);
+  f.run(['stop','--scan',first.scanId]);
+  const restart=JSON.parse(f.cmd(args).stdout).nextActions.find(a=>a.command==='restart');
+  const second=JSON.parse(f.run([restart.command,...restart.args,'--prepare','--json']));
+  f.drain(second.scanId);
+  for (const [id,status] of [[first.scanId,'superseded'],[second.scanId,'done']]) {
+    assert.equal(JSON.parse(f.run(['stop','--scan',id,'--json'])).status,status);
+  }
+  const third=f.start('p',['--force']);
+  f.run(['stop','--scan',third,'--close']); f.run(['stop','--scan',third]);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?',third)[0].status,'closed');
+});
+
+test('CLI concurrent legacy starts preserve the winning scan', {timeout:15000}, async (t) => {
+  const f=fixture(t); f.profile();
+  const runs=Array.from({length:4},()=>asyncCommand(f,['start','--profile','p']));
+  t.after(()=>runs.forEach(r=>r.child.kill('SIGKILL')));
+  const results=await Promise.all(runs.map(r=>r.done));
+  assert.equal(results.filter(r=>r.code===0).length,1);
+  for (const r of results.filter(r=>r.code!==0)) assert.match(r.err,/is active/);
+  assert.deepEqual(f.sql('SELECT status FROM scans').map(s=>s.status),['active']);
+});
+
+test('CLI repeat retains accepted siblings from a void chunk on resume', (t) => {
+  const f=fixture(t,{'src/a.js':'a();','src/b.js':'b();'}); f.profile();
+  const scan=f.start(), chunk=f.run(['claim',scan]).match(/^CHUNK (\d+)/)[1];
+  f.run(['submit',scan,chunk,'--file','src/a.js'],[]);
+  f.run(['stop','--scan',scan,'--now']); f.run(['continue','--scan',scan]); f.drain(scan);
+  const id=JSON.parse(f.run(['repeat','--scan',scan,'--prepare','--json'])).scanId;
+  const items=f.sql("SELECT items_json FROM chunks WHERE scan_id=? AND state='pending'",id).flatMap(r=>JSON.parse(r.items_json));
+  assert.deepEqual(items.map(i=>i.path).sort(),['src/a.js','src/b.js']);
+  f.drain(id);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='reviewed'",id)[0].n,2);
+});
+
+test('CLI missing pinned blob fails an inline claim and releases the work', (t) => {
+  const f=fixture(t); f.profile(); const scan=f.start();
+  const sha=f.sql('SELECT blob_sha FROM files')[0].blob_sha;
+  f.exec("UPDATE files SET blob_sha='0000000000000000000000000000000000000000'");
+  const claim=f.cmd(['claim',scan,'--inline','--owner','worker']);
+  assert.notEqual(claim.status,0); assert.match(claim.stderr,/pinned Git blob/);
+  assert.equal(f.sql('SELECT state FROM chunks')[0].state,'pending');
+  f.exec(`UPDATE files SET blob_sha='${sha}'`);
+  assert.match(f.run(['claim',scan,'--inline']),/function a/);
+});
+
+test('CLI refuses removal of a donor for an incremental scan', (t) => {
+  const f=fixture(t); f.profile(); const first=f.start(); f.drain(first,[bug]);
+  const second=f.start(); f.drain(second);
+  assert.equal(f.sql('SELECT reuse_scan_id FROM files WHERE scan_id=?',second)[0].reuse_scan_id,first);
+  f.write('src/a.js','changed();'); f.commit(); f.drain(f.start(),[bug]);
+  const result=f.cmd(['scans','rm',first]);
+  assert.notEqual(result.status,0); assert.match(result.stderr,/supplies unchanged files/);
+  f.run(['scans','rm',second]); f.run(['scans','rm',first]);
+});
+
+test('CLI retype respects filters, recheck visits confirmed rows and query replaces empty exports', (t) => {
+  const f=fixture(t,{'src/a.js':'a();','src/b.js':'b();'}); f.profile(); f.drain(f.start(),[bug]);
+  f.exec("UPDATE findings SET type='other'");
+  assert.match(f.run(['retype','--list-other']),/2 finding/);
+  f.run(['retype','--auto','--path','src/a.js','--force']);
+  assert.deepEqual(f.sql('SELECT type FROM findings ORDER BY path').map(r=>r.type),['logic','other']);
+  const file=path.join(f.dir,'findings.json'), args=['query','--format','json','--out',file,'--triage','open'];
+  f.run(args); assert.equal(JSON.parse(fs.readFileSync(file)).length,2);
+  f.run(['triage','1,2','--set','confirmed']); f.run(['confirm','1,2','--set','confirmed']);
+  assert.match(f.run(['auto-triage','plan']),/no findings/);
+  assert.match(f.run(['auto-triage','plan','--recheck']),/#1/);
+  f.run(args); assert.deepEqual(JSON.parse(fs.readFileSync(file)),[]);
+  assert.match(f.run(['tracker-import','jira','--project','PROJ'],[{key:'OTHER-1',summary:'issue'}]),/\(PROJ\)/);
+  f.run(['install','--project']); assert.ok(fs.existsSync(path.join(f.repo,'.agents','skills')));
+});
+
+test('CLI init screening retains a priced candidate against missing spend', (t) => {
+  const f=fixture(t);
+  f.run(['init','start','--models','unpriced-model,priced-model','--efforts','high','--keep','1']);
+  for (let n=0;n<5;n++) {
+    for (const scan of f.sql("SELECT s.id,c.model FROM scans s JOIN calibrations c ON c.id=s.cal_id WHERE s.status='active'")) {
+      f.drain(scan.id,[bug]);
+      if (scan.model==='priced-model') f.exec(`INSERT INTO agent_runs(scan_id,kind,runner,started,ok,usd,usd_source)
+        VALUES(${scan.id},'review','claude','2026-12-19',1,1,'reported')`);
+    }
+    if (f.run(['init','next',1]).startsWith('DONE')) break;
+  }
+  assert.equal(f.sql("SELECT status FROM calibrations WHERE model='unpriced-model'")[0].status,'pruned');
+  assert.equal(f.sql("SELECT status FROM calibrations WHERE model='priced-model'")[0].status,'done');
+  assert.match(f.run(['init','report',1]),/recommended: priced-model/);
+});
+
 test('bug-scan accepts legacy settings and CLI while canonical settings take precedence', (t) => {
   const f = fixture(t); f.profile('saved');
   const env = { ...f.env, CODESCAN_HOME: f.store }; delete env.BUGSCAN_HOME;

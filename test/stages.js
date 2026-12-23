@@ -402,6 +402,45 @@ function reportBugs(f,{repeat,rows=candidateReports('bugs')}={}) {
 }
 const triageCalls = (f) => f.sql("SELECT cost_operation,unit,usd FROM agent_runs WHERE kind='triage' ORDER BY id");
 
+test('CLI findings rejects partial ID selections and reports pinned severity and evidence',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), first=ids[0], original=f.git('rev-parse','HEAD');
+  fs.writeFileSync(path.join(f.repo,'other.md'),'change revision'); const head=f.commit();
+  reportBugs(f,{rows:[{...candidateReports('bugs')[0],severity:'low',detail:'later claim',evidence:'later evidence'}]});
+  assert.equal(f.sql('SELECT severity FROM findings WHERE id=?',first)[0].severity,'low');
+  assert.equal(api(f,['findings','list','--scan',id,'--sort','severity:desc,id','--limit','1']).results[0].id,first);
+  const listed=api(f,['findings','list','--scan',id,'--severity','high','--ids',first]);
+  assert.equal(listed.results[0].severity,'high');
+  for (const args of [['--ids',first+',9999'],['--ids',ids.join(','),'--category','separate-0']]) {
+    const result=f.cmd(['findings','list','--scan',id,...args,'--json']);
+    assert.notEqual(result.status,0); assert.equal(JSON.parse(result.stdout).error.code,'invalid_selection');
+  }
+  const result=api(f,['verify','--scan',id,'--ids',first,'--repo','example/demo','--base',head,'--worktree',f.repo]).results[0];
+  assert.ok(result.prompt.includes('at commit '+original));
+  assert.match(result.prompt,/Claim: .*per request/); assert.doesNotMatch(result.prompt,/later claim|later evidence/);
+  finishTriage(f,id,first,triageVerdict({severity:'medium'}));
+  assert.equal(api(f,['findings','list','--scan',id,'--severity','medium','--ids',first]).results[0].severity,'medium');
+});
+
+test('CLI findings distinguishes performance confirmation annotations from independent review',t=>{
+  const {f,id,ids}=candidates(t);
+  api(f,['findings','confirm','confirmed','--ids',ids[0]]);
+  const result=api(f,['findings','show',ids[0],'--scan',id]).results[0];
+  assert.equal(result.confirmation,'pending');
+  assert.equal(result.annotations.confirmation,'confirmed');
+});
+
+test('CLI report accepts only configured stage searches with two distinct queries',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const good='jira:DEMO', bad='jira:OTHER', extra='jira:UNREQUESTED';
+  const done={status:'done',queries:['query 1','query 2']};
+  finishTriage(f,id,ids[0],triageVerdict({issue_search:{
+    [good]:done,[bad]:{status:'done',queries:['query 1']},[extra]:done
+  }}),'--trackers',good+','+bad);
+  const render=target=>api(f,['report','prepare','--target',target,'--ids',ids[0]]).output;
+  assert.match(render(good),/1 draft\(s\)/);
+  for (const tracker of [bad,extra]) assert.match(render(tracker),/HELD 1/);
+});
+
 test('bug triage reuses a verdict on repeat and after an unrelated commit, preserving annotations',t=>{
   const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
   const original=api(f,triageJobs(f,id,finding)).jobs[0];
@@ -484,7 +523,8 @@ test('bug triage skips explicit duplicates and reruns only explicitly selected I
   assert.equal(skipped.status,'completed');
   assert.deepEqual(skipped.results,[]);
   assert.equal(api(f,['findings','list','--scan',id,'--triage','duplicate']).count,1);
-  assert.equal(api(f,['findings','list','--scan',id,'--ids',duplicate,'--ready-for','triage']).count,0);
+  assert.equal(JSON.parse(f.cmd(['findings','list','--scan',id,'--ids',duplicate,'--ready-for','triage','--json']).stdout).error.code,'invalid_selection');
+  assert.ok(!api(f,['findings','list','--scan',id,'--ready-for','triage']).results.some(r=>r.id===duplicate));
   const fresh=api(f,[...args,'--rerun']).jobs[0];
   assert.equal(fresh.selection[0].action,'run');
   assert.equal(fresh.status,'completed');
@@ -547,7 +587,8 @@ test('bug triage requires the requested tracker coverage and explicit profile co
     assert.equal(api(f,['findings','list','--scan',id,'--ids',finding,'--ready-for','triage',...flags]).count,1);
     assert.equal(preview('--ready-for','triage',...flags).action,'run');
   }
-  assert.equal(api(f,['findings','list','--scan',id,'--ids',finding,'--ready-for','triage','--profile','m1','--trackers',trackers[0]]).count,0);
+  assert.equal(JSON.parse(f.cmd(['findings','list','--scan',id,'--ids',finding,'--ready-for','triage','--profile','m1','--trackers',trackers[0],'--json']).stdout).error.code,'invalid_selection');
+  assert.ok(!api(f,['findings','list','--scan',id,'--ready-for','triage','--profile','m1','--trackers',trackers[0]]).results.some(r=>r.id===finding));
 });
 
 test('concurrent same-commit triage requests share one task, worker and owning job',async t=>{

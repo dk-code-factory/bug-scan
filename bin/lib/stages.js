@@ -23,7 +23,7 @@ Return JSON {verdict,severity,type,fix_loc,note,evidence:[{path,line,end_line,qu
 severity is critical|high|medium|low; type is ${types.join('|')}; fix_loc is a nonnegative integer or null.
 Evidence line and end_line are 1-based inclusive bounds; omitted end_line defaults to line.
 Copy quote exactly from those pinned source lines, joined with newline characters, without an extra trailing newline. Include every quoted line in the range. Prefer concise 1-4 line quotes and verify end_line = line + number of newlines in quote.
-Each configured tracker requires {status:done|failed,queries:[strings],error?}. issues are {tracker,key,url}.
+Each configured tracker requires {status:done|failed,queries:[strings],error?}. For report preparation, run and record at least two distinct queries per tracker. issues are {tracker,key,url}.
 Never file issues. A real verdict needs source evidence; unsure means the finding could not be confirmed.`;
 const ALTERNATIVES = `Develop alternatives for the independently confirmed finding below. Its review is fixed input.
 Return JSON {alternatives,preferred,selection_rationale,measurement}. Each alternative needs
@@ -93,7 +93,10 @@ function create(h) {
   function observationView(scan, row) {
     const observation=observe(scan,row.id);
     const sourceFields=['commit_sha','path','line','end_line','title','detail','evidence','snippet','blob_sha','category','confidence','unit','profile_id','profile_name','scanId','historyIncomplete'];
-    return {...observation,...row,...Object.fromEntries(sourceFields.filter((key) => Object.hasOwn(observation,key)).map((key) => [key,observation[key]]))};
+    const view={...observation,...row,...Object.fromEntries(sourceFields.filter((key) => Object.hasOwn(observation,key)).map((key) => [key,observation[key]]))};
+    // Project the same severity used by filters before sorting and limiting the result.
+    if (!isPerf(scan)) view.severity=scanTriage(scan,row.id).result?.severity || observation.severity;
+    return view;
   }
   function remember(scan, ids) {
     for (const id of ids) db().prepare('INSERT OR IGNORE INTO finding_observations VALUES(?,?,?)').run(scan.id,id,JSON.stringify(observe(scan,id)));

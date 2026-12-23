@@ -15,7 +15,7 @@ function create(h) {
       submissions:h.submissions.inspect({operation:`scan-${scan.id}`}),profile:scan.profile_name,files:db().prepare('SELECT state,COUNT(*) count FROM files WHERE scan_id=? GROUP BY state').all(scan.id),
       ...(isPerf(scan) ? {performance:h.perf.areas(scan)} : {}),
       findings:db().prepare('SELECT COUNT(*) count FROM seen WHERE scan_id=?').get(scan.id).count,jobs:stages.list(scan),
-      nextActions:isPerf(scan) && h.perf.areas(scan).selection_required ? h.perf.areas(scan).nextActions : scan.status === 'done' ? [{command:'findings',args:['list','--scan',String(scan.id)]}] : [{command:'resume',args:['--scan',String(scan.id)]}]};
+      nextActions:['closed','superseded'].includes(scan.status) ? [] : isPerf(scan) && h.perf.areas(scan).selection_required ? h.perf.areas(scan).nextActions : scan.status === 'done' ? [{command:'findings',args:['list','--scan',String(scan.id)]}] : [{command:'resume',args:['--scan',String(scan.id)]}]};
   }
   async function scan(a) {
     h.rejectSpecFlags(a.f,'scan');
@@ -39,8 +39,16 @@ function create(h) {
     }
     if ((!!p.spec.performance !== (type==='perf')) || (p.spec.stage && p.spec.stage !== 'scan')) fail('invalid_profile',`profile is not a ${type} scan profile`);
     const commit=h.git(['rev-parse','--verify',`${a.f.commit || 'HEAD'}^{commit}`]).trim();
-    if (a.f['dry-run']) return {type,commit,profile:p.name,status:'preview',nextActions:[{command:'scan',args:['--type',type,...(a.f.profile?['--profile',a.f.profile]:[])]}]};
     const opts=h.optsFromProfile(p,a.f);
+    if (a.f['dry-run']) {
+      const args=['--type',type,'--commit',commit];
+      if (p.id) args.push('--profile',`#${p.id}`);
+      for (const key of ['label','force-path','incremental-from','hot-paths','concurrency','max-usd','max-5h-pct','threshold-usd']) {
+        for (const value of [].concat(a.f[key] ?? [])) args.push(key==='threshold-usd'?'--approval-threshold-usd':`--${key}`,String(value));
+      }
+      for (const key of ['force','replan','prepare','detach','json']) if (a.f[key]) args.push(`--${key}`);
+      return {type,commit,profile:p.name,status:'preview',nextActions:[{command:'scan',args}]};
+    }
     let created;
     h.tx(() => {
       const existing=db().prepare("SELECT * FROM scans WHERE kind='scan' AND profile_hash=? AND status IN ('active','stopped') ORDER BY id DESC LIMIT 1").get(p.hash);
@@ -56,8 +64,17 @@ function create(h) {
     const commit=command==='repeat'?source.commit_sha:h.git(['rev-parse','--verify',`${a.f.commit || 'HEAD'}^{commit}`]).trim();
     if (a.f['dry-run']) return {scanId:source.id,type:isPerf(source)?'perf':'bugs',commit,status:'preview'};
     if (h.pidAlive(source.workflow_task)) fail('already_running','stop the source scan before restarting or repeating it');
-    const opts=h.optsFromProfile(p,a.f,JSON.parse(source.options_json));
-    const created=command==='repeat'?{scan:h.repeatScan(source,a.f)}:h.createScan(a.f,opts,p,{commit,label:h.listFlag(a.f.label)?.[0] || null});
+    const created=command==='repeat'?{scan:h.repeatScan(source,a.f)}:h.tx(() => {
+      const current=getScan(source.id);
+      if (current.status==='deleted') fail('not_found',`unknown scan ${source.id}`);
+      if (h.pidAlive(current.workflow_task)) fail('already_running','stop the source scan before restarting it');
+      const other=db().prepare("SELECT id FROM scans WHERE kind='scan' AND profile_hash=? AND id!=? AND status IN ('active','stopped') LIMIT 1").get(p.hash,source.id);
+      if (other) fail('already_exists',`scan ${other.id} already exists for this profile`);
+      const opts=h.optsFromProfile(p,a.f,JSON.parse(current.options_json));
+      const replacement=h.createScan(a.f,opts,p,{commit,label:h.listFlag(a.f.label)?.[0] || null});
+      db().prepare("UPDATE scans SET status='superseded',updated=? WHERE id=? AND status IN ('active','stopped')").run(h.now(),source.id);
+      return replacement;
+    });
     if (!a.f.prepare) await h.runScan(created.scan,a.f);
     return scanStatus(getScan(created.scan.id));
   }
@@ -101,17 +118,25 @@ function create(h) {
     const triageReady = !isPerf(s) && a.f['ready-for']==='triage';
     const {profile,...flags} = {...a.f,...(sub==='show'?{ids:id}:{})};
     const config = triageReady ? stages.profile(s,{...flags,profile},'triage') : undefined;
+    const ids=flags.ids===undefined ? null : (h.listFlag(flags.ids) || []).map(Number);
+    if (ids && (!ids.length || ids.some((id) => !Number.isSafeInteger(id) || id<1))) fail('invalid_selection','--ids must contain positive finding IDs');
     let rows=stages.load(s,{...flags,profile},config);
     if (sub==='show' && !rows.length) fail('not_found',`finding ${id} not observed in scan ${s.id}`);
     if (isPerf(s)) rows=VIEW.select(rows.map((r)=>h.perf.findingView({...stages.observe(s,r.id),...r},h.perf.details(r.id,s.id))),a.f);
+    if (ids) {
+      const found=new Set(rows.map((r) => r.id));
+      const missing=ids.filter((id) => !found.has(id));
+      if (missing.length) fail('invalid_selection',`findings outside this scan or filters: ${missing.join(',')}`);
+    }
     if (a.f.limit !== undefined) {
       const limit=Number(a.f.limit); if (!Number.isInteger(limit)||limit<1) fail('invalid_selection','--limit must be positive'); rows=rows.slice(0,limit);
     }
+    const manual=db().prepare('SELECT confirmation FROM findings WHERE id=?');
     const results=rows.map((r) => {
       const state=stages.state(s,r.id,{...flags,profile:triageReady?profile:undefined},config);
       const verdict=({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[state.triage?.result?.verdict];
       return {...stages.observe(s,r.id),...r,triage:r.triage==='duplicate'?r.triage:verdict || r.triage,
-        annotations:{triage:r.triage,confirmation:r.confirmation,type:r.type},reported_as:r.reported_as,stages:state,
+        annotations:{triage:r.triage,confirmation:manual.get(r.id).confirmation,type:r.type},reported_as:r.reported_as,stages:state,
         ...(sub==='show'?{history:stages.history(s,r.id)}:{})};
     });
     return {scanId:s.id,type:isPerf(s)?'perf':'bugs',results,count:results.length};
@@ -200,7 +225,7 @@ function create(h) {
       // This script API prepares fresh upstream verification; the skill supplies the independent agents.
       const results=[];
       for (const r of rows) {
-        const prepared=await legacy('verify-prompt',{pos:[String(r.id)],f:a.f});
+        const prepared=await legacy('verify-prompt',{pos:[String(r.id)],f:a.f,observation:stages.observe(s,r.id)});
         results.push({findingId:r.id,scanId:s.id,commit:s.commit_sha,prompt:prepared.output});
       }
       result={scanId:s.id,results};
