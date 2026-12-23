@@ -146,6 +146,24 @@ test('retention belongs to alternatives even when historical reviews included it
   assert.equal(findings.results[0].recommendation.alternative_id,assessment().preferred);
   assert.equal(JSON.parse(f.sql('SELECT assessment_json FROM perf_details WHERE scan_id=?',id)[0].assessment_json).retained_current,undefined);
 });
+test('staged alternatives require an investigation plan for unresolved retention even with a preferred proposal', t => {
+  const {f,id}=ready(t);
+  api(f,['advance','--scan',id,'--all-ready']);
+  const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+  const claim=api(f,['job','claim',job.jobId,'--owner','native']).task;
+  const submit=['job','submit',job.jobId,claim.taskId,'--owner','native'];
+  const payload=JSON.parse(fake(claim.prompt));
+  assert.ok(payload.preferred);
+  payload.retained_current={decision:'unresolved',reason:'insufficient resource data'};
+  payload.measurement=null;
+  const bad=JSON.parse(f.cmd([...submit,'--json'],payload).stdout);
+  assert.equal(bad.error.code,'invalid_result');assert.match(bad.error.message,/concrete measurement/);
+  payload.measurement='Measure CPU during request serialization for typical payloads';
+  api(f,submit,payload);
+  const list=(evidence)=>api(f,['findings','list','--scan',id,'--benefit-evidence',evidence]);
+  assert.equal(list(payload.alternatives[0].benefit.evidence).count,0);
+  assert.equal(list('unknown').results[0].recommendation.status,'investigate');
+});
 test('non-confirmed reviews with optional partial context remain readable', t => {
   for (const confirmation of ['rejected','inconclusive']) {
     for (const context of [{},{area_ids:null},{area_ids:7}]) {

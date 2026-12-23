@@ -210,6 +210,38 @@ test('assessment keeps confirmation, solution status and benefit evidence distin
   const measure = assessment(); Object.assign(measure, { alternatives: [], preferred: null, measurement: 'Measure serializer CPU per request across representative payloads' }); P.validateAssessment(measure, read);
 });
 
+test('combined retention validates the decision, reason and unresolved plan even with a preferred option', () => {
+  const a=assessment();
+  assert.ok(a.preferred);
+  for (const retained_current of [{}, {decision:'other',reason:'bad'}, {decision:'lost',reason:'  '}]) {
+    assert.throws(()=>P.validateAssessment({...a,retained_current},read),/retained-current/);
+  }
+  a.retained_current={decision:'unresolved',reason:'unknown CPU cost'};
+  assert.throws(()=>P.validateAssessment(a,read),/concrete measurement/);
+  a.measurement='Measure serializer CPU per request across representative payloads';
+  P.validateAssessment(a,read);
+});
+
+test('combined trial filters reflect the displayed recommendation, benefit and LOC', t => {
+  const f=fixture(t);f.profile();const scan=f.start();f.trial(scan);f.apply(scan);f.submit(scan,f.claim(scan));
+  const owner='assessor';
+  const id=Number(f.run(['perf','assessment-claim',scan,'--owner',owner]).match(/ASSESSMENT (\d+)/)[1]);
+  const a=assessment();
+  a.retained_current={decision:'lost',reason:'fix adds CPU'};
+  f.run(['perf','assessment-submit',scan,id,'--owner',owner],a);
+  const list=(...flags)=>JSON.parse(f.run(['findings','list','--scan',scan,'--json',...flags])).results;
+  const [retained]=list('--recommendation','retained','--benefit-evidence','unknown');
+  assert.equal(retained.id,id);
+  assert.equal(retained.benefit.evidence,'unknown');
+  assert.equal(list('--recommendation','pending').length,0);
+  assert.equal(list('--benefit-evidence',a.alternatives[0].benefit.evidence).length,0);
+  assert.equal(list('--min-loc',0).length,0);
+  f.exec("UPDATE perf_details SET assessment_json=json_set(assessment_json,'$.retained_current',json('{}'))");
+  const [legacy]=list('--recommendation','investigate');
+  assert.match(legacy.next_action,/invalid retained-current decision/);
+  assert.doesNotMatch(f.run(['perf','show',id]),/undefined/);
+});
+
 test('new assessment contracts require scenario descriptions and preserve evaluated discovery', () => {
   for (const strategy of P.SCAN_STRATEGIES) {
     const { assessment, assessmentVersion, areaVersion, ...discovery } = P.profileSnapshot(strategy);

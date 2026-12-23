@@ -113,6 +113,8 @@ For bugs, `--ready-for triage` selects findings awaiting a verdict, including wo
 shared. It accepts the same tracker and triage profile options as `advance`.
 Performance filters: `--recommendation assessed|retained|investigate|pending`, `--min-loc`, `--max-loc`,
 `--benefit-evidence static-work-reduction|modeled|measured|unknown`.
+LOC and benefit filters use the recommended proposal. When the assessment retains the current
+implementation, benefit evidence is unknown and no proposal LOC range applies.
 
 Full details contain the original scan observation, current stages and complete result history.
 Manual annotations are separate from independent stage results; manually confirming a candidate

@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const BUILTIN_STRATEGIES = require('./performance-strategies.json').strategies;
 const VIEW = require('./performance-findings');
+const {retentionIssue} = require('./performance-scoring');
 
 // Performance state is additive. Shared scans, claims, observations and triage remain owned by
 // bug-scan.js; this module owns discovery and the independent finding/alternative assessment.
@@ -364,6 +365,11 @@ function validateAssessment(a, read, version = 1, { locate = false } = {}) {
       if (e.code) evidenceError ??= { code: e.code, details: e.details };
     }
   }
+  if (a.retained_current != null) {
+    const issue = retentionIssue(a.retained_current);
+    if (issue) errors.push(issue);
+    if (a.confirmation === 'rejected') errors.push('rejected findings cannot retain a solution');
+  }
   if (!Array.isArray(a.alternatives)) errors.push('alternatives must be an array');
   else if (a.confirmation === 'rejected' && (a.alternatives.length || a.preferred != null)) errors.push('rejected findings must skip solution analysis');
   if (errors.length) throw Object.assign(new Error(errors.join('\n')), evidenceError);
@@ -405,7 +411,8 @@ function validateAssessment(a, read, version = 1, { locate = false } = {}) {
     const preferred = a.alternatives.find((x) => x.id === a.preferred);
     if (!preferred || preferred.status !== 'assessed' || preferred.questions.length) throw new Error('preferred alternative must be assessed without unresolved correctness questions');
     requireText(a.selection_rationale, 'preferred selection rationale');
-  } else if (!a.retained_current || a.retained_current.decision==='unresolved') requireText(a.measurement, 'concrete measurement');
+  }
+  if (a.retained_current?.decision === 'unresolved' || (a.preferred == null && !a.retained_current)) requireText(a.measurement, 'concrete measurement');
   return a;
 }
 

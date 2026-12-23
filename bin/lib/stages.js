@@ -228,7 +228,8 @@ function create(h) {
       {project:(r) => observationView(scan,r)});
     const selected=filter(scan,rows,f,triageConfig);
     if (locSort) {
-      const size=(r) => {const a=state(scan,r.id).alternatives?.result;return a?.retained_current ? null : a?.alternatives.find((x) => x.id===a.preferred)?.loc.max ?? null;};
+      const sizes = new Map(selected.map((r) => [r.id,isPerf(scan) ? h.perfView(scan,r).estimated_loc?.max ?? null : null]));
+      const size=(r) => sizes.get(r.id);
       selected.sort((a,b) => size(a)===null?size(b)===null?a.id-b.id:1:size(b)===null?-1:(size(a)-size(b))*(locSort.endsWith(':desc')?-1:1));
     }
     return isPerf(scan) && (f.area || f.component || f['scoring-type'] || f['group-by'] || h.listFlag(f.sort)?.some((s)=>s.startsWith('score'))) ? VIEW.select(selected.map((r)=>h.perfView(scan,r)),f) : selected;
@@ -279,16 +280,13 @@ function create(h) {
       }
     }
     if (f.recommendation || f['min-loc'] !== undefined || f['max-loc'] !== undefined || f['benefit-evidence']) rows = rows.filter((r) => {
-      const stages = state(scan,r.id);
-      const review = stages.review?.status === 'completed' ? stages.review.result : null;
-      const a = review && stages.alternatives?.status === 'completed' ? stages.alternatives.result : null;
-      const recommendation = VIEW.recommendation({state:review?'reviewed':'pending',confirmation:review?.confirmation,
-        assessment:review ? VIEW.stageAssessment(review,a) : null,alternatives:a?.alternatives || []});
-      if (f.recommendation && recommendation.status !== f.recommendation) return false;
-      if (f['min-loc'] === undefined && f['max-loc'] === undefined && !f['benefit-evidence']) return true;
-      if (!a) return false;
-      return a.alternatives.filter((x) => (f['min-loc'] === undefined && f['max-loc'] === undefined) || x.id===recommendation.alternative_id).some((x) => (!f['benefit-evidence'] || x.benefit.evidence === f['benefit-evidence'])
-        && (f['min-loc'] === undefined || x.loc.min >= Number(f['min-loc'])) && (f['max-loc'] === undefined || x.loc.max <= Number(f['max-loc'])));
+      if (!isPerf(scan)) return f.recommendation === 'pending' && f['min-loc'] === undefined && f['max-loc'] === undefined && !f['benefit-evidence'];
+      // Use the public projection for both combined trials and follow-up stages.
+      const view = h.perfView(scan,r);
+      if (f.recommendation && view.recommendation.status !== f.recommendation) return false;
+      if (f['benefit-evidence'] && view.benefit.evidence !== f['benefit-evidence']) return false;
+      return (f['min-loc'] === undefined || view.estimated_loc && view.estimated_loc.min >= Number(f['min-loc']))
+        && (f['max-loc'] === undefined || view.estimated_loc && view.estimated_loc.max <= Number(f['max-loc']));
     });
     return rows;
   }
