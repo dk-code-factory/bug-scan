@@ -1722,14 +1722,15 @@ function cmdSetRun(a) {
 
 // ------------------------------------------------------------------ planning
 
-const PLAN_INSTRUCTIONS = `
+const PLAN_INSTRUCTIONS = (scanId, reply) => `
 Decide which tracked files belong in the product-code scope and how to group them into
 structural units. Use ONLY the directory digest above plus, if needed, top-level
 manifests/build files (README*, CMakeLists.txt, configure.py, meson.build, go.mod, Cargo.toml,
 package.json, pyproject.toml, setup.py, Makefile) and directory listings (\`git ls-files <dir>\`).
 Do NOT open source files.
 
-Write a JSON file with this shape and run \`node CLI apply-plan SCAN --file <that file>\`:
+${reply ? 'Reply with exactly one JSON object with this shape:'
+  : `Write a JSON file with this shape and run \`${cliPrefix()} apply-plan ${scanId} --file <that file>\`:`}
 {
   "include": [{"glob": "scripts/**/*.lua", "reason": "product scripts"}],
   "exclude": [{"glob": "tools/gen/", "reason": "generated"}],
@@ -1737,15 +1738,14 @@ Write a JSON file with this shape and run \`node CLI apply-plan SCAN --file <tha
   "groups": [["src/foo/a.hh", "src/foo/a.cc", "src/foo/a_impl.hh"]]
 }
 - include/exclude: only corrections to the heuristic classification (excluded reasons are shown in
-  the digest). Exclude generated, vendored, examples, benchmarks, dead/legacy code, test helpers,
-  and build/CI/developer tooling.
+  the digest). Exclude generated, vendored, examples, benchmarks, dead/legacy code, test helpers.
 - units: logical subsystems or components; every in-scope file should land in one (first match
   wins; unmatched files keep a default unit by top-level dir). priority: higher = ordered first
   (core runtime and primary components first).
 - groups: optional sets of files that belong together in the same batch (beyond same-dir
   same-stem pairing, which is automatic).
 Globs: gitignore-like ('dir/' = everything under dir, '**' any depth, no '/' = any depth).
-Every glob must match at least one tracked file; apply-plan rejects the plan otherwise — fix and rerun.
+Every glob must match at least one tracked file.${reply ? '' : ' If apply-plan rejects the plan, fix and rerun.'}
 `;
 
 function cmdPlanContext(a) {
@@ -1756,12 +1756,7 @@ function cmdPlanContext(a) {
   out('== DIRECTORY DIGEST (code = files currently classified as code) ==');
   out(tree);
   out('== INSTRUCTIONS ==');
-  const instructions = a.f.reply
-    ? PLAN_INSTRUCTIONS
-      .replace('Write a JSON file with this shape and run `node CLI apply-plan SCAN --file <that file>`:', 'Reply with exactly one JSON object with this shape:')
-      .replace('apply-plan rejects the plan otherwise — fix and rerun.', 'invalid globs are rejected.')
-    : PLAN_INSTRUCTIONS.replace('node CLI', cliPrefix()).replace('SCAN', String(scan.id));
-  out(instructions);
+  out(PLAN_INSTRUCTIONS(scan.id, a.f.reply));
 }
 
 function applyPlan(scan, plan) {
@@ -6404,7 +6399,7 @@ runner:    run [scan] [--concurrency N] [--detach]     (runner, model and CLI ar
            runners  (installed agent CLIs, detected host, what a new scan would use) | run-prompt <file> [--runner r] [--model m] [--effort e] [--full]
            auto-triage run [run] | calibrate run [id] | init run [id]   (same flags; agents are headless CLI processes)
 install:   install [--user|--project|--dir d] [--uninstall]   (render skills into ~/.agents/skills for non-Claude hosts)
-planner:   plan-context <scan> | apply-plan <scan> --file plan.json | apply-plan <scan> --fallback
+planner:   plan-context <scan> [--reply] | apply-plan <scan> --file plan.json | apply-plan <scan> --fallback
 workers:   claim <scan> [--owner token] | release <scan> --owner token | submit <scan> <chunk> --file <path> [--slice k] < findings.json
 cost:      cost-config [--user|--repo] [--threshold-usd N|off|inherit] [--json]
            cost status [operation] [--json] | cost check <operation> <stage> [--threshold-usd N|off|inherit]
