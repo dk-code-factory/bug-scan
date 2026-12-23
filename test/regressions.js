@@ -2391,7 +2391,10 @@ test(`timeout closes orphaned output pipes after the agent leader exits (detache
   const pid = Number(fs.readFileSync(pidFile, 'utf8')), identity = RN.processIdentity(pid);
   try {
     assert.ok(pid > 0);
-    assert.equal(identity, null, 'orphan still alive');
+    // Pipe closure can precede process exit. Wait only for the observed child.
+    for (let i=0; i<50 && identity && RN.processIdentity(pid)===identity; i++)
+      await new Promise(resolve => setTimeout(resolve,10));
+    assert.ok(!identity || RN.processIdentity(pid)!==identity, 'orphan still alive');
   } finally {
     if (identity && RN.processIdentity(pid) === identity) { try { process.kill(pid, 'SIGKILL'); } catch {} }
   }
