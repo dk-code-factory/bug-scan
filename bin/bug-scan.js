@@ -5963,7 +5963,10 @@ Do not finish until accepted or attempts are exhausted. If required tools fail t
     ctx.scanId || null, ctx.triageRunId || null, kind, ctx.runner, r.model || ctx.model || null, unit == null ? null : String(unit), pid, started, now(),
     r.exit ?? null, (r.processOk ?? r.ok) ? 1 : 0, r.usage ? u.input || 0 : null, r.usage ? u.output || 0 : null, r.usage ? u.cacheRead || 0 : null,
     r.usage ? u.cacheWrite || 0 : null, priced.usd, priced.estimated ? 1 : 0, r.error ? String(r.error).slice(0, 1000) : null, attribution.operation, attribution.stage,submissionSession?.id || null,r.submission ? r.submission.complete?'accepted':'incomplete' : null,priced.source);
-  if (!r.ok) recordDiagnostic({key:`agent:${savedRun.lastInsertRowid}`,phase:kind,code:'runner_failure',message:r.error || 'agent failed',scanId:ctx.scanId || null,jobId:ctx.stageJob?`job-${ctx.stageJob}`:null});
+  // Stage, discovery and assessment supervisors record validation failures themselves.
+  const processFailed = !(r.processOk ?? r.ok);
+  if (processFailed || (!r.ok && !ctx.stageJob && !['assessment','discovery'].includes(kind)))
+    recordDiagnostic({key:`agent:${savedRun.lastInsertRowid}`,phase:kind,code:processFailed?'runner_failure':'invalid_result',message:r.error || 'agent failed',scanId:ctx.scanId || null,jobId:ctx.stageJob?`job-${ctx.stageJob}`:null});
   return r;
 }
 
