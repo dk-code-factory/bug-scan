@@ -2282,7 +2282,7 @@ function cmdSubmit(a) {
       }
       // Keep the report assigned to this identity, including after fuzzy historical reuse.
       // The first observation wins, matching seenIns and the assessment queue's insert semantics.
-      if (performance && !submittedCandidates.has(findingId)) submittedCandidates.set(findingId, f);
+      if (performance && !submittedCandidates.has(findingId)) submittedCandidates.set(findingId, {...f, snippet});
     }
     if (performance) perf.enqueue(scan, submittedCandidates);
     for (const r of d.prepare('SELECT finding_id FROM seen WHERE scan_id=?').all(scan.id)) {
@@ -3895,6 +3895,7 @@ function loadFindings(f, { performanceFilters = false, defaultTriage = ['open', 
   if (f.group) { where.push('id IN (SELECT finding_id FROM dupe_groups WHERE group_id=?)'); params.push(Number(f.group)); }
   if (f['primary-only']) where.push('id NOT IN (SELECT finding_id FROM dupe_groups WHERE is_primary=0)');
   const sql = `SELECT findings.*,
+    ${performanceFilters ? `(SELECT p.scan_id ${observation}) AS observation_scan_id,` : ''}
     ${confirmation} AS observation_confirmation,
     (SELECT group_concat(x.tracker || ':' || x.key, ' ') FROM filings x WHERE x.finding_id=findings.id AND x.kind!='skipped') AS reported_as,
     (SELECT group_id FROM dupe_groups g WHERE g.finding_id=findings.id) AS dupe_group
@@ -6774,7 +6775,7 @@ report:    report-config show|set <k> <v>|unset <k> | render [filters] [--target
 
 const perf = PERF.create({
   diagnostic:recordDiagnostic,
-  db, tx, now, specHash, getScan, scanSpec, out, git, catBlob, pack, setScanStatus, agentCall, RN, lsTree, repoRoot, stateDir, recoverSubmission:(key)=>submissions.recover(key),
+  db, tx, now, specHash, getScan, scanSpec, out, git, catBlob, lineText, pack, setScanStatus, agentCall, RN, lsTree, repoRoot, stateDir, recoverSubmission:(key)=>submissions.recover(key),
   hasClaimedChunks, pathMatcher, stopping: () => STOPPING, limitReason, cfgSet, log, runnerTask, loadFindings, listFlag, scanByRef, emit, cmdShow,
   runnableProfile, getProfile, rejectSpecFlags, defaultProfileRef, defaultModelChoice, preferredRunner, specFromFlags, builtinPrompt, pluginText, registerSpec,
   costStage: (scan, stage) => { const at = costs.parent({ scanId:scan.id }, stage); return costs.ensure(at.operation, at.stage); },

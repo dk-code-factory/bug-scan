@@ -1062,16 +1062,13 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const rows = a.f.latest && !a.f.scan && !latest ? [] : h.loadFindings({ ...a.f, scan: scanRefs,
       latest: undefined, stale: undefined, 'no-stale': undefined, type: 'performance', confirmation: undefined, text: undefined,
       sort: locSort || scoreSort ? 'id' : a.f.sort || 'id' }, {performanceFilters:true});
-    const scanIds = scanRefs ? h.listFlag(scanRefs).map((ref) => h.scanByRef(ref).id) : null;
-    const profileIds = a.f.profile ? h.listFlag(a.f.profile).flatMap((ref) => !/[@#]/.test(ref) && db().prepare('SELECT 1 FROM review_profiles WHERE name=?').get(ref)
-      ? db().prepare('SELECT id FROM review_profiles WHERE name=?').all(ref).map((x) => x.id) : [h.getProfile(ref).id]) : null;
     let currentBlobs = null;
     try { currentBlobs = new Map(h.lsTree('HEAD').map((x) => [x.path,x.sha])); } catch { /* HEAD unavailable: source freshness stays unknown. */ }
-    let data = rows.map((r) => {
-      const observationScan = db().prepare(`SELECT MAX(d.scan_id) id FROM perf_details d JOIN seen x ON x.scan_id=d.scan_id AND x.finding_id=d.finding_id WHERE d.finding_id=?
-        ${scanIds ? `AND d.scan_id IN (${scanIds.map(() => '?')})` : ''}
-        ${profileIds ? `AND x.profile_id IN (${profileIds.map(() => '?')})` : ''}`).get(r.id, ...(scanIds || []), ...(profileIds || [])).id;
-      return observationScan ? findingView(r, details(r.id, observationScan), currentBlobs) : null;
+    // The observation ID and filtering predicates come from one SQLite read.
+    let data = rows.map(({observation_scan_id, ...r}) => {
+      if (!observation_scan_id) return null;
+      const p = details(r.id, observation_scan_id);
+      return p ? findingView(r, p, currentBlobs) : null;
     }).filter(Boolean);
     const includes = (filter, value) => !filter || h.listFlag(filter).includes('all') || h.listFlag(filter).includes(value);
     data = data.filter((r) => includes(a.f.impact, r.impact) && includes(a.f.confirmation, r.confirmation) && includes(a.f['benefit-evidence'], r.benefit.evidence)
@@ -1115,13 +1112,19 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const alt = p?.alternatives.find((x) => x.id === recommendation.alternative_id);
     const file = p && db().prepare('SELECT blob_sha,unit FROM files WHERE scan_id=? AND path=?').get(p.scan_id, r.path);
     const blob = file?.blob_sha;
+    // Legacy snapshots can contain a different profile's merged snippet.
+    let snippet = null;
+    if (blob && o?.line) {
+      try { snippet = h.lineText(blob, o.line) || null; }
+      catch { /* The pinned object may no longer be available locally. */ }
+    }
     const snapshot = p && db().prepare('SELECT payload_json FROM finding_observations WHERE scan_id=? AND finding_id=?').get(p.scan_id,r.id);
     const observed = snapshot && JSON.parse(snapshot.payload_json);
     const saved = p && db().prepare('SELECT candidate_json FROM perf_details WHERE scan_id=? AND finding_id=?').get(p.scan_id, r.id)?.candidate_json;
     const candidate = saved ? JSON.parse(saved) : null;
     return { ...r, ...o, performance: p, scan_id: p?.scan_id ?? null, commit_sha: p?.commit_sha ?? r.commit_sha,
       blob_sha: p ? blob ?? null : r.blob_sha,
-      unit: file?.unit ?? null, snippet: observed?.snippet ?? (blob === r.blob_sha ? r.snippet : null),
+      unit: file?.unit ?? null, snippet,
       detail: candidate ? candidate.detail ?? null : observed?.detail ?? (p?.commit_sha === r.commit_sha ? r.detail : null),
       evidence: candidate ? candidate.evidence ?? null : observed?.evidence ?? (p?.commit_sha === r.commit_sha ? r.evidence : null),
       stale: currentBlobs && blob ? Number(currentBlobs.get(r.path) !== blob) : null,
@@ -1467,7 +1470,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         path_audit: audit, path_completeness: audit ? { validated: validated.size, unresolved: audit.paths.filter((p) => p.status === 'unresolved').length, unsupported: audit.paths.filter((p) => p.status === 'unsupported').length, total: plan.paths.length } : null,
         alternative_quality: { assessed: assessments.reduce((n, a) => n + (a?.alternatives.filter((x) => x.status === 'assessed').length || 0), 0),
           unresolved: assessments.reduce((n, a) => n + (a?.alternatives.filter((x) => x.status === 'unresolved').length || 0), 0),
-          preferred: assessments.filter((a) => a?.preferred != null).length, measurement_recommended: assessments.filter((a) => a?.confirmation === 'confirmed' && a.preferred == null).length },
+          preferred: assessments.filter((a) => a?.preferred != null).length, measurement_recommended: assessments.filter((a) =>
+            a?.confirmation === 'confirmed' && (a.retained_current ? a.retained_current.decision === 'unresolved' : a.preferred == null)).length },
         usage, cost: usage.some((u) => u.unknown) || !usage.length ? null : usage.reduce((n, u) => n + (u.usd || 0), 0),
         duration_seconds: activeMs / 1000,
         elapsed_seconds: h.pidAlive(scan.workflow_task) ? (Date.now() - Date.parse(interval.first || scan.updated)) / 1000

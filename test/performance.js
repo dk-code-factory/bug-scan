@@ -1981,6 +1981,30 @@ test('historical performance filters and source fields stay on the chosen observ
   assert.equal(rows(next)[0].detail,'later detail');
 });
 
+test('cross-profile fuzzy matches show snippets from the selected scan even with stale snapshots', t => {
+  const f=fixture(t);f.profile('x');f.profile('y','entry-points');
+  const record=(name,confidence)=>{
+    const id=f.start(name); f.apply(id); f.submit(id,f.claim(id),[{...candidate,confidence}]); return id;
+  };
+  const first=record('x',.3);
+  const revised=source.replace('JSON.parse(JSON.stringify(value))','JSON.parse(JSON.stringify(value, null, 2))');
+  fs.writeFileSync(path.join(f.repo,'src/a.js'),revised);f.commit();
+  const middle=record('y',.9);
+  const latest=record('x',.4);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n,1);
+  const snapshot=f.sql('SELECT payload_json FROM finding_observations WHERE scan_id=?',middle)[0];
+  assert.equal(JSON.parse(snapshot.payload_json).snippet,revised.trim().split('\n')[1]);
+  f.exec(`UPDATE finding_observations SET payload_json=json_set(payload_json,'$.snippet','stale snippet') WHERE scan_id=${middle}`);
+  const rows=(...flags)=>JSON.parse(f.run(['perf','findings','--json',...flags]));
+  const [selected]=rows('--profile','y','--min-confidence','.8');
+  assert.equal(selected.scan_id,middle);
+  assert.equal(selected.snippet,revised.trim().split('\n')[1]);
+  assert.equal(rows('--scan',first)[0].snippet,source.trim().split('\n')[1]);
+  assert.equal(rows('--scan',`${middle},${latest}`,'--min-confidence','.8').length,0);
+  const historical=JSON.parse(f.run(['findings','list','--scan',middle,'--json'])).results[0];
+  assert.equal(historical.snippet,selected.snippet);
+});
+
 test('explicit retention supersedes a preferred proposal and unresolved retention shows its investigation', t => {
   const f=fixture(t); f.profile();const id=f.start();f.run(['run',id]);
   const a=assessment(), file=path.join(f.dir,'assessment.json');
@@ -2000,6 +2024,24 @@ test('explicit retention supersedes a preferred proposal and unresolved retentio
   f.run(['advance','--scan',id,'--ids',retained.id,'--to','alternatives','--rerun','--json'],null,{FAKE_PERF_ALTERNATIVES:file});
   assert.match(list('investigate')[0].next_action,/Collect allocation samples/);
   assert.match(f.run(['perf','show',retained.id]),/Collect allocation samples/);
+});
+
+test('benchmark measurement counts distinguish unresolved retention from a losing option', t => {
+  const f=fixture(t);f.profile('base');
+  f.run(['perf','benchmark','start','--profile','base','--commit',f.git('rev-parse','HEAD')]);
+  const [unresolved,lost]=f.sql('SELECT scan_id FROM perf_trials ORDER BY scan_id');
+  f.exec(`UPDATE perf_details SET assessment_json=json_set(assessment_json,
+      '$.retained_current',json_object('decision','unresolved','reason','missing samples'),
+      '$.measurement','Collect allocation samples for normal requests') WHERE scan_id=${unresolved.scan_id};
+    UPDATE perf_details SET assessment_json=json_set(assessment_json,
+      '$.retained_current',json_object('decision','lost','reason','higher CPU cost'),
+      '$.preferred',null) WHERE scan_id=${lost.scan_id}`);
+  const report=JSON.parse(f.run(['perf','benchmark','report','--json']));
+  const quality=trial=>report.trials.find(r=>r.scan===trial.scan_id).alternative_quality;
+  assert.equal(quality(unresolved).preferred,1);
+  assert.equal(quality(unresolved).measurement_recommended,1);
+  assert.equal(quality(lost).preferred,0);
+  assert.equal(quality(lost).measurement_recommended,0);
 });
 
 test('follow-up review cannot replace a completed benchmark assessment or change its costs', t => {
