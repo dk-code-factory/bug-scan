@@ -620,6 +620,38 @@ test('Workflow performance entry uses the identical pinned executor with fake ru
   assert.equal(result.batchVersion,2); assert.equal(result.operations[0].id,id); assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
 });
 
+test('explicit close prevents pending legacy performance assessments from being claimed', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  assert.equal(f.sql('SELECT state FROM perf_details WHERE scan_id=?',id)[0].state,'pending');
+  assert.equal(JSON.parse(f.run(['stop','--scan',id,'--close','--json'])).status,'closed');
+  assert.equal(f.run(['perf','assessment-claim',id,'--owner','late']).trim(),'NONE');
+});
+
+test('a failed OpenCode source mirror releases the performance claim before rendering', t=>{
+  const f=fixture(t,'opencode'); f.profile(); const id=f.start(); f.apply(id);
+  const sha=f.git('rev-parse','HEAD:src/b.js');
+  const preload=path.join(f.dir,'missing-blob.cjs');
+  fs.writeFileSync(preload,`const cp=require('node:child_process'), spawn=cp.spawnSync;
+    cp.spawnSync=(command,args,...rest)=>command==='git' && args[0]==='cat-file' && args[2]==='${sha}'
+      ? {status:1} : spawn(command,args,...rest);`);
+  const result=f.cmd(['claim',id,'--owner','first'],null,{NODE_OPTIONS:'--require='+preload});
+  assert.notEqual(result.status,0); assert.match(result.stderr,new RegExp('cannot read pinned Git blob '+sha));
+  assert.equal(f.sql('SELECT state FROM chunks WHERE scan_id=? AND state!=?',id,'void')[0].state,'pending');
+  assert.match(f.run(['claim',id,'--owner','retry']),/Pinned-source mirror/);
+});
+
+test('stop preserves completed detection unless a legacy performance worker owns an assessment', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const stop = () => JSON.parse(f.run(['stop', '--scan', id, '--json'])).status;
+  assert.equal(stop(), 'done');
+  const claim = f.run(['perf', 'assessment-claim', id, '--owner', 'external']);
+  assert.match(claim, /^ASSESSMENT /);
+  assert.equal(stop(), 'stopped');
+  const finding = f.sql('SELECT id FROM findings')[0].id;
+  f.run(['perf', 'assessment-submit', id, finding, '--owner', 'external'], assessment());
+  assert.equal(stop(), 'done');
+});
+
 test('performance assessment ownership survives stop and rejects reclaimed workers', (t) => {
   const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
   const finding = f.sql('SELECT id FROM findings')[0].id;

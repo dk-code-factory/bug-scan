@@ -36,7 +36,7 @@ One-off overrides on render: `--target`, `--group-by`, `--min-severity`, `--tria
 ## File
 1. Avoid refiling: selected bug findings are independently triaged through `/bug-scan:bugs`
    with the requested trackers (`advance --scan N --ids ID,ID --trackers gh:owner/repo,jira:PROJ --json`). `render` files only findings whose triager reported a
-   successful (`done`) search of every tracker in `dedupe_trackers` (default: the target); the rest are listed
+   successful (`done`) search with at least two distinct queries for each tracker in `dedupe_trackers` (default: the target); the rest are listed
    as HELD. Run `$CS dupes` if `group_by` is dupe-group.
 2. `$CS render [overrides]` → prints draft count, HELD findings, warnings (e.g. commit not pushed — tell the
    user; permalinks need it on the remote) and a manifest path. HELD findings: re-triage them with the command
