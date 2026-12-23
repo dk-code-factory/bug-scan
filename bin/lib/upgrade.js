@@ -115,6 +115,7 @@ function snapshot(source, dest, logicalSource, stamp, legacyRoot, linkedHome) {
         const prior = copy.prepare("SELECT value FROM config WHERE key='_upgrade_origins'").get();
         const origins = prior ? JSON.parse(prior.value) : [];
         const homes = new Set([path.dirname(path.join(logicalSource, relative)), path.dirname(fs.realpathSync(file))]);
+        if (linkedHome) homes.add(path.dirname(path.join(linkedHome, relative)));
         for (const home of homes) origins.push({ home, maxScanId,
           defaultKey: path.dirname(home) === legacyRoot && /^[0-9a-f]{12}$/.test(path.basename(home)) ? path.basename(home) : null });
         const put = copy.prepare('INSERT OR REPLACE INTO config(key,value) VALUES(?,?)');

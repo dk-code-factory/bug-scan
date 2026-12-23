@@ -66,10 +66,10 @@ function stage(key, home) {
   const copy = new DatabaseSync(db, { readOnly: true });
   try {
     const origins = JSON.parse(q(copy, "SELECT value FROM config WHERE key='_upgrade_origins'")[0]?.value || '[]');
-    const receipt = key.startsWith('legacy-') && q(copy, "SELECT value FROM config WHERE key='_upgrade_import'")[0];
+    const receipt = q(copy, "SELECT value FROM config WHERE key='_upgrade_import'")[0];
     const linkedHome = receipt && JSON.parse(receipt.value)?.linkedHome;
     const linked = linkedHome && origins.findLast((o) => o.home === linkedHome);
-    return { snapshot: { xdg, db, home, imported: origins.length > 0 }, linked, duplicates: {} };
+    return { snapshot: { xdg, db, home, imported: origins.length > 0 }, linked };
   } finally { copy.close(); }
 }
 
@@ -120,7 +120,7 @@ const num = (v) => (v === undefined || v === '-' || v === '' ? null : Number(v))
 
 function exportStore(key, home) {
   const cfg = (CONFIG.stores || {})[key] || {};
-  const { snapshot: st, duplicates } = home;
+  const { snapshot: st, include } = home;
   let db = new DatabaseSync(st.db, { readOnly: true });
   const conf = Object.fromEntries(q(db, 'SELECT key, value FROM config').map((r) => [r.key, r.value]));
   // local checkouts that ran against this store (from the spend cache keys), plus configured ones
@@ -137,10 +137,9 @@ function exportStore(key, home) {
   const usd = new Map();
   let scanList = [];
   for (const p of paths) {
-    const o = cli(st, p, key, ['scans', '--json', '--limit', '1000']);
+    const o = cli(st, p, key, ['scans', '--json', '--status', 'done', '--limit', '-1']);
     if (!o || !o.trim().startsWith('[')) throw new Error(`cannot enumerate scans in store ${key}`);
-    const rows = JSON.parse(o);
-    scanList = rows;
+    scanList = JSON.parse(o);
   }
   const cwd = paths[0];
   db = new DatabaseSync(st.db, { readOnly: true });
@@ -171,7 +170,7 @@ function exportStore(key, home) {
   };
 
   // full scans
-  const excl = new Set([...(cfg.excludeScans || []).map(Number), ...(duplicates.scans || [])]);
+  const excl = new Set((cfg.excludeScans || []).map(Number));
   for (const r of scanList.filter((x) => x.status === 'done' && !excl.has(x.id))) {
     const s = q(db, 'SELECT * FROM scans WHERE id=?', r.id)[0];
     const sp = specOf(s);
@@ -200,6 +199,7 @@ function exportStore(key, home) {
       WHERE x.scan_id=? AND (f.triage IN ('confirmed','fixed','wontfix') OR f.confirmation='confirmed') GROUP BY 1`, r.id).map((x) => [x.s, x.n]));
     const repo = repoOf(r.id);
     const lang = cfg.lang || langOf(r.id);
+    if (!include('scan', s)) continue;
     bucket(repo, lang).scans.push({
       id: r.id, store: key, profile: r.profile, model: sp.model, runner: (runs[0] && runs[0].runner) || (/^[a-z]+:/.test(sp.model || '') ? sp.model.split(':')[0] : 'claude'),
       effort: sp.effort, chunkKb: sp.chunkKb, commit: s.commit_sha, files: r.reviewed, kb: Math.round(bytes / 1024),
@@ -258,7 +258,6 @@ function exportStore(key, home) {
     return s ? repoOf(s.id) : calRepo;
   };
   for (const id of inits) {
-    if (duplicates.inits?.has(id)) continue;
     const c0 = q(db, 'SELECT * FROM calibrations WHERE init_id=? ORDER BY id LIMIT 1', id)[0];
     const o = cli(st, cwd, key, ['init', 'report', String(id)]);
     const rows = tsv(o, 'model\t').map((r) => ({ model: r.model, effort: r.effort === '-' ? null : r.effort, chunkKb: num((r.chunk || '').replace('KB', '')),
@@ -269,15 +268,16 @@ function exportStore(key, home) {
     if (!rows.some((r) => r.status === 'done') || issues < (CONFIG.minInitIssues || 5)) continue;
     for (const r of rows) if (!r.usdPer100Kb) { r.usdPer100Kb = null; r.usdPer1kLoc = null; r.calibrationUsd = r.calibrationUsd || null; }
     const repo = calCommitRepo(c0.commit_sha);
+    if (!include('init', c0)) continue;
     bucket(repo, null).inits.push({ store: key, id, sampleKb: Math.round(c0.sample_bytes / 1024), issues, created: c0.created.slice(0, 10), rows });
   }
   for (const cal of q(db, "SELECT * FROM calibrations WHERE status IN ('done','failed') ORDER BY id")) {
-    if (duplicates.calibrations?.has(cal.id)) continue;
     const rounds = tsv(cli(st, cwd, key, ['calibrate', 'report', String(cal.id)]), 'size\t')
       .filter((r) => /^[\d.]+$/.test(r.score)).map((r) => ({ kb: num(r.size.replace('KB', '')), score: num(r.score), findings: num(r.findings) }))
       .sort((x, y) => x.kb - y.kb);
     // one or two issues in the whole sample make a flat or 0/1 curve that says nothing about chunk size
     if (rounds.length < 2 || rounds.reduce((x, r) => x + (r.findings || 0), 0) < (CONFIG.minCurveFindings || 6) || new Set(rounds.map((r) => r.score)).size < 2) continue;
+    if (!include('curve', cal)) continue;
     bucket(calCommitRepo(cal.commit_sha), null).curves.push({ store: key, id: cal.id, model: cal.model, effort: cal.effort || null, init: cal.init_id, resultKb: cal.result_kb, status: cal.status, decision: cal.decision, rounds });
   }
 
@@ -340,7 +340,6 @@ function exportStore(key, home) {
 
   // auto-triage: verdict mix and price per finding, by triage model
   for (const t of q(db, 'SELECT * FROM triage_runs')) {
-    if (duplicates.triage_runs?.has(t.id)) continue;
     const results = q(db, `SELECT r.*, f.first_scan FROM triage_results r JOIN findings f ON f.id=r.finding_id WHERE r.run_id=?`, t.id);
     const groups = new Map(q(db, 'SELECT gid, ids_json FROM triage_groups WHERE run_id=?', t.id)
       .map((g) => [String(g.gid), JSON.parse(g.ids_json)]));
@@ -371,6 +370,7 @@ function exportStore(key, home) {
         else p.usd = (p.usd ?? 0) + a.usd / recipients.length;
       }
     }
+    if (!parts.size || !include('triage', t)) continue;
     for (const [repo, p] of parts) bucket(repo, null).triage.push({ model: t.model, runner: t.runner || null, effort: t.effort || null,
       groupSize: t.group_size, findings: p.n, verdicts: p.verdicts, severityChanged: p.changed,
       usd: p.unpriced ? null : round(p.usd), usdPerFinding: !p.unpriced && p.usd != null && p.n ? round(p.usd / p.n, 3) : null });
@@ -379,36 +379,31 @@ function exportStore(key, home) {
   return [...byRepo.values()];
 }
 
-// Prefer the selected live store, then the backup with the furthest import
-// boundary. A new scan in an archive can reuse an ID from the live store.
-function markLinkedCopies(stores) {
+// Prefer the live store, then backups with the furthest import boundary.
+// Only claim records when they pass export filters on the migrated snapshot.
+function* orderedStores(stores) {
   const groups = new Map();
   for (const [key, st] of stores) {
-    const home = st.linked?.home || fs.realpathSync(path.join(st.snapshot.home, key));
-    if (!groups.has(home)) groups.set(home, []);
-    groups.get(home).push(st);
+    const physical = fs.realpathSync(path.join(st.snapshot.home, key, 'codescan.db'));
+    const origin = st.linked && path.join(st.linked.home, 'codescan.db');
+    const group = origin && fs.existsSync(origin) ? fs.realpathSync(origin) : origin || physical;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push({ key, st, physical, boundary: st.linked?.maxScanId ?? Infinity });
   }
-  for (const group of groups.values()) {
-    if (group.length < 2 || !group.some((st) => st.linked)) continue;
-    const boundary = (st) => st.linked?.maxScanId ?? Infinity;
-    group.sort((a, b) => boundary(b) - boundary(a));
+  for (const [group, copies] of groups) {
     const seen = new Set();
-    for (const st of group) {
-      const db = new DatabaseSync(st.snapshot.db, { readOnly: true });
-      try {
-        for (const table of ['scans', 'calibrations', 'triage_runs']) {
-          const fields = table === 'calibrations' ? 'id,created,init_id' : 'id,created';
-          for (const row of q(db, `SELECT ${fields} FROM ${table}`)) {
-            if (table === 'scans' && row.id > boundary(st)) continue;
-            const identity = JSON.stringify([table, row.id, row.created]);
-            if (st.linked && seen.has(identity)) {
-              (st.duplicates[table] ??= new Set()).add(row.id);
-              if (row.init_id != null) (st.duplicates.inits ??= new Set()).add(row.init_id);
-            }
-            seen.add(identity);
-          }
-        }
-      } finally { db.close(); }
+    for (const { key, st, physical, boundary } of copies.sort((a, b) => b.boundary - a.boundary)) {
+      const include = (kind, row) => {
+        if (copies.length === 1) return true;
+        // IDs above the imported maximum belong to this backup, even if
+        // another store allocated the same ID at the same time.
+        const owner = kind === 'scan' && row.id > boundary ? physical : group;
+        const identity = JSON.stringify([owner, kind, row.id, row.created]);
+        if (seen.has(identity)) return false;
+        seen.add(identity);
+        return true;
+      };
+      yield [key, { ...st, include }];
     }
   }
 }
@@ -420,9 +415,8 @@ async function main() {
     const keys = fs.readdirSync(home).filter((k) => fs.existsSync(path.join(home, k, 'codescan.db')));
     for (const key of keys) if (!stores.has(key) && !CONFIG.stores?.[key]?.skip) stores.set(key, stage(key, home));
   }
-  markLinkedCopies(stores);
   const merged = new Map();
-  for (const [key, st] of stores) {
+  for (const [key, st] of orderedStores(stores)) {
     log(`store ${key}`);
     for (const b of exportStore(key, st)) {
       if (!b.scans.length && !(b.efforts || []).length && !b.inits.length && !b.curves.length && !b.triage.length) continue;

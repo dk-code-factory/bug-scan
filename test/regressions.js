@@ -1201,6 +1201,52 @@ test('bug-scan retains costs from legacy transcript command prefixes', (t) => {
   assert.equal(JSON.parse(f.run(['scans', '--json']))[0].usd, 1.2);
 });
 
+test('site export selects eligible linked copies after migration, including older calibration schemas', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
+  f.profile(); f.drain(f.start());
+  const cache = path.join(f.dir, 'cache'), config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  const external = path.join(f.dir, 'external');
+  fs.mkdirSync(external);
+  fs.symlinkSync(path.join(f.store, 'codescan.db'), path.join(external, 'codescan.db'));
+  for (const root of ['bug-scan', 'code-scan']) {
+    fs.mkdirSync(path.join(cache, root), { recursive: true });
+    fs.symlinkSync(external, path.join(cache, root, 'shared'));
+  }
+  const upgrade = () => JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache })).imported[0];
+  const exportData = () => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out],
+      { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache, BUGSCAN_STORES: '' }, encoding: 'utf8', timeout: 15000 });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(fs.readFileSync(out, 'utf8')).repos;
+  };
+  const sizes = () => exportData().flatMap((repo) => repo.scans.map((scan) => scan.kb));
+  fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1, minCurveFindings: 1 }));
+  f.exec(`UPDATE files SET bytes=4096;
+    INSERT INTO calibrations(id, model, profile_name, commit_sha, sample_json, sample_bytes, medium_kb, status, created, updated)
+      SELECT 1, 'claude-opus-5-5', profile_name, commit_sha, '[]', 4096, 8, 'done', created, updated FROM scans WHERE id=1;
+    INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,kind,cal_id,created,updated)
+      SELECT 2,commit_sha,profile_name,profile_hash,'{"chunkKb":8}','done','cal',1,created,updated FROM scans WHERE id=1;
+    INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,kind,cal_id,created,updated)
+      SELECT 3,commit_sha,profile_name,profile_hash,'{"chunkKb":16}','done','cal',1,created,updated FROM scans WHERE id=1;
+    INSERT INTO cal_findings(scan_id,path,line,severity,category,title) VALUES(2,'src/a.js',1,'high','logic','example');
+    ALTER TABLE calibrations DROP COLUMN init_id;`);
+  assert.ok(upgrade().archived);
+  fs.symlinkSync(f.store, path.join(cache, 'bug-scan/alternate'));
+  f.exec('UPDATE files SET bytes=8192');
+  const live = exportData();
+  assert.deepEqual(live.flatMap(repo => repo.scans.map(scan => scan.kb)), [8]);
+  assert.equal(live.flatMap(repo => repo.curves).length, 1);
+  fs.unlinkSync(path.join(cache, 'bug-scan/alternate'));
+  f.exec("UPDATE scans SET status='active' WHERE id=1");
+  assert.deepEqual(sizes(), [4]);
+  // The next backup has a greater scan boundary, but scan 1 is incomplete.
+  f.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,kind,created,updated)
+    SELECT 4,commit_sha,profile_name,profile_hash,options_json,'active','scan',created,updated FROM scans WHERE id=1`);
+  assert.ok(upgrade().archived);
+  fs.renameSync(external, external + '-offline');
+  assert.deepEqual(sizes(), [4]);
+});
+
 test('site export prefers a live matching store link and falls back to its independent backup', (t) => {
   const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
   f.profile(); f.drain(f.start());
