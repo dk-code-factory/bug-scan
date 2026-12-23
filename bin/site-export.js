@@ -62,6 +62,16 @@ function stage(key, home) {
   try {
     source.exec('PRAGMA busy_timeout=30000');
     imported = q(source, "SELECT value FROM config WHERE key='_upgrade_origins'").some((r) => JSON.parse(r.value).length > 0);
+    // A matching store link gets a separate backup during import. Prefer the
+    // live store while that name still resolves to the same external directory.
+    if (imported && key.startsWith('legacy-')) {
+      const receipt = q(source, "SELECT value FROM config WHERE key='_upgrade_import'")[0];
+      const origin = receipt && JSON.parse(receipt.value);
+      if (origin?.linkedHome) {
+        const canonical = path.join(home, path.basename(origin.source));
+        if (fs.existsSync(path.join(canonical, 'codescan.db')) && fs.realpathSync(canonical) === origin.linkedHome) return null;
+      }
+    }
     source.prepare('VACUUM INTO ?').run(path.join(dir, 'codescan.db'));
   }
   finally { source.close(); }
@@ -117,6 +127,7 @@ function exportStore(key, home) {
   const cfg = (CONFIG.stores || {})[key] || {};
   if (cfg.skip) return [];
   const st = stage(key, home);
+  if (!st) return [];
   let db = new DatabaseSync(st.db, { readOnly: true });
   const conf = Object.fromEntries(q(db, 'SELECT key, value FROM config').map((r) => [r.key, r.value]));
   // local checkouts that ran against this store (from the spend cache keys), plus configured ones

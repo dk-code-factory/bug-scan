@@ -1201,6 +1201,30 @@ test('bug-scan retains costs from legacy transcript command prefixes', (t) => {
   assert.equal(JSON.parse(f.run(['scans', '--json']))[0].usd, 1.2);
 });
 
+test('site export prefers a live matching store link and falls back to its independent backup', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
+  f.profile(); f.drain(f.start());
+  const cache = path.join(f.dir, 'cache'), config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  for (const root of ['bug-scan', 'code-scan']) {
+    fs.mkdirSync(path.join(cache, root), { recursive: true });
+    fs.symlinkSync(f.store, path.join(cache, root, 'shared'));
+  }
+  const upgraded = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+  assert.ok(upgraded.imported[0].archived);
+  fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1 }));
+  const count = () => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out],
+      { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache, BUGSCAN_STORES: '' }, encoding: 'utf8', timeout: 15000 });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(fs.readFileSync(out, 'utf8')).repos.reduce((n, repo) => n + repo.scans.length, 0);
+  };
+  assert.equal(count(), 1);
+  f.drain(f.start('p', ['--force']));
+  assert.equal(count(), 2);
+  fs.renameSync(f.store, f.store + '-offline');
+  assert.equal(count(), 1);
+});
+
 test('bug-scan exports both cache roots and prefers canonical stores for duplicate keys', (t) => {
   const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) }); f.profile(); f.drain(f.start());
   const cache = path.join(f.dir, 'cache');

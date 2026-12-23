@@ -82,7 +82,7 @@ function signature(source) {
   return hash.digest('hex');
 }
 
-function snapshot(source, dest, logicalSource, stamp, legacyRoot) {
+function snapshot(source, dest, logicalSource, stamp, legacyRoot, linkedHome) {
   const dbs = databases(source);
   // Compare committed images before adding import metadata. A WAL checkpoint
   // rewrites the main file without changing the snapshot that SQLite exports.
@@ -119,7 +119,7 @@ function snapshot(source, dest, logicalSource, stamp, legacyRoot) {
           defaultKey: path.dirname(home) === legacyRoot && /^[0-9a-f]{12}$/.test(path.basename(home)) ? path.basename(home) : null });
         const put = copy.prepare('INSERT OR REPLACE INTO config(key,value) VALUES(?,?)');
         put.run('_upgrade_origins', JSON.stringify(origins));
-        put.run('_upgrade_import', JSON.stringify({ source: logicalSource, stamp }));
+        put.run('_upgrade_import', JSON.stringify({ source: logicalSource, stamp, linkedHome }));
       }
     } finally { copy.close(); }
     fs.chmodSync(target, stat.mode & 0o777);
@@ -260,7 +260,10 @@ function importCache({ automatic = false, env = process.env } = {}) {
       const stageDir = fs.mkdtempSync(path.join(destination, STAGE)), staged = path.join(stageDir, 'entry');
       try {
         stage = path.basename(stageDir); save(false);
-        const digest = snapshot(content, staged, from, stamp, source);
+        const canonical = path.join(destination, name);
+        const linkedHome = content !== from && fs.existsSync(canonical) && fs.realpathSync(canonical) === content
+          ? content : undefined;
+        const digest = snapshot(content, staged, from, stamp, source, linkedHome);
         if (intact && prior.digest === digest) {
           entries.set(name, { ...prior, stamp }); result.skipped++; continue;
         }
