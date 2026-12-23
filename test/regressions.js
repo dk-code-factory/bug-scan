@@ -2954,3 +2954,15 @@ test('codex network triage and full modes isolate repo under /tmp and leave non-
   assert.equal(fs.realpathSync(claudeSeen.cwd), realRepo);
   assert.ok(claudeSeen.prompt.includes(f.repo));
 });
+
+test('codex workers use a clean runtime config without user MCPs, apps, or plugins by default', () => {
+  const args = RN.RUNNERS.codex.argv({ cwd: '/tmp/repo', model: 'gpt-test', extra: [] });
+  assert.ok(args.includes('--ignore-user-config'));
+  assert.ok(args.some((x, i) => x === '--disable' && args[i + 1] === 'apps'));
+  assert.ok(args.some((x, i) => x === '--disable' && args[i + 1] === 'plugins'));
+
+  const custom = RN.RUNNERS.codex.argv({ cwd: '/tmp/repo', extra: ['-p', 'custom', '--enable', 'apps', '--enable', 'plugins'] });
+  assert.ok(!custom.includes('--ignore-user-config'));
+  assert.ok(!custom.some((x, i) => x === '--disable' && custom[i + 1] === 'apps'));
+  assert.ok(!custom.some((x, i) => x === '--disable' && custom[i + 1] === 'plugins'));
+});
