@@ -285,7 +285,7 @@ function exportStore(key, home) {
       id: r.id, store: key, profile: r.profile, model: sp.model, runner: (runs[0] && runs[0].runner) || (/^[a-z]+:/.test(sp.model || '') ? sp.model.split(':')[0] : 'claude'),
       effort: sp.effort, chunkKb: sp.chunkKb, commit: s.commit_sha, files: r.reviewed, kb: Math.round(bytes / 1024),
       findings: r.findings, severity: sev, triage: tri, triaged: conf_ + fp, precision: conf_ + fp ? round(conf_ / (conf_ + fp)) : null,
-      usd: round(u), usdPer100Kb: u != null && bytes ? round(u / (bytes / 1024) * 100) : null, hours: ms > 0 ? round(ms / 3600000, 1) : null,
+      usd: round(u), usdPer100Kb: u != null && bytes ? u / (bytes / 1024) * 100 : null, hours: ms > 0 ? round(ms / 3600000, 1) : null,
       confirmed: conf_, falsePositive: fp, untriaged: r.findings - conf_ - fp, confirmedSeverity: confSev,
       usdPerConfirmed: u != null && conf_ ? round(u / conf_) : null, agentMinutes: agentMin ? round(agentMin, 1) : null,
       agentMinPer100Kb: agentMin && bytes ? round(agentMin / (bytes / 1024) * 100, 1) : null, wallMinutes,
@@ -370,7 +370,7 @@ function exportStore(key, home) {
       const u = (cfg.noPrice || []).map(Number).includes(x.id) ? null : usd.get(x.id) ?? null;
       const bytes = reviewedBytes(x.id);
       const sc = all.find((y) => y.id === x.id) || { model: sp.model, effort: sp.effort, wallMinutes: chunkTiming(x.id).wallMinutes,
-        usd: u == null ? null : round(u), usdPer100Kb: u == null || !bytes ? null : round(u / (bytes / 1024) * 100) };
+        usdPer100Kb: u == null || !bytes ? null : u / (bytes / 1024) * 100 };
       const tok = q(db, `SELECT COUNT(*) agents, SUM(input_tokens) i, SUM(output_tokens) o, SUM(cache_read) cr, SUM(cache_write) cw, SUM(1 - ok) failed,
         SUM((julianday(ended) - julianday(started)) * 86400) secs FROM agent_runs WHERE scan_id=? AND kind='review'`, x.id)[0] || {};
       const mine = clusters.filter((k) => k.seenBy[x.id]);
@@ -390,7 +390,7 @@ function exportStore(key, home) {
         confirmed: x.confirmed, falsePositive: x.falsePositive, untriaged: x.findings - x.confirmed - x.falsePositive,
         precision: round(x.precision), confirmedRecall: realW ? gotW / realW : null,
         highPlus: mine.filter((k) => k.severity === 'critical' || k.severity === 'high').length,
-        usd: sc.usd, usdPer100Kb: sc.usdPer100Kb, usdPerConfirmed: u != null && x.confirmed ? u / x.confirmed : null,
+        usd: u, usdPer100Kb: sc.usdPer100Kb, usdPerConfirmed: u != null && x.confirmed ? u / x.confirmed : null,
         agents: tok.agents || 0, failedAgents: tok.failed || 0, outputTokens: tok.o || null, inputTokens: (tok.i || 0) + (tok.cr || 0) + (tok.cw || 0) || null,
         agentMinutes: tok.secs ? round(tok.secs / 60, 1) : null, wallMinutes: sc.wallMinutes ?? null,
       };
@@ -401,7 +401,7 @@ function exportStore(key, home) {
       const gotW = clusters.filter((k) => k.confirmed && ids.some((i) => k.seenBy[i])).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
       const parts = ids.map((i) => rows.find((r) => r.id === i)).filter(Boolean);
       const usd_ = parts.length === ids.length && parts.every((r) => r.usd != null) ? parts.reduce((s_, r) => s_ + r.usd, 0) : null;
-      return { runs: parts.map((r) => ({ rowIndex: rows.indexOf(r), model: r.model, effort: r.effort })), recall: realW ? gotW / realW : null, usd: round(usd_) };
+      return { runs: parts.map((r) => ({ rowIndex: rows.indexOf(r), model: r.model, effort: r.effort })), recall: realW ? gotW / realW : null, usd: usd_ };
     });
     const repo = repoOf(sd.scans[0]);
     effortStudies.push({ store: key, combos, repo, title: sd.title || null, basisKb: Math.round(c.basis.bytes / 1024), basisFiles: c.basis.files, issues: clusters.length,

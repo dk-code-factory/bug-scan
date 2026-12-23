@@ -25,6 +25,23 @@
     if (main) main.innerHTML = '<div class="status-panel" role="alert"><span class="eyebrow">DATA UNAVAILABLE</span><h1>The study could not load.</h1><p>Reload the page to try again.</p><button type="button" onclick="location.reload()">Reload data</button></div>';
     return;
   }
+  // An inline OpenCode variant is an effort level. The runner gives the
+  // explicit effort option precedence when a setup supplies both.
+  function splitVariant(x) {
+    if (!/^opencode:.*#/i.test(x.model)) return;
+    const [model, variant] = x.model.split('#');
+    x.model = model;
+    x.effort ||= variant;
+  }
+  for (const r of data.repos) {
+    for (const rows of [r.scans, r.curves, r.triage]) rows.forEach(splitVariant);
+    for (const c of r.compares) c.scans.forEach(splitVariant);
+    for (const i of r.inits) i.rows.forEach(splitVariant);
+    for (const e of r.efforts || []) {
+      e.rows.forEach(splitVariant);
+      for (const c of e.combos || []) c.runs.forEach(splitVariant);
+    }
+  }
   const $ = (id) => document.getElementById(id);
   const NS = 'http://www.w3.org/2000/svg';
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -48,9 +65,13 @@
   }
   const combinedPrice = (repo, rows, total) => {
     if (total == null) return '–';
-    const sizes = rows.map((x) => x && studySize(repo, x));
-    if (sizes[0] && sizes.every((n) => n === sizes[0])) return usd(total / sizes[0] * 100);
     const rate = sumKnown(rows.map((x) => x?.usdPer100Kb));
+    const sizes = rows.map((x) => x && studySize(repo, x));
+    const equal = sizes[0] && sizes.every((n) => n === sizes[0]);
+    // Snapshots without study row sizes rounded each rate separately. When
+    // all those runs have recorded nonzero totals, use the common size once.
+    const legacy = rows.every((x) => x?.kb == null && x?.usd > 0);
+    if (equal && (rate == null || legacy)) return usd(total / sizes[0] * 100);
     return usd(rate ?? (total === 0 ? 0 : null));
   };
   const kb = (v) => (v >= 1024 ? (v / 1024).toFixed(1) + 'MB' : v + 'KB');
@@ -345,10 +366,12 @@
       most: [x => x.confirmedRecall, 'Highest measured severity-weighted recall among runs and recorded combinations.'],
     };
     const [measure, why] = measures[goal];
-    // Older snapshots rounded per-finding prices to cents. Break ties with
-    // the measured total divided by the number confirmed when both are known.
-    const options = rows.map((x) => ({ parts: [x], score: measure(x), usd: x.usd,
-      unit: goal === 'value' && x.usd != null && x.confirmed > 0 ? x.usd / x.confirmed : null }));
+    // Break ties in older snapshots' cent-rounded rates using the best
+    // available total and the denominator for the selected measure.
+    const options = rows.map((x) => {
+      const per = goal === 'value' ? x.confirmed : goal === 'cheap' ? studySize(study.r, x) / 100 : null;
+      return { parts: [x], score: measure(x), usd: x.usd, unit: x.usd != null && per > 0 ? x.usd / per : null };
+    });
     if (goal === 'most') for (const c of study.e.combos || []) {
       const parts = comboParts(study.e, c);
       if (parts.length && parts.every((x) => rows.includes(x))) options.push({ parts, score: c.recall, usd: c.usd });
@@ -372,8 +395,21 @@
     const studies = data.repos.flatMap((r) => (r.efforts || []).map((e) => ({ r, e })));
     const choices = studies.map((study) => ({ study, pick: recommendation(study, G, claudeOnly) })).filter((x) => x.pick);
     const { study, pick } = choices.find(({ study }) => langsOf(study.r).includes(L)) || choices[0] || {};
+    const details = `<details class="evidence-details"${pick ? '' : ' open'}><summary>Inspect the comparisons and calibration evidence</summary>
+      <h4>Full scans compared on shared code — ${L === 'any' ? 'all languages' : esc(L)}</h4>
+      <p class="note"><b>Compare models within a row, not across rows:</b> each row uses its own severity-weighted measure.</p>
+      <details class="defs note"><summary>What each measure means</summary><dl>
+        <dt>Share of issues found</dt><dd>share of all distinct issues either scan found; issues both found count for both, so two shares can sum above 1</dd>
+        <dt>Calibration score</dt><dd>the same, on a shared sample</dd>
+        <dt>Severity-weighted recall</dt><dd>share of the effort study's confirmed issues</dd>
+        <dt>$/100KB</dt><dd>API list price of all agent tokens, same basis for every model</dd>
+      </dl></details>
+      <ul>${ev.items.map((x) => `<li>${x}</li>`).join('') || '<li class="muted">No full-scan comparisons on this language yet.</li>'}</ul>
+      ${ev.cals.length ? `<h4>Small samples</h4><ul>${ev.cals.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
+      ${ev.single.length ? `<details><summary class="muted">Scans without a head-to-head comparison (${ev.single.length})</summary><ul>${ev.single.map((x) => `<li>${x}</li>`).join('')}</ul></details>` : ''}</details>`;
     if (!pick) {
-      $('pick-out').innerHTML = '<p>No matching study measurements for this goal. Price, timing and recall are unavailable for this selection.</p>';
+      const metric = { quick: 'wall time', value: 'price per confirmed finding', cheap: 'price per 100KB', most: 'recall' }[G];
+      $('pick-out').innerHTML = `<div class="setup"><p>No matching effort study recorded ${metric} for this selection.</p>${details}</div>`;
       return;
     }
     const rs = pick.parts, one = rs.length === 1 ? rs[0] : null;
@@ -420,7 +456,7 @@
     });
     const redacted = rs.some((x) => /^opencode:/i.test(x.model));
     const cmds = redacted ? null : runs.map(([n, m, e]) => `bug-scan.js profile register ${n} --prompt default --model ${m}${e ? ` --effort ${e}` : ''}${m.startsWith('codex:') ? ' --chunk-kb 40' : ''}`).join('\n') +
-      `\nbug-scan.js start --profile ${runs.map(([n]) => n).join(',')}\n# start only plans the scan; run the RUN line it prints to launch the reviewers`;
+      `\nbug-scan.js start --profile ${runs.map(([n]) => n).join(',')}\n# Run each RUN line printed by start to launch the reviewers for every profile.`;
     $('pick-out').innerHTML = `<div class="setup">
       <h3>${title}${L === 'any' ? '' : ev.compared ? '<span class="badge strong">models compared on this language</span>' : '<span class="badge">general recommendation</span>'}</h3>
       ${offLang}<p>${pick.why}</p>${note ? `<p>${note}</p>` : ''}
@@ -430,18 +466,7 @@
       ${redacted ? '<p>The published data omits OpenCode provider names. Select the full provider/model identifier from your local OpenCode configuration.</p>' : `<p class="muted" style="margin:4px 0">Chunk size</p><ul>${chunks.map((c) => `<li>${c}</li>`).join('')}</ul>
       <p class="muted" style="margin:4px 0">Commands: run in the repository you scan; <code>bug-scan.js</code> is <code>node &lt;bug-scan dir&gt;/bin/bug-scan.js</code> (the plugin's or your clone's). Or ask <code>/bug-scan:bugs</code> in Claude Code to run this setup for you.</p>
       <pre><code>${esc(cmds)}</code></pre>`}</details>
-      <details class="evidence-details"><summary>Inspect the comparisons and calibration evidence</summary>
-      <h4>Full scans compared on shared code — ${L === 'any' ? 'all languages' : esc(L)}</h4>
-      <p class="note"><b>Compare models within a row, not across rows:</b> each row uses its own severity-weighted measure.</p>
-      <details class="defs note"><summary>What each measure means</summary><dl>
-        <dt>Share of issues found</dt><dd>share of all distinct issues either scan found; issues both found count for both, so two shares can sum above 1</dd>
-        <dt>Calibration score</dt><dd>the same, on a shared sample</dd>
-        <dt>Recall</dt><dd>share of the effort study's confirmed issues</dd>
-        <dt>$/100KB</dt><dd>API list price of all agent tokens, same basis for every model</dd>
-      </dl></details>
-      <ul>${ev.items.map((x) => `<li>${x}</li>`).join('') || '<li class="muted">No full-scan comparisons on this language yet.</li>'}</ul>
-      ${ev.cals.length ? `<h4>Small samples</h4><ul>${ev.cals.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
-      ${ev.single.length ? `<details><summary class="muted">Scans without a head-to-head comparison (${ev.single.length})</summary><ul>${ev.single.map((x) => `<li>${x}</li>`).join('')}</ul></details>` : ''}</details></div>`;
+      ${details}</div>`;
   }
   if ($('pick-lang')) {
     $('pick-lang').innerHTML = `<option value="any">Any language</option>` + langNames.map((l) => `<option>${esc(l)}</option>`).join('') + '<option value="other">Other</option>';

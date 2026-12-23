@@ -565,3 +565,54 @@ test('most findings ranks single runs and combinations before rounding recall', 
   assert.match(html, /--model codex:c/);
   assert.doesNotMatch(html, /--model codex:b/);
 });
+
+test('picker uses unrounded per-size prices for single scans and combinations', async (t) => {
+  const config = { store: 'fixture', scans: [1, 2, 3, 4], combos: [[3, 4]] };
+  const data = exportFixture(t, { effortStudies: [config] }, (db) => {
+    db.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
+      VALUES (1,'rev','a','a','{"model":"codex:a"}','done','2026-12-02','2026-12-02'),
+             (2,'rev','b','b','{"model":"codex:b"}','done','2026-12-02','2026-12-02'),
+             (3,'rev','c','c','{"model":"codex:c"}','done','2026-12-02','2026-12-02'),
+             (4,'rev','d','d','{"model":"codex:d"}','done','2026-12-02','2026-12-02');
+      INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,state)
+        SELECT id,'shared.js','sha','100644',1024,'js','reviewed' FROM scans;
+      INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,state)
+        VALUES (1,'one.js','one','100644',101376,'js','reviewed'),(2,'two.js','two','100644',203776,'js','reviewed');
+      INSERT INTO agent_runs(scan_id,kind,runner,started,usd)
+        SELECT id,'review','codex','2026-12-02',CASE id WHEN 1 THEN 1 WHEN 2 THEN 1.992 ELSE .004 END FROM scans;`);
+  });
+  const [study] = data.repos[0].efforts;
+  assert.deepEqual(study.rows.map((x) => x.usdPer100Kb), [1, .996, .4, .4]);
+  assert.equal(study.combos[0].usd, .008);
+  study.combos[0].recall = .9;
+  study.combos[0].usd = 0; // Older snapshots added rounded scan totals.
+  const html = await picker(data, 'most');
+  assert.match(html, /<b>\$0\.80<\/b>per 100KB/);
+  assert.match(html, /Run each RUN line/);
+  study.rows.splice(2);
+  study.combos = [];
+  assert.match(await picker(data, 'cheap'), /--model codex:b/);
+  Object.assign(study.rows[1], { usd: 1.99, usdPer100Kb: 1 });
+  assert.match(await picker(data, 'cheap'), /--model codex:b/);
+});
+
+test('unavailable goals retain language evidence and show OpenCode variants as efforts', async () => {
+  const raw = source(), repo = raw.repos[0];
+  repo.compares = []; repo.scans = []; repo.efforts = []; repo.curves = [];
+  repo.inits = [{ sampleKb: 10, rows: ['low', 'high'].map((effort) => ({
+    model: 'opencode:provider/sonnet#' + effort, quality: .55, status: 'done', usdPer100Kb: .25,
+  })) }];
+  const data = anonymizeSiteData(raw);
+  const cal = await picker(data, 'value', false, 'Rust');
+  assert.match(cal, /No matching effort study recorded price per confirmed finding/);
+  assert.match(cal, /calibration sample.*sonnet <code>low<\/code>.*sonnet <code>high<\/code>/);
+  assert.doesNotMatch(cal, /default effort|sonnet#|models compared on this language/);
+  const langs = await renderSite(anonymizeSiteData(raw), ['lang-table']);
+  assert.match(langs['lang-table'].innerHTML, /data-l="compared"><span class="muted">no/);
+  data.repos[0].efforts.push({ basisKb: 100, rows: [{ id: 1, model: 'codex:m', usdPer100Kb: .49, confirmedRecall: .63 }] });
+  const quick = await picker(data, 'quick', false, 'Rust');
+  assert.match(quick, /No matching effort study recorded wall time/);
+  assert.match(quick, /recall .*0\.63.*\$0\.49/);
+  assert.match(quick, /calibration sample/);
+  assert.doesNotMatch(quick, /price, timing and recall are unavailable/i);
+});
