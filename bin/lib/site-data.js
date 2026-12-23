@@ -24,7 +24,8 @@ const model = (value) => {
 };
 const effort = (value) => text(value, /^(minimal|low|medium|high|xhigh|max|ultra)$/, 'effort');
 const status = (value) => text(value, /^(done|failed|abandoned|running|pending|pruned)$/, 'status');
-const setup = (r) => ({ model: model(r.model), effort: effort(r.effort) });
+const setup = (r) => ({ model: model(r.model), effort: /^opencode:/i.test(r.model)
+  ? text(r.effort, /^[a-z0-9._-]+$/i, 'OpenCode effort') : effort(r.effort) });
 const counts = (r, keys) => fields(r || {}, keys);
 const severity = (r) => counts(r, 'critical high medium low');
 const rowMetrics = 'findings unique share confirmed falsePositive untriaged precision confirmedRecall highPlus usd usdPer100Kb usdPerConfirmed agents failedAgents outputTokens inputTokens agentMinutes wallMinutes';
@@ -76,7 +77,7 @@ function anonymizeSiteData(source) {
     };
     return {
       name: projectLabel(index),
-      lang: text(r.lang, /^(?:[a-z+#]+|c\/c\+\+)$/, 'language'),
+      lang: text(r.lang, /^(?:[a-z+#][a-z0-9+#]*|c\/c\+\+)$/, 'language'),
       scans: scans.map((s) => ({ id: scanIds.get(key(s.store, s.id)), ...setup(s),
         runner: text(s.runner, /^(claude|codex|gemini|agy|copilot|cursor|opencode)$/, 'runner'),
         revision: revision(s), ...fields(s, scanMetrics), severity: severity(s.severity),

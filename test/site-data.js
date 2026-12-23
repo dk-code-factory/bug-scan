@@ -91,7 +91,7 @@ test('completed benchmarks retain pruned candidates at the publication boundary'
   validateSiteData(data);
 });
 
-test('triage export keeps incomplete costs unknown per repository and preserves recorded zero', (t) => {
+function exportFixture(t, configData, populate) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bug-scan-triage-export-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const store = path.join(dir, 'stores', 'fixture');
@@ -104,6 +104,20 @@ test('triage export keeps incomplete costs unknown per repository and preserves 
   assert.equal(init.status, 0, init.stderr);
   const db = new DatabaseSync(path.join(store, 'codescan.db'));
   try {
+    populate(db);
+  } finally { db.close(); }
+  const config = path.join(dir, 'config.json'), out = path.join(dir, 'data.json');
+  fs.writeFileSync(config, JSON.stringify(configData));
+  const exported = spawnSync(process.execPath, [path.join(root, 'bin/site-export.js'), '--home', path.dirname(store), '--config', config, '--out', out],
+    { cwd: root, env, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
+  assert.equal(exported.status, 0, exported.stderr);
+  const data = JSON.parse(fs.readFileSync(out, 'utf8'));
+  validateSiteData(data);
+  return data;
+}
+
+test('triage export keeps incomplete costs unknown per repository and preserves recorded zero', (t) => {
+  const data = exportFixture(t, { stores: { fixture: { scans: { 1: 'repo-a', 2: 'repo-b' } } } }, (db) => {
     const finding = db.prepare(`INSERT INTO findings(id,fingerprint,first_scan,last_scan,commit_sha,path,severity,category,title,created,updated)
       VALUES(?,?,?,?,'revision','a.js','high','logic','fixture','2026-12-02','2026-12-02')`);
     for (const [id, scan] of [[1, 1], [2, 1], [3, 2]]) finding.run(id, `finding-${id}`, scan, scan);
@@ -118,21 +132,14 @@ test('triage export keeps incomplete costs unknown per repository and preserves 
       VALUES(?,'triage','codex',?,'2026-12-02',?)`);
     for (const row of [[1, '1', 1], [1, '1', null], [1, '2', 4], [2, '1', null], [3, '1', 2],
       [3, '1', 1], [4, '1', 0], [6, 'legacy', 2], [6, 'legacy', null]]) agent.run(...row);
-  } finally { db.close(); }
-  const config = path.join(dir, 'config.json'), out = path.join(dir, 'data.json');
-  fs.writeFileSync(config, JSON.stringify({ stores: { fixture: { scans: { 1: 'repo-a', 2: 'repo-b' } } } }));
-  const exported = spawnSync(process.execPath, [path.join(root, 'bin/site-export.js'), '--home', path.dirname(store), '--config', config, '--out', out],
-    { cwd: root, env, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
-  assert.equal(exported.status, 0, exported.stderr);
-  const data = JSON.parse(fs.readFileSync(out, 'utf8'));
-  validateSiteData(data);
+  });
   const [a, b] = data.repos;
   assert.deepEqual(a.triage.map((r) => [r.usd, r.usdPerFinding]), [[null, null], [null, null], [3, 3], [0, 0], [null, null], [null, null]]);
   assert.deepEqual(b.triage.map((r) => [r.usd, r.usdPerFinding]), [[2, 2]], 'Unknown attempts affect only their recipient repositories');
   assert.equal(a.triage[0].findings, 2, 'Verdict counts remain available even when cost is incomplete');
 });
 
-async function renderSite(data, ids) {
+async function renderSite(data, ids, defaults = {}) {
   class Element {
     constructor() { this.children = []; this.style = {}; }
     appendChild(child) { this.children.push(child); }
@@ -141,10 +148,11 @@ async function renderSite(data, ids) {
     querySelectorAll() { return []; }
   }
   const elements = Object.fromEntries(ids.map((id) => [id, new Element()]));
+  for (const [id, props] of Object.entries(defaults)) Object.assign(elements[id], props);
   const document = { getElementById: (id) => elements[id] || null, querySelector: () => null, querySelectorAll: () => [],
     createElement: () => new Element(), createElementNS: () => new Element() };
   await vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../docs/app.js'), 'utf8'), {
-    document, fetch: async () => ({ json: async () => data }), addEventListener() {},
+    document, window: { addEventListener() {} }, fetch: async () => ({ json: async () => data }), addEventListener() {},
   });
   return elements;
 }
@@ -203,4 +211,134 @@ test('the committed publication passes validation and staging includes public fi
   assert.equal(fs.existsSync(path.join(dest, 'site-config.json')), false);
   assert.equal(fs.readdirSync(dest).length, 10);
   validateSiteData(JSON.parse(fs.readFileSync(path.join(dest, 'data.json'))));
+});
+
+test('OpenCode efforts and numbered source extensions retain the publication boundary', () => {
+  const raw = source(), repo = raw.repos[0];
+  repo.lang = 'f90';
+  Object.assign(repo.scans[0], { model: 'opencode:private/model', effort: 'thinking' });
+  const data = anonymizeSiteData(raw);
+  validateSiteData(data);
+  assert.equal(data.repos[0].lang, 'f90');
+  assert.equal(data.repos[0].scans[0].effort, 'thinking');
+  repo.scans[0].effort = 'private/account';
+  assert.throws(() => anonymizeSiteData(raw), /effort/);
+});
+
+test('full and study rows use scan-specific verdicts, costs and reviewed bytes across history', (t) => {
+  const data = exportFixture(t, { effortStudies: [{ store: 'fixture', scans: [1, 2], combos: [[1, 2]] }] }, (db) => {
+    db.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
+      VALUES (1,'old','a','a','{"model":"codex:a"}','done','2026-12-02','2026-12-02'),
+             (2,'new','b','b','{"model":"codex:b"}','done','2026-12-02','2026-12-02');
+      WITH RECURSIVE ids(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM ids WHERE i<1002)
+      INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
+      SELECT i,'new','a','a','{}','stopped','2026-12-02','2026-12-02' FROM ids;
+      INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,state) VALUES
+        (1,'a.js','sha','100644',30720,'js','reviewed'), (1,'b.js','b','100644',81920,'js','reviewed'),
+        (2,'a.js','sha','100644',30720,'js','reviewed'), (2,'c.js','c','100644',61440,'js','reviewed');
+      INSERT INTO agent_runs(scan_id,kind,runner,started,usd) VALUES
+        (1,'review','codex','2026-12-02',0), (1,'triage','codex','2026-12-02',NULL),
+        (2,'review','codex','2026-12-02',9), (2,'triage','codex','2026-12-02',30);
+      INSERT INTO findings(id,fingerprint,first_scan,last_scan,commit_sha,path,line,severity,category,title,created,updated,triage,confirmation)
+        VALUES (1,'a',1,2,'new','a.js',1,'low','logic','first','2026-12-02','2026-12-02','false_positive','not_confirmed'),
+               (2,'b',1,2,'new','a.js',99,'low','logic','second','2026-12-02','2026-12-02','open','not_confirmed');
+      INSERT INTO seen(finding_id,scan_id,severity) VALUES (1,1,'medium'),(1,2,'low'),(2,1,'low'),(2,2,'low');
+      INSERT INTO stage_jobs(id,scan_id,commit_sha,type,target,selection_json,config_json,status,created,updated)
+        VALUES(1,1,'old','bugs','triage','[]','{}','completed','2026-12-02','2026-12-02');
+      INSERT INTO stage_tasks(id,job_id,scan_id,finding_id,stage,config_hash,config_json,state,created,updated)
+        VALUES(1,1,1,1,'triage','hash','{}','completed','2026-12-02','2026-12-02');
+      INSERT INTO stage_job_items VALUES(1,1,'triage',1);
+      INSERT INTO stage_results VALUES(1,'{"verdict":"real","severity":"high"}','2026-12-02');`);
+  });
+  const [repo] = data.repos;
+  assert.equal(repo.scans.length, 1);
+  const [scan] = repo.scans, [study] = repo.efforts;
+  assert.deepEqual([scan.confirmed, scan.falsePositive, scan.confirmedSeverity.high], [1, 0, 1]);
+  assert.deepEqual([scan.usd, scan.usdPer100Kb, scan.usdPerConfirmed], [0, 0, 0]);
+  assert.equal(study.combos[0].usd, 9);
+  assert.equal(study.rows[1].usdPer100Kb, 10);
+  assert.deepEqual(study.rows.map((r) => [r.confirmed, r.falsePositive, r.untriaged, r.precision]), [[1, 0, 1, 1], [1, 0, 1, 1]]);
+});
+
+test('headless samples preserve measured rates but require blobs for LOC', (t) => {
+  const data = exportFixture(t, { minInitIssues: 1 }, (db) => {
+    const sample = { a: [], b: [{ size: 1024, path: 'a.js', sha: 'f'.repeat(40) }] };
+    db.prepare(`INSERT INTO calibrations(id,model,profile_name,commit_sha,sample_json,sample_bytes,medium_kb,status,result_kb,init_id,init_opts,created,updated)
+      VALUES(1,'codex:a','default','rev',?,1024,40,'done',40,1,'{}','2026-12-02','2026-12-02')`).run(JSON.stringify(sample));
+    db.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,kind,cal_id,created,updated)
+        VALUES (1,'rev','default','a','{"batch":"b","chunkKb":40}','done','cal',1,'2026-12-02','2026-12-02');
+      INSERT INTO agent_runs(scan_id,kind,runner,started,usd) VALUES (1,'review','codex','2026-12-02',0);
+      INSERT INTO cal_findings(scan_id,path,severity,title) VALUES(1,'a.js','high','fixture');`);
+  });
+  const [row] = data.repos[0].inits[0].rows;
+  assert.deepEqual([row.usdPer100Kb, row.usdPer1kLoc, row.calibrationUsd], [0, null, 0]);
+});
+
+async function picker(data, goal, claudeOnly = false, language = 'any') {
+  const elements = await renderSite(data, ['pick-lang', 'pick-goal', 'pick-claude', 'pick-out'], {
+    'pick-lang': { value: language }, 'pick-goal': { value: goal }, 'pick-claude': { checked: claudeOnly },
+  });
+  return elements['pick-out'].innerHTML;
+}
+
+test('picker selects measured goals, scopes combinations and leaves unknown durations blank', async () => {
+  const data = structuredClone(require('../docs/data.json'));
+  const study = data.repos.flatMap((r) => r.efforts)[0];
+  assert.match(await picker(data, 'cheap'), /--model codex:gpt-6.1-sol --effort low/);
+  assert.match(await picker(data, 'value'), /--model codex:gpt-6.1-sol --effort medium/);
+  assert.match(await picker(data, 'quick'), /--model claude-opus-5-5 --effort low/);
+  const most = await picker(data, 'most');
+  assert.equal(most.match(/profile register/g).length, 6);
+  assert.match(most, /<b>0.76<\/b>recall/);
+  const claude = await picker(data, 'most', true, 'Go');
+  assert.equal(claude.match(/profile register/g).length, 4);
+  assert.doesNotMatch(claude, /--model codex:/);
+  assert.match(claude, /known-bug Go benchmark.*0\.50.*0\.44.*255KB calibration sample.*0\.49.*0\.29/);
+  const row = study.rows.find((r) => r.model.startsWith('codex:') && r.effort === 'high');
+  Object.assign(row, { usdPer100Kb: 0, agentMinutes: null, wallMinutes: 20 });
+  const cheap = await picker(data, 'cheap');
+  assert.match(cheap, /--effort high/);
+  assert.match(cheap, /<b>–<\/b>agent-minutes/);
+  assert.doesNotMatch(cheap, /reviewers busy on average/);
+});
+
+test('calibrations, rechecks and same-model pairs do not imply extra coverage', async () => {
+  const [repo] = anonymizeSiteData(source()).repos;
+  const data = { repos: [repo] };
+  repo.efforts = [];
+  repo.inits = [{ sampleKb: 7, rows: ['medium','high'].map((effort) => ({ model: 'claude-opus-5-5', effort, status: 'done', quality: .8 })) }];
+  repo.triage = [1, 2].map(() => ({ model: 'codex:m', groupSize: 1, findings: 1, severityChanged: 0, usd: 1, verdicts: {real: 1} }));
+  const output = await renderSite(data, ['h2h-body','triage-table','triage-summary']);
+  assert.match(output['h2h-body'].innerHTML, /No head-to-head/);
+  assert.match(output['triage-summary'].innerHTML, /2 verdicts \(including rechecks\)/);
+  repo.efforts = [{ basisKb: 10, rows: [{ model: 'claude-opus-5-5', effort: 'high', usdPer100Kb: 1, confirmedRecall: .3 }] }];
+  const html = await picker(data, 'cheap', false, 'Rust');
+  assert.doesNotMatch(html, /models compared on this language/);
+  assert.match(html, /calibration score.*<code>medium<\/code>.*<code>high<\/code>/);
+  repo.scans = [];
+  const method = await renderSite(data, ['method-scope','method-verdicts']);
+  assert.match(method['method-scope'].textContent, /0 full scans, 0 findings/);
+  assert.doesNotMatch(method['method-verdicts'].textContent, /NaN/);
+});
+
+test('partial triage marks confirmed low and unique confirmed and identifies residuals', async () => {
+  const [repo] = anonymizeSiteData(source()).repos;
+  repo.scans = [{ ...repo.scans[0], kb: 100, confirmed: 1, confirmedSeverity: { low: 1 }, falsePositive: 0,
+    unique: 2, uniqueConfirmed: 1, uniqueAgainst: 1, untriaged: 4, triage: { duplicate: 3, open: 1 } }];
+  const ids = 'table repo lang model effort view x y chart-repo chart cap note'.split(' ').map((x) => 'ex-' + x);
+  const defaults = Object.fromEntries(ids.map((id) => [id, { value: 'any' }]));
+  defaults['ex-view'].value = 'findings';
+  const out = await renderSite({ repos: [repo] }, ids, defaults);
+  assert.equal(out['ex-table'].innerHTML.match(/class="shaky[^"]*"[^>]*>1\*<\/td>/g).length, 2);
+  assert.match(out['ex-note'].innerHTML, /including duplicates and unsure results/);
+});
+
+test('effort summaries separate pending issues and manual verdicts and require both wall times', async () => {
+  const data = structuredClone(require('../docs/data.json'));
+  const study = data.repos.flatMap((r) => r.efforts)[0];
+  study.issues++;
+  study.rows.find((x) => x.effort === 'xhigh').wallMinutes = null;
+  const out = await renderSite(data, ['effort-body','prov-sum','prov-effort','prov-effort-desc','prov-table','prov-prec-note']);
+  assert.match(out['effort-body'].children[0].innerHTML, /unresolved findings.*25 findings confirmed earlier by hand/);
+  assert.match(out['prov-effort'].innerHTML, /merged.*data-l="wall">–<\/td>/);
 });
