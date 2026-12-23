@@ -15,6 +15,9 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { envValue } = require('./identity');
+const SUBMISSION_CONFIG = require('./submission-config');
+const submissionConfigs = new Set();
+process.once('exit', () => { for (const config of submissionConfigs) config.cleanup(); });
 
 // Read-only shell command prefixes reviewers may run; `gh` read subcommands for issue search during triage.
 // Prefix rules cannot constrain flags, so every command listed must be safe with ANY arguments: no
@@ -174,9 +177,18 @@ const RUNNERS = {
       const extra = extraArgs('codex', o);
       // codex rejects a repeated --sandbox: a sandbox given in the extra args replaces the read-only default
       const ownSandbox = extra.some((x) => /^(-s|--sandbox|--sandbox=.*|--dangerously-bypass-approvals-and-sandbox|--yolo)$/.test(x));
+      // isolate headless workers from user MCP servers, built-in Codex apps, and plugins while preserving auth routing
+      const ownConfig = extra.some((x) => /^(-p.*|--profile(?:=.*)?|--ignore-user-config)$/.test(x));
+      const hasFeatureFlag = (feat) => extra.some((x, i) => (x === '--enable' || x === '--disable') && extra[i + 1] === feat)
+        || extra.some((x) => x === `--enable=${feat}` || x === `--disable=${feat}`);
+      const cleanProfile = [
+        ...(ownConfig ? [] : ['--ignore-user-config']),
+        ...(hasFeatureFlag('apps') ? [] : ['--disable', 'apps']),
+        ...(hasFeatureFlag('plugins') ? [] : ['--disable', 'plugins']),
+      ];
       // read-only has no network; agents that must search issues (o.network) get workspace-write with network on,
       // run from scratch (runAgent), excluding other configured/temp roots so even /tmp checkouts stay read-only
-      return ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '-C', o.cwd,
+      return ['exec', '--json', '--skip-git-repo-check', '--ephemeral', ...cleanProfile, '-C', o.cwd,
         ...(o.full ? ['--dangerously-bypass-approvals-and-sandbox'] : ownSandbox ? []
           : o.network ? ['--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=true',
             '-c', 'sandbox_workspace_write.writable_roots=[]', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
@@ -184,9 +196,9 @@ const RUNNERS = {
         ...(o.model ? ['-m', o.model] : []), ...effortArgs('codex', o), ...extra, '-'];
     },
     parse(stdout) {
-      let text = '', err = null, turnFailed = null, trailingErr = null;
+      let text = '', turnFailed = null, trailingErr = null;
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-      let sawUsage = false, missingUsage = false, sawTurnCompleted = false;
+      let sawUsage = false, missingUsage = false;
       const validCount = (v) => Number.isSafeInteger(v) && v >= 0;
       for (const e of jsonLines(stdout)) {
         const it = e.item || {};
@@ -195,7 +207,6 @@ const RUNNERS = {
           if (it.phase !== 'commentary') trailingErr = null;
         }
         if (e.type === 'turn.completed') {
-          sawTurnCompleted = true;
           trailingErr = null;
           const u = e.usage;
           if (!u || !validCount(u.input_tokens) || !validCount(u.output_tokens)
@@ -211,19 +222,15 @@ const RUNNERS = {
           usage.cacheRead += cached;
           usage.output += u.output_tokens;
         }
-        if (e.type === 'turn.failed') {
-          const msg = (e.error && e.error.message) || e.message || 'error';
-          err = msg;
-          turnFailed = msg;
-        } else if (e.type === 'error') {
-          const msg = (e.error && e.error.message) || e.message || 'error';
-          err = msg;
-          if (!sawTurnCompleted) trailingErr = msg;
+        if (e.type === 'turn.failed' || e.type === 'error') {
+          const message = e.error?.message || e.message || 'error';
+          if (e.type === 'turn.failed') turnFailed = message;
+          else trailingErr = message;
         }
       }
       // Interrupted streams can contain useful text without any terminal usage. Keep cost unknown;
       // an explicit all-zero usage event remains a reported zero, distinct from missing accounting.
-      return { text, error: turnFailed || trailingErr || (text ? null : err), usage: sawUsage && !missingUsage ? usage : null, costUsd: null, model: null };
+      return { text, error: turnFailed || trailingErr, usage: sawUsage && !missingUsage ? usage : null, costUsd: null, model: null };
     },
   },
   gemini: {
@@ -759,18 +766,28 @@ function killTree(child, sig) {
 
 /**
  * Run one agent. Resolves (never rejects) with {ok, text, usage, costUsd, model, exit, error, ms, pid}.
- * Starts the child synchronously before returning the promise. Assessment admission relies on this ordering.
+ * Submission workers initialize their required bridge before the final admission check and spawn.
+ * Optional spawnTransaction synchronously wraps that check and fork in the executor's lock.
  */
-function runAgent({ runner, model, effort, prompt, cwd, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput }) {
+async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories = [], full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput, beforeSpawn, spawnTransaction, submission }) {
   const r = RUNNERS[runner];
   const bin = binOf(runner);
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
+  let submissionConfig=null;
+  try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission,{repository:cwd,sourceDirectories}); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
+  catch(e) { if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);} return {ok:false,error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
+  if(submissionConfig?.cwd) {
+    prompt+=runner==='gemini' ? `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`
+      : `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
+    cwd=submissionConfig.cwd;
+  }
   prompt = readOnlyPrompt(runner, prompt, full);
   let codexMount = null;
   if (runner === 'codex') {
     try {
       codexMount = codexRepoMount(cwd, { writable: !!full });
     } catch (e) {
+      if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);}
       return Promise.resolve({ ok: false, error: e.message, exit: null, ms: 0 });
     }
     cwd = codexMount.mountDir;
@@ -795,6 +812,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
     cwd = scratch;
   }
   const cleanup = () => {
+    if(submissionConfig) { submissionConfig.cleanup(); submissionConfigs.delete(submissionConfig); }
     if (codexMount) { try { codexMount.unmount(); } catch (e) { /* best effort */ } }
     if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true }); } catch (e) { /* already gone */ } networkScratchDirs.delete(scratch); }
     if (promptFile) { try { fs.unlinkSync(promptFile); } catch (e) { /* already gone */ } }
@@ -802,7 +820,24 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
   };
   const o = { prompt: p, model, effort, cwd, full, network, extra };
   let args = r.argv(o);
+  if(submissionConfig) {
+    // Keep the positional prompt last for Codex and OpenCode.
+    const inject=[...submissionConfig.args];
+    if(runner==='claude' && !full) {
+      const existing=args.indexOf('--allowedTools'),added=inject.indexOf('--allowedTools');
+      if(existing>=0 && added>=0){args[existing+1]+=','+inject[added+1];inject.splice(added,2);}
+    }
+    args.splice(runner==='codex' || runner==='opencode' ? args.length-1 : args.length,0,...inject);
+  }
   let env = { ...process.env, ...(r.env ? r.env(o) : {}) };
+  if(submissionConfig) {
+    // OpenCode permissions must include both its established read tools and the new tools.
+    if(runner==='opencode') {
+      const base=JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}'), added=JSON.parse(submissionConfig.env.OPENCODE_CONFIG_CONTENT);
+      const permission={...base.agent?.['bug-scan-review']?.permission,...added.agent['bug-scan-review'].permission};
+      Object.assign(env,submissionConfig.env,{OPENCODE_CONFIG_CONTENT:JSON.stringify({...base,mcp:added.mcp,agent:{...base.agent,'bug-scan-review':{...base.agent?.['bug-scan-review'],permission}}}),OPENCODE_PERMISSION:JSON.stringify(permission)});
+    } else Object.assign(env,submissionConfig.env);
+  }
   if (codexMount) {
     args = args.map((arg) => replacePathVariants(arg, codexMount.origPaths, codexMount.mountDir));
     env = scrubCodexEnv(env, codexMount.origPaths, codexMount.mountDir, cwd);
@@ -811,8 +846,18 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
   return new Promise((res) => {
     let child, sin = null;
     try {
-      sin = r.stdin ? stdinFd(prompt) : null;
-      child = spawn(bin, args, { cwd, env, detached: true, stdio: [sin ? sin.fd : 'ignore', 'pipe', 'pipe'] });
+      // The executor may hold its ownership lock through the synchronous fork.
+      // Required MCP initialization above must finish before entering that lock.
+      const launch = () => {
+        const denied=beforeSpawn?.();
+        if(denied) return denied;
+        sin = r.stdin ? stdinFd(prompt) : null;
+        child = spawn(bin, args, { cwd, env, detached: true, stdio: [sin ? sin.fd : 'ignore', 'pipe', 'pipe'] });
+        return null;
+      };
+      const denied=spawnTransaction ? spawnTransaction(launch) : launch();
+      // Commit admission-side stop records even when no worker may launch.
+      if(denied) throw Error(denied);
       child.birthIdentity = processIdentity(child.pid);
       if (process.platform === 'linux') {
         child.outputPipes = new Set();
@@ -875,7 +920,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
       const rawText = parsed.text || '';
       const text = codexMount ? replacePathVariants(rawText, [codexMount.mountDir], codexMount.origResolved) : rawText;
       const error = failure || errMsg || parsed.error || (code !== 0 ? `exit ${code}: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : null);
-      res({ ok: code === 0 && !!text && !error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
+      res({ ok: code === 0 && (!!submission || !!text) && !error, processOk: code === 0 && !error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
         model: parsed.model || model || null, exit: code, error, ms: Date.now() - t0, pid: child.pid, stderrTail: stderr.slice(-2000) });
     };
     child.on('error', (e) => done(null, e.message));

@@ -99,7 +99,7 @@ for r in claude codex gemini agy copilot cursor opencode; do
   P "p-$r" --prompt default --model "$(M "$r")" --chunk-kb 8
   o=$(B start --profile "p-$r")
   has "$o" "runner: $r" && has "$o" "^RUN .* run 1 --detach" && has "$o" "\"runner\":\"$r\"" || bad "start-$r: $o"
-  o=$(B run 1 --concurrency 2 2>&1)
+  o=$(FAKE_INJECT_REJECTION=1 FAKE_EMPTY_FINAL=1 B run 1 --concurrency 2 2>&1)
   st=$(B status)
   n=$(Q "SELECT COUNT(*) n FROM findings WHERE path='src/net/buf.c'")
   if has "$o" 'planner: plan applied' && has "$st" '\[done\]' && [ "$n" = 1 ] && has "$st" 'agents: .* ok, 0 failed'; then ok "scan-$r"; else bad "scan-$r: $o // $st"; fi
@@ -108,18 +108,24 @@ for r in claude codex gemini agy copilot cursor opencode; do
     copilot) [ "$u" = "," ] || [ "$u" = ",0" ] || [[ "$u" == ,* ]] && ok "usage-$r (none reported)" || bad "usage-$r: $u" ;;
     *) [[ "$u" =~ ^0\.[0-9]+,[0-9]+$ ]] && ok "usage-$r" || bad "usage-$r: $u" ;;
   esac
+  n=$(Q "SELECT COUNT(*) FROM submission_tasks WHERE attempts!=2")
+  [ "$n" = 0 ] && ok "same-session-plan-review-$r" || bad "same-session-plan-review-$r: $n"
+  cp -R "$BUGSCAN_HOME" "$W/triage-$r"
+  BUGSCAN_HOME=$W/triage-$r B auto-triage start --group-size 5 --runner "$r" --model "$(M "$r")" >/dev/null
+  o=$(BUGSCAN_HOME=$W/triage-$r FAKE_INJECT_REJECTION=1 FAKE_EMPTY_FINAL=1 B auto-triage run 2>&1)
+  has "$(BUGSCAN_HOME=$W/triage-$r B auto-triage status)" 'groups: 1 done' && ok "same-session-legacy-triage-$r" || bad "same-session-legacy-triage-$r: $o"
 done
 has "$(grep '^codex ' "$FAKE_LOG" | head -1)" '--sandbox read-only' && ok codex-read-only || bad codex-read-only
 has "$(grep '^claude ' "$FAKE_LOG" | head -1)" '--disallowedTools Edit,Write' && ok claude-read-only || bad claude-read-only
 has "$(grep '^agy ' "$FAKE_LOG" | head -1)" '--settings' && ! has "$(grep '^agy ' "$FAKE_LOG" | head -1)" '--dangerously-skip-permissions' && ok agy-read-only || bad agy-read-only
 has "$(grep '^copilot ' "$FAKE_LOG" | head -1)" '--deny-tool write' && ok copilot-read-only || bad copilot-read-only
 
-# --- invalid reply → one fix-up agent, then stored
+# --- invalid submission → corrected within the same worker session, then stored
 export BUGSCAN_HOME=$W/state-fix; mkdir -p "$W/badonce"
 P fix --prompt default --model codex:m1 --no-plan --chunk-kb 8; B start --profile fix >/dev/null
 o=$(FAKE_BAD_ONCE=$W/badonce B run 2>&1)
-k=$(Q "SELECT COUNT(*) FROM agent_runs WHERE kind='fix'")
-[ "$k" = 1 ] && has "$(B status)" '\[done\]' && ok reply-fixup || bad "reply-fixup: $k $o"
+k=$(Q "SELECT COUNT(*) FROM submission_attempts WHERE json_extract(outcome_json,'$.accepted')=0")
+[ "$k" = 1 ] && has "$(B status)" '\[done\]' && ok submission-correction || bad "submission-correction: $k $o"
 
 # --- the agent CLI itself fails: stop after the planner instead of failing every chunk
 export BUGSCAN_HOME=$W/state-cli-fail
