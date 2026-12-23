@@ -6821,8 +6821,8 @@ const costs = COST_CONTEXT.create({ db, tx, cfgGet, cfgSet, catBlob, getScan, sc
     const markers=new Set([...sessions].map(([id,worker])=>COST_WORKFLOW.triageMarker(repoRoot(),stateDir(),id,worker)));
     const files=recentAgentTranscripts(Date.parse(run.created)-60000).filter((f) => {
       const task=COST_WORKFLOW.task(f.p);
-      const marker=task.match(/^BUGSCAN_TRIAGE_V1 [a-f0-9]{64}$/m);
-      if (marker) return markers.has(marker[0]);
+      const marker=COST_WORKFLOW.readTriageMarker(task);
+      if (marker) return markers.has(marker);
       // Historical transcripts predate the marker. Retain both original command formats.
       const native=task.match(submit), m=native || task.match(owner);
       if (!m || unshw(m[2]) !== repoRoot()) return false;

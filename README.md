@@ -155,8 +155,8 @@ protocol. Missing usage is tracked separately from reported zero. Benchmarks and
 forecast as complete jobs, including all candidates and rounds. Worker repairs and retries remain
 under their parent stage. Isolated verification has explicit attribution; Workflow scan/benchmark
 workers use the shared executor. Native Workflow triagers retain host MCP tools and their
-transcripts supply separate usage observations. Supervising chat and Workflow launcher agents are
-outside scanner worker accounting.
+transcripts supply separate usage observations. Scan spending includes the Workflow agent that
+launches the scan executor with `run`. Supervising chat stays outside scanner worker accounting.
 
 Cold forecasts adapt pooled prompt tokens to the runner's accounting: runners without cache-write
 usage count those tokens as uncached input. Output includes thinking tokens when the runner reports
