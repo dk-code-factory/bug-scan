@@ -748,6 +748,39 @@ test('Codex response without usage is stored as unpriced rather than a free scan
   assert.equal(rows[0].usd_estimated, 1);
 });
 
+test('run-prompt prices Codex from actual arguments and never reads ignored user model', (t) => {
+  const f = fixture(t), dir = path.join(f.env.XDG_CONFIG_HOME,'bug-scan');
+  fs.mkdirSync(dir,{recursive:true}); fs.writeFileSync(path.join(dir,'owned-repos.json'),'["acme/*"]');
+  f.env.CODEX_HOME = f.dir;
+  fs.writeFileSync(path.join(f.dir,'config.toml'),'model = "gpt-6.2-astra"');
+  t.after(installRunner(f,'codex',`
+    const text=JSON.stringify(process.argv.slice(2));
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}));
+    console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:0,output_tokens:100}}));`));
+  for (const args of ['-m gpt-6.2-sol', '--model=gpt-6.2-sol', '']) {
+    const argv=JSON.parse(f.run(['run-prompt','src/a.js','--runner','codex'],undefined,{BUGSCAN_CODEX_ARGS:args}));
+    assert.ok(argv.includes('--ignore-user-config'));
+    const received=argv.filter((arg,i)=>/^(-m|--model)(=|$)/.test(arg) || ['-m','--model'].includes(argv[i-1]));
+    assert.deepEqual(received,args ? args.split(' ') : []);
+    const row=f.sql('SELECT model,usd_source FROM agent_runs ORDER BY id DESC LIMIT 1')[0];
+    assert.equal(row.model,args?'gpt-6.2-sol':null);
+    assert.equal(row.usd_source,args?'list':'fallback');
+  }
+});
+
+test('Gemini run-prompt prices each model independently of response order', (t) => {
+  const f = fixture(t);
+  t.after(installRunner(f,'gemini',`
+    const entries=['gemini-3-flash','gemini-3.1-pro'].map(id=>[id,{tokens:{prompt:0,candidates:1000000}}]);
+    const models=Object.fromEntries(process.env.REVERSE==='1'?entries.reverse():entries);
+    console.log(JSON.stringify({response:'answer',stats:{models}}));`));
+  for (const REVERSE of ['0','1']) {
+    f.run(['run-prompt','src/a.js','--runner','gemini'],undefined,{REVERSE});
+    const row=f.sql('SELECT usd,usd_source,output_tokens FROM agent_runs ORDER BY id DESC LIMIT 1')[0];
+    assert.equal(row.usd,15); assert.equal(row.usd_source,'list'); assert.equal(row.output_tokens,2000000);
+  }
+});
+
 test('list-price conversion distinguishes explicit models, fallback estimates and missing usage (#81)', () => {
   const source=fs.readFileSync(CLI,'utf8');
   const pricing=source.slice(source.indexOf('const PRICES ='),source.indexOf('const HAIKU_55_LONG'));
@@ -2384,13 +2417,15 @@ test('goal cards show unavailable metrics when effort studies are missing (#82)'
 test('initial cancellation does not adopt an unrelated reused child PID (#83)', () => {
   const source = fs.readFileSync(path.join(ROOT, 'bin/lib/runners.js'), 'utf8');
   for (const exitCode of [null, 0]) for (const psOk of [true, false]) {
+    let triedPs = false;
     const signals = [], child = { pid: process.pid, exitCode, signalCode: null, birthIdentity: 'stale' };
     vm.runInNewContext(source + '\nkillTree(child, "SIGTERM");', {
       child, module: { exports: {} }, require: (name) => name === 'child_process' ? {
-        spawnSync: () => ({ status: psOk ? 0 : 1, stdout: `${process.pid} 1 ${process.pid} fixture` }),
-      } : runnerRequire(name),
+        spawnSync: () => { triedPs = true; return { status: psOk ? 0 : 1, stdout: `${process.pid} 1 ${process.pid} fixture` }; },
+      } : name === 'fs' ? { ...fs, readdirSync: () => [] } : runnerRequire(name),
       process: { platform: 'linux', env: {}, once() {}, kill: (...args) => signals.push(args) },
     });
+    assert.ok(triedPs);
     assert.deepEqual(signals, []);
   }
 });
@@ -2462,18 +2497,84 @@ function installRunner(f, name, script) {
   return () => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; };
 }
 
-for (const detached of [false, true]) test(`timeout closes orphaned output pipes after the agent leader exits (detached=${detached}) (#61)`, async (t) => {
+// A detached fixture records its own identity before signalling readiness. A PID read
+// after supervisor shutdown may already have been reused by an unrelated process.
+function detachedFixture(pidFile) {
+  return `const fs=require('node:fs'),RN=require(${JSON.stringify(path.join(ROOT,'bin/lib/runners'))});
+    const file=${JSON.stringify(pidFile)};
+    fs.writeFileSync(file+'.tmp',JSON.stringify({pid:process.pid,identity:RN.processIdentity(process.pid)}));
+    fs.renameSync(file+'.tmp',file);
+    setTimeout(()=>{},15000); console.log('ready');`;
+}
+
+function fixtureAlive({pid, identity}) {
+  if (!identity || !(pid > 0) || RN.processIdentity(pid) !== identity) return false;
+  if (process.platform === 'linux') return true; // processIdentity already excludes zombies.
+  const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], {encoding:'utf8',timeout:1000});
+  return !/^Z/.test((ps.stdout || '').trim());
+}
+
+async function assertFixtureExited(pidFile,delay=require('node:timers/promises').setTimeout) {
+  const child = JSON.parse(fs.readFileSync(pidFile,'utf8'));
+  assert.ok(child.pid > 0 && child.identity);
+  // Pipe closure can precede process exit. Wait only for the observed child.
+  for (let i=0; i<50 && fixtureAlive(child); i++) await delay(20);
+  assert.ok(!fixtureAlive(child),'fixture still alive');
+}
+
+function stopFixture(pidFile) {
+  if (!fs.existsSync(pidFile)) return;
+  const child = JSON.parse(fs.readFileSync(pidFile,'utf8'));
+  if (fixtureAlive(child) && RN.processIdentity(child.pid)===child.identity) {
+    try { process.kill(child.pid,'SIGKILL'); } catch {}
+  }
+}
+
+test('synchronous supervisor exit kills a detached agent', async (t) => {
+  const f=fixture(t), pidFile=path.join(f.dir,'agent.pid');
+  t.after(installRunner(f,'opencode',detachedFixture(pidFile)));
+  try {
+    const r=spawnSync(process.execPath,['-e',`
+      const RN=require(${JSON.stringify(path.join(ROOT,'bin/lib/runners'))});
+      RN.runAgent({runner:'opencode',cwd:process.cwd(),prompt:'fixture',full:true,onOutput:()=>process.exit(0),timeoutMs:4000});`],
+      {env:f.env,cwd:f.repo,timeout:6000,encoding:'utf8'});
+    assert.equal(r.status,0,r.stderr);
+    await assertFixtureExited(pidFile);
+  } finally { stopFixture(pidFile); }
+});
+
+for (const [detached,noPs] of [[false,false],[true,false],...(process.platform==='linux'?[[true,true]]:[])])
+test(`timeout closes orphaned output pipes after the agent leader exits (detached=${detached}, noPs=${noPs}) (#61)`, async (t) => {
   const f = fixture(t), pidFile = path.join(f.dir, 'child.pid');
-  t.after(installRunner(f, 'opencode', `const {spawn}=require('node:child_process'),fs=require('node:fs');
-    const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:${detached},stdio:['ignore',1,2]});
-    fs.writeFileSync(${JSON.stringify(pidFile)},String(c.pid));process.exit(0);`));
-  t.after(() => { RN.killAll('SIGKILL'); if (fs.existsSync(pidFile)) { try { process.kill(Number(fs.readFileSync(pidFile)), 'SIGKILL'); } catch {} } });
-  const promise = RN.runAgent({ runner: 'opencode', cwd: f.repo, prompt: 'fixture', full: true, timeoutMs: 300 });
-  let timer;
-  const result = await Promise.race([promise, new Promise((resolve) => { timer = setTimeout(() => resolve(null), 2000); })]); clearTimeout(timer);
-  assert.ok(result, 'timeout never resolved after its process exited'); assert.match(result.error, /timed out/);
-  const pid = Number(fs.readFileSync(pidFile, 'utf8')), ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
-  assert.ok(ps.status !== 0 || /^Z/.test(ps.stdout.trim()), `orphan still alive: ${ps.stdout}`);
+  t.after(installRunner(f, 'opencode', `const {spawn}=require('node:child_process');
+    spawn(process.execPath,['-e',${JSON.stringify(detachedFixture(pidFile))}],{detached:${detached},stdio:['ignore',1,2]});
+    process.exit(0);`));
+  const oldPath=process.env.PATH;
+  const delay = require('node:timers/promises').setTimeout;
+  let leader;
+  t.mock.timers.enable({apis:['setTimeout']});
+  try {
+    if(noPs) {
+      fs.writeFileSync(path.join(f.dir,'ps'),'#!/bin/sh\nexit 1\n',{mode:0o755});
+      process.env.PATH=f.dir+path.delimiter+oldPath;
+    }
+    const promise = RN.runAgent({runner:'opencode',cwd:f.repo,prompt:'fixture',full:true,timeoutMs:500,
+      onSpawn:pid=>{leader=pid;}});
+    // Advance the runner deadline only once the orphan has published its identity
+    // and the leader has exited. Real time bounds both setup and pipe cleanup.
+    const deadline=Date.now()+6000;
+    while (!fs.existsSync(pidFile) || !leader || RN.processIdentity(leader)) {
+      assert.ok(Date.now()<deadline,'orphan setup timed out');
+      await delay(20);
+    }
+    t.mock.timers.tick(500);
+    const result = await Promise.race([promise,delay(3000,null,{ref:false})]);
+    assert.ok(result, 'timeout never resolved after its process exited'); assert.match(result.error, /timed out/);
+    await assertFixtureExited(pidFile,delay);
+  } finally {
+    process.env.PATH=oldPath;
+    try { RN.killAll('SIGKILL'); } finally { t.mock.timers.reset(); stopFixture(pidFile); }
+  }
 });
 
 for (const suppliedDir of [false, true]) test(`long prompt files stay private and synchronous exit cleans them (suppliedDir=${suppliedDir}) (#62, #63)`, async (t) => {
@@ -2504,6 +2605,26 @@ test('stale or legacy runner records cannot stop unrelated processes (#75)', asy
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.ok(RN.processIdentity(innocent.pid), 'unrelated process was terminated');
   }
+});
+
+test('graceful stop releases a batch follower while the leader is still planning', async (t) => {
+  const f=fixture(t);
+  t.after(installRunner(f,'claude',"if(process.argv.includes('--version'))console.log('fixture');else process.exit(1);"));
+  for(const name of ['a','b']) f.run(['profile','register',name,'--prompt','default','--model','opus','--chunk-kb','8']);
+  f.run(['start','--profile','a,b']);
+  const running=asyncCommand(f,['run',2]);
+  t.after(()=>running.child.kill('SIGKILL'));
+  const row=()=>f.sql('SELECT status,workflow_task,options_json FROM scans WHERE id=2')[0];
+  for(let n=0;n<150 && !row().workflow_task;n++) await new Promise(resolve=>setTimeout(resolve,20));
+  assert.ok(row().workflow_task);
+  f.run(['stop','--scan',2]);
+  let timer;
+  try {
+    const result=await Promise.race([running.done,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('stopped follower retained reservation')),7000);})]);
+    assert.equal(result.code,0,result.err); assert.match(result.out,/waiting for the plan/);
+  } finally { clearTimeout(timer); }
+  assert.equal(row().status,'stopped'); assert.equal(row().workflow_task,null);
+  assert.ok(!JSON.parse(row().options_json).planAdopted);
 });
 
 for (const expire of [false, true]) test(`followers preserve unsettled plans and release runner records (expire=${expire}) (#75, #76)`, async (t) => {
@@ -2560,6 +2681,34 @@ test('parallel first access publishes one complete shallow repository key (#64)'
   const key = fs.readFileSync(path.join(shallow, '.git/bug-scan-store-key'), 'utf8').trim();
   assert.match(key, /^[a-f0-9]{12}$/);
   assert.deepEqual(fs.readdirSync(path.join(f.env.XDG_CACHE_HOME, 'bug-scan')), [key]);
+});
+
+test('ownerless file reviews reject empty input, conflicting paths and retries', (t) => {
+  const f = fixture(t, {'a.js':'a();','b.js':'b();'}); f.profile(); const scan=f.start();
+  const chunk=Number(f.run(['claim',scan]).match(/^CHUNK (\d+)/)[1]);
+  const args=['submit',scan,chunk,'--file','a.js'];
+  assert.match(f.cmd(args).stderr,/not valid JSON/);
+  assert.match(f.cmd(args,[{...bug,path:'b.js'}]).stderr,/must belong/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n,0);
+  f.run(args,[bug]);
+  assert.match(f.cmd(args,[bug]).stderr,/already submitted/);
+  const input = path.join(f.dir,'clean.json');
+  fs.writeFileSync(input,'\uFEFF[]');
+  f.run(['submit',scan,chunk,'--file','b.js','--input',input]);
+  assert.match(f.cmd(args,[{...bug,title:'another bug'}]).stderr,/no longer owned/);
+  assert.equal(f.sql('SELECT findings_n FROM files WHERE path=?','a.js')[0].findings_n,1);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n,1);
+});
+
+test('released triage owner cannot submit into an anonymous replacement', (t) => {
+  const f=fixture(t); f.profile(); f.drain(f.start(),[bug]); f.run(['auto-triage','start','--runner','claude']);
+  f.run(['auto-triage','claim',1,'--owner','old']);
+  f.run(['auto-triage','release',1,'--owner','old']);
+  f.run(['auto-triage','claim',1]);
+  const result=[{id:1,verdict:'real',severity:'medium',type:'logic',fix_loc:1,issue:null,note:'checked'}];
+  assert.match(f.cmd(['auto-triage','submit',1,1,'--owner','old'],result).stderr,/no longer owned/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM triage_results')[0].n,0);
+  f.run(['auto-triage','submit',1,1],result);
 });
 
 test('released reviewers cannot submit into replacement claims (#103)', (t) => {

@@ -17,7 +17,6 @@ const { spawn, spawnSync } = require('child_process');
 const { envValue } = require('./identity');
 const SUBMISSION_CONFIG = require('./submission-config');
 const submissionConfigs = new Set();
-process.once('exit', () => { for (const config of submissionConfigs) config.cleanup(); });
 
 // Read-only shell command prefixes reviewers may run; `gh` read subcommands for issue search during triage.
 // Prefix rules cannot constrain flags, so every command listed must be safe with ANY arguments: no
@@ -43,7 +42,9 @@ function readOnlyPrompt(runner, prompt, full) {
     + `Shell commands may use only these command prefixes: ${RO_CMDS.join(', ')}.\n`
     + 'Use one simple command per tool call, with literal paths and arguments. Do not use shell command substitution ($(...), backticks), process substitution (<(...), >(...)), arithmetic expansion ($((...))), brace expansion ({a,b}), pipes, command chaining, or redirects.\n'
     + 'Do not run sed, awk, rg, find, sort, uniq, file, git grep, git log, git show, git diff, or other commands outside the list. These can require approval and cancel a headless worker.\n'
-    + 'For pinned source reads, use git cat-file -p COMMIT:path instead of git show. Count source lines from that output without a pipe; do not substitute current checkout contents for the pinned version.\n'
+    + (tools.includes('read_file') ? 'When a pinned-source directory is supplied, read pinned files there with read_file and absolute paths. Otherwise ' : 'For pinned source reads, ')
+    + 'use git cat-file -p COMMIT:path instead of git show. '
+    + 'Count source lines from that output without a pipe; do not substitute current checkout contents for the pinned version.\n'
     + 'Inspect code with grep, git ls-files, cat, head, tail, or the native read tools available above. If a lookup cannot be performed with permitted tools, state that limitation and continue with available evidence; do not request permission or retry the blocked command.\n\n'
     + prompt;
 }
@@ -244,16 +245,18 @@ const RUNNERS = {
       const j = firstJson(stdout);
       if (!j) return { text: stdout };
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-      let model = null, sawUsage = false, missingUsage = false;
+      const byModel = Object.create(null);
+      let sawUsage = false, missingUsage = false;
       for (const [id, m] of Object.entries((j.stats && j.stats.models) || {})) {
         const t = m.tokens || {};
         sawUsage = true; missingUsage ||= !reportedTokens(t.prompt,t.candidates);
         const cached = num(t.cached);
-        usage.input += Math.max(0, num(t.prompt) - cached);
-        usage.cacheRead += cached;
-        usage.output += num(t.candidates) + num(t.thoughts);
-        model = model || id;
+        const counts = byModel[id] = { input: Math.max(0, num(t.prompt) - cached), cacheRead: cached, output: num(t.candidates) + num(t.thoughts) };
+        for (const [key, count] of Object.entries(counts)) usage[key] += count;
       }
+      const ids = Object.keys(byModel).sort();
+      const model = ids.length === 1 ? ids[0] : null;
+      if (ids.length > 1) usage.byModel = Object.fromEntries(ids.map((id) => [id, byModel[id]]));
       return { text: String(j.response ?? ''), error: j.error ? (j.error.message || String(j.error)) : null, usage: sawUsage && !missingUsage ? usage : null, costUsd: null, model };
     },
   },
@@ -545,6 +548,9 @@ const networkScratchDirs = new Set();
 const promptDirs = new Set();
 // The runner exits synchronously on stop signals, before child close callbacks can clean up.
 process.once('exit', () => {
+  // An early synchronous exit (including EPIPE) bypasses the ordinary stop path.
+  killAll('SIGKILL');
+  for (const config of submissionConfigs) { try { config.cleanup(); } catch (e) { /* best effort */ } }
   for (const m of [...codexMounts]) { try { m.unmount(); } catch (e) { /* best effort */ } }
   for (const dir of [...networkScratchDirs, ...promptDirs, ...stdinDirs]) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ } }
 });
@@ -697,13 +703,17 @@ function scrubCodexEnv(baseEnv, origPaths, mountDir, spawnCwd) {
   return env;
 }
 
+function linuxProcessFields(pid) {
+  const stat = fs.readFileSync(`/proc/${Number(pid)}/stat`, 'utf8');
+  return stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
+}
+
 /** Process birth identity, independent of a reusable numeric PID. */
 function processIdentity(pid) {
   if (!(Number(pid) > 0)) return null;
   try {
     if (process.platform === 'linux') {
-      const stat = fs.readFileSync(`/proc/${Number(pid)}/stat`, 'utf8');
-      const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
+      const fields = linuxProcessFields(pid);
       if (fields[0] === 'Z') return null;
       return `${fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()}:${fields[19]}`;
     }
@@ -719,13 +729,34 @@ function killAll(sig = 'SIGTERM') {
   }
 }
 
+function needsSourceMirror(runner) { return runner === 'gemini' || runner === 'agy'; }
+
+function processRows() {
+  // Read the same process table used to match inherited pipes, even in images without ps.
+  if (process.platform === 'linux') {
+    try {
+      const rows = [];
+      for (const pid of fs.readdirSync('/proc')) {
+        if (!/^\d+$/.test(pid)) continue;
+        try {
+          const fields = linuxProcessFields(pid);
+          rows.push({ pid: Number(pid), parent: Number(fields[1]), group: Number(fields[2]), start: fields[19] });
+        } catch (e) { /* exited or inaccessible */ }
+      }
+      if (rows.length) return rows;
+    } catch (e) { /* fall through to ps */ }
+  }
+  const ps = spawnSync('ps', ['-eo', 'pid=,ppid=,pgid=,lstart='], { encoding: 'utf8', timeout: 5000 });
+  if (ps.status !== 0) return null;
+  return ps.stdout.split('\n').map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean)
+    .map((m) => ({ pid: Number(m[1]), parent: Number(m[2]), group: Number(m[3]), start: m[4] }));
+}
+
 /** Include descendants that created their own process groups (notably OpenCode's bash tool). */
 function killTree(child, sig) {
   const pids = child.killPids || (child.killPids = new Map());
-  const ps = spawnSync('ps', ['-eo', 'pid=,ppid=,pgid=,lstart='], { encoding: 'utf8', timeout: 5000 });
-  if (ps.status === 0) {
-    const rows = ps.stdout.split('\n').map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean)
-      .map((m) => ({ pid: Number(m[1]), parent: Number(m[2]), group: Number(m[3]), start: m[4] }));
+  const rows = processRows();
+  if (rows) {
     const current = new Map(rows.map((r) => [r.pid, r.start]));
     if (!child.killCaptured && child.exitCode === null && child.signalCode === null &&
         child.birthIdentity && processIdentity(child.pid) === child.birthIdentity && current.has(child.pid)) pids.set(child.pid, current.get(child.pid));
@@ -757,6 +788,7 @@ function killTree(child, sig) {
   } else if (child.exitCode === null && child.signalCode === null && child.birthIdentity && processIdentity(child.pid) === child.birthIdentity) {
     try { process.kill(-child.pid, sig); } catch (e) { try { child.kill(sig); } catch (e2) { /* gone */ } }
   }
+  if (!rows) return; // No fresh identities to validate a previous termination attempt.
   for (const pid of [...pids.keys()].reverse()) {
     if (!(pid > 0)) continue;
     try { process.kill(-pid, sig); } catch (e) { /* not a group leader */ }
@@ -777,7 +809,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
   try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission,{repository:cwd,sourceDirectories}); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
   catch(e) { if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);} return {ok:false,error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
   if(submissionConfig?.cwd) {
-    prompt+=runner==='gemini' ? `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`
+    prompt+=needsSourceMirror(runner) ? `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`
       : `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
     cwd=submissionConfig.cwd;
   }
@@ -796,7 +828,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
   let p = prompt, promptFile = null, ownDir = null;
   if (!r.stdin && Buffer.byteLength(p) > ARG_PROMPT_MAX) {
     // too long for one argv string: hand it over as a file the agent reads first
-    const base = tmpDir || os.tmpdir();
+    const base = path.resolve(tmpDir || os.tmpdir());
     fs.mkdirSync(base, { recursive: true, mode: 0o700 });
     const dir = ownDir = fs.mkdtempSync(path.join(base, 'bug-scan-prompt-'));
     promptDirs.add(dir);
@@ -820,6 +852,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
   };
   const o = { prompt: p, model, effort, cwd, full, network, extra };
   let args = r.argv(o);
+  if (runner === 'codex' && !model) model = codexArgumentModel(extraArgs(runner, o));
   if(submissionConfig) {
     // Keep the positional prompt last for Codex and OpenCode.
     const inject=[...submissionConfig.args];
@@ -928,6 +961,22 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
   });
 }
 
+// Codex exec ignores user configuration by default. Do not price that run from config.toml.
+function codexArgumentModel(flags) {
+  let model = null;
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i];
+    if (flag === '-m' || flag === '--model') model = flags[++i];
+    else if (/^(?:--model=|-m=?).+/.test(flag)) model = flag.replace(/^(?:--model=|-m=?)/, '');
+    else if (flag === '-c' || flag === '--config' || flag.startsWith('--config=')) {
+      const config = flag.startsWith('--config=') ? flag.slice(9) : flags[++i];
+      const match = config?.match(/^model=["']?([^"']+)["']?$/);
+      if (match) model = match[1];
+    }
+  }
+  return model;
+}
+
 /** Model a runner uses when none is given, if its config says (for pricing); else null. */
 function defaultModel(name) {
   if (name === 'codex') {
@@ -941,4 +990,4 @@ function defaultModel(name) {
   return null;
 }
 
-module.exports = { EFFORT, effortLevels, effortError, stdinFd, spawnSyncIn, extraArgs, defaultModel, RUNNERS, ORDER, splitModel, joinModel, binOf, installed, version, detectHost, preferredRunner, resolve, extractJson, runAgent, killAll, processIdentity };
+module.exports = { needsSourceMirror, EFFORT, effortLevels, effortError, stdinFd, spawnSyncIn, extraArgs, defaultModel, RUNNERS, ORDER, splitModel, joinModel, binOf, installed, version, detectHost, preferredRunner, resolve, extractJson, runAgent, killAll, processIdentity };

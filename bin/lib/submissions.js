@@ -59,7 +59,7 @@ function create({db, tx, now = () => new Date().toISOString()}) {
       const r=db().prepare('SELECT * FROM submission_receipts WHERE session_id=? AND task_id=?').get(id,t.task_id);
       return {taskId:t.task_id,attempts:t.attempts,...(r?receipt(r):{accepted:false,error:t.last_error_json?JSON.parse(t.last_error_json):null})};
     });
-    return {protocolVersion:VERSION,sessionId:id,state:s.state,complete:tasks.every((t)=>t.accepted),tasks,unresolved:tasks.filter((t)=>!t.accepted).map((t)=>t.taskId)};
+    return {protocolVersion:VERSION,sessionId:id,state:s.state==='active' && s.expires<=now()?'expired':s.state,complete:tasks.every((t)=>t.accepted),tasks,unresolved:tasks.filter((t)=>!t.accepted).map((t)=>t.taskId)};
   }
   function active(id,token,trustedOwner) {
     const s=db().prepare('SELECT * FROM submission_sessions WHERE id=?').get(id);
@@ -74,6 +74,8 @@ function create({db, tx, now = () => new Date().toISOString()}) {
   // Call with the write lock held, after checking authorization and receipts.
   function rejectUnresolved(id,task,payload,reason) {
     const taskId=task.taskId;
+    // A correction for a sibling cannot reopen a terminal task.
+    if (task.error?.retryable===false) return {accepted:false,taskId,error:task.error};
     const error={...reason,taskId,retryable:reason.retryable && task.attempts<2};
     db().prepare('UPDATE submission_tasks SET attempts=MIN(3,attempts+1),last_error_json=? WHERE session_id=? AND task_id=?').run(JSON.stringify(error),id,taskId);
     const outcome={accepted:false,taskId,error};
@@ -168,7 +170,8 @@ function create({db, tx, now = () => new Date().toISOString()}) {
         return status(id);
       });
       const rejected=outcomes.find((outcome)=>!outcome.accepted);
-      return {accepted:st.complete && !rejected,sessionId:id,outcomes,unresolved:st.unresolved,...(rejected && st.complete?{error:rejected.error}:st.complete?{}:{error:{code:'incomplete_submission',location:'result',explanation:'Correct rejected or missing tasks using these per-task outcomes.',retryable:st.tasks.some((t)=>!t.accepted && t.attempts<3)}})};
+      const retryable=st.state==='active' && st.tasks.some((t)=>!t.accepted && t.attempts<3 && t.error?.retryable!==false);
+      return {accepted:st.complete && !rejected,sessionId:id,outcomes,unresolved:st.unresolved,...(rejected && st.complete?{error:rejected.error}:st.complete?{}:{error:{code:'incomplete_submission',location:'result',explanation:'Correct rejected or missing tasks using these per-task outcomes.',retryable}})};
     } catch(e) {
       const result=rejection(e);
       if (handlers.has(id)) {
@@ -177,7 +180,7 @@ function create({db, tx, now = () => new Date().toISOString()}) {
             active(id,token,trustedOwner);
             const unresolved=status(id).tasks.filter((t)=>!t.accepted);
             result.unresolved=unresolved.map((t)=>t.taskId);
-            result.error.retryable=result.error.retryable && unresolved.some((t)=>t.attempts<2);
+            result.error.retryable=result.error.retryable && unresolved.some((t)=>t.attempts<2 && t.error?.retryable!==false);
             result.outcomes=unresolved.map((task)=>rejectUnresolved(id,task,args,result.error));
             record(id,null,args,result);
           }); } catch(error) { return rejection(error); }

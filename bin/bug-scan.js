@@ -2170,7 +2170,7 @@ function cmdSubmit(a) {
   let arr = a.arr;
   if (arr === undefined) {
     const raw = a.f.input ? fs.readFileSync(a.f.input, 'utf8') : fs.readFileSync(0, 'utf8');
-    try { arr = JSON.parse(raw.trim() || (file ? '[]' : '{}')); } catch (e) { die(`findings are not valid JSON: ${e.message}`); }
+    try { arr = JSON.parse(raw.trim()); } catch (e) { die(`findings are not valid JSON: ${e.message}`); }
   }
   if (!file) {
     // batch: {"path": [...], "path#slice": [...]} for the whole chunk in one call
@@ -2226,7 +2226,7 @@ function cmdSubmit(a) {
       const ending = x.end_line ?? x.endLine;
       if (!Number.isInteger(x.line) || x.line < 1 || x.line > performanceLines || (ending != null && (!Number.isInteger(ending) || ending < x.line || ending > performanceLines))) errs.push(`#${i}: invalid performance finding range`);
     }
-    if (performance && p !== file) errs.push(`#${i}: performance finding must belong to the submitted file`);
+    if (p !== file) errs.push(`#${i}: finding must belong to the submitted file`);
     if (!x.title) errs.push(`#${i}: title required`);
     const line = x.line !== undefined && x.line !== null ? parseInt(x.line, 10) : null;
     if (x.line !== undefined && x.line !== null && !(line > 0)) errs.push(`#${i}: line must be a positive integer`);
@@ -2251,9 +2251,10 @@ function cmdSubmit(a) {
     if (!['active', 'stopped', 'done'].includes(current.status) || currentChunk.state === 'void') {
       throw new Error(`scan ${scanId} or chunk ${chunkId} no longer accepts submissions`);
     }
-    if ((currentChunk.owner || a.f.owner) && (currentChunk.state !== 'claimed' || currentChunk.owner !== String(a.f.owner || ''))) {
+    if (currentChunk.state !== 'claimed' || currentChunk.owner !== (a.f.owner ? String(a.f.owner) : null)) {
       throw new Error(`chunk ${chunkId} is no longer owned by this reviewer`);
     }
+    if (!unresolvedChunkItems(scanId, [item], d).length) throw new Error(`${file} already submitted in chunk ${chunkId}`);
     const blobQ = d.prepare('SELECT blob_sha, unit FROM files WHERE scan_id=? AND path=?');
     // what this scan itself reported; the findings row is the merged record across scans
     const seenIns = d.prepare(`INSERT INTO seen(finding_id,scan_id,profile_id,severity,type,category,line,end_line,title,confidence)
@@ -3464,6 +3465,11 @@ function priceOf(model, runner) {
 /** List-price equivalent from normalized usage, never a vendor-reported charge. */
 function usageUsd(model, runner, u) {
   if (!u) return { usd: null, estimated: true, source: 'missing' };
+  if (u.byModel) {
+    const parts = Object.entries(u.byModel).map(([id, counts]) => usageUsd(id, runner, counts));
+    const fallback = parts.some((part) => part.fallback);
+    return { usd: parts.reduce((sum, part) => sum + part.usd, 0), estimated: true, fallback, source: fallback ? 'fallback' : 'list' };
+  }
   const [inp, outp, readMul, est] = priceOf(model, runner);
   return { usd: ((u.input || 0) * inp + (u.cacheWrite || 0) * inp * 1.25 + (u.cacheRead || 0) * inp * readMul + (u.output || 0) * outp) / 1e6,
     estimated: true, fallback: est, source: est ? 'fallback' : 'list' };
@@ -5880,7 +5886,7 @@ function atSubmit(a) {
   tx((d) => {
     const current = d.prepare('SELECT state,owner FROM triage_groups WHERE run_id=? AND gid=?').get(runId, gid);
     if (!current || current.state === 'done') throw new Error(`group ${gid} of run ${runId} was already submitted`);
-    if (current.state !== 'claimed' || (current.owner && current.owner !== String(a.f.owner || ''))) {
+    if (current.state !== 'claimed' || current.owner !== (a.f.owner ? String(a.f.owner) : null)) {
       throw new Error(`group ${gid} of run ${runId} is no longer owned by this reviewer`);
     }
     const getF = d.prepare('SELECT severity, triage, type FROM findings WHERE id=?');
@@ -6011,7 +6017,7 @@ async function agentCall({ ctx, prompt, kind, unit, full = false, submission = n
   let r;
   try {
     const sourceDirectories=[...(ctx.sourceDirectories || [])];
-    if (ctx.runner==='gemini' && ctx.scanId) sourceDirectories.push(perf.sourceDirectory(getScan(ctx.scanId)));
+    if (RN.needsSourceMirror(ctx.runner) && ctx.scanId) sourceDirectories.push(path.resolve(perf.sourceDirectory(getScan(ctx.scanId))));
     if(submission) {
       const scan=ctx.scanId ? getScan(ctx.scanId) : null;
       const endpoint=await submissions.listen();
@@ -6065,7 +6071,6 @@ Do not finish until accepted or attempts are exhausted. If required tools fail t
     r.ok=state.complete;
     if(!state.complete) r.error=`${r.error ? r.error+'; ' : ''}submission incomplete (${state.unresolved.join(', ')}): ${state.tasks.filter((t)=>!t.accepted).map((t)=>t.error?.explanation || 'required submission MCP did not accept a result; resume to retry').join('; ')}`;
   }
-  if (!r.model) r.model = RN.defaultModel(ctx.runner);
   const priced = typeof r.costUsd === 'number' ? { usd: r.costUsd, estimated: false, source: 'reported' } : usageUsd(r.model || ctx.model, ctx.runner, r.usage);
   const u = r.usage || {};
   const savedRun = db().prepare(`INSERT INTO agent_runs(scan_id,triage_run_id,kind,runner,model,unit,pid,started,ended,exit_code,ok,input_tokens,output_tokens,
@@ -6358,12 +6363,13 @@ async function cmdRun(a, acquire = null) {
     // batch follower: the leader's planner decides the code set for every scan of the batch
     log(`waiting for the plan of scan ${so.planFrom}`);
     const deadline = Date.now() + 60 * 60 * 1000;
-    while (!STOPPING && !planSettled(getScan(so.planFrom)) && Date.now() < deadline) {
+    const cancelled = () => STOPPING || getScan(scan.id).status !== 'active';
+    while (!cancelled() && !planSettled(getScan(so.planFrom)) && Date.now() < deadline) {
       const lead=getScan(so.planFrom);
       if(!lead.workflow_task && db().prepare("SELECT 1 FROM submission_sessions WHERE operation=? AND stage='plan' AND state IN ('expired','revoked') LIMIT 1").get(`scan-${lead.id}`)) break;
       await new Promise((r)=>setTimeout(r,3000));
     }
-    if (STOPPING) return;
+    if (cancelled()) return;
     if (!planSettled(getScan(so.planFrom))) {
       log(`scan ${so.planFrom} is still planning; follower remains pending — run again after planning finishes`);
       return;
