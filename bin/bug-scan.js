@@ -1763,6 +1763,7 @@ function cmdPlanContext(a) {
 
 function applyPlan(scan, plan) {
   if (isPerf(scan) || plan.targets || plan.paths) throw new PlanError('performance discovery uses perf discovery-submit; bug plans cannot be adopted');
+  if (plan.error) throw new PlanError(`planner returned an error instead of a plan: ${String(plan.error).slice(0, 200)}`);
   if (hasClaimedChunks(scan.id)) throw new PlanError(`scan ${scan.id} has claimed chunks — finish or release them before applying a plan`);
   const d = db();
   const all = d.prepare('SELECT path,state,reason,blob_sha,reuse_scan_id FROM files WHERE scan_id=?').all(scan.id);
@@ -2072,6 +2073,7 @@ function cmdSubmit(a) {
     if (!ch) die(`chunk ${chunkId} is not part of scan ${scanId}`);
     const itemsByKey = new Map(JSON.parse(ch.items_json).map((it) => [it.slice !== undefined ? `${it.path}#${it.slice}` : it.path, it]));
     const keys = new Set(itemsByKey.keys());
+    if (arr.error && !keys.has('error')) die(`reviewer returned an error instead of findings: ${String(arr.error).slice(0, 200)}`);
     const bad = Object.keys(arr).filter((k) => !keys.has(k) && !keys.has(k.replace(/^\.\//, '')));
     if (bad.length) die(`not in chunk ${chunkId}: ${bad.join(', ')}; expected keys: ${[...keys].join(', ')}`);
     for (const [k, v] of Object.entries(arr)) {
@@ -5861,8 +5863,15 @@ async function reviewLanes(scanId, ctx, lanes) {
       const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'review', unit: chunkId, submitArgs: ['submit', String(scanId), String(chunkId), '--owner', owner],
         produce: ensemble ? () => perf.reviewChunk(scan, chunkId, c0, c.out, keys) : null,
         shape: 'object {"<path>": [findings], ...}',
-        check: (j) => (typeof j !== 'object' || Array.isArray(j) ? 'expected a JSON object keyed by file path'
-          : keys.filter((k) => !(k in j)).length ? `missing keys: ${keys.filter((k) => !(k in j)).join(', ')} (give [] for a clean file)` : null) });
+        check: (j) => {
+          if (typeof j !== 'object' || Array.isArray(j)) return 'expected a JSON object keyed by file path';
+          const expected = new Set(keys);
+          if (j.error && !expected.has('error')) return `reviewer returned an error instead of a review: ${String(j.error).slice(0, 200)}`;
+          const extra = Object.keys(j).filter((k) => !expected.has(k) && !expected.has(k.replace(/^\.\//, '')));
+          if (extra.length) return `unexpected keys: ${extra.join(', ')} (expected only: ${keys.join(', ')})`;
+          const missing = keys.filter((k) => !(k in j));
+          return missing.length ? `missing keys: ${missing.join(', ')} (give [] for a clean file)` : null;
+        } });
       INFLIGHT.chunks.delete(chunkId);
       if (r.ok) {
         failures = 0;

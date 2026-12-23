@@ -2954,3 +2954,36 @@ test('codex network triage and full modes isolate repo under /tmp and leave non-
   assert.equal(fs.realpathSync(claudeSeen.cwd), realRepo);
   assert.ok(claudeSeen.prompt.includes(f.repo));
 });
+
+test('apply-plan rejects error JSON replies instead of caching an empty plan', (t) => {
+  const f = fixture(t, { 'src/a.js': 'const a=1;\n' });
+  f.profile();
+  const scan = f.start();
+  const r = f.cmd(['apply-plan', scan], { error: 'refused' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /planner returned an error/);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', scan)[0].plan_json, null);
+});
+
+test('review submission and headless lanes reject refusal JSON with error keys', (t) => {
+  const f = fixture(t, { 'src/a.js': 'const a=1;\n' });
+  f.profile('p', ['--model', 'codex:gpt-test']);
+  const scan = f.start('p');
+  const claimed = f.run(['claim', scan, '--owner', 'probe']);
+  const chunk = Number(claimed.match(/^CHUNK (\d+)/)[1]);
+  const sub = f.cmd(['submit', scan, chunk, '--owner', 'probe'], { 'src/a.js': [], error: 'No review was performed.' });
+  assert.notEqual(sub.status, 0);
+  assert.match(sub.stderr, /reviewer returned an error/);
+  assert.equal(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'", scan)[0].state, 'in_progress');
+  f.run(['release', scan, '--owner', 'probe']);
+
+  t.after(installRunner(f, 'codex', `
+    if (process.argv.includes('--version')) { console.log('codex-fixture'); process.exit(0); }
+    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message',
+      text: JSON.stringify({ 'src/a.js': [], error: 'No review was performed.' }) } }));
+    console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 20 } }));
+  `));
+  const out = f.run(['run', scan, '--concurrency', 1]);
+  assert.match(out, /reviewer returned an error/);
+  assert.notEqual(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'", scan)[0].state, 'done');
+});
