@@ -17,6 +17,11 @@ const DIRECTIONS = {
   'cost-centers': 'Start at expensive repeated operations (allocation, copying, parsing, synchronization, I/O, algorithms) and trace callers back to product operations.',
   bidirectional: 'Independently explore frequent product entry points downwards and expensive repeated operations upwards; reconcile both sets of call paths.',
 };
+function reviewComponents(components, plan, items) {
+  const paths = new Set(items.map((it) => it.path));
+  return components.filter((c) => plan.targets.some((t) => paths.has(t.path)
+    && t.origins?.some((o) => o.strategy === c.strategy && o.selected !== false)));
+}
 function ensembleReview() {
   return { version: 1, windowLines: 240,
     checks: ['copies', 'materialization', 'reuse', 'guards', 'concurrency', 'algorithms', 'io', 'retention'],
@@ -753,6 +758,10 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       h.log(`assessment #${detail.finding_id} failed: ${e.message}`);
     }
   }
+  function cachedComponent(scan, performance) {
+    if (JSON.parse(scan.options_json).force) return null;
+    return db().prepare('SELECT * FROM perf_discoveries WHERE context_key=?').get(contextKey(scan,performance));
+  }
   async function discoverPart(scan, ctx, performance = scanSpec(scan).performance, component = null) {
     const artifact = path.join(h.stateDir(), 'scans', String(scan.id), component ? `performance-discovery-${component}-reply.json` : 'performance-discovery-reply.json');
     const key = contextKey(scan);
@@ -766,8 +775,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       try { return parse(JSON.stringify(recovered)); }
       catch (e) { h.log(`saved discovery receipt rejected; restarting discovery: ${e.message}`); }
     }
-    if (component && !JSON.parse(scan.options_json).force) {
-      const cached = db().prepare('SELECT * FROM perf_discoveries WHERE context_key=?').get(contextKey(scan, performance));
+    if (component) {
+      const cached = cachedComponent(scan,performance);
       if (cached) {
         const plan = parse(cached.plan_json);
         plan.discovery_reuse = { scan: cached.source_scan, context_key: cached.context_key, plan_hash: cached.plan_hash };
@@ -819,8 +828,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       || new Set(protocol.checks).size !== protocol.checks.length || protocol.checks.some((c) => typeof c !== 'string' || !c.trim())
       || typeof protocol.instructions !== 'string' || !protocol.instructions.trim()
       || STRATEGIES.some((s) => typeof protocol.perspectives?.[s] !== 'string' || !protocol.perspectives[s].trim()))) throw new Error('invalid frozen ensemble review protocol');
-    const passes=components.filter((c) => plan.targets.some((t) => items.some((it) => it.path === t.path)
-      && t.origins?.some((o) => o.strategy === c.strategy && o.selected !== false))).map((c) => ({ strategy: c.strategy, trackAttempts:!!protocol,
+    const passes=reviewComponents(components, plan, items).map((c) => ({ strategy: c.strategy, trackAttempts:!!protocol,
       prompt: prompt.replace(original, reviewContext(scan, items, c.strategy)) + `\nIndependent ${c.strategy} review. ${protocol ? protocol.perspectives[c.strategy] : DIRECTIONS[c.strategy]} Review all owned source, including lifecycle, error and background branches; do not assume other passes will find an issue. No other pass's candidates are supplied. ${SOURCE_ONLY}` }));
     if (protocol) {
       const read=readAt(scan), units=coverageUnits(items, read, protocol.windowLines);
@@ -1528,8 +1536,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       out(JSON.stringify({ ...summary, strategy_version: strategy_snapshot.version, validated_functions: functions.length, validated_paths: paths.length }));
     }
   }
-  return { initialize, applyDiscovery, state, contextKey, discoveryPrompt, reviewContext, sourceDirectory, enqueue, finalize, recover, execute,
+  return { initialize, applyDiscovery, state, contextKey, cachedComponent, discoveryPrompt, reviewContext, sourceDirectory, enqueue, finalize, recover, execute,
     details, summary, findings, findingView, selectAreas, areas, saveDiscovery, show, paths, command, reviewChunk, invalidateReviews, validateSubmission };
 }
 
-module.exports = { catalogPlan, STRATEGIES, SCAN_STRATEGIES, SOURCE_ONLY, mergeDiscoveries, mergeCandidates, coverageUnits, validateCoverage, RUST_COMMIT, snapshot, profileSnapshot, isPerformance, createLaneBudget, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };
+module.exports = { reviewComponents, catalogPlan, STRATEGIES, SCAN_STRATEGIES, SOURCE_ONLY, mergeDiscoveries, mergeCandidates, coverageUnits, validateCoverage, RUST_COMMIT, snapshot, profileSnapshot, isPerformance, createLaneBudget, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };

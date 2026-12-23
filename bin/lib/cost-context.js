@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const C = require('./cost');
+const { reviewComponents } = require('./performance');
 function create(h) {
   const { db, tx, cfgGet, cfgSet, catBlob, getScan, scanSpec, price, emit } = h;
   function config(operation, flag) {
@@ -29,7 +30,7 @@ function create(h) {
     }
     db().prepare('INSERT OR IGNORE INTO cost_loc(blob,loc) VALUES(?,?)').run(sha,n); return n;
   }
-  function scanLoc(id, pending = false, discovery = false, historical = false) {
+  function scanLoc(id, pending = false, discovery = false, historical = false, weights = null) {
     const files=db().prepare('SELECT * FROM files WHERE scan_id=?').all(id).filter((f) =>
       f.state !== 'unchanged' && (f.state !== 'excluded' || discovery && f.reason === 'performance: not selected') && (!pending || f.state !== 'reviewed'));
     if (h.countBlobs) {
@@ -53,14 +54,17 @@ function create(h) {
         const slices = JSON.parse(f.slices_json), done = JSON.parse(f.slices_done || '[]');
         if (slices.length) lines *= (slices.length - done.length) / slices.length;
       }
-      return n + lines;
+      return n + lines * (weights?.get(f.path) ?? 1);
     },0);
   }
   function scanMeta(s, stage) {
     const spec = scanSpec(s) || {}, o = JSON.parse(s.options_json), p = spec.performance;
+    // Old ensemble history used one discovery pass and every review perspective
+    // per file. Read-only stores cannot be reharvested with the new denominators.
+    const weighted = p?.strategy === 'ensemble' && ['discovery','review'].includes(stage);
     return { stage, model: spec.model || o.model, runner: spec.runner || o.runner || h.runnerOf(o.model), effort: spec.effort || null,
       mode: p ? 'perf' : 'bug', strategy: p?.strategy || null,
-      protocol: p ? h.hash({ version:p.version, instructions:p.instructions, review:p.review, assessment:p.assessmentVersion, components:p.components, prompt:spec.prompt, reviewer:spec.reviewer }) : (spec.prompt ? h.hash({ prompt:spec.prompt, reviewer:spec.reviewer }) : s.profile_hash) };
+      protocol: p ? h.hash({ version:p.version, instructions:p.instructions, review:p.review, assessment:p.assessmentVersion, components:p.components, prompt:spec.prompt, reviewer:spec.reviewer, ...(weighted ? {ensembleUnits:2} : {}) }) : (spec.prompt ? h.hash({ prompt:spec.prompt, reviewer:spec.reviewer }) : s.profile_hash) };
   }
   function parent(ctx, kind) {
     if (ctx.costOperation) return { operation: ctx.costOperation, stage: ctx.costStage || kind };
@@ -83,11 +87,32 @@ function create(h) {
     if (operation.startsWith('job-')) return h.jobDescriptor(id,stage,historical);
     if (operation.startsWith('scan-')) {
       const s = getScan(id), meta = scanMeta(s,stage), p = scanSpec(s)?.performance;
-      const passes = stage === 'review' && p?.strategy === 'ensemble' ? 3 + +!!p.review : 1;
+      const ensemble = p?.strategy === 'ensemble';
+      let passes = 1;
+      if (ensemble && stage === 'discovery') {
+        // Historical work must use the original provenance, never today's cache.
+        const components = historical && s.plan_json && JSON.parse(s.plan_json).components;
+        passes = historical ? (components || p.components).filter((c) => !c.reused_from).length
+          : p.components.filter((c) => !h.cachedComponent(s,c)).length;
+      }
       let units = scanLoc(id, !historical && stage === 'review', stage === 'discovery', historical);
-      if (!historical && stage === 'discovery' && db().prepare('SELECT discovery_state FROM perf_scans WHERE scan_id=?').get(id)?.discovery_state === 'done') units=0;
+      if (ensemble && stage === 'review' && units) {
+        // Before discovery a benchmark has no chunk plan. Reserve all perspectives.
+        const plan = s.plan_json && JSON.parse(s.plan_json), coverage = Number(!!p.review);
+        passes = p.components.length + coverage;
+        if (plan?.targets) {
+          const weights = new Map();
+          for (const row of db().prepare("SELECT items_json FROM chunks WHERE scan_id=? AND state!='void' ORDER BY id").all(id)) {
+            const items=JSON.parse(row.items_json);
+            const count=reviewComponents(p.components,plan,items).length + coverage;
+            for (const item of items) weights.set(item.path,count);
+          }
+          if (weights.size) passes = scanLoc(id,!historical,false,historical,weights) / units;
+        }
+      }
+      if (!historical && stage === 'discovery' && ['done','awaiting_selection'].includes(db().prepare('SELECT discovery_state FROM perf_scans WHERE scan_id=?').get(id)?.discovery_state)) units=0;
       if (!historical && stage === 'path-audit' && db().prepare('SELECT path_audit_json FROM perf_trials WHERE scan_id=?').get(id)?.path_audit_json) units=0;
-      let workload = `${Math.round(units)} scoped source LOC × ${passes} pass(es)`;
+      let workload = `${Math.round(units)} scoped source LOC × ${Number.isInteger(passes) ? passes : passes.toFixed(2)+' weighted'} pass(es)`;
       if (stage === 'assessment') {
         const counts = db().prepare("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND (? OR state!='done')").get(id,+historical).n;
         // Candidate density uses only completed comparable repository scans.
@@ -174,10 +199,15 @@ function create(h) {
     const d = db();
     const version=JSON.stringify([h.jobDescriptor ? d.prepare("SELECT COUNT(*) n FROM stage_jobs WHERE status='completed'").get().n : 0,d.prepare(`SELECT (SELECT COUNT(*) FROM agent_runs) a,
       (SELECT COUNT(*) FROM scans WHERE status='done') s,(SELECT COUNT(*) FROM triage_runs WHERE status='done') t,
-      (SELECT COUNT(*) FROM calibrations WHERE status!='running') c,
+      (SELECT COUNT(*) FROM calibrations WHERE status='done') c,
+      (SELECT COUNT(*) FROM calibrations WHERE status='abandoned') abandoned,
+      (SELECT COUNT(*) FROM submission_receipts r JOIN submission_sessions s ON s.id=r.session_id WHERE s.stage='verification') v,
       (SELECT COUNT(*) FROM perf_benchmarks WHERE status IN ('awaiting-decision','done')) b`).get()]);
     if (version === harvestVersion) return;
     harvestVersion=version;
+    d.exec(`DELETE FROM cost_observations WHERE operation IN
+      (SELECT 'calibration-' || id FROM calibrations WHERE status!='done'
+       UNION SELECT 'init-' || init_id FROM calibrations WHERE status='abandoned' AND init_id IS NOT NULL)`);
     const scans = d.prepare("SELECT * FROM scans WHERE status='done' OR cal_id IS NOT NULL OR id IN (SELECT scan_id FROM perf_trials)").all();
     const entries = [], jobs=new Map();
     for (const s of scans) {
@@ -213,8 +243,8 @@ function create(h) {
     }
     for (const [operation,job] of jobs) {
       const id=Number(operation.match(/^perf-benchmark-(\d+)/)?.[1] || operation.split('-').at(-1));
-      const finished=operation.startsWith('init-') ? !d.prepare("SELECT 1 FROM calibrations WHERE init_id=? AND status='running'").get(id)
-        : operation.startsWith('calibration-') ? d.prepare("SELECT 1 FROM calibrations WHERE id=? AND status!='running'").get(id)
+      const finished=operation.startsWith('init-') ? !d.prepare("SELECT 1 FROM calibrations WHERE init_id=? AND status IN ('running','abandoned')").get(id)
+        : operation.startsWith('calibration-') ? d.prepare("SELECT 1 FROM calibrations WHERE id=? AND status='done'").get(id)
         : d.prepare("SELECT 1 FROM perf_benchmarks WHERE id=? AND status IN ('awaiting-decision','done')").get(id);
       if (finished) {
         try { entries.push({desc:descriptor(operation,job.stage,true),rows:job.rows}); }
@@ -223,7 +253,16 @@ function create(h) {
     }
     for (const stage of d.prepare("SELECT * FROM cost_stages WHERE stage='verification'").all()) {
       const rows=d.prepare('SELECT * FROM agent_runs WHERE cost_operation=? AND cost_stage=? ORDER BY id').all(stage.operation,stage.stage);
-      if (rows.length && rows.at(-1).ok) entries.push({desc:JSON.parse(stage.estimate_json),rows});
+      const sessions=d.prepare(`SELECT s.id,r.id receipt FROM submission_sessions s LEFT JOIN submission_receipts r ON r.session_id=s.id
+        WHERE s.operation=? AND s.stage='verification'`).all(stage.operation);
+      // Plain agent prompts have no validated submission contract.
+      const complete=sessions.length ? sessions.some((s) => s.receipt) : rows.at(-1)?.ok;
+      if (rows.length && complete) {
+        const desc = JSON.parse(stage.estimate_json);
+        desc.protocol = C.verificationProtocol(sessions.length > 0);
+        entries.push({desc,rows});
+      }
+      else if (sessions.length && !complete) d.prepare("DELETE FROM cost_observations WHERE operation=? AND stage='verification'").run(stage.operation);
     }
     for (const { desc, rows } of entries) {
       const usage = { input:0,output:0,cacheRead:0,cacheWrite:0 }; let missing=0,usd=0;

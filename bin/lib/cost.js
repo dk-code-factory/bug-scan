@@ -50,6 +50,9 @@ function migrate(d) {
   }
 }
 function median(xs) { const x = xs.slice().sort((a,b) => a-b); return x.length % 2 ? x[(x.length-1)/2] : (x[x.length/2-1]+x[x.length/2])/2; }
+function verificationProtocol(validated) {
+  return validated ? 'isolated-receipt-v2' : 'isolated-plain-v2';
+}
 function signature(spec) {
   return JSON.stringify({ stage: spec.stage, model: spec.model || null, runner: spec.runner || null,
     effort: spec.effort || null, mode: spec.mode || 'bug', strategy: spec.strategy || null, protocol: spec.protocol || null });
@@ -67,7 +70,7 @@ function estimate(spec, local = [], shared = [], price) {
     usd = median(costs); range = [Math.min(...costs) * 0.6, Math.max(...costs) * 1.8];
   } else {
     const proxy=spec.stage === 'verification';
-    const candidateStage = spec.mode === 'perf' && ['review','alternatives'].includes(spec.stage) && spec.operation?.startsWith('job-');
+    const candidateStage = spec.mode === 'perf' && ['review','alternatives'].includes(spec.stage) && (spec.operation === 'preview' || spec.operation?.startsWith('job-'));
     const prior=EMPIRICAL.rates[`${spec.mode || 'bug'}:${candidateStage ? 'assessment' : proxy ? 'triage' : spec.stage}`] || EMPIRICAL.rates['bug:review'];
     basis = `bundled empirical token rates (${prior.observations} observations) scaled by production LOC/candidates${proxy ? '; triage proxy for uncalibrated isolated verification' : ''}`;
     usage = Object.fromEntries(TOKEN_KEYS.map((k) => [k,Math.round(units*prior.usage[k])]));
@@ -167,7 +170,7 @@ function replay(observations, price, limit = DEFAULT_THRESHOLD, options = {}) {
     const component=(c) => {
       let count=c.units;
       if (c.scopeLoc !== undefined) {
-        count=c.scopeLoc*(c.passes || 1);
+        count=c.scopeLoc*(c.passes ?? 1);
         if (c.stage === 'assessment') {
           const histories=eligible.filter((h) => h.signature === signature(c) && h.production_loc > 0 && h.missing === 0);
           const rate=histories.length ? histories.reduce((n,h) => n+h.units,0)/histories.reduce((n,h) => n+h.production_loc,0) : EMPIRICAL.assessmentCandidatesPerLoc;
@@ -177,11 +180,11 @@ function replay(observations, price, limit = DEFAULT_THRESHOLD, options = {}) {
       return estimate({...c,units:count},local,shared,price).usd;
     };
     const e = payload?.candidates ? { usd:payload.candidates.reduce((n,c) => n+component(c),0) }
-      : estimate({ ...s, units },local,shared,price);
+      : estimate({ ...s, operation:o.operation, units },local,shared,price);
     const ask = e.usd > limit, expensive = o.usd > limit;
     result.stages++; result.approvals += +ask; result.missedExpensive += +(!ask && expensive); result.promptsBelowThreshold += +(ask && !expensive);
     result.rows.push({ operation: o.operation, stage: o.stage, forecast: e.usd, actual: o.usd, approval: ask }); earlier.push(o);
   }
   return result;
 }
-module.exports = { EMPIRICAL, DEFAULT_THRESHOLD, threshold, userFile, readUser, writeUser, effective, migrate, signature, estimate, summarizeAttempts, admit, notice, ApprovalRequired, replay };
+module.exports = { verificationProtocol, EMPIRICAL, DEFAULT_THRESHOLD, threshold, userFile, readUser, writeUser, effective, migrate, signature, estimate, summarizeAttempts, admit, notice, ApprovalRequired, replay };

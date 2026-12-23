@@ -122,10 +122,14 @@ function create(h) {
     for (const id of ids) db().prepare('INSERT OR IGNORE INTO finding_observations VALUES(?,?,?)').run(scan.id,id,JSON.stringify(observe(scan,id)));
   }
   function scanTriage(scan, id) {
+    // Show an unfinished or failed request when it is the latest job. If the
+    // latest job has a verdict, prefer the newest completed task over older
+    // verdicts reused while that task was still running.
     const t = db().prepare(`SELECT t.*,r.payload_json,owner.commit_sha FROM stage_job_items i
       JOIN stage_jobs j ON j.id=i.job_id JOIN stage_tasks t ON t.id=i.task_id JOIN stage_jobs owner ON owner.id=t.job_id
       LEFT JOIN stage_results r ON r.task_id=t.id WHERE j.scan_id=? AND i.finding_id=? AND i.stage='triage'
-      ORDER BY j.id DESC LIMIT 1`).get(scan.id,id);
+      ORDER BY CASE WHEN t.state='completed' THEN MAX(j.id) FILTER (WHERE t.state='completed') OVER ()
+        ELSE j.id END DESC, t.id DESC LIMIT 1`).get(scan.id,id);
     return publicTask(t);
   }
   function state(scan, id, f = {}, triageConfig, view) {
@@ -225,7 +229,7 @@ function create(h) {
       const dest = f.to && f.to !== 'end' ? f.to : f.rerun ? 'review' : s.next;
       if (dest && !['review','alternatives'].includes(dest)) fail('invalid_stage', `stage ${dest} is not in the perf pipeline`);
       if (dest === 'alternatives' && s.review.result?.confirmation !== 'confirmed') fail('prerequisite_missing', `finding ${r.id} needs a confirmed review before alternatives`);
-      return { findingId:r.id, stage:dest, parentId:dest === 'alternatives' ? s.review.taskId : 0, blocked:s.blocked || null,
+      return { findingId:r.id, stage:dest, parentId:dest === 'alternatives' ? s.review.taskId : 0, blocked:dest ? null : s.blocked || null,
         remaining:dest ? [dest, ...(f.to === 'end' && dest === 'review' ? ['alternatives'] : [])] : [] };
     });
   }
@@ -272,6 +276,11 @@ function create(h) {
     if (!rows.length) fail('empty_selection','no findings match this selection');
     return rows;
   }
+  function containsText(value, needle) {
+    if (value == null) return false;
+    if (typeof value === 'object') return Object.values(value).some((v) => containsText(v,needle));
+    return String(value).toLowerCase().includes(needle);
+  }
   function filter(scan, rows, f, triageConfig) {
     const categories=h.listFlag(f.category), categoryMatch=categories && db().prepare('SELECT ? LIKE ? AS matches');
     rows=rows.filter((r) => {
@@ -285,7 +294,7 @@ function create(h) {
       if (categories && !categories.some((category) => categoryMatch.get(original.category,`%${category}%`).matches)) return false;
       if (f['min-confidence'] && !((original.confidence ?? 1) >= Number(f['min-confidence']))) return false;
       if (f.unit && original.unit !== f.unit) return false;
-      if (f.text && !JSON.stringify([original.title,original.detail,original.evidence,stages.triage?.result,stages.review?.result,stages.alternatives?.result]).toLowerCase().includes(String(f.text).toLowerCase())) return false;
+      if (f.text && !containsText([original.title,original.detail,original.evidence,stages.triage?.result,stages.review?.result,stages.alternatives?.result],String(f.text).toLowerCase())) return false;
       if (f.triage && !h.listFlag(f.triage).some((t) => t==='all' || t===tri)) return false;
       return true;
     });
@@ -382,7 +391,7 @@ function create(h) {
     return tx(() => {
       const j = job(ref); expand(j);
       const tasks = items(j);
-      const blocked = j.selection.filter((p) => p.blocked || tasks.some((t) => t.finding_id === p.findingId && t.stage === 'review' && t.payload_json && JSON.parse(t.payload_json).confirmation === 'inconclusive')).length;
+      const blocked = j.selection.filter((p) => (!p.stage && p.blocked) || tasks.some((t) => t.finding_id === p.findingId && t.stage === 'review' && t.payload_json && JSON.parse(t.payload_json).confirmation === 'inconclusive')).length;
       let current = j.status;
       if (tasks.every((t) => t.state === 'completed')) current = 'completed';
       else if (tasks.some((t) => t.state === 'failed') && !tasks.some((t) => ['queued','running'].includes(t.state)) && !h.pidAlive(j.runner_task)) current = 'failed';
@@ -417,10 +426,18 @@ function create(h) {
   function descriptor(id, stage, historical = false) {
     const j = job(id), cfg = j.config.stages[stage];
     if (!cfg) fail('invalid_stage',`job has no ${stage} configuration`);
-    const all = db().prepare('SELECT * FROM stage_tasks WHERE job_id=? AND stage=?').all(j.id,stage);
-    const units = all.filter((t) => historical || t.state !== 'completed').length;
+    // Freeze enough allowance on first admission for every review that could still
+    // confirm. Already attached alternatives are charged only to their owning job.
+    const tasks = items(j);
+    let pending = 0;
+    if (!historical && j.target === 'end' && stage === 'alternatives') {
+      const attached = new Set(tasks.filter((t) => t.stage === 'alternatives').map((t) => t.parent_id));
+      pending = tasks.filter((t) => t.stage === 'review' && !attached.has(t.id)
+        && (!t.payload_json || JSON.parse(t.payload_json).confirmation === 'confirmed')).length;
+    }
+    const units = pending + tasks.filter((t) => t.job_id === j.id && t.stage === stage && (historical || t.state !== 'completed')).length;
     return {operation:`job-${j.id}`,stage,mode:j.type === 'perf' ? 'perf' : 'bug',model:cfg.model,runner:cfg.runner,effort:cfg.effort,
-      protocol:hash(cfg),units,workload:`${units} selected findings`,productionLoc:0};
+      protocol:hash(cfg),units,workload:`${units} selected findings${pending ? " (upper bound including pending reviews)" : ""}`,productionLoc:0};
   }
   function admit(j, stage) {
     // A shared task is admitted under its owning job, never the waiting job's larger selection.

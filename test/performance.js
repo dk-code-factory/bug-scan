@@ -1567,11 +1567,19 @@ test('ensemble reuses compatible component discoveries without reusing their rev
   for (const strategy of P.STRATEGIES) {
     f.profile(strategy, strategy); const id = f.start(strategy); f.run(['run', id]); sources.push(id);
   }
-  const x = ensembleFixture(f), id = f.start('ensemble'); f.run(['run', id], null, x.env);
+  const x = ensembleFixture(f), id = f.start('ensemble');
+  f.run(['cost','check',`scan-${id}`,'discovery','--threshold-usd','0']);
+  f.run(['run', id,'--threshold-usd','off'], null, x.env);
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='discovery'", id)[0].n, 0);
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE scan_id=? AND kind='review'", id)[0].n, 4);
   const p = JSON.parse(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json);
   assert.deepEqual(p.components.map((c) => c.reused_from.scan), sources);
+  const passes=(scan)=>JSON.parse(f.sql("SELECT estimate_json FROM cost_stages WHERE operation=? AND stage='discovery'",`scan-${scan}`)[0].estimate_json).passes;
+  assert.equal(passes(id),0);
+  f.exec(`DELETE FROM perf_discoveries WHERE source_scan=${id}`);
+  const forced=f.start('ensemble',['--force']);
+  f.run(['cost','check',`scan-${forced}`,'discovery']);
+  assert.equal(passes(forced),3);
   assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
 });
 

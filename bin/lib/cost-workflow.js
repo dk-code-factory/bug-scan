@@ -1,5 +1,17 @@
 'use strict';
 const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+// Bind native worker transcripts to the saved lease independently of how the
+// Workflow renders and quotes its validated-submit command.
+const markerPrefix = 'BUGSCAN_TRIAGE_V1 ';
+function readTriageMarker(task) {
+  return task.split(/\r?\n/).find(line => line.startsWith(markerPrefix));
+}
+function triageMarker(root,store,session,owner) {
+  const digest=createHash('sha256').update(JSON.stringify([path.resolve(root),path.resolve(store),session,owner])).digest('hex');
+  return markerPrefix + digest;
+}
 // Workflow spend_files2 owns transcripts; normalized headless runs are deliberately not read here.
 function rows(files, messageUsd, priceSource = () => 'list') {
   const result=[];
@@ -32,8 +44,13 @@ function rows(files, messageUsd, priceSource = () => 'list') {
   return result;
 }
 function task(file) {
-  let text; try { text=fs.readFileSync(file,'utf8').slice(0,64000); } catch { return ''; }
-  const strings=(v) => typeof v === 'string' ? v : Array.isArray(v) ? v.map(strings).join(' ') : v && typeof v === 'object' ? Object.values(v).map(strings).join(' ') : '';
+  let text; try { text=fs.readFileSync(file,'utf8'); } catch { return ''; }
+  function strings(v) {
+    if (typeof v === 'string') return v;
+    if (!v || typeof v !== 'object') return '';
+    if (v.type === 'text' && typeof v.text === 'string') return v.text;
+    return Object.values(v).map(strings).join('\n');
+  }
   const tasks=[];
   for (const line of text.split('\n')) {
     let e; try { e=JSON.parse(line); } catch { continue; }
@@ -43,4 +60,4 @@ function task(file) {
   }
   return tasks.join('\n');
 }
-module.exports={ rows,task };
+module.exports={ rows,task,triageMarker,readTriageMarker };
