@@ -30,6 +30,7 @@ function agentCallHarness({d,service,runner=RN,tx=fn=>fn(),...overrides}) {
   const start=source.indexOf('async function agentCall('),end=source.indexOf('/** Callable submission',start);
   // Exercise the executor function with bounded in-process dependencies.
   return vm.runInNewContext(`(${source.slice(start,end)})`,{
+    recovery:require('../bin/lib/stage-recovery'),
     costs:{parent:()=>({operation:'scan-1',stage:'assessment'}),ensure(){}},PERF:{SOURCE_ONLY:'Read source only.'},
     RN:{needsSourceMirror:RN.needsSourceMirror,...runner},submissions:service,tx,repoRoot:()=>'/repo',isOwnedRepo:()=>false,stateDir:()=>os.tmpdir(),path,
     now:()=>new Date().toISOString(),runnerTask:()=>`pid:${process.pid}`,crypto:require('node:crypto'),
