@@ -347,7 +347,7 @@
     const choices = studies.map((study) => ({ study, pick: recommendation(study, G, claudeOnly) })).filter((x) => x.pick);
     const { study, pick } = choices.find(({ study }) => langsOf(study.r).includes(L)) || choices[0] || {};
     if (!pick) {
-      $('pick-out').innerHTML = '<p>No matching study measurements for this goal.</p>';
+      $('pick-out').innerHTML = '<p>No matching study measurements for this goal. Price, timing and recall are unavailable for this selection.</p>';
       return;
     }
     const rs = pick.parts, one = rs.length === 1 ? rs[0] : null;
