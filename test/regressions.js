@@ -3089,6 +3089,33 @@ test('plan-context --reply omits apply-plan CLI command for headless planners', 
   assert.match(headless, /Reply with exactly one JSON object with this shape:/);
 });
 
+test('owned repo globs match GitHub origins only and restore standard Codex claims', (t) => {
+  const f = fixture(t);
+  const dir = path.join(f.env.XDG_CONFIG_HOME, 'bug-scan');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'owned-repos.json');
+  fs.writeFileSync(file, JSON.stringify(['scylladb/*', 'dkropachev/*', 'acme/private-?roject']));
+  f.profile('p', ['--model', 'codex:gpt-5.4']);
+  const scan = f.start();
+  for (const [url, owned] of [
+    ['https://github.com/acme/private-project.git', true],
+    ['git@github.com:ScyllaDB/foo.git', true],
+    ['ssh://git@github.com/dkropachev/bar', true],
+    ['https://github.com/scylladb-other/foo', false],
+    ['https://othergithub.com/scylladb/foo', false],
+    [null, false],
+  ]) {
+    if (url) f.git('remote', 'set-url', 'origin', url);
+    else f.git('remote', 'remove', 'origin');
+    const claim = f.run(['claim', '--inline', '--rules', scan, '--owner', 'w']);
+    assert.equal(claim.includes('"type":"<type>"'), owned, url);
+    f.run(['release', scan, '--owner', 'w']);
+  }
+  fs.writeFileSync(file, '["*"]');
+  assert.match(f.cmd(['claim', scan]).stderr, /owner\/repo globs/);
+  assert.equal(f.sql("SELECT id FROM chunks WHERE state='claimed'").length, 0);
+});
+
 test('Codex scan claims omit typeList while keeping performance type and triage typeList (#103)', (t) => {
   const src = 'function request(items) { return items.map(cost); }\nfunction cost(value) { return JSON.parse(JSON.stringify(value)); }\n';
   const f = fixture(t, { 'src/a.js': src, 'src/b.js': 'const b = 2;\n' });
@@ -3254,6 +3281,24 @@ test('reviewLanes tolerates Codex Daybreak failures below 30% and stops cleanly 
     const diag = f.sql("SELECT code, detail FROM diagnostic_events WHERE scan_id=? AND code='daybreak_threshold'", scan);
     assert.equal(diag.length, 1);
     assert.match(diag[0].detail, /30% tolerance threshold/);
+  }
+
+  // Owned repos use the checkout and count refusals as ordinary failures.
+  {
+    const f = fixture(t, files);
+    const dir = path.join(f.env.XDG_CONFIG_HOME, 'bug-scan');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'owned-repos.json'), '["acme/*"]');
+    const count = path.join(f.dir, 'count-owned');
+    t.after(installRunner(f, 'codex', `
+      if (process.cwd() !== ${JSON.stringify(f.repo)}) process.exit(1);
+      ${makeFakeCodex(count, 'tolerate')}
+    `));
+    f.profile('p', ['--model', 'codex:gpt-5.4']);
+    const result = f.run(['run', f.start(), '--concurrency', '1']);
+    assert.match(result, /lane stops after 2 failures in a row/);
+    assert.equal(fs.readFileSync(count, 'utf8'), '2');
+    assert.doesNotMatch(result, /Daybreak-skipped/);
   }
 
   // 3) Non-Daybreak errors still stop a lane after 2 consecutive failures

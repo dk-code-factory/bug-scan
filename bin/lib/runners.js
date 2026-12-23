@@ -769,7 +769,7 @@ function killTree(child, sig) {
  * Submission workers initialize their required bridge before the final admission check and spawn.
  * Optional spawnTransaction synchronously wraps that check and fork in the executor's lock.
  */
-async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories = [], full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput, beforeSpawn, spawnTransaction, submission }) {
+async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories = [], mountCodexRepo = true, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput, beforeSpawn, spawnTransaction, submission }) {
   const r = RUNNERS[runner];
   const bin = binOf(runner);
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
@@ -783,7 +783,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
   }
   prompt = readOnlyPrompt(runner, prompt, full);
   let codexMount = null;
-  if (runner === 'codex') {
+  if (runner === 'codex' && mountCodexRepo) {
     try {
       codexMount = codexRepoMount(cwd, { writable: !!full });
     } catch (e) {

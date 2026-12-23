@@ -216,6 +216,28 @@ function git(args, opts = {}) {
   return r.stdout;
 }
 
+// Resolve once per CLI invocation so claims and workers use the same setting.
+let ownedRepo;
+function isOwnedRepo() {
+  if (ownedRepo !== undefined) return ownedRepo;
+  const config = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  const file = path.join(config, 'bug-scan', 'owned-repos.json');
+  let patterns;
+  try {
+    patterns = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    if (e.code === 'ENOENT') return ownedRepo = false;
+    die(`cannot read ${file}: ${e.message}`);
+  }
+  if (!Array.isArray(patterns) || !patterns.every(p => typeof p === 'string' && /^[\w.*?-]+\/[\w.*?-]+$/.test(p))) {
+    die(`${file} must contain a JSON array of owner/repo globs using * or ?`);
+  }
+  const origin = git(['remote', 'get-url', 'origin'], { allowFail: true })?.trim();
+  const match = origin?.match(/^(?:https?:\/\/(?:[^/@\s]+@)?github\.com\/|ssh:\/\/(?:git@)?github\.com\/|(?:git@)?github\.com:)([\w-]+\/[\w.-]+?)(?:\.git)?\/?$/i);
+  ownedRepo = !!match && patterns.some(p => globRe(p.toLowerCase()).test(match[1].toLowerCase()));
+  return ownedRepo;
+}
+
 function catBlob(sha) {
   const b = git(['cat-file', 'blob', sha], { buffer: true, allowFail: true });
   return b ? b.toString('utf8') : '';
@@ -1894,6 +1916,8 @@ function cmdClaim(a) {
       adoptPlan(scanId);
     }
   }
+  // Validate user settings before taking a claim.
+  const codex = pre?.status === 'active' && scanRunner(pre) === 'codex' && !isOwnedRepo();
   const got = tx((d) => {
     const scan = d.prepare('SELECT * FROM scans WHERE id=?').get(scanId);
     if (!scan || scan.status !== 'active') return null;
@@ -1915,7 +1939,6 @@ function cmdClaim(a) {
   const { scan, c, items } = got;
   const spec = scanSpec(scan);
   const so = JSON.parse(scan.options_json);
-  const codex = scanRunner(scan, spec, so) === 'codex';
   const performance = isPerf(scan);
   // the whole prompt is assembled first: its hash and its non-code context are recorded with the chunk
   const buf = [];
@@ -5967,6 +5990,7 @@ Do not finish until accepted or attempts are exhausted. If required tools fail t
     const admit = () => {
       const error=admissionError(); if(error) return {error};
       const pending = RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
+        mountCodexRepo: ctx.runner !== 'codex' || !isOwnedRepo(),
         sourceDirectories,
         tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput, submission:submissionSession,
         beforeSpawn:admissionError, spawnTransaction:ctx.ownsWork ? tx : undefined });
@@ -6014,7 +6038,7 @@ const DAYBREAK_MIN_SAMPLES = 10;
 const DAYBREAK_MAX_PCT = 30;
 
 function isCodexDaybreakFailure(runner, r) {
-  if (runner !== 'codex' || !r || r.ok) return false;
+  if (runner !== 'codex' || !r || r.ok || isOwnedRepo()) return false;
   return [r.error, r.text, r.stderrTail].some((s) => typeof s === 'string' && CODEX_DAYBREAK_RE.test(s));
 }
 

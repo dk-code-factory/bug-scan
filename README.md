@@ -282,6 +282,25 @@ Concurrent scan and auto-triage launches reserve one runner, including detached 
 Auto-triage claims stay assigned until the reviewer submits or releases them. If a Workflow stops
 without releasing its claims, stop it first, then use `auto-triage continue <run> --reclaim` to recover.
 
+### Codex settings for repositories you own
+
+Create `~/.config/bug-scan/owned-repos.json` (or `$XDG_CONFIG_HOME/bug-scan/owned-repos.json`)
+with a JSON array of GitHub repository globs. For example,
+
+```json
+["scylladb/*", "dkropachev/*"]
+```
+
+Bug-scan matches the GitHub `origin` against `owner/repo` without regard to case.
+Use `*` for any number of characters or `?` for one character within either component.
+An exact name like `"acme/widget"` selects one repo. Missing files, empty lists,
+unrecognized origins and unmatched repos keep existing behavior.
+
+On matches, Codex sees the real checkout path, scan prompts include standard finding
+types, and refusals count as ordinary worker failures. Sandbox defaults and network
+scratch directories stay unchanged. **With `--full`, writes can affect the actual checkout.**
+The local remote URL determines the match and does not prove ownership.
+
 ## Model performance
 
 https://dk-code-factory.github.io/bug-scan/ compares reviewer models on real repositories (quality, false positives,
