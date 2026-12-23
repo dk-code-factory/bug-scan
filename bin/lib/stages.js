@@ -243,19 +243,26 @@ function create(h) {
     });
   }
   function load(scan,f,triageConfig) {
-    if (f.recommendation && !['assessed','investigate','pending'].includes(f.recommendation)) fail('invalid_filter','--recommendation must be assessed|investigate|pending');
+    if (f.recommendation && h.listFlag(f.recommendation).some((v)=>!['assessed','retained','investigate','pending'].includes(v))) fail('invalid_filter','--recommendation must be assessed|retained|investigate|pending');
     if (f['ready-for'] && !(isPerf(scan)?['review','alternatives']:['triage']).includes(f['ready-for'])) fail('invalid_filter','--ready-for must name a stage in this scan type');
-    if (f['benefit-evidence'] && !['static-work-reduction','modeled','measured','unknown'].includes(f['benefit-evidence'])) fail('invalid_filter','invalid benefit evidence');
+    if (f['benefit-evidence'] && h.listFlag(f['benefit-evidence']).some((v)=>!['static-work-reduction','modeled','measured','unknown'].includes(v))) fail('invalid_filter','invalid benefit evidence');
     for (const k of ['min-loc','max-loc']) if (f[k]!==undefined && (!Number.isFinite(Number(f[k])) || Number(f[k])<0)) fail('invalid_filter',`--${k} must be nonnegative`);
     if (f['min-loc']!==undefined && f['max-loc']!==undefined && Number(f['min-loc'])>Number(f['max-loc'])) fail('invalid_filter','min-loc exceeds max-loc');
     const locSort=h.listFlag(f.sort)?.find((s) => s.startsWith('loc'));
     const scoreSort=isPerf(scan) && (!f.sort || h.listFlag(f.sort).some((s)=>s.startsWith('score')));
+    const performanceSeverity=isPerf(scan) && (f.severity || h.listFlag(f.sort)?.some((s)=>/^-?severity(:|$)/.test(s)))
+      && db().prepare('SELECT severity FROM seen WHERE finding_id=? AND scan_id=?');
     const rows=h.loadFindings({...f,profile:triageConfig?undefined:f.profile,scan:String(scan.id),triage:['all'],confirmation:undefined,severity:undefined,text:undefined,
       category:undefined,'min-confidence':undefined,unit:undefined,sort:locSort || scoreSort?'id':f.sort,'include-gone':true},
-      {project:(r) => observationView(scan,r)});
+      {project:(r) => {
+        const view=observationView(scan,r);
+        if (performanceSeverity) view.severity=performanceSeverity.get(r.id,scan.id).severity;
+        return view;
+      }});
     const selected=filter(scan,rows,f,triageConfig);
     if (locSort) {
-      const size=(r) => {const a=state(scan,r.id).alternatives?.result;return a?.alternatives.find((x) => x.id===a.preferred)?.loc.max ?? null;};
+      const sizes = new Map(selected.map((r) => [r.id,isPerf(scan) ? h.perfView(scan,r).estimated_loc?.max ?? null : null]));
+      const size=(r) => sizes.get(r.id);
       selected.sort((a,b) => size(a)===null?size(b)===null?a.id-b.id:1:size(b)===null?-1:(size(a)-size(b))*(locSort.endsWith(':desc')?-1:1));
     }
     return isPerf(scan) && (f.area || f.component || f['scoring-type'] || f['group-by'] || h.listFlag(f.sort)?.some((s)=>s.startsWith('score'))) ? VIEW.select(selected.map((r)=>h.perfView(scan,r)),f) : selected;
@@ -287,10 +294,15 @@ function create(h) {
       const original=observe(scan,r.id), stages=isPerf(scan) ? state(scan,r.id) : {triage:projectedTriage.get(r) || scanTriage(scan,r.id)}, triage=stages.triage?.result;
       const confirmation=stages.review?.result?.confirmation || (triage ? triage.verdict==='real'?'confirmed':triage.verdict==='unsure'?'unchecked':'not_confirmed' : 'unchecked');
       const tri=triage && r.triage !== 'duplicate' ? ({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[triage.verdict] : r.triage;
-      const severity=triage?.severity || (stages.review?.result?.confirmation==='confirmed' ? stages.review.result.impact : original.severity);
+      const severity=isPerf(scan) ? r.severity : triage?.severity || original.severity;
       const selected=h.listFlag(f.severity), ranks={low:1,medium:2,high:3,critical:4};
       if (selected && !selected.some((s) => s.endsWith('+') ? ranks[severity]>=ranks[s.slice(0,-1)] : severity===s)) return false;
-      if (f.confirmation && !h.listFlag(f.confirmation).some((c) => c==='all' || c===confirmation || c==='not_confirmed' && confirmation==='rejected' || c==='pending' && confirmation==='unchecked' || c==='rejected' && confirmation==='rejected')) return false;
+      if (f.confirmation) {
+        // Combined benchmark assessments have a verdict without a standalone review task.
+        const verdict = stages.review?.status === 'not_requested' ? h.perfView(scan,r).confirmation : confirmation;
+        if (!h.listFlag(f.confirmation).some((c) => c==='all' || c===verdict || c==='not_confirmed' && verdict==='rejected'
+          || c==='pending' && verdict==='unchecked' || c==='unchecked' && verdict==='pending')) return false;
+      }
       if (categories && !categories.some((category) => categoryMatch.get(original.category,`%${category}%`).matches)) return false;
       if (f['min-confidence'] && !((original.confidence ?? 1) >= Number(f['min-confidence']))) return false;
       if (f.unit && original.unit !== f.unit) return false;
@@ -305,17 +317,15 @@ function create(h) {
         rows = rows.filter((r) => needsTriage(triagePlan(scan,r,f,cfg)));
       }
     }
+    const recommendations=h.listFlag(f.recommendation), benefits=h.listFlag(f['benefit-evidence']);
     if (f.recommendation || f['min-loc'] !== undefined || f['max-loc'] !== undefined || f['benefit-evidence']) rows = rows.filter((r) => {
-      const stages = state(scan,r.id);
-      const review = stages.review?.status === 'completed' ? stages.review.result : null;
-      const a = review && stages.alternatives?.status === 'completed' ? stages.alternatives.result : null;
-      const recommendation = VIEW.recommendation({state:review?'reviewed':'pending',confirmation:review?.confirmation,
-        assessment:review ? {...review,...a} : null,alternatives:a?.alternatives || []});
-      if (f.recommendation && recommendation.status !== f.recommendation) return false;
-      if (f['min-loc'] === undefined && f['max-loc'] === undefined && !f['benefit-evidence']) return true;
-      if (!a) return false;
-      return a.alternatives.filter((x) => (!f['min-loc'] && !f['max-loc']) || x.id===a.preferred).some((x) => (!f['benefit-evidence'] || x.benefit.evidence === f['benefit-evidence'])
-        && (f['min-loc'] === undefined || x.loc.min >= Number(f['min-loc'])) && (f['max-loc'] === undefined || x.loc.max <= Number(f['max-loc'])));
+      if (!isPerf(scan)) return recommendations?.includes('pending') && f['min-loc'] === undefined && f['max-loc'] === undefined && !f['benefit-evidence'];
+      // Use the public projection for both combined trials and follow-up stages.
+      const view = h.perfView(scan,r);
+      if (recommendations && !recommendations.includes(view.recommendation.status)) return false;
+      if (benefits && !benefits.includes(view.benefit.evidence)) return false;
+      return (f['min-loc'] === undefined || view.estimated_loc && view.estimated_loc.min >= Number(f['min-loc']))
+        && (f['max-loc'] === undefined || view.estimated_loc && view.estimated_loc.max <= Number(f['max-loc']));
     });
     return rows;
   }
@@ -333,6 +343,10 @@ function create(h) {
         const row = db().prepare('SELECT * FROM findings WHERE id=?').get(p.findingId);
         db().prepare('INSERT INTO stage_triage_snapshots VALUES(?,?,?)').run(t.id,row.triage_reopen_version,triageAnnotations(row));
       } else if (p.stage==='review') {
+        // Preserve the combined benchmark verdict before follow-up stages replace it.
+        db().prepare(`INSERT OR IGNORE INTO perf_trial_assessments(scan_id,finding_id,assessment_json)
+          SELECT d.scan_id,d.finding_id,d.assessment_json FROM perf_details d JOIN perf_trials t ON t.scan_id=d.scan_id
+          WHERE d.scan_id=? AND d.finding_id=? AND d.state='done' AND d.assessment_json IS NOT NULL`).run(j.scan_id,p.findingId);
         db().prepare("UPDATE perf_details SET confirmation='pending',state='pending',assessment_json=NULL WHERE scan_id=? AND finding_id=?").run(j.scan_id,p.findingId);
         db().prepare('DELETE FROM perf_alternatives WHERE scan_id=? AND finding_id=?').run(j.scan_id,p.findingId);
       }
@@ -522,7 +536,7 @@ function create(h) {
     };
     if (t.stage === 'review') {
       if (!['confirmed','rejected','inconclusive'].includes(a.confirmation) || typeof a.rationale !== 'string' || !a.rationale.trim()) fail('invalid_result','review requires confirmation and rationale');
-      if (a.alternatives !== undefined || a.preferred !== undefined) fail('invalid_result','review cannot include alternatives');
+      if (a.alternatives !== undefined || a.preferred !== undefined || a.retained_current !== undefined) fail('invalid_result','review cannot include alternatives');
       evidence(a.confirmation !== 'inconclusive');
       if (JSON.parse(t.config_json).protocolVersion >= 2 && a.confirmation === 'confirmed') schema(() => SCORE.validateContext(a.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),a.evidence));
       if (a.confirmation === 'confirmed' && (!['high','medium','low'].includes(a.impact) || typeof a.impact_description !== 'string' || !a.impact_description.trim())) fail('invalid_result','confirmed review needs impact and description');
@@ -530,7 +544,7 @@ function create(h) {
       const parent = task(t.parent_id), review = JSON.parse(parent.payload_json);
       if (review.confirmation !== 'confirmed') fail('prerequisite_missing','alternatives require confirmed review');
       if (['confirmation','evidence','impact','impact_description','rationale','context'].some((k) => a[k] !== undefined)) fail('invalid_result','alternatives cannot change the review result');
-      schema(() => P.validateAssessment({...review,...a,confirmation:'confirmed',evidence:review.evidence},read,2));
+      schema(() => P.validateAssessment(VIEW.stageAssessment(review,a),read,2));
       delete a.scoring;
       const version = JSON.parse(t.config_json).protocolVersion;
       if (version >= 2) {
@@ -762,7 +776,7 @@ function create(h) {
           db().prepare("UPDATE perf_details SET confirmation=?,state='reviewed',assessment_json=NULL WHERE scan_id=? AND finding_id=?").run(a.confirmation,j.scan_id,t.finding_id);
           db().prepare('DELETE FROM perf_alternatives WHERE scan_id=? AND finding_id=?').run(j.scan_id,t.finding_id);
         } else if (t.stage === 'alternatives' && current(j.scan_id,t.finding_id,'review')?.id === t.parent_id) {
-          db().prepare("UPDATE perf_details SET state='done',assessment_json=? WHERE scan_id=? AND finding_id=?").run(JSON.stringify({...JSON.parse(task(t.parent_id).payload_json),...a}),j.scan_id,t.finding_id);
+          db().prepare("UPDATE perf_details SET state='done',assessment_json=? WHERE scan_id=? AND finding_id=?").run(JSON.stringify(VIEW.stageAssessment(JSON.parse(task(t.parent_id).payload_json),a)),j.scan_id,t.finding_id);
           db().prepare('DELETE FROM perf_alternatives WHERE scan_id=? AND finding_id=?').run(j.scan_id,t.finding_id);
           a.alternatives.forEach((alt,i) => db().prepare('INSERT INTO perf_alternatives VALUES(?,?,?,?)').run(t.finding_id,j.scan_id,i,JSON.stringify(alt)));
         }

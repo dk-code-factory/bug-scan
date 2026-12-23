@@ -1,4 +1,7 @@
 'use strict';
+const TEST_PAT = require('./test-path');
+const DOC_EXT = require('./documentation-extensions');
+const {extname} = require('node:path/posix');
 
 // Persist the output at submission time. Readers must never recompute historical scores.
 const POLICY_VERSION = 'perf-tradeoffs-v1';
@@ -20,10 +23,15 @@ Review: add context:{area_ids:[catalog IDs],trigger:"short activation descriptio
 Alternatives: add current:{assessment:"current implementation assessment",scope:{id:"shared scope",description:"complete production functions compared",functions:[{path,function,start,end}]},production_loc:integer|null,basis:"counted|estimated",support:"count/model and exclusions"}. Use complete functions, one common scope across ALL options, including retained code and new/deleted helpers; exclude tests/non-production. Count replacement lines once in changed LOC.
 Each option adds production_loc:{scope_id,current:integer|null,proposed:integer|null,changed:integer|null,basis:"counted|estimated",support:"count or explicit estimate rationale"} and resources:null or {evidence:"modeled|measured",scope:"common workload/time interval",cpu_unit:"ns or another declared CPU unit",model:"explicit CPU/byte model (required for modeled)",assumptions:[strings],artifact:sourceEvidence|null,changes:[{type:"Hot|Warm|Cold",relationship:"work in this operation",frequency:nonnegative number,hit_probability:0..1,cpu:{before,after},allocated_bytes:{before,after}}],loc_mix:[{type:"Hot|Warm|Cold",share:0..1}]}.
 Resource values are per execution; the scanner applies frequency × hit_probability EXACTLY ONCE to both sides. Include unaffected work and added foreground work for background optimizations, all against common CPU/byte totals. Zero work is explicit 0; unsupported inputs stay null (whole resources may be null). Never invent runtime numbers. Modeled inputs need an explicit model and assumptions; measured inputs need an existing pinned artifact. loc_mix records the explicit LOC weighting (shares sum to 1), separate from resource frequencies. Use the review scoring type for single-type cases; explain mixed weights in assumptions.
-Optional retained_current:{decision:"lost|unresolved",reason:"why retain current code"}; it does not make an unavailable fix score zero. Correctness-unresolved options cannot be scored. Do not supply computed scores; scanner owns policy/version/breakdown.`;
+Optional retained_current:{decision:"lost|unresolved",reason:"why retain current code"}; it does not make an unavailable fix score zero. An unresolved retention requires a concrete measurement plan even when preferred is set. Correctness-unresolved options cannot be scored. Do not supply computed scores; scanner owns policy/version/breakdown.`;
 const ASSESSED_CONTRACT = `Assessed alternatives MUST be scoreable. For every status=assessed option, questions must be empty, production_loc current/proposed/changed must be finite nonnegative integers, and resources must contain a complete numerical model or pinned measurements. Every frequency, hit_probability, CPU before/after and allocated_bytes before/after must be finite; null is not accepted for an assessed option. Submission fails rather than completing an assessed option with an unavailable score.
 Source-only analysis may use explicitly declared source-operation work units as a CPU proxy instead of guessing nanoseconds. State a concrete modeled workload, operation weights, allocation-layout assumptions and source support; include unchanged work, index/cache construction and added coordination in the common totals. Such scores are estimates, not measured speedups. Do not fabricate measurements or replace unknown costs with zero. If a defensible complete model cannot be established, use status=unresolved, record the missing inputs in questions and give a concrete source-investigation/measurement plan.
 Return alternatives output only: current, alternatives, preferred, selection_rationale, measurement (text or null), and optional retained_current. Do not repeat protected review fields: confirmation, evidence, impact, impact_description, rationale or context. With current.basis=counted, current.production_loc is the sum of end-start+1 across the complete function ranges. The scanner computes, returns and persists every assessed option's signed score and breakdown.`;
+function retentionIssue(retained) {
+  if (!['lost','unresolved'].includes(retained?.decision)) return 'invalid retained-current decision';
+  if (typeof retained.reason !== 'string' || !retained.reason.trim()) return 'retained-current reason is required';
+  return null;
+}
 function validateContext(context, plan, evidence) {
   if (!context || !Array.isArray(context.area_ids) || !context.area_ids.length || new Set(context.area_ids).size !== context.area_ids.length) throw Error('context requires unique area_ids');
   for (const id of context.area_ids) if (!plan.areas?.some((a) => a.id === id) || (plan.selected_area_ids && !plan.selected_area_ids.includes(id))) throw Error(`unknown or unselected area ${id}`);
@@ -39,9 +47,10 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
   const ranges = new Map(); let counted = 0;
   for (const f of current.scope.functions) {
     text(f.function,'complete function name');
-    const documentation = /(^|\/)docs(\/|\.)/.test(f.path);
+    const ext = extname(f.path).toLowerCase();
+    const documentation = /(^|\/)docs\//.test(f.path) || DOC_EXT.has(ext) || ext === '.mdx';
     const executableDocumentation = /\.(?:[cm]?js|jsx|tsx?)$/.test(f.path);
-    if (/(^|\/)(tests?|benches|examples|fixtures)(\/|\.)|(?:[._-](?:test|spec)\.)/.test(f.path) || documentation && !executableDocumentation) throw Error('LOC scope must exclude non-production content');
+    if (TEST_PAT.test(f.path) || /(^|\/)(tests?|benches|examples|fixtures)(\/|\.)|(?:[._-](?:test|spec)\.)/.test(f.path) || documentation && !executableDocumentation) throw Error('LOC scope must exclude non-production content');
     const lines = read(f.path);
     if (!Number.isInteger(f.start) || !Number.isInteger(f.end) || f.start < 1 || f.end < f.start || f.end > lines.length) throw Error('invalid LOC function range');
     const prior = ranges.get(f.path) || [];
@@ -52,7 +61,8 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
   text(current.support,'current LOC support');
   if (current.production_loc !== null) integer(current.production_loc,'current production LOC');
   if (current.basis === 'counted' && current.production_loc !== counted) throw Error('counted current LOC must match complete function ranges');
-  if (a.retained_current) { if (!['lost','unresolved'].includes(a.retained_current.decision)) throw Error('invalid retained-current decision'); text(a.retained_current.reason,'retained-current reason'); }
+  const issue = a.retained_current != null && retentionIssue(a.retained_current);
+  if (issue) throw Error(issue);
   let resourceBaseline;
   const results = a.alternatives.map((alt) => {
     const loc = alt.production_loc;
@@ -128,4 +138,4 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
     status:best?'evaluated':results.some((r)=>r.status==='unresolved')?'unresolved':'unavailable',
     retained_current:a.retained_current || null,alternatives:results};
 }
-module.exports={POLICY_VERSION,WEIGHTS,CONTRACT,ASSESSED_CONTRACT,reduction,validateContext,evaluate};
+module.exports={POLICY_VERSION,WEIGHTS,CONTRACT,ASSESSED_CONTRACT,reduction,validateContext,retentionIssue,evaluate};

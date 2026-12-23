@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const BUILTIN_STRATEGIES = require('./performance-strategies.json').strategies;
 const VIEW = require('./performance-findings');
+const {retentionIssue} = require('./performance-scoring');
 
 // Performance state is additive. Shared scans, claims, observations and triage remain owned by
 // bug-scan.js; this module owns discovery and the independent finding/alternative assessment.
@@ -146,7 +147,7 @@ function mergeDiscoveries(parts) {
   }
 
   for (const {strategy,plan} of parts) for (const a of plan.areas || []) areas.push({...a,id:`${strategy}:${a.id}`,paths:a.paths.map((id)=>`${strategy}:${id}`),related_paths:(a.related_paths || []).map((r)=>({...r,path_id:`${strategy}:${r.path_id}`}))});
-  return { targets, paths, ...(areas.length ? {areas} : {}), reason: 'Union of independently validated discovery passes; no majority vote or dropping exclusive targets.',
+  return { targets, paths, ...(parts.some(({plan}) => Array.isArray(plan.areas)) ? {areas} : {}), reason: 'Union of independently validated discovery passes; no majority vote or dropping exclusive targets.',
     components: parts.map(({ strategy, plan }) => ({ strategy, reason: plan.reason, targets: plan.targets.length, paths: plan.paths.length,
       ...(plan.discovery_reuse ? { reused_from: plan.discovery_reuse } : {}) })) };
 }
@@ -369,6 +370,11 @@ function validateAssessment(a, read, version = 1, { locate = false } = {}) {
       if (e.code) evidenceError ??= { code: e.code, details: e.details };
     }
   }
+  if (a.retained_current != null) {
+    const issue = retentionIssue(a.retained_current);
+    if (issue) errors.push(issue);
+    if (a.confirmation === 'rejected') errors.push('rejected findings cannot retain a solution');
+  }
   if (!Array.isArray(a.alternatives)) errors.push('alternatives must be an array');
   else if (a.confirmation === 'rejected' && (a.alternatives.length || a.preferred != null)) errors.push('rejected findings must skip solution analysis');
   if (errors.length) throw Object.assign(new Error(errors.join('\n')), evidenceError);
@@ -410,7 +416,8 @@ function validateAssessment(a, read, version = 1, { locate = false } = {}) {
     const preferred = a.alternatives.find((x) => x.id === a.preferred);
     if (!preferred || preferred.status !== 'assessed' || preferred.questions.length) throw new Error('preferred alternative must be assessed without unresolved correctness questions');
     requireText(a.selection_rationale, 'preferred selection rationale');
-  } else if (!a.retained_current || a.retained_current.decision==='unresolved') requireText(a.measurement, 'concrete measurement');
+  }
+  if (a.retained_current?.decision === 'unresolved' || (a.preferred == null && !a.retained_current)) requireText(a.measurement, 'concrete measurement');
   return a;
 }
 
@@ -433,6 +440,9 @@ function migrate(d) {
   CREATE TABLE IF NOT EXISTS perf_alternatives (
     finding_id INTEGER NOT NULL, scan_id INTEGER NOT NULL, ordinal INTEGER NOT NULL, payload_json TEXT NOT NULL,
     PRIMARY KEY(finding_id,scan_id,ordinal));
+  CREATE TABLE IF NOT EXISTS perf_trial_assessments (
+    scan_id INTEGER NOT NULL, finding_id INTEGER NOT NULL, assessment_json TEXT NOT NULL,
+    PRIMARY KEY(scan_id,finding_id));
   CREATE TABLE IF NOT EXISTS perf_audit_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT, scan_id INTEGER NOT NULL, protocol_version INTEGER NOT NULL,
     plan_hash TEXT NOT NULL, response_json TEXT NOT NULL, created TEXT NOT NULL);
@@ -526,9 +536,10 @@ function create(h) {
   function initialize(scan, planJson = null) {
     const key = contextKey(scan);
     db().prepare('INSERT INTO perf_scans(scan_id,context_key) VALUES(?,?)').run(scan.id, key);
+    const options = JSON.parse(scan.options_json);
     const cached = db().prepare('SELECT * FROM perf_discoveries WHERE context_key=?').get(key);
     if (planJson) saveDiscovery(scan, JSON.parse(planJson));
-    else if (cached && !JSON.parse(scan.options_json).benchmarkId) {
+    else if (cached && !options.benchmarkId && !options.force) {
       saveDiscovery(scan, JSON.parse(cached.plan_json));
       db().prepare('UPDATE perf_scans SET reused_from=? WHERE scan_id=?').run(cached.source_scan, scan.id);
     }
@@ -544,13 +555,22 @@ function create(h) {
     // Save the entire validated discovery before applying any selection or reuse.
     tx((d)=>{
       if (state(scan.id).candidate_started || h.hasClaimedChunks(scan.id) || d.prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw Error('cannot replace discovery after review begins');
+      if (!['active','stopped'].includes(getScan(scan.id).status)) throw Error('cannot replace discovery for terminal scans');
       d.prepare("UPDATE perf_scans SET catalog_json=?,discovery_state='awaiting_selection',error=NULL WHERE scan_id=?").run(JSON.stringify(plan),scan.id);
       d.prepare(`INSERT OR IGNORE INTO perf_discoveries(context_key,commit_sha,snapshot_json,plan_json,plan_hash,source_scan,created) VALUES(?,?,?,?,?,?,?)`)
         .run(old.context_key,scan.commit_sha,JSON.stringify(scanSpec(scan).performance),JSON.stringify(plan),specHash(plan),scan.id,now());
     });
     const opts=JSON.parse(getScan(scan.id).options_json);
     if (!scanSpec(scan).performance.areaVersion) { applyDiscovery(scan,plan); return; }
-    if (opts.hotPaths || !plan.areas.length) selectAreas(scan,opts.hotPaths || 'all');
+    // A restart can inherit IDs absent from the new catalog. Keep the valid
+    // discovery and wait for a replacement selection instead of rejecting it.
+    if (!plan.areas.length) selectAreas(scan,'all');
+    else if (opts.hotPaths && selectionIds(plan.areas,opts.hotPaths)) selectAreas(scan,opts.hotPaths);
+  }
+  function selectionIds(catalog, selection) {
+    const ids=selection === 'all' ? catalog.map((a)=>a.id).sort() : [...new Set(h.listFlag(selection))].sort();
+    if ((!ids.length && catalog.length) || ids.some((id)=>!catalog.some((a)=>a.id===id))) return null;
+    return ids;
   }
   function selectAreas(scan, selection) {
     const s=state(scan.id);
@@ -560,8 +580,8 @@ function create(h) {
       db().prepare('UPDATE scans SET options_json=? WHERE id=?').run(JSON.stringify(opts),scan.id); return;
     }
     const plan=JSON.parse(s.catalog_json), catalog=plan.areas || [];
-    const ids=selection === 'all' ? catalog.map((a)=>a.id).sort() : [...new Set(h.listFlag(selection))].sort();
-    if ((!ids.length && catalog.length) || ids.some((id)=>!catalog.some((a)=>a.id===id))) throw Error('select catalog IDs with --hot-paths ID,ID|all');
+    const ids=selectionIds(catalog,selection);
+    if (!ids) throw Error('select catalog IDs with --hot-paths ID,ID|all');
     if (JSON.stringify(ids)===s.selected_json && s.discovery_state==='done') return;
     if (s.candidate_started || h.hasClaimedChunks(scan.id) || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw Error('area selection is frozen after candidate detection begins; start a new run');
     const chosen=catalog.filter((a)=>ids.includes(a.id));
@@ -569,6 +589,7 @@ function create(h) {
     const nodes=new Set(plan.paths.filter((p)=>pathIds.has(p.id)).flatMap((p)=>p.nodes));
     const selected={...plan,selected_area_ids:ids,targets:plan.targets.map((t)=>({...t,selected:t.selected !== false && (!catalog.length || nodes.has(t.id))}))};
     tx(()=>{
+      if (!['active','stopped'].includes(getScan(scan.id).status)) throw Error('area selection is frozen for terminal scans; start a new run');
       db().prepare('UPDATE perf_scans SET selected_json=? WHERE scan_id=?').run(JSON.stringify(ids),scan.id);
       const opts=JSON.parse(getScan(scan.id).options_json); opts.hotPaths=ids.join(',') || 'all';
       db().prepare('UPDATE scans SET options_json=? WHERE id=?').run(JSON.stringify(opts),scan.id);
@@ -1034,7 +1055,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       'remaining time/cost: unknown (no calibrated performance workload basis)', ...(s.error ? [`discovery error: ${s.error}`] : [])];
   }
   function findings(a) {
-    for (const [key, values] of [['impact', ['high','medium','low']], ['confirmation', ['pending','confirmed','rejected','all']], ['benefit-evidence', ['static-work-reduction','modeled','measured','unknown']], ['recommendation', ['assessed','investigate','pending','rejected']]]) {
+    for (const [key, values] of [['impact', ['high','medium','low']], ['confirmation', ['pending','confirmed','rejected','all']], ['benefit-evidence', ['static-work-reduction','modeled','measured','unknown']], ['recommendation', ['assessed','retained','investigate','pending','rejected']]]) {
       if (a.f[key] && h.listFlag(a.f[key]).some((x) => !values.includes(x))) throw new Error(`invalid ${key}: ${a.f[key]}`);
     }
     for (const key of ['min-loc','max-loc']) if (a.f[key] !== undefined && (!Number.isInteger(Number(a.f[key])) || Number(a.f[key]) < 0)) throw new Error(`${key} must be a nonnegative integer`);
@@ -1048,17 +1069,14 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const scanRefs = a.f.scan || (latest ? String(latest) : undefined);
     const rows = a.f.latest && !a.f.scan && !latest ? [] : h.loadFindings({ ...a.f, scan: scanRefs,
       latest: undefined, stale: undefined, 'no-stale': undefined, type: 'performance', confirmation: undefined, text: undefined,
-      sort: locSort || scoreSort ? 'id' : a.f.sort || 'id' });
-    const scanIds = scanRefs ? h.listFlag(scanRefs).map((ref) => h.scanByRef(ref).id) : null;
-    const profileIds = a.f.profile ? h.listFlag(a.f.profile).flatMap((ref) => !/[@#]/.test(ref) && db().prepare('SELECT 1 FROM review_profiles WHERE name=?').get(ref)
-      ? db().prepare('SELECT id FROM review_profiles WHERE name=?').all(ref).map((x) => x.id) : [h.getProfile(ref).id]) : null;
+      sort: 'id' }, {performanceFilters:true});
     let currentBlobs = null;
     try { currentBlobs = new Map(h.lsTree('HEAD').map((x) => [x.path,x.sha])); } catch { /* HEAD unavailable: source freshness stays unknown. */ }
-    let data = rows.map((r) => {
-      const observationScan = db().prepare(`SELECT MAX(d.scan_id) id FROM perf_details d JOIN seen x ON x.scan_id=d.scan_id AND x.finding_id=d.finding_id WHERE d.finding_id=?
-        ${scanIds ? `AND d.scan_id IN (${scanIds.map(() => '?')})` : ''}
-        ${profileIds ? `AND x.profile_id IN (${profileIds.map(() => '?')})` : ''}`).get(r.id, ...(scanIds || []), ...(profileIds || [])).id;
-      return observationScan ? findingView(r, details(r.id, observationScan), currentBlobs) : null;
+    // The observation ID and filtering predicates come from one SQLite read.
+    let data = rows.map(({observation_scan_id, ...r}) => {
+      if (!observation_scan_id) return null;
+      const p = details(r.id, observation_scan_id);
+      return p ? findingView(r, p, currentBlobs) : null;
     }).filter(Boolean);
     const includes = (filter, value) => !filter || h.listFlag(filter).includes('all') || h.listFlag(filter).includes(value);
     data = data.filter((r) => includes(a.f.impact, r.impact) && includes(a.f.confirmation, r.confirmation) && includes(a.f['benefit-evidence'], r.benefit.evidence)
@@ -1070,8 +1088,10 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const unknownLoc = data.filter((r) => !r.estimated_loc).length;
     data = data.filter((r) => (a.f['max-loc'] === undefined || r.estimated_loc && r.estimated_loc.max <= Number(a.f['max-loc']))
       && (a.f['min-loc'] === undefined || r.estimated_loc && r.estimated_loc.min >= Number(a.f['min-loc'])));
+    // Sort the selected observation's fields before grouping and applying the limit.
     if (locSort) data.sort((x,z) => !x.estimated_loc ? !z.estimated_loc ? x.id-z.id : 1 : !z.estimated_loc ? -1
       : (x.estimated_loc.max-z.estimated_loc.max) * (sorts[0].endsWith(':desc') ? -1 : 1) || x.id-z.id);
+    else if (!scoreSort) h.sortRows(data,a.f.sort);
     data=VIEW.select(data,a.f);
     const matched = data.length;
     if (a.f.limit) data = data.slice(0, Number(a.f.limit));
@@ -1088,7 +1108,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const reviewed=review?.state==='completed' && review.payload_json ? JSON.parse(review.payload_json) : null;
     const proposed=reviewed && alternative?.state==='completed' && alternative.payload_json ? JSON.parse(alternative.payload_json) : null;
     if (review) p={...p,state:reviewed ? proposed || reviewed.confirmation==='rejected' ? 'done' : 'reviewed' : 'pending',
-      confirmation:reviewed?.confirmation || 'pending',assessment:reviewed ? {...reviewed,...(proposed || {})} : null,alternatives:proposed?.alternatives || []};
+      confirmation:reviewed?.confirmation || 'pending',assessment:reviewed ? VIEW.stageAssessment(reviewed,proposed) : null,alternatives:proposed?.alternatives || []};
     if (review && p.assessment) { delete p.assessment.alternatives; delete p.assessment.scoring; }
     const score=proposed && db().prepare('SELECT * FROM perf_scores WHERE alternatives_task_id=? AND review_task_id=? AND scan_id=? AND finding_id=? AND commit_sha=?').get(alternative.id,review.id,p.scan_id,r.id,p.commit_sha);
     const scoring=score ? {...JSON.parse(score.payload_json),scan_id:p.scan_id,commit_sha:p.commit_sha,review_task_id:review.id,alternatives_task_id:alternative.id} : null;
@@ -1100,11 +1120,24 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const o = p && db().prepare('SELECT severity,title,line,end_line,category,confidence FROM seen WHERE finding_id=? AND scan_id=?').get(r.id, p.scan_id);
     const recommendation = VIEW.recommendation(p);
     const alt = p?.alternatives.find((x) => x.id === recommendation.alternative_id);
-    const blob = p && db().prepare('SELECT blob_sha FROM files WHERE scan_id=? AND path=?').get(p.scan_id, r.path)?.blob_sha;
+    const file = p && db().prepare('SELECT blob_sha,unit FROM files WHERE scan_id=? AND path=?').get(p.scan_id, r.path);
+    const blob = file?.blob_sha;
     const saved = p && db().prepare('SELECT candidate_json FROM perf_details WHERE scan_id=? AND finding_id=?').get(p.scan_id, r.id)?.candidate_json;
     const candidate = saved ? JSON.parse(saved) : null;
+    // Only legacy candidates need a blob read. Their observation snapshots
+    // can contain a different profile's merged snippet.
+    let snippet = candidate?.snippet ?? null;
+    if (snippet === null && blob && o?.line) {
+      try { snippet = h.lineText(blob, o.line) || null; }
+      catch { /* The pinned object may no longer be available locally. */ }
+    }
+    const snapshot = p && db().prepare('SELECT payload_json FROM finding_observations WHERE scan_id=? AND finding_id=?').get(p.scan_id,r.id);
+    const observed = snapshot && JSON.parse(snapshot.payload_json);
     return { ...r, ...o, performance: p, scan_id: p?.scan_id ?? null, commit_sha: p?.commit_sha ?? r.commit_sha,
-      detail: candidate?.detail ?? r.detail, evidence: candidate?.evidence ?? r.evidence,
+      blob_sha: p ? blob ?? null : r.blob_sha,
+      unit: file?.unit ?? null, snippet,
+      detail: candidate ? candidate.detail ?? null : observed?.detail ?? (p?.commit_sha === r.commit_sha ? r.detail : null),
+      evidence: candidate ? candidate.evidence ?? null : observed?.evidence ?? (p?.commit_sha === r.commit_sha ? r.evidence : null),
       stale: currentBlobs && blob ? Number(currentBlobs.get(r.path) !== blob) : null,
       impact: p?.assessment?.impact || o?.severity || r.severity,
       impact_description: p?.confirmation === 'confirmed' ? p.assessment?.impact_description || null : null,
@@ -1408,14 +1441,19 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           from: plan.targets.filter((x) => x.id === e.from).map(targetIdentity),
           to: e.to === null ? null : plan.targets.filter((x) => x.id === e.to).map(targetIdentity) })).sort((a,z) => JSON.stringify(a).localeCompare(JSON.stringify(z))),
       })));
-      const results = db().prepare('SELECT * FROM perf_details WHERE scan_id=?').all(scan.id);
+      const results = db().prepare(`SELECT d.finding_id,
+        CASE WHEN t.assessment_json IS NULL THEN d.state ELSE 'done' END AS state,
+        COALESCE(json_extract(t.assessment_json,'$.confirmation'),d.confirmation) AS confirmation,
+        COALESCE(t.assessment_json,d.assessment_json) AS assessment_json
+        FROM perf_details d LEFT JOIN perf_trial_assessments t USING(scan_id,finding_id) WHERE d.scan_id=?`).all(scan.id);
       const confirmed = new Set(results.filter((r) => r.confirmation === 'confirmed').map((r) => canonical(r.finding_id)));
       functions.forEach((x) => allFunctions.add(x)); paths.forEach((x) => allPaths.add(x)); confirmed.forEach((x) => allFindings.add(x));
+      const trialRuns = "FROM agent_runs WHERE scan_id=? AND (cost_operation IS NULL OR cost_operation NOT LIKE 'job-%')";
       const usage = db().prepare(`SELECT kind,COUNT(*) calls,SUM(usd) usd,SUM(usd IS NULL) unknown,
         SUM(input_tokens) input_tokens,SUM(output_tokens) output_tokens,SUM(cache_read) cache_read,SUM(cache_write) cache_write,SUM(usd_estimated) estimated_price_calls,
-        SUM((julianday(ended)-julianday(started))*86400) agent_seconds FROM agent_runs WHERE scan_id=? GROUP BY kind`).all(scan.id);
-      const interval = db().prepare('SELECT MIN(started) first,MAX(ended) last FROM agent_runs WHERE scan_id=?').get(scan.id);
-      const intervals = db().prepare('SELECT started,ended FROM agent_runs WHERE scan_id=? AND ended IS NOT NULL ORDER BY started').all(scan.id);
+        SUM((julianday(ended)-julianday(started))*86400) agent_seconds ${trialRuns} GROUP BY kind`).all(scan.id);
+      const interval = db().prepare(`SELECT MIN(started) first,MAX(ended) last ${trialRuns}`).get(scan.id);
+      const intervals = db().prepare(`SELECT started,ended ${trialRuns} AND ended IS NOT NULL ORDER BY started`).all(scan.id);
       let activeMs = 0, activeStart = null, activeEnd = null;
       for (const r of intervals) {
         const start = Date.parse(r.started), end = Date.parse(r.ended);
@@ -1443,7 +1481,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         path_audit: audit, path_completeness: audit ? { validated: validated.size, unresolved: audit.paths.filter((p) => p.status === 'unresolved').length, unsupported: audit.paths.filter((p) => p.status === 'unsupported').length, total: plan.paths.length } : null,
         alternative_quality: { assessed: assessments.reduce((n, a) => n + (a?.alternatives.filter((x) => x.status === 'assessed').length || 0), 0),
           unresolved: assessments.reduce((n, a) => n + (a?.alternatives.filter((x) => x.status === 'unresolved').length || 0), 0),
-          preferred: assessments.filter((a) => a?.preferred != null).length, measurement_recommended: assessments.filter((a) => a?.confirmation === 'confirmed' && a.preferred == null).length },
+          preferred: assessments.filter((a) => a?.preferred != null).length, measurement_recommended: assessments.filter((a) =>
+            a?.confirmation === 'confirmed' && (a.retained_current ? a.retained_current.decision === 'unresolved' : a.preferred == null)).length },
         usage, cost: usage.some((u) => u.unknown) || !usage.length ? null : usage.reduce((n, u) => n + (u.usd || 0), 0),
         duration_seconds: activeMs / 1000,
         elapsed_seconds: h.pidAlive(scan.workflow_task) ? (Date.now() - Date.parse(interval.first || scan.updated)) / 1000

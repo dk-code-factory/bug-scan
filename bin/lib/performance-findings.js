@@ -1,23 +1,39 @@
 'use strict';
+const {retentionIssue} = require('./performance-scoring');
 
 // Presentation derives actions from the assessed proposal or investigation request. It never
 // promotes provisional suggestions or backfills missing historical analysis.
 const inline = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const location = (r) => `${r.path}:${r.line || '?'}${r.end_line && r.end_line !== r.line ? `–${r.end_line}` : ''}`;
 const locRange = (r) => r ? `${r.min}–${r.max} production LOC` : 'production LOC unknown';
+// Older review payloads could carry decisions reserved for the alternatives stage.
+function stageAssessment(review, alternatives) {
+  const {retained_current, measurement, ...verdict} = review;
+  return {...verdict, ...alternatives};
+}
 function recommendation(p) {
   const a = p?.assessment;
   if (!a || !['done','reviewed'].includes(p?.state)) return { status: 'pending', action: 'await independent assessment; suggestions remain provisional', alternative_id: null };
   if (p.confirmation === 'rejected') return { status: 'rejected', action: 'no fix recommended: finding rejected', alternative_id: null };
   if (p.confirmation === 'inconclusive') return {status:'investigate',action:a.rationale,alternative_id:null};
+  if (a.retained_current != null) {
+    const issue = retentionIssue(a.retained_current);
+    if (issue) return {status:'investigate',action:`Check the saved assessment: ${issue}`,alternative_id:null};
+    const {decision, reason} = a.retained_current;
+    const plan = decision !== 'unresolved' ? '' : typeof a.measurement === 'string' && a.measurement.trim()
+      ? ' ' + a.measurement : ' Investigation plan missing from saved assessment.';
+    return { status: decision === 'lost' ? 'retained' : 'investigate',
+      action: `Retain current (${decision}): ${reason}${plan}`, alternative_id: null };
+  }
   const alt = p.alternatives.find((x) => x.id === a.preferred && x.status === 'assessed' && !x.questions.length);
   if (p.confirmation === 'confirmed' && alt) return { status: 'assessed', action: alt.change, alternative_id: alt.id };
-  return { status: 'investigate', action: a.retained_current ? `Retain current (${a.retained_current.decision}): ${a.retained_current.reason}` : a.measurement || 'further source investigation required', alternative_id: null };
+  return { status: 'investigate', action: a.measurement || 'further source investigation required', alternative_id: null };
 }
 function status(r) {
   if (r.recommendation.status === 'pending') return r.performance?.state === 'failed' ? 'Assessment failed; confirmation pending' : 'Assessment pending';
   if (r.confirmation === 'rejected') return 'Rejected';
   if (r.confirmation === 'inconclusive') return 'Inconclusive; further investigation needed';
+  if (r.recommendation.status === 'retained') return 'Source-confirmed; current implementation retained';
   return r.recommendation.status === 'assessed' ? 'Source-confirmed; proposal assessed (not runtime-tested)' : 'Source-confirmed; further investigation needed';
 }
 function action(r) {
@@ -75,7 +91,7 @@ function observation(r, label) {
   if (!a && p.provisional.length) lines.push(`Provisional suggestions (unassessed): ${p.provisional.map(inline).join('; ')}`);
   return lines.join('\n');
 }
-module.exports = { recommendation, list, observation, select };
+module.exports = { stageAssessment, recommendation, list, observation, select };
 
 // Both public command families use these projection filters, ordering and table columns.
 function select(rows, f = {}) {
@@ -98,7 +114,7 @@ function cells(r) {
   const loc=r.production_loc;
   const evaluated=r.scoring?.alternatives.find((a)=>a.alternative_id===r.scoring.selected_fix);
   const retained=r.scoring?.retained_current;
-  const decision=retained ? `; retain current 0 (${retained.decision}: ${inline(retained.reason)})` : '';
+  const decision=retained && !retentionIssue(retained) ? `; retain current 0 (${retained.decision}: ${inline(retained.reason)})` : '';
   return [(r.score==null ? `unavailable (${r.score_status || 'unavailable'})` : `${r.score.toFixed(2)}${evaluated?.estimated?' (estimated)':''}; current 0`)+decision,
     r.score_status || 'unavailable',`#${r.id} ${inline(r.title)} [${r.confirmation || 'pending'}; ${r.recommendation?.status || 'pending'}; ${location(r)}]${r.impact_description ? ' '+inline(r.impact_description) : ''}`,r.scoring_type || 'unavailable',
     r.areas?.map((a)=>`${a.component}: ${a.name}`).join('; ') || 'unavailable',
