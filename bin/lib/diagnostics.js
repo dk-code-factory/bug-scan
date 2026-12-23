@@ -20,7 +20,7 @@ function migrate(d) {
 }
 function category(code, message) {
   if (['invalid_evidence','invalid_result','invalid_request','invalid_selection','approval_required','COST_APPROVAL'].includes(code)) return 'expected';
-  if (/quota|rate.?limit|authentication|unauthorized|not on PATH|ENOENT|permission denied|soft.deny|sandbox|agent failed|timed out|timeout/i.test(message)) return 'environment_or_model';
+  if (code === 'daybreak_threshold' || /quota|rate.?limit|authentication|unauthorized|not on PATH|ENOENT|permission denied|soft.deny|sandbox|agent failed|timed out|timeout|cybersecurity[\s-]risk|daybreak/i.test(message)) return 'environment_or_model';
   return 'unassessed';
 }
 function version(v) {

@@ -3088,3 +3088,186 @@ test('plan-context --reply omits apply-plan CLI command for headless planners', 
   assert.doesNotMatch(headless, /apply-plan|BUGSCAN_HOME|bug-scan\.js/);
   assert.match(headless, /Reply with exactly one JSON object with this shape:/);
 });
+
+test('Codex scan claims omit typeList while keeping performance type and triage typeList (#103)', (t) => {
+  const src = 'function request(items) { return items.map(cost); }\nfunction cost(value) { return JSON.parse(JSON.stringify(value)); }\n';
+  const f = fixture(t, { 'src/a.js': src, 'src/b.js': 'const b = 2;\n' });
+
+  // Codex non-performance scan: inline + rules + reply and non-inline + rules
+  f.run(['profile', 'register', 'codex-bug', '--prompt', 'default', '--model', 'codex:gpt-5.4', '--chunk-kb', '8', '--no-plan']);
+  const codexScan = f.start('codex-bug');
+  const codexInline = f.run(['claim', '--inline', '--rules', '--reply', codexScan, '--owner', 'w1']);
+  assert.doesNotMatch(codexInline, /type: exactly one of/);
+  assert.doesNotMatch(codexInline, /security: injection|dos: resource exhaustion/);
+  assert.doesNotMatch(codexInline, /"type":"<type>"/);
+  assert.doesNotMatch(codexInline, /type \(one of the[\s\S]*?fixed types/);
+  assert.match(codexInline, /== REVIEWER INSTRUCTIONS ==/);
+  assert.match(codexInline, /category: your own short free-form tag/);
+  const runMeta = JSON.parse(f.sql('SELECT run_json FROM scans WHERE id=?', codexScan)[0].run_json);
+  assert.deepEqual(runMeta.reviewerDrift, []);
+  // Release and re-claim in non-inline mode (with --rules, without --reply)
+  f.run(['release', codexScan, '--owner', 'w1']);
+  const codexList = f.run(['claim', '--rules', codexScan, '--owner', 'w2']);
+  assert.doesNotMatch(codexList, /type: exactly one of/);
+  assert.doesNotMatch(codexList, /security: injection|dos: resource exhaustion/);
+  assert.doesNotMatch(codexList, /"type":"<type>"/);
+  assert.doesNotMatch(codexList, /type \(one of the[\s\S]*?fixed types/);
+  assert.match(codexList, /category: your own short free-form tag/);
+  // Submitting without "type" derives type from category/title
+  const chunkId = Number(codexList.match(/^CHUNK (\d+)/m)[1]);
+  f.run(['submit', codexScan, chunkId, '--owner', 'w2'], {
+    'src/a.js': [{ line: 1, end_line: 1, severity: 'high', category: 'nil-deref', title: 'null pointer dereference in request', detail: 'd', evidence: 'src/a.js:1', confidence: 0.9 }],
+    'src/b.js': [],
+  });
+  const finding = f.sql('SELECT id, type FROM findings ORDER BY id LIMIT 1')[0];
+  assert.equal(finding.type, 'crash');
+
+  // Codex performance scan: omits typeList(), keeps "type":"performance" in both inline and non-inline templates
+  const fakePerf = require('./fake-runners/performance');
+  f.run(['profile', 'register', 'codex-perf', '--prompt', 'performance', '--model', 'codex:gpt-5.4', '--chunk-kb', '40']);
+  const perfScan = Number(f.run(['perf', 'scan', '--profile', 'codex-perf', '--prepare', '--hot-paths', 'all']).match(/(?:starting|resuming) performance scan (\d+)/)[1]);
+  f.run(['perf', 'discovery-submit', perfScan], JSON.parse(fakePerf('PERFORMANCE DISCOVERY')));
+  const perfInline = f.run(['claim', '--inline', '--rules', '--reply', perfScan, '--owner', 'p1']);
+  assert.doesNotMatch(perfInline, /type: exactly one of/);
+  assert.doesNotMatch(perfInline, /security: injection|dos: resource exhaustion/);
+  assert.match(perfInline, /"type":"performance"/);
+  assert.match(perfInline, /Use type=performance\./);
+  f.run(['release', perfScan, '--owner', 'p1']);
+  const perfList = f.run(['claim', '--rules', perfScan, '--owner', 'p2']);
+  assert.doesNotMatch(perfList, /type: exactly one of/);
+  assert.doesNotMatch(perfList, /security: injection|dos: resource exhaustion/);
+  assert.match(perfList, /"type":"performance"/);
+
+  // Non-Codex scan: keeps typeList(), "type":"<type>", and reviewer instruction type clause
+  f.run(['profile', 'register', 'claude-bug', '--prompt', 'default', '--model', 'claude-sonnet-4-6', '--chunk-kb', '8', '--no-plan']);
+  const claudeScan = f.start('claude-bug');
+  const claudeInline = f.run(['claim', '--inline', '--rules', '--reply', claudeScan, '--owner', 'c1']);
+  assert.match(claudeInline, /type: exactly one of/);
+  assert.match(claudeInline, /security: injection/);
+  assert.match(claudeInline, /"type":"<type>"/);
+  assert.match(claudeInline, /type \(one of the[\s\S]*?fixed types/);
+  f.run(['release', claudeScan, '--owner', 'c1']);
+  const claudeList = f.run(['claim', '--rules', claudeScan, '--owner', 'c2']);
+  assert.match(claudeList, /type: exactly one of/);
+  assert.match(claudeList, /"type":"<type>"/);
+
+  // Codex auto-triage claim keeps typeList()
+  const atStart = f.run(['auto-triage', 'start', '--ids', String(finding.id), '--model', 'codex:gpt-5.4']);
+  const runId = Number(atStart.match(/auto-triage run (\d+)/)[1]);
+  const atClaim = f.run(['auto-triage', 'claim', '--rules', '--reply', String(runId), '--owner', 't1']);
+  assert.match(atClaim, /type:.*exactly one of:/);
+  assert.match(atClaim, /security: injection/);
+
+  // Codex stage triage keeps full finding type taxonomy
+  const triagePromptFile = path.join(f.dir, 'stage-triage-prompt.txt');
+  t.after(installRunner(f, 'codex', `
+    const fs = require('node:fs');
+    if (process.argv.includes('--version')) { console.log('fake-codex 1.0.0'); process.exit(0); }
+    fs.writeFileSync(${JSON.stringify(triagePromptFile)}, fs.readFileSync(0, 'utf8'));
+    const MCP = require(${JSON.stringify(path.join(ROOT, 'test/fake-runners/mcp-client.js'))});
+    (async () => {
+      const c = await MCP.client(MCP.config('codex', process.argv.slice(2)));
+      try {
+        await c.request('tools/call', { name: 'submit_result', arguments: { result: {
+          verdict: 'real', severity: 'high', type: 'crash', fix_loc: 2, note: 'confirmed',
+          evidence: [{ path: 'src/a.js', line: 1, quote: 'function request(items) { return items.map(cost); }' }],
+          issue_search: {}, issues: [],
+        } } });
+      } finally { c.close(); }
+      console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'done' } }));
+      console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 50, cached_input_tokens: 0, output_tokens: 10 } }));
+    })();
+  `));
+  f.run(['advance', '--scan', codexScan, '--ids', String(finding.id), '--to', 'triage', '--json']);
+  const stagePrompt = fs.readFileSync(triagePromptFile, 'utf8');
+  assert.match(stagePrompt, /type is crash\|memory-safety\|leak\|concurrency\|data-integrity\|logic\|error-handling\|integer\|validation\|security\|dos\|other/);
+});
+
+test('reviewLanes tolerates Codex Daybreak failures below 30% and stops cleanly at >= 30% (#105)', (t) => {
+  const files = {};
+  for (let i = 1; i <= 12; i++) files[`src/f${String(i).padStart(2, '0')}.js`] = `// file ${i}\n${'const x = 1;\n'.repeat(420)}`;
+  const mcpPath = JSON.stringify(path.join(ROOT, 'test/fake-runners/mcp-client.js'));
+  const makeFakeCodex = (countFile, mode) => `
+    const fs = require('node:fs');
+    if (process.argv.includes('--version')) { console.log('fake-codex 1.0.0'); process.exit(0); }
+    const prompt = fs.readFileSync(0, 'utf8');
+    const n = (fs.existsSync(${JSON.stringify(countFile)}) ? Number(fs.readFileSync(${JSON.stringify(countFile)}, 'utf8')) : 0) + 1;
+    fs.writeFileSync(${JSON.stringify(countFile)}, String(n));
+    const failDaybreak = () => {
+      console.log(JSON.stringify({ type: 'turn.failed', error: { message: 'This content was flagged for possible cybersecurity risk. Please apply for Daybreak access.' } }));
+      process.exit(1);
+    };
+    if (${JSON.stringify(mode)} === 'tolerate' && n <= 2) failDaybreak();
+    if (${JSON.stringify(mode)} === 'exceed' && n <= 3) failDaybreak();
+    if (${JSON.stringify(mode)} === 'non-daybreak') {
+      console.log(JSON.stringify({ type: 'turn.failed', error: { message: '429 rate limit exceeded' } }));
+      process.exit(1);
+    }
+    const objKeys = prompt.match(/^Reply with exactly one JSON object[^\\n]*\\n(\\{.*\\})$/m);
+    const keys = Object.keys(JSON.parse(objKeys[1].replace(/\\[ \\]/g, '[]')));
+    const payload = Object.fromEntries(keys.map((k) => [k, []]));
+    const MCP = require(${mcpPath});
+    (async () => {
+      const c = await MCP.client(MCP.config('codex', process.argv.slice(2)));
+      try { await c.request('tools/call', { name: 'submit_result', arguments: { result: payload } }); }
+      finally { c.close(); }
+      console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', phase: 'final_answer', text: JSON.stringify(payload) } }));
+      console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 } }));
+    })();
+  `;
+
+  // 1) 2 consecutive Daybreak failures out of 12 chunks (16.7% < 30%): lane survives and finishes remaining 10 chunks
+  {
+    const f = fixture(t, files);
+    const countFile = path.join(f.dir, 'count-tolerate');
+    t.after(installRunner(f, 'codex', makeFakeCodex(countFile, 'tolerate')));
+    f.run(['profile', 'register', 'p', '--prompt', 'default', '--model', 'codex:gpt-5.4', '--chunk-kb', '8', '--no-plan']);
+    const scan = f.start('p');
+    assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE scan_id=? AND state='pending'", scan)[0].n, 12);
+    const r = f.cmd(['run', scan, '--concurrency', '1']);
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    assert.equal(Number(fs.readFileSync(countFile, 'utf8')), 12);
+    assert.match(r.stdout, /skipped \(Codex Daybreak\/cybersecurity-risk refusal/);
+    assert.match(r.stdout, /done: 10 chunk\(s\) reviewed, 0 finding\(s\), 2 failed agent\(s\), 2 Daybreak-skipped/);
+    assert.doesNotMatch(r.stdout, /lane stops after 2 failures in a row/);
+    assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE scan_id=? AND state='done'", scan)[0].n, 10);
+    assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE scan_id=? AND state='void'", scan)[0].n, 2);
+    assert.equal(f.sql("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='reviewed'", scan)[0].n, 10);
+    assert.equal(f.sql("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state='pending'", scan)[0].n, 2);
+  }
+
+  // 2) 3 Daybreak failures out of first 10 runs (30% >= 30%): fail-close, stops scan cleanly before chunks 11-12
+  {
+    const f = fixture(t, files);
+    const countFile = path.join(f.dir, 'count-exceed');
+    t.after(installRunner(f, 'codex', makeFakeCodex(countFile, 'exceed')));
+    f.run(['profile', 'register', 'p', '--prompt', 'default', '--model', 'codex:gpt-5.4', '--chunk-kb', '8', '--no-plan']);
+    const scan = f.start('p');
+    const r = f.cmd(['run', scan, '--concurrency', '1']);
+    assert.equal(r.status, 1, `expected fail-close exit 1: ${r.stdout}\n${r.stderr}`);
+    assert.equal(Number(fs.readFileSync(countFile, 'utf8')), 10);
+    assert.match(r.stdout, /30% \(3\/10 runs\).*30% tolerance threshold/);
+    assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'stopped');
+    assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE scan_id=? AND state='pending'", scan)[0].n, 2);
+    const stopReason = f.sql('SELECT value FROM config WHERE key=?', `stop_reason:${scan}`)[0]?.value;
+    assert.match(stopReason, /Daybreak.*30% \(3\/10 runs\).*30% tolerance threshold/);
+    const diag = f.sql("SELECT code, detail FROM diagnostic_events WHERE scan_id=? AND code='daybreak_threshold'", scan);
+    assert.equal(diag.length, 1);
+    assert.match(diag[0].detail, /30% tolerance threshold/);
+  }
+
+  // 3) Non-Daybreak errors still stop a lane after 2 consecutive failures
+  {
+    const f = fixture(t, files);
+    const countFile = path.join(f.dir, 'count-nondaybreak');
+    t.after(installRunner(f, 'codex', makeFakeCodex(countFile, 'non-daybreak')));
+    f.run(['profile', 'register', 'p', '--prompt', 'default', '--model', 'codex:gpt-5.4', '--chunk-kb', '8', '--no-plan']);
+    const scan = f.start('p');
+    const r = f.cmd(['run', scan, '--concurrency', '1']);
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    assert.equal(Number(fs.readFileSync(countFile, 'utf8')), 2);
+    assert.match(r.stdout, /lane stops after 2 failures in a row/);
+    assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'active');
+    assert.equal(f.sql('SELECT value FROM config WHERE key=?', `stop_reason:${scan}`).length, 0);
+  }
+});
