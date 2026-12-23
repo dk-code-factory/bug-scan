@@ -129,8 +129,7 @@ const BUILD_NAMES = new Set(['makefile', 'dockerfile', 'cmakelists.txt', 'rakefi
 const CONFIG_EXT = new Set(['.yml', '.yaml', '.toml', '.ini', '.cfg', '.conf', '.json',
   '.json5', '.tf', '.tfvars', '.hcl', '.properties', '.env', '.plist', '.xml', '.cmake',
   '.gradle', '.proto', '.thrift', '.idl', '.mk', '.in', '.bazel', '.bzl', '.lock']);
-const DOC_EXT = new Set(['.md', '.markdown', '.rst', '.txt', '.adoc', '.org', '.tex',
-  '.csv', '.tsv', '.po', '.html', '.htm', '.css', '.scss', '.svg', '.ipynb']);
+const DOC_EXT = require('./lib/documentation-extensions');
 const BINARY_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.tiff', '.ico',
   '.webp', '.pdf', '.zip', '.gz', '.bz2', '.xz', '.zst', '.tar', '.7z', '.jar', '.war',
   '.class', '.so', '.dylib', '.dll', '.exe', '.bin', '.o', '.a', '.wasm', '.pyc', '.pyo',

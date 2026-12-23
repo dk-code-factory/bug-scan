@@ -543,6 +543,7 @@ function create(h) {
     // Save the entire validated discovery before applying any selection or reuse.
     tx((d)=>{
       if (state(scan.id).candidate_started || h.hasClaimedChunks(scan.id) || d.prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw Error('cannot replace discovery after review begins');
+      if (!['active','stopped'].includes(getScan(scan.id).status)) throw Error('cannot replace discovery for terminal scans');
       d.prepare("UPDATE perf_scans SET catalog_json=?,discovery_state='awaiting_selection',error=NULL WHERE scan_id=?").run(JSON.stringify(plan),scan.id);
       d.prepare(`INSERT OR IGNORE INTO perf_discoveries(context_key,commit_sha,snapshot_json,plan_json,plan_hash,source_scan,created) VALUES(?,?,?,?,?,?,?)`)
         .run(old.context_key,scan.commit_sha,JSON.stringify(scanSpec(scan).performance),JSON.stringify(plan),specHash(plan),scan.id,now());
@@ -1093,7 +1094,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const reviewed=review?.state==='completed' && review.payload_json ? JSON.parse(review.payload_json) : null;
     const proposed=reviewed && alternative?.state==='completed' && alternative.payload_json ? JSON.parse(alternative.payload_json) : null;
     if (review) p={...p,state:reviewed ? proposed || reviewed.confirmation==='rejected' ? 'done' : 'reviewed' : 'pending',
-      confirmation:reviewed?.confirmation || 'pending',assessment:reviewed ? {...reviewed,...(proposed || {})} : null,alternatives:proposed?.alternatives || []};
+      confirmation:reviewed?.confirmation || 'pending',assessment:reviewed ? VIEW.stageAssessment(reviewed,proposed) : null,alternatives:proposed?.alternatives || []};
     if (review && p.assessment) { delete p.assessment.alternatives; delete p.assessment.scoring; }
     const score=proposed && db().prepare('SELECT * FROM perf_scores WHERE alternatives_task_id=? AND review_task_id=? AND scan_id=? AND finding_id=? AND commit_sha=?').get(alternative.id,review.id,p.scan_id,r.id,p.commit_sha);
     const scoring=score ? {...JSON.parse(score.payload_json),scan_id:p.scan_id,commit_sha:p.commit_sha,review_task_id:review.id,alternatives_task_id:alternative.id} : null;

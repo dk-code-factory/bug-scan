@@ -1919,6 +1919,11 @@ test('obsolete area IDs preserve discovery and a completed context-only selectio
   assert.deepEqual(initial.performance.areas,p.areas);
   const resume=(area)=>f.cmd(['resume','--scan',initial.scanId,'--hot-paths',area,'--json']);
   assert.equal(JSON.parse(resume('bg').stdout).status,'done');
+  const catalog=()=>f.sql('SELECT catalog_json,discovery_state,selected_json FROM perf_scans WHERE scan_id=?',initial.scanId)[0];
+  const saved=catalog();
+  const replacement=f.cmd(['perf','discovery-submit',initial.scanId],plan());
+  assert.notEqual(replacement.status,0);
+  assert.deepEqual(catalog(),saved);
   assert.match(JSON.parse(resume('request').stdout).error.message,/frozen/);
   assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE state='pending'")[0].n,0);
   assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n,1);

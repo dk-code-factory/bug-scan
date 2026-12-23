@@ -1,5 +1,7 @@
 'use strict';
 const TEST_PAT = require('./test-path');
+const DOC_EXT = require('./documentation-extensions');
+const {extname} = require('node:path/posix');
 
 // Persist the output at submission time. Readers must never recompute historical scores.
 const POLICY_VERSION = 'perf-tradeoffs-v1';
@@ -40,7 +42,8 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
   const ranges = new Map(); let counted = 0;
   for (const f of current.scope.functions) {
     text(f.function,'complete function name');
-    const documentation = /(^|\/)docs(\/|\.(?:md|rst|txt)$)/.test(f.path);
+    const ext = extname(f.path).toLowerCase();
+    const documentation = /(^|\/)docs\//.test(f.path) || DOC_EXT.has(ext) || ext === '.mdx';
     const executableDocumentation = /\.(?:[cm]?js|jsx|tsx?)$/.test(f.path);
     if (TEST_PAT.test(f.path) || /(^|\/)(tests?|benches|examples|fixtures)(\/|\.)|(?:[._-](?:test|spec)\.)/.test(f.path) || documentation && !executableDocumentation) throw Error('LOC scope must exclude non-production content');
     const lines = read(f.path);

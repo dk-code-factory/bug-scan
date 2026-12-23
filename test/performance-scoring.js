@@ -139,7 +139,7 @@ test('deployed browser source can be scored under docs while documentation and t
     const a=assessment();for (const f of a.current.scope.functions) f.path=path;
     assert.ok(Number.isFinite(evaluate(a).score));
   }
-  for (const path of ['docs/README.md','docs/app.test.js','docs/examples/app.js','fixtures/app.js','src/__tests__/parser.js','src/test_parser.py']) {
+  for (const path of ['docs/README.md','src/docs.adoc','docs.markdown','docs.mdx','docs/app.test.js','docs/examples/app.js','fixtures/app.js','src/__tests__/parser.js','src/test_parser.py']) {
     const a=assessment();a.current.scope.functions[0].path=path;
     assert.throws(()=>evaluate(a),/non-production/);
   }

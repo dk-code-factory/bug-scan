@@ -283,7 +283,7 @@ function create(h) {
       const review = stages.review?.status === 'completed' ? stages.review.result : null;
       const a = review && stages.alternatives?.status === 'completed' ? stages.alternatives.result : null;
       const recommendation = VIEW.recommendation({state:review?'reviewed':'pending',confirmation:review?.confirmation,
-        assessment:review ? {...review,...a} : null,alternatives:a?.alternatives || []});
+        assessment:review ? VIEW.stageAssessment(review,a) : null,alternatives:a?.alternatives || []});
       if (f.recommendation && recommendation.status !== f.recommendation) return false;
       if (f['min-loc'] === undefined && f['max-loc'] === undefined && !f['benefit-evidence']) return true;
       if (!a) return false;
@@ -491,7 +491,7 @@ function create(h) {
     };
     if (t.stage === 'review') {
       if (!['confirmed','rejected','inconclusive'].includes(a.confirmation) || typeof a.rationale !== 'string' || !a.rationale.trim()) fail('invalid_result','review requires confirmation and rationale');
-      if (a.alternatives !== undefined || a.preferred !== undefined) fail('invalid_result','review cannot include alternatives');
+      if (a.alternatives !== undefined || a.preferred !== undefined || a.retained_current !== undefined) fail('invalid_result','review cannot include alternatives');
       evidence(a.confirmation !== 'inconclusive');
       if (JSON.parse(t.config_json).protocolVersion >= 2 && a.confirmation === 'confirmed') schema(() => SCORE.validateContext(a.context,P.catalogPlan(JSON.parse(getScan(t.scan_id).plan_json)),a.evidence));
       if (a.confirmation === 'confirmed' && (!['high','medium','low'].includes(a.impact) || typeof a.impact_description !== 'string' || !a.impact_description.trim())) fail('invalid_result','confirmed review needs impact and description');
@@ -499,7 +499,7 @@ function create(h) {
       const parent = task(t.parent_id), review = JSON.parse(parent.payload_json);
       if (review.confirmation !== 'confirmed') fail('prerequisite_missing','alternatives require confirmed review');
       if (['confirmation','evidence','impact','impact_description','rationale','context'].some((k) => a[k] !== undefined)) fail('invalid_result','alternatives cannot change the review result');
-      schema(() => P.validateAssessment({...review,...a,confirmation:'confirmed',evidence:review.evidence},read,2));
+      schema(() => P.validateAssessment(VIEW.stageAssessment(review,a),read,2));
       delete a.scoring;
       const version = JSON.parse(t.config_json).protocolVersion;
       if (version >= 2) {
@@ -731,7 +731,7 @@ function create(h) {
           db().prepare("UPDATE perf_details SET confirmation=?,state='reviewed',assessment_json=NULL WHERE scan_id=? AND finding_id=?").run(a.confirmation,j.scan_id,t.finding_id);
           db().prepare('DELETE FROM perf_alternatives WHERE scan_id=? AND finding_id=?').run(j.scan_id,t.finding_id);
         } else if (t.stage === 'alternatives' && current(j.scan_id,t.finding_id,'review')?.id === t.parent_id) {
-          db().prepare("UPDATE perf_details SET state='done',assessment_json=? WHERE scan_id=? AND finding_id=?").run(JSON.stringify({...JSON.parse(task(t.parent_id).payload_json),...a}),j.scan_id,t.finding_id);
+          db().prepare("UPDATE perf_details SET state='done',assessment_json=? WHERE scan_id=? AND finding_id=?").run(JSON.stringify(VIEW.stageAssessment(JSON.parse(task(t.parent_id).payload_json),a)),j.scan_id,t.finding_id);
           db().prepare('DELETE FROM perf_alternatives WHERE scan_id=? AND finding_id=?').run(j.scan_id,t.finding_id);
           a.alternatives.forEach((alt,i) => db().prepare('INSERT INTO perf_alternatives VALUES(?,?,?,?)').run(t.finding_id,j.scan_id,i,JSON.stringify(alt)));
         }

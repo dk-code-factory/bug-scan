@@ -5,6 +5,11 @@
 const inline = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const location = (r) => `${r.path}:${r.line || '?'}${r.end_line && r.end_line !== r.line ? `–${r.end_line}` : ''}`;
 const locRange = (r) => r ? `${r.min}–${r.max} production LOC` : 'production LOC unknown';
+// Older review payloads could carry decisions reserved for the alternatives stage.
+function stageAssessment(review, alternatives) {
+  const {retained_current, ...verdict} = review;
+  return {...verdict, ...alternatives};
+}
 function recommendation(p) {
   const a = p?.assessment;
   if (!a || !['done','reviewed'].includes(p?.state)) return { status: 'pending', action: 'await independent assessment; suggestions remain provisional', alternative_id: null };
@@ -82,7 +87,7 @@ function observation(r, label) {
   if (!a && p.provisional.length) lines.push(`Provisional suggestions (unassessed): ${p.provisional.map(inline).join('; ')}`);
   return lines.join('\n');
 }
-module.exports = { recommendation, list, observation, select };
+module.exports = { stageAssessment, recommendation, list, observation, select };
 
 // Both public command families use these projection filters, ordering and table columns.
 function select(rows, f = {}) {

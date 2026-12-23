@@ -128,6 +128,24 @@ test('recommendation filters match completed review projections before alternati
     }
   }
 });
+test('retention belongs to alternatives even when historical reviews included it', t => {
+  const {f,id}=ready(t);
+  const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+  const claim=api(f,['job','claim',job.jobId,'--owner','native']).task;
+  const submit=['job','submit',job.jobId,claim.taskId,'--owner','native'];
+  const {context,confirmation,rationale,evidence,impact,impact_description}=assessment();
+  const review={context,confirmation,rationale,evidence,impact,impact_description};
+  const retained_current={decision:'lost',reason:'review cannot make this decision'};
+  const bad=f.cmd([...submit,'--json'],{...review,retained_current});
+  assert.equal(JSON.parse(bad.stdout).error.code,'invalid_result');
+  api(f,submit,review);
+  f.exec(`UPDATE stage_results SET payload_json=json_set(payload_json,'$.retained_current',json('${JSON.stringify(retained_current)}')) WHERE task_id=${claim.taskId}`);
+  api(f,['advance','--scan',id,'--all-ready']);
+  const findings=api(f,['findings','list','--scan',id,'--recommendation','assessed']);
+  assert.equal(findings.count,1);
+  assert.equal(findings.results[0].recommendation.alternative_id,assessment().preferred);
+  assert.equal(JSON.parse(f.sql('SELECT assessment_json FROM perf_details WHERE scan_id=?',id)[0].assessment_json).retained_current,undefined);
+});
 test('non-confirmed reviews with optional partial context remain readable', t => {
   for (const confirmation of ['rejected','inconclusive']) {
     for (const context of [{},{area_ids:null},{area_ids:7}]) {
