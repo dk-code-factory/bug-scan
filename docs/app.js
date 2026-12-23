@@ -30,7 +30,17 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const f2 = (v) => (v === null || v === undefined ? '–' : v.toFixed(2));
   const usd = (v) => (v === null || v === undefined ? '–' : '$' + v.toFixed(2));
-  const usdPer100 = (v, basisKb) => usd(v == null || !(basisKb > 0) ? null : v / basisKb * 100);
+  // The study basis is the overlap. Normalize costs and times by each run's
+  // reviewed size, using a matching full scan for snapshots without row sizes.
+  const studySize = (repo, row) => row.kb ?? repo.scans.find((s) => s.id === row.id)?.kb;
+  const sumKnown = (values) => values.every(Number.isFinite) ? values.reduce((a, b) => a + b, 0) : null;
+  const combinedPrice = (repo, rows, total) => {
+    if (total == null) return '–';
+    const sizes = rows.map((x) => x && studySize(repo, x));
+    if (sizes[0] && sizes.every((n) => n === sizes[0])) return usd(total / sizes[0] * 100);
+    const rate = sumKnown(rows.map((x) => x?.usdPer100Kb));
+    return usd(rate ?? (total === 0 ? 0 : null));
+  };
   const kb = (v) => (v >= 1024 ? (v / 1024).toFixed(1) + 'MB' : v + 'KB');
   const studyWall = (repo, row) => {
     if ('wallMinutes' in row) return row.wallMinutes;
@@ -229,7 +239,7 @@
     const rows = [...groups.values()].sort((a, b) => (a.model ? 0 : 1) - (b.model ? 0 : 1) || b.findings - a.findings);
     const share = (n, of, pct = true) => (pct && of ? `${n} <span class="muted">${Math.round((100 * n) / of)}%</span>` : `${n}`);
     $('triage-table').innerHTML = `<tr><th class="l">triage model, effort</th><th>per agent</th><th>verdicts</th><th>real</th><th>false pos.</th><th>unsure</th><th>sev. changed</th><th>$/finding</th></tr>` +
-      rows.map((g) => `<tr${g.model ? '' : ' class="muted"'}><td class="l">${g.model ? `${esc(modelInfo(g.model).name)} <span class="muted">${esc(g.eff + (g.dflt ? ' (default)' : ''))}</span>` : '<span class="muted">model not recorded</span>'}</td><td data-l="per agent">${g.groupSize}</td><td data-l="findings">${g.findings}</td><td data-l="real">${share((g.v.real || 0) + (g.v.wontfix || 0), g.findings, !!g.model)}</td><td data-l="false pos.">${g.v.false_positive || 0}</td><td data-l="unsure">${g.v.unsure || 0}</td><td data-l="sev. changed">${share(g.sev, g.findings, !!g.model)}</td><td data-l="$/finding">${g.priced ? '$' + (g.usd / g.priced).toFixed(3) : '–'}</td></tr>`).join('');
+      rows.map((g) => `<tr${g.model ? '' : ' class="muted"'}><td class="l">${g.model ? `${esc(modelInfo(g.model).name)} <span class="muted">${esc(g.eff + (g.dflt ? ' (default)' : ''))}</span>` : '<span class="muted">model not recorded</span>'}</td><td data-l="per agent">${g.groupSize}</td><td data-l="verdicts">${g.findings}</td><td data-l="real">${share((g.v.real || 0) + (g.v.wontfix || 0), g.findings, !!g.model)}</td><td data-l="false pos.">${g.v.false_positive || 0}</td><td data-l="unsure">${g.v.unsure || 0}</td><td data-l="sev. changed">${share(g.sev, g.findings, !!g.model)}</td><td data-l="$/finding">${g.priced ? '$' + (g.usd / g.priced).toFixed(3) : '–'}</td></tr>`).join('');
     const all = rows.reduce((a, g) => ({ n: a.n + g.findings, real: a.real + (g.v.real || 0) + (g.v.wontfix || 0), fp: a.fp + (g.v.false_positive || 0), usd: a.usd + g.usd, priced: a.priced + g.priced }), { n: 0, real: 0, fp: 0, usd: 0, priced: 0 });
     if ($('triage-summary')) $('triage-summary').innerHTML = all.n ? `Agents recorded ${all.n.toLocaleString()} verdicts (including rechecks) and classified ${all.fp} as false positives (${Math.round((100 * all.real) / all.n)}% judged real). <b>Triage rarely rejects anything, so this ${Math.round((100 * all.real) / all.n)}% and the precision on other pages are upper bounds, not measured false-positive rates.</b> Severity changed on ${Math.round((100 * rows.reduce((n, g) => n + g.sev, 0)) / all.n)}%. Triage cost about ${all.priced ? '$' + (all.usd / all.priced).toFixed(3) : '–'} per finding where cost was recorded. Verdicts are an agent's judgement after reading the code, not reproduced bugs.` : `No findings have completed triage yet. Recorded triage cost: $${all.usd.toFixed(2)}.`;
   }
@@ -287,7 +297,7 @@
         compared ||= multipleModels(e.rows);
         const best = (m) => e.rows.filter((x) => family(x.model) === m).sort((x, y) => y.confirmedRecall - x.confirmedRecall)[0];
         const leaders = [...new Set(e.rows.map((x) => family(x.model)))].map(best);
-        items.push(`${where(r, `effort study, ${e.rows.length} full scans of the same ${kb(e.basisKb)}`)}: recall — ${leaders.map((x) => `best ${sw(x.model)} <code>${esc(x.effort || 'default')}</code> <b>${f2(x.confirmedRecall)}</b> at ${usd(x.usdPer100Kb)}/100KB`).join('; ')}`);
+        items.push(`${where(r, `effort study, ${e.rows.length} scans sharing ${kb(e.basisKb)}`)}: recall — ${leaders.map((x) => `best ${sw(x.model)} <code>${esc(x.effort || 'default')}</code> <b>${f2(x.confirmedRecall)}</b> at ${usd(x.usdPer100Kb)}/100KB`).join('; ')}`);
       }
       // scans with no head-to-head partner; precision only when at least a fifth of the findings were triaged
       const paired = (s) => r.compares.some((c) => c.scans.some((x) => x.id === s.id)) || (r.efforts || []).some((e) => e.rows.some((x) => x.id === s.id));
@@ -353,16 +363,19 @@
     const rs = pick.parts, one = rs.length === 1 ? rs[0] : null;
     const title = rs.map((x) => `${esc(family(x.model))}${effTag(x)}`).join(' + ');
     const runs = rs.map((x, i) => [`study-${i + 1}`, x.model, x.effort]);
-    const agentMinutes = rs.every((x) => x.agentMinutes != null) ? rs.reduce((n, x) => n + x.agentMinutes, 0) : null;
+    const minutesPer100 = sumKnown(rs.map((x) => {
+      const size = studySize(study.r, x);
+      return size && x.agentMinutes != null ? x.agentMinutes / size * 100 : null;
+    }));
     const f = { recall: f2(one ? one.confirmedRecall : pick.score),
-      price: one ? usd(one.usdPer100Kb) : usdPer100(pick.usd, study.e.basisKb),
+      price: one ? usd(one.usdPer100Kb) : combinedPrice(study.r, rs, pick.usd),
       perBug: usd(one?.usdPerConfirmed),
-      time: agentMinutes == null || !study.e.basisKb ? '–' : (agentMinutes / study.e.basisKb * 100).toFixed(1),
+      time: minutesPer100 == null ? '–' : minutesPer100.toFixed(1),
       precision: range(rs.map((x) => x.precision), f2) };
     const wall = one ? studyWall(study.r, one) : null;
-    const busy = wall > 0 && agentMinutes != null ? ` (≈${Math.round(agentMinutes / wall)} reviewers busy on average)` : '';
+    const busy = wall > 0 && one.agentMinutes != null ? ` (≈${Math.round(one.agentMinutes / wall)} reviewers busy on average)` : '';
     const triager = esc(judgeSource(study.e).replace(/\s*\((\d+) findings confirmed earlier by hand\)/, ', plus $1 confirmed by hand'));
-    const src = `<p class="note">Agent triage can overstate precision. Wall time depends on concurrency and retries. Source: one effort study, ${study.e.rows.length} full scans of the same ${kb(study.e.basisKb)} of ${esc(langOf(study.r))}${runs.length > 1 ? ', combined price and agent time, precision shown per run' : ''}.</p>
+    const src = `<p class="note">Agent triage can overstate precision. Wall time depends on concurrency and retries. Source: one effort study, ${study.e.rows.length} scans sharing ${kb(study.e.basisKb)} of ${esc(langOf(study.r))}. Price and time per 100KB use each run’s full reviewed size${runs.length > 1 ? ', summed across runs. Precision shows the range across runs' : ''}.</p>
       <details class="defs note"><summary>What each figure means</summary><dl>
         <dt>Recall</dt><dd>severity-weighted share of the ${study.e.confirmedIssues} confirmed issues all runs found together</dd>
         <dt>Per 100KB</dt><dd>API list price of every token every agent used (code, preamble, coordination; cached input at the cache-read rate), same basis for Codex and Claude</dd>
@@ -380,17 +393,18 @@
       const c = chunkFor(L, m) || chunkFor('any', m);
       return `${sw(m)}: 40KB by default; request <code>/bug-scan:calibrate</code> separately to calibrate it${c ? ` (calibrated before: ${esc(c)})` : ''}`;
     });
-    const cmds = runs.map(([n, m, e]) => `bug-scan.js profile register ${n} --prompt default --model ${m}${e ? ` --effort ${e}` : ''}${m.startsWith('codex:') ? ' --chunk-kb 40' : ''}`).join('\n') +
+    const redacted = rs.some((x) => /^opencode:/i.test(x.model));
+    const cmds = redacted ? null : runs.map(([n, m, e]) => `bug-scan.js profile register ${n} --prompt default --model ${m}${e ? ` --effort ${e}` : ''}${m.startsWith('codex:') ? ' --chunk-kb 40' : ''}`).join('\n') +
       `\nbug-scan.js start --profile ${runs.map(([n]) => n).join(',')}\n# start only plans the scan; run the RUN line it prints to launch the reviewers`;
     $('pick-out').innerHTML = `<div class="setup">
       <h3>${title}${L === 'any' ? '' : ev.compared ? '<span class="badge strong">models compared on this language</span>' : '<span class="badge">general recommendation</span>'}</h3>
       ${offLang}<p>${pick.why}</p>${note ? `<p>${note}</p>` : ''}
-      <div class="facts"><div><b>${f.recall}</b>recall</div><div><b>${f.price}</b>per 100KB of code</div><div><b>${f.perBug}</b>per confirmed bug</div>${wall != null ? `<div><b>${wall} min</b>wall clock for the whole ${kb(study.e.basisKb)} scan${busy}</div>` : ''}<div><b>${f.time}</b>agent-minutes per 100KB (summed over reviewers)</div><div><b>${f.precision}</b>precision</div></div>
+      <div class="facts"><div><b>${f.recall}</b>recall</div><div><b>${f.price}</b>per 100KB of code</div><div><b>${f.perBug}</b>per confirmed bug</div>${wall != null ? `<div><b>${wall} min</b>wall clock for the whole scan${busy}</div>` : ''}<div><b>${f.time}</b>agent-minutes per 100KB (summed over reviewers)</div><div><b>${f.precision}</b>precision</div></div>
       ${src}
       <details class="config-details"><summary>Use this configuration</summary>
-      <p class="muted" style="margin:4px 0">Chunk size</p><ul>${chunks.map((c) => `<li>${c}</li>`).join('')}</ul>
+      ${redacted ? '<p>The published data omits OpenCode provider names. Select the full provider/model identifier from your local OpenCode configuration.</p>' : `<p class="muted" style="margin:4px 0">Chunk size</p><ul>${chunks.map((c) => `<li>${c}</li>`).join('')}</ul>
       <p class="muted" style="margin:4px 0">Commands: run in the repository you scan; <code>bug-scan.js</code> is <code>node &lt;bug-scan dir&gt;/bin/bug-scan.js</code> (the plugin's or your clone's). Or ask <code>/bug-scan:bugs</code> in Claude Code to run this setup for you.</p>
-      <pre><code>${esc(cmds)}</code></pre></details>
+      <pre><code>${esc(cmds)}</code></pre>`}</details>
       <details class="evidence-details"><summary>Inspect the comparisons and calibration evidence</summary>
       <h4>Full scans compared on shared code — ${L === 'any' ? 'all languages' : esc(L)}</h4>
       <p class="note"><b>Compare models within a row, not across rows:</b> each row uses its own severity-weighted measure.</p>
@@ -651,7 +665,7 @@
       const rows = st.rows.slice().sort((a, b) => modelInfo(a.model).name.localeCompare(modelInfo(b.model).name) || ORDER.indexOf(a.effort) - ORDER.indexOf(b.effort));
       const sec = document.createElement('div');
       const wallOf = (r) => studyWall(st.repo, r);
-      sec.innerHTML = `<p>The codebase: ${kb(st.basisKb)} in ${st.basisFiles} files.
+      sec.innerHTML = `<p>Compared on ${kb(st.basisKb)} in ${st.basisFiles} files.
         Together the ${rows.length} runs reported ${st.issues} distinct issues. Recall uses the ${st.confirmedIssues} confirmed issues.
         The remaining ${st.issues - st.confirmedIssues} may include false positives and unresolved findings. Source: ${esc(judgeSource(st))}.</p>`;
       // recall of confirmed issues vs whole-scan price, one line per model through its effort levels
@@ -734,13 +748,13 @@
       // review agents = one per chunk plus one retry per failed agent; the chunk count is what is left once failures are taken out
       const perChunk = [...new Set(rows.map((r) => r.agents - (r.failedAgents || 0)))];
       const nChunks = perChunk.length === 1 ? perChunk[0] : null;
-      t1b.innerHTML = `<table><tr><th class="l">effort</th>${th('$/100KB', 'price per 100KB of code reviewed')}${th('$/confirmed', 'price per confirmed issue')}${th('whole scan', `price of the whole ${kb(st.basisKb)} scan`)}` +
+      t1b.innerHTML = `<table><tr><th class="l">effort</th>${th('$/100KB', 'price per 100KB of code reviewed')}${th('$/confirmed', 'price per confirmed issue')}${th('whole scan', 'price of the entire run')}` +
         `${th('wall min', 'elapsed minutes, reviewers running in parallel')}${th('agent min', 'reviewer minutes summed over all parallel agents')}${th('agents (failed)', 'review agents started: one per chunk, plus a retry for each failed agent')}</tr>` +
         rows.map((r, i) => `${grp(r, i, 7)}<tr>${lab(r)}<td>${usd(r.usdPer100Kb)}</td><td>${usd(r.usdPerConfirmed)}</td><td>${usd(r.usd)}</td><td>${wallOf(r) ?? '–'}</td><td>${r.agentMinutes ?? '–'}</td><td>${r.agents}${r.failedAgents ? ` <span class="muted">(${r.failedAgents})</span>` : ''}</td></tr>`).join('') + '</table>';
       sec.appendChild(t1b);
       const n1 = document.createElement('div');
       const failedRuns = rows.filter((r) => r.failedAgents >= 5).map((r) => `${esc(SHORT[family(r.model)] || family(r.model))} ${esc(r.effort)}`);
-      n1.innerHTML = `<p class="note"><b>only this run</b>: issues no other run found, confirmed or not. <b>whole scan</b>: price of this ${kb(st.basisKb)} study scan; for your repo, scale <b>$/100KB</b> by its size. <b>$/confirmed</b>: price per confirmed issue. <b>wall min</b>: elapsed time with reviewers in parallel; <b>agent min</b>: the same work summed over agents.
+      n1.innerHTML = `<p class="note"><b>only this run</b>: issues no other run found, confirmed or not. <b>whole scan</b>: price of the entire run; for your repo, scale <b>$/100KB</b> by its size. <b>$/confirmed</b>: price per confirmed issue. <b>wall min</b>: elapsed time with reviewers in parallel; <b>agent min</b>: the same work summed over agents.
         <b>agents</b>: one per chunk${nChunks ? ` (${nChunks} chunks; chunks hold whole files, so more than ${kb(st.basisKb)} ÷ 40KB)` : ''}, plus a retry for each failed agent.</p>
         <p class="note"><b>Failures and retries</b>: every run still reviewed all ${st.basisFiles} files, but prices include everything the review agents spent, failed agents and retries too (the judge's triage is not included)${failedRuns.length ? `, so runs with many failures (${failedRuns.join(', ')}) cost somewhat more than a clean run would` : ''}.
         Failures also slow a run, so Codex times do not follow effort; treat time as rough. To estimate your own wall clock, divide <b>agent min</b> by how many reviewers you run at once (the study did not record that number).</p>`;
@@ -765,8 +779,7 @@
         sec.appendChild(h2);
         const t3 = document.createElement('div'); t3.className = 'table-wrap';
         const best = rows.reduce((a, r) => (r.confirmedRecall > (a ? a.confirmedRecall : -1) ? r : a), null);
-        // per 100KB, same basis as usdPer100Kb (basisKb is the reviewed size of every run)
-        const per100 = (u) => usdPer100(u, st.basisKb);
+        const per100 = (c) => combinedPrice(st.repo, c.runs.map((r) => rows.find((x) => x.model === r.model && x.effort === r.effort)), c.usd);
         // "Codex high + xhigh", "Codex: all six levels": the model name once per group of runs
         const comboLabel = (runs) => {
           const groups = [];
@@ -789,7 +802,7 @@
             // a combination another one beats on both recall and price: say so, so the reader need not compare
             const dom = st.combos.filter((o) => o !== c && c.usd != null && o.usd != null && o.recall >= c.recall && o.usd < c.usd).sort((x, y) => x.usd - y.usd)[0];
             const note = dom ? ` <span class="muted">(costs more than ${comboLabel(dom.runs).replace(/<[^>]+>/g, '')}, no more recall)</span>` : '';
-            return `<tr><td class="l">${comboLabel(c.runs)}${note}</td><td><b>${f2(c.recall)}</b></td><td>${per100(c.usd)}</td><td>${usd(c.usd)}</td></tr>`;
+            return `<tr><td class="l">${comboLabel(c.runs)}${note}</td><td><b>${f2(c.recall)}</b></td><td>${per100(c)}</td><td>${usd(c.usd)}</td></tr>`;
           }).join('') + '</table>';
         t3.querySelectorAll('td.l').forEach((td) => { td.style.whiteSpace = 'normal'; });
         sec.appendChild(t3);
@@ -823,14 +836,15 @@
       const rows = st.rows.slice().sort((a, b) => (isOpenAI(b.model) - isOpenAI(a.model)) || ORDER.indexOf(a.effort) - ORDER.indexOf(b.effort));
       const wall = (x) => studyWall(st.repo, x);
       const mins = (v) => (v === null || v === undefined ? '–' : Math.round(v));
-      $('prov-effort-desc').innerHTML = `${kb(st.basisKb)} of ${esc(langsOf(st.repo).join(' + '))} in ${st.basisFiles} files (${repoLink(st.repo)}), every run on the same commit and the same ${esc([...new Set(st.repo.scans.filter((s) => st.rows.some((x) => x.id === s.id && x.model === s.model && x.effort === s.effort)).map((s) => s.chunkKb))].join('/'))}KB chunks (KB of code per reviewer agent).
+      $('prov-effort-desc').innerHTML = `${kb(st.basisKb)} of ${esc(langsOf(st.repo).join(' + '))} in ${st.basisFiles} files (${repoLink(st.repo)}), shared across scans using ${esc([...new Set(st.repo.scans.filter((s) => st.rows.some((x) => x.id === s.id && x.model === s.model && x.effort === s.effort)).map((s) => s.chunkKb))].join('/'))}KB chunks (KB of code per reviewer agent).
         Together the runs found ${st.issues} distinct issues; triage (${esc(judgeSource(st).replace(/\s*\((\d+) findings confirmed earlier by hand\)/, ', plus $1 confirmed by hand'))}) confirmed ${st.confirmedIssues} (see the <a href="#prov-prec-note">precision caveat</a>). Recall = share of those ${st.confirmedIssues} a run found, weighting critical 4, high 3, medium 2, low 1 by the highest label any reviewer gave the issue, so Codex's harsher labelling raises its recall too. $/confirmed bug = the run's total price ÷ the number of its findings triage confirmed, unweighted.`;
       const combo = (st.combos || []).find((c) => c.runs.length === 2 && c.runs.some((r) => isOpenAI(r.model) && r.effort === 'xhigh') && c.runs.some((r) => !isOpenAI(r.model) && r.effort === 'max'));
-      const timings = combo?.runs.map((r) => wall(rows.find((x) => x.model === r.model && x.effort === r.effort) || {}));
+      const parts = combo?.runs.map((r) => rows.find((x) => x.model === r.model && x.effort === r.effort));
+      const timings = parts?.map((x) => x && wall(x));
       const comboWall = timings?.every(Number.isFinite) ? Math.max(...timings) : null;
       $('prov-effort').innerHTML = `<tr><th class="l">model</th><th class="l">effort</th><th>recall</th><th>$/100KB</th><th>$/confirmed bug</th><th>wall clock</th></tr>` +
         rows.map((x) => `<tr><td class="l">${ssw(x.model)}</td><td class="l"><code>${esc(x.effort)}</code></td><td data-l="recall"><b>${f2(x.confirmedRecall)}</b></td><td data-l="$/100KB">${usd(x.usdPer100Kb)}</td><td data-l="$/bug">${usd(x.usdPerConfirmed)}</td><td data-l="wall">${mins(wall(x))} min</td></tr>`).join('') +
-        (combo ? `<tr><td class="l" colspan="2">${combo.runs.map((r) => `${ssw(r.model)} <code>${esc(r.effort)}</code>`).join(' + ')} <span class="muted">merged</span></td><td data-l="recall"><b>${f2(combo.recall)}</b></td><td data-l="$/100KB">${usdPer100(combo.usd, st.basisKb)}</td><td data-l="$/bug">–†</td><td data-l="wall">${comboWall != null ? `${mins(comboWall)} min*` : '–'}</td></tr>` : '');
+        (combo ? `<tr><td class="l" colspan="2">${combo.runs.map((r) => `${ssw(r.model)} <code>${esc(r.effort)}</code>`).join(' + ')} <span class="muted">merged</span></td><td data-l="recall"><b>${f2(combo.recall)}</b></td><td data-l="$/100KB">${combinedPrice(st.repo, parts, combo.usd)}</td><td data-l="$/bug">–†</td><td data-l="wall">${comboWall != null ? `${mins(comboWall)} min*` : '–'}</td></tr>` : '');
     }
 
     // full scans of the same files by both providers

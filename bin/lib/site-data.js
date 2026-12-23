@@ -99,7 +99,7 @@ function anonymizeSiteData(source) {
         return { ...fields(e, 'basisKb basisFiles issues confirmedIssues'),
           triageModel: model(e.triageModel ?? (judge ? `codex:${judge[1].replace('Codex ', '')}` : null)),
           triageEffort: effort(e.triageEffort ?? judge?.[2]), ...fields({ handConfirmed: e.handConfirmed ?? Number(judge?.[3] || 0) }, 'handConfirmed'),
-          rows: e.rows.map((x) => ({ id: scanId(x.id, e.store), ...setup(x), ...fields(x, rowMetrics),
+          rows: e.rows.map((x) => ({ id: scanId(x.id, e.store), ...setup(x), ...fields(x, 'kb ' + rowMetrics),
             severity: severity(x.severity), confirmedSeverity: severity(x.confirmedSeverity) })),
           combos: (e.combos || []).map((c) => ({ runs: c.runs.map(setup), ...fields(c, 'recall usd') })) };
       }),

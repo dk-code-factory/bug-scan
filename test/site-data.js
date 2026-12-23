@@ -225,14 +225,14 @@ test('OpenCode efforts and numbered source extensions retain the publication bou
   assert.throws(() => anonymizeSiteData(raw), /effort/);
 });
 
-test('full and study rows use scan-specific verdicts, costs and reviewed bytes across history', (t) => {
+test('full and study rows use scan-specific verdicts, costs and reviewed bytes across history', async (t) => {
   const data = exportFixture(t, { effortStudies: [{ store: 'fixture', scans: [1, 2], combos: [[1, 2]] }] }, (db) => {
     db.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
       VALUES (1,'old','a','a','{"model":"codex:a"}','done','2026-12-02','2026-12-02'),
              (2,'new','b','b','{"model":"codex:b"}','done','2026-12-02','2026-12-02');
       WITH RECURSIVE ids(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM ids WHERE i<1002)
       INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
-      SELECT i,'new','a','a','{}','stopped','2026-12-02','2026-12-02' FROM ids;
+      SELECT i,'new','a','a','{}','done','2026-12-02','2026-12-02' FROM ids;
       INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,state) VALUES
         (1,'a.js','sha','100644',30720,'js','reviewed'), (1,'b.js','b','100644',81920,'js','reviewed'),
         (2,'a.js','sha','100644',30720,'js','reviewed'), (2,'c.js','c','100644',61440,'js','reviewed');
@@ -257,6 +257,16 @@ test('full and study rows use scan-specific verdicts, costs and reviewed bytes a
   assert.deepEqual([scan.usd, scan.usdPer100Kb, scan.usdPerConfirmed], [0, 0, 0]);
   assert.equal(study.combos[0].usd, 9);
   assert.equal(study.rows[1].usdPer100Kb, 10);
+  assert.deepEqual(study.rows.map((x) => x.kb), [110, 90]);
+  study.rows[0].agentMinutes = 11;
+  study.rows[1].agentMinutes = 9;
+  study.combos[0].recall = 1;
+  study.rows.forEach((x) => { x.confirmedRecall = .5; });
+  const combined = await picker(data, 'most');
+  assert.match(combined, /<b>\$10\.00<\/b>per 100KB/);
+  assert.match(combined, /<b>20\.0<\/b>agent-minutes/);
+  assert.match(combined, /scans sharing 30KB/);
+  assert.match(await picker(data, 'cheap'), /<b>10\.0<\/b>agent-minutes/);
   assert.deepEqual(study.rows.map((r) => [r.confirmed, r.falsePositive, r.untriaged, r.precision]), [[1, 0, 1, 1], [1, 0, 1, 1]]);
 });
 
@@ -310,6 +320,7 @@ test('calibrations, rechecks and same-model pairs do not imply extra coverage', 
   repo.triage = [1, 2].map(() => ({ model: 'codex:m', groupSize: 1, findings: 1, severityChanged: 0, usd: 1, verdicts: {real: 1} }));
   const output = await renderSite(data, ['h2h-body','triage-table','triage-summary']);
   assert.match(output['h2h-body'].innerHTML, /No head-to-head/);
+  assert.match(output['triage-table'].innerHTML, /data-l="verdicts">2/);
   assert.match(output['triage-summary'].innerHTML, /2 verdicts \(including rechecks\)/);
   repo.efforts = [{ basisKb: 10, rows: [{ model: 'claude-opus-5-5', effort: 'high', usdPer100Kb: 1, confirmedRecall: .3 }] }];
   const html = await picker(data, 'cheap', false, 'Rust');
@@ -341,4 +352,32 @@ test('effort summaries separate pending issues and manual verdicts and require b
   const out = await renderSite(data, ['effort-body','prov-sum','prov-effort','prov-effort-desc','prov-table','prov-prec-note']);
   assert.match(out['effort-body'].children[0].innerHTML, /unresolved findings.*25 findings confirmed earlier by hand/);
   assert.match(out['prov-effort'].innerHTML, /merged.*data-l="wall">–<\/td>/);
+});
+
+test('current manual confirmation and severity take precedence over an earlier unsure task', (t) => {
+  const data = exportFixture(t, {}, (db) => {
+    db.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
+      VALUES (1,'rev','a','a','{"model":"codex:a"}','done','2026-12-02','2026-12-02');
+      INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,state) VALUES (1,'a.js','sha','100644',110000,'js','reviewed');
+      INSERT INTO findings(id,fingerprint,first_scan,last_scan,commit_sha,path,line,severity,category,title,created,updated)
+        VALUES (1,'a',1,1,'rev','a.js',1,'low','logic','first','2026-12-02','2026-12-02');
+      INSERT INTO seen(finding_id,scan_id,severity) VALUES (1,1,'low');
+      INSERT INTO stage_jobs(id,scan_id,commit_sha,type,target,selection_json,config_json,status,created,updated)
+        VALUES(1,1,'rev','bugs','triage','[]','{}','completed','2026-12-02','2026-12-02');
+      INSERT INTO stage_tasks(id,job_id,scan_id,finding_id,stage,config_hash,config_json,state,created,updated)
+        VALUES(1,1,1,1,'triage','hash','{}','completed','2026-12-02','2026-12-02');
+      INSERT INTO stage_job_items VALUES(1,1,'triage',1);
+      INSERT INTO stage_results VALUES(1,'{"verdict":"unsure","severity":"low"}','2026-12-02');
+      UPDATE findings SET triage='confirmed',severity='high',updated='2026-12-03' WHERE id=1;`);
+  });
+  const [scan] = data.repos[0].scans;
+  assert.deepEqual([scan.confirmed, scan.confirmedSeverity.high, scan.triage.confirmed], [1, 1, 1]);
+});
+
+test('picker keeps OpenCode configuration redacted without emitting incomplete commands', async () => {
+  const raw = source();
+  Object.assign(raw.repos[0].efforts[0].rows[0], { model: 'opencode:private/sonnet', effort: 'thinking', usdPer100Kb: 1 });
+  const html = await picker(anonymizeSiteData(raw), 'cheap');
+  assert.match(html, /full provider\/model identifier/);
+  assert.doesNotMatch(html, /profile register|--model opencode:|private/);
 });

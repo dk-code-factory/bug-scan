@@ -125,17 +125,17 @@ function hasSample(cwd, calibration) {
   return r.status === 0 && r.stdout === 'blob\n'.repeat(files.length);
 }
 
-// A later revision may own the mutable findings row. Prefer completed tasks
-// attached to this scan (including reused tasks), ordered by the task itself.
+// The latest occurrence owns the mutable row, including any manual corrections.
+// Older scans use their attached tasks (including reuse), ordered by task ID.
 function scanVerdicts(db, scanId) {
   const results = new Map(db.prepare(`SELECT i.finding_id, r.payload_json FROM stage_jobs j
     JOIN stage_job_items i ON i.job_id=j.id JOIN stage_results r ON r.task_id=i.task_id
     WHERE j.scan_id=? AND i.stage='triage' ORDER BY i.task_id`).all(scanId)
     .map((x) => [x.finding_id, JSON.parse(x.payload_json)]));
   const verdicts = new Map();
-  for (const f of db.prepare(`SELECT f.id, f.severity, f.triage, f.confirmation, f.commit_sha=s.commit_sha current
+  for (const f of db.prepare(`SELECT f.id, f.last_scan, f.severity, f.triage, f.confirmation, f.commit_sha=s.commit_sha current
       FROM seen x JOIN findings f ON f.id=x.finding_id JOIN scans s ON s.id=x.scan_id WHERE x.scan_id=?`).all(scanId)) {
-    const result = results.get(f.id);
+    const result = f.current && f.last_scan === scanId ? null : results.get(f.id);
     const triage = result ? ({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[result.verdict]
       : f.current ? f.triage : 'open';
     const confirmed = ['confirmed','fixed','wontfix'].includes(triage) || (!result && f.current && f.confirmation === 'confirmed');
@@ -363,7 +363,7 @@ function exportStore(key, home) {
       const realW = clusters.filter((k) => k.confirmed).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
       const gotW = mine.filter((k) => k.confirmed).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
       return {
-        id: x.id, model: sc.model || x.model, effort: sc.effort, findings: x.findings, severity, confirmedSeverity, unique: x.unique, share: round(x.share),
+        id: x.id, model: sc.model || x.model, effort: sc.effort, kb: bytes / 1024, findings: x.findings, severity, confirmedSeverity, unique: x.unique, share: round(x.share),
         confirmed: x.confirmed, falsePositive: x.falsePositive, untriaged: x.findings - x.confirmed - x.falsePositive,
         precision: round(x.precision), confirmedRecall: realW ? round(gotW / realW) : null,
         highPlus: mine.filter((k) => k.severity === 'critical' || k.severity === 'high').length,
