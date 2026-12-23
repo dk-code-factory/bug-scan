@@ -1355,6 +1355,48 @@ test('a reverted blob is reviewed again and its returning finding becomes visibl
   assert.equal(JSON.parse(f.run(['query', '--format', 'json'])).length, 1);
 });
 
+test('apply-plan rejects error JSON replies instead of caching an empty plan', (t) => {
+  const f = fixture(t, { 'src/a.js': 'const a=1;\n' });
+  f.profile();
+  const scan = f.start();
+  const r = f.cmd(['apply-plan', scan], { error: 'refused' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /planner returned an error/);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', scan)[0].plan_json, null);
+  f.drain(scan, []);
+  f.exec(`UPDATE scans SET plan_json='{"error":"refused"}'`);
+  assert.match(f.cmd(['repeat', scan]).stderr, /failed planner response/);
+});
+
+test('review submission and headless lanes reject refusal JSON with error keys', (t) => {
+  const f = fixture(t, { 'src/a.js': 'const a=1;\n' });
+  f.profile('p', ['--model', 'codex:gpt-test']);
+  const scan = f.start('p');
+  const claimed = f.run(['claim', scan, '--owner', 'probe']);
+  const chunk = Number(claimed.match(/^CHUNK (\d+)/)[1]);
+  const sub = f.cmd(['submit', scan, chunk, '--owner', 'probe'], { 'src/a.js': [], error: 'No review was performed.' });
+  assert.notEqual(sub.status, 0);
+  assert.match(sub.stderr, /reviewer returned an error/);
+  assert.equal(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'", scan)[0].state, 'in_progress');
+  for (const extra of [{ error: false }, { error: { toString: null } }, { other: [] }, { './src/a.js': [] }]) {
+    const rejected = f.cmd(['submit', scan, chunk, '--owner', 'probe'], { 'src/a.js': [], ...extra });
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr, /reviewer returned an error|not in chunk|duplicate key/);
+  }
+  f.run(['release', scan, '--owner', 'probe']);
+
+  t.after(installRunner(f, 'codex', `
+    if (process.argv.includes('--version')) { console.log('codex-fixture'); process.exit(0); }
+    const repair = require('node:fs').readFileSync(0, 'utf8').includes('Fix only what the validator rejected');
+    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message',
+      text: JSON.stringify(repair ? { 'src/a.js': [] } : { 'src/a.js': [], error: 'No review was performed.' }) } }));
+    console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 20 } }));
+  `));
+  const out = f.run(['run', scan, '--concurrency', 1]);
+  assert.match(out, /reviewer returned an error/);
+  assert.equal(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'", scan)[0].state, 'pending');
+});
+
 test('superseded and void chunks cannot submit late results (#42)', (t) => {
   const f = fixture(t); f.profile(); const old = f.start();
   const c = Number(f.run(['claim', old]).match(/^CHUNK (\d+)/)[1]);
@@ -2953,37 +2995,4 @@ test('codex network triage and full modes isolate repo under /tmp and leave non-
   const claudeSeen = JSON.parse(fs.readFileSync(claudeCap, 'utf8'));
   assert.equal(fs.realpathSync(claudeSeen.cwd), realRepo);
   assert.ok(claudeSeen.prompt.includes(f.repo));
-});
-
-test('apply-plan rejects error JSON replies instead of caching an empty plan', (t) => {
-  const f = fixture(t, { 'src/a.js': 'const a=1;\n' });
-  f.profile();
-  const scan = f.start();
-  const r = f.cmd(['apply-plan', scan], { error: 'refused' });
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /planner returned an error/);
-  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', scan)[0].plan_json, null);
-});
-
-test('review submission and headless lanes reject refusal JSON with error keys', (t) => {
-  const f = fixture(t, { 'src/a.js': 'const a=1;\n' });
-  f.profile('p', ['--model', 'codex:gpt-test']);
-  const scan = f.start('p');
-  const claimed = f.run(['claim', scan, '--owner', 'probe']);
-  const chunk = Number(claimed.match(/^CHUNK (\d+)/)[1]);
-  const sub = f.cmd(['submit', scan, chunk, '--owner', 'probe'], { 'src/a.js': [], error: 'No review was performed.' });
-  assert.notEqual(sub.status, 0);
-  assert.match(sub.stderr, /reviewer returned an error/);
-  assert.equal(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'", scan)[0].state, 'in_progress');
-  f.run(['release', scan, '--owner', 'probe']);
-
-  t.after(installRunner(f, 'codex', `
-    if (process.argv.includes('--version')) { console.log('codex-fixture'); process.exit(0); }
-    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message',
-      text: JSON.stringify({ 'src/a.js': [], error: 'No review was performed.' }) } }));
-    console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 20 } }));
-  `));
-  const out = f.run(['run', scan, '--concurrency', 1]);
-  assert.match(out, /reviewer returned an error/);
-  assert.notEqual(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'", scan)[0].state, 'done');
 });

@@ -1632,6 +1632,8 @@ function cmdRepeat(a) {
   const d = db();
   let scan;
   if (commit === src.commit_sha) {
+    if (!isPerf(src) && src.plan_json && JSON.parse(src.plan_json)?.error)
+      die('cannot repeat a failed planner response; start a new scan with --replan');
     opts.replay = true;
     scan = tx(() => {
       const r = d.prepare(`INSERT INTO scans(commit_sha,profile_name,profile_hash,profile_id,label,options_json,run_json,plan_json,dirset_hash,status,created,updated)
@@ -1763,7 +1765,7 @@ function cmdPlanContext(a) {
 
 function applyPlan(scan, plan) {
   if (isPerf(scan) || plan.targets || plan.paths) throw new PlanError('performance discovery uses perf discovery-submit; bug plans cannot be adopted');
-  if (plan.error) throw new PlanError(`planner returned an error instead of a plan: ${String(plan.error).slice(0, 200)}`);
+  if (plan.error) throw new PlanError(`planner returned an error instead of a plan`);
   if (hasClaimedChunks(scan.id)) throw new PlanError(`scan ${scan.id} has claimed chunks — finish or release them before applying a plan`);
   const d = db();
   const all = d.prepare('SELECT path,state,reason,blob_sha,reuse_scan_id FROM files WHERE scan_id=?').all(scan.id);
@@ -2056,6 +2058,18 @@ function cmdRelease(a) {
   out(`released ${count} chunk(s)`);
 }
 
+function batchKeyError(batch, keys, chunkId) {
+  if (Object.hasOwn(batch, 'error') && !keys.has('error')) return 'reviewer returned an error instead of findings';
+  const seen = new Set();
+  for (const key of Object.keys(batch)) {
+    const path = key.replace(/^\.\//, '');
+    if (!keys.has(path)) return `unexpected key not in chunk ${chunkId}: ${key}; expected keys: ${[...keys].join(', ')}`;
+    if (seen.has(path)) return `duplicate key for ${path} in chunk ${chunkId}`;
+    seen.add(path);
+  }
+  return null;
+}
+
 function cmdSubmit(a) {
   const [sid, cid] = a.pos;
   const scanId = Number(sid), chunkId = Number(cid);
@@ -2073,13 +2087,12 @@ function cmdSubmit(a) {
     if (!ch) die(`chunk ${chunkId} is not part of scan ${scanId}`);
     const itemsByKey = new Map(JSON.parse(ch.items_json).map((it) => [it.slice !== undefined ? `${it.path}#${it.slice}` : it.path, it]));
     const keys = new Set(itemsByKey.keys());
-    if (arr.error && !keys.has('error')) die(`reviewer returned an error instead of findings: ${String(arr.error).slice(0, 200)}`);
-    const bad = Object.keys(arr).filter((k) => !keys.has(k) && !keys.has(k.replace(/^\.\//, '')));
-    if (bad.length) die(`not in chunk ${chunkId}: ${bad.join(', ')}; expected keys: ${[...keys].join(', ')}`);
+    const error = batchKeyError(arr, keys, chunkId);
+    if (error) die(error);
     for (const [k, v] of Object.entries(arr)) {
       if (!Array.isArray(v)) die(`value for ${k} must be an array`);
     }
-    const missing = [...keys].filter((k) => !(k in arr));
+    const missing = [...keys].filter((k) => !Object.hasOwn(arr, k) && !Object.hasOwn(arr, './' + k));
     // one transaction for the whole chunk: a file rejected later (die exits without COMMIT) leaves the
     // earlier files unrecorded too, so the resubmitted object is not counted or inserted twice
     tx(() => {
@@ -5780,7 +5793,8 @@ async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, shape, check,
       if (s.ok) return { ok: true, json: j, out: s.out };
       err = s.err;
     }
-    if (produce || attempt >= 1 || STOPPING) {
+    if (err?.fatal || produce || attempt >= 1 || STOPPING) {
+      err = err?.fatal || err;
       recordDiagnostic({key:`reply:${kind}:${ctx.scanId || ctx.triageRunId || ''}:${unit}:${crypto.randomUUID()}`,phase:kind,code:'invalid_result',message:err,scanId:ctx.scanId || null,jobId:ctx.stageJob?`job-${ctx.stageJob}`:null});
       return { ok: false, error: err, invalidReply: true };
     }
@@ -5865,11 +5879,10 @@ async function reviewLanes(scanId, ctx, lanes) {
         shape: 'object {"<path>": [findings], ...}',
         check: (j) => {
           if (typeof j !== 'object' || Array.isArray(j)) return 'expected a JSON object keyed by file path';
-          const expected = new Set(keys);
-          if (j.error && !expected.has('error')) return `reviewer returned an error instead of a review: ${String(j.error).slice(0, 200)}`;
-          const extra = Object.keys(j).filter((k) => !expected.has(k) && !expected.has(k.replace(/^\.\//, '')));
-          if (extra.length) return `unexpected keys: ${extra.join(', ')} (expected only: ${keys.join(', ')})`;
-          const missing = keys.filter((k) => !(k in j));
+          const error = batchKeyError(j, new Set(keys), chunkId);
+          // A formatting-only retry cannot establish whether a review actually took place.
+          if (error) return { fatal: error };
+          const missing = keys.filter((k) => !Object.hasOwn(j, k) && !Object.hasOwn(j, './' + k));
           return missing.length ? `missing keys: ${missing.join(', ')} (give [] for a clean file)` : null;
         } });
       INFLIGHT.chunks.delete(chunkId);
