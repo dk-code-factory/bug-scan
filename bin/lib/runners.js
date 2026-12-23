@@ -15,6 +15,9 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { envValue } = require('./identity');
+const SUBMISSION_CONFIG = require('./submission-config');
+const submissionConfigs = new Set();
+process.once('exit', () => { for (const config of submissionConfigs) config.cleanup(); });
 
 // Read-only shell command prefixes reviewers may run; `gh` read subcommands for issue search during triage.
 // Prefix rules cannot constrain flags, so every command listed must be safe with ANY arguments: no
@@ -755,18 +758,28 @@ function killTree(child, sig) {
 
 /**
  * Run one agent. Resolves (never rejects) with {ok, text, usage, costUsd, model, exit, error, ms, pid}.
- * Starts the child synchronously before returning the promise. Assessment admission relies on this ordering.
+ * Submission workers initialize their required bridge before the final admission check and spawn.
+ * Optional spawnTransaction synchronously wraps that check and fork in the executor's lock.
  */
-function runAgent({ runner, model, effort, prompt, cwd, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput }) {
+async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories = [], full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput, beforeSpawn, spawnTransaction, submission }) {
   const r = RUNNERS[runner];
   const bin = binOf(runner);
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
+  let submissionConfig=null;
+  try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission,{repository:cwd,sourceDirectories}); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
+  catch(e) { if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);} return {ok:false,error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
+  if(submissionConfig?.cwd) {
+    prompt+=runner==='gemini' ? `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`
+      : `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
+    cwd=submissionConfig.cwd;
+  }
   prompt = readOnlyPrompt(runner, prompt, full);
   let codexMount = null;
   if (runner === 'codex') {
     try {
       codexMount = codexRepoMount(cwd, { writable: !!full });
     } catch (e) {
+      if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);}
       return Promise.resolve({ ok: false, error: e.message, exit: null, ms: 0 });
     }
     cwd = codexMount.mountDir;
@@ -791,6 +804,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
     cwd = scratch;
   }
   const cleanup = () => {
+    if(submissionConfig) { submissionConfig.cleanup(); submissionConfigs.delete(submissionConfig); }
     if (codexMount) { try { codexMount.unmount(); } catch (e) { /* best effort */ } }
     if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true }); } catch (e) { /* already gone */ } networkScratchDirs.delete(scratch); }
     if (promptFile) { try { fs.unlinkSync(promptFile); } catch (e) { /* already gone */ } }
@@ -798,7 +812,24 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
   };
   const o = { prompt: p, model, effort, cwd, full, network, extra };
   let args = r.argv(o);
+  if(submissionConfig) {
+    // Keep the positional prompt last for Codex and OpenCode.
+    const inject=[...submissionConfig.args];
+    if(runner==='claude' && !full) {
+      const existing=args.indexOf('--allowedTools'),added=inject.indexOf('--allowedTools');
+      if(existing>=0 && added>=0){args[existing+1]+=','+inject[added+1];inject.splice(added,2);}
+    }
+    args.splice(runner==='codex' || runner==='opencode' ? args.length-1 : args.length,0,...inject);
+  }
   let env = { ...process.env, ...(r.env ? r.env(o) : {}) };
+  if(submissionConfig) {
+    // OpenCode permissions must include both its established read tools and the new tools.
+    if(runner==='opencode') {
+      const base=JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}'), added=JSON.parse(submissionConfig.env.OPENCODE_CONFIG_CONTENT);
+      const permission={...base.agent?.['bug-scan-review']?.permission,...added.agent['bug-scan-review'].permission};
+      Object.assign(env,submissionConfig.env,{OPENCODE_CONFIG_CONTENT:JSON.stringify({...base,mcp:added.mcp,agent:{...base.agent,'bug-scan-review':{...base.agent?.['bug-scan-review'],permission}}}),OPENCODE_PERMISSION:JSON.stringify(permission)});
+    } else Object.assign(env,submissionConfig.env);
+  }
   if (codexMount) {
     args = args.map((arg) => replacePathVariants(arg, codexMount.origPaths, codexMount.mountDir));
     env = scrubCodexEnv(env, codexMount.origPaths, codexMount.mountDir, cwd);
@@ -807,8 +838,18 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
   return new Promise((res) => {
     let child, sin = null;
     try {
-      sin = r.stdin ? stdinFd(prompt) : null;
-      child = spawn(bin, args, { cwd, env, detached: true, stdio: [sin ? sin.fd : 'ignore', 'pipe', 'pipe'] });
+      // The executor may hold its ownership lock through the synchronous fork.
+      // Required MCP initialization above must finish before entering that lock.
+      const launch = () => {
+        const denied=beforeSpawn?.();
+        if(denied) return denied;
+        sin = r.stdin ? stdinFd(prompt) : null;
+        child = spawn(bin, args, { cwd, env, detached: true, stdio: [sin ? sin.fd : 'ignore', 'pipe', 'pipe'] });
+        return null;
+      };
+      const denied=spawnTransaction ? spawnTransaction(launch) : launch();
+      // Commit admission-side stop records even when no worker may launch.
+      if(denied) throw Error(denied);
       child.birthIdentity = processIdentity(child.pid);
       if (process.platform === 'linux') {
         child.outputPipes = new Set();
@@ -871,7 +912,7 @@ function runAgent({ runner, model, effort, prompt, cwd, full = false, network = 
       const rawText = parsed.text || '';
       const text = codexMount ? replacePathVariants(rawText, [codexMount.mountDir], codexMount.origResolved) : rawText;
       const error = failure || errMsg || parsed.error || (code !== 0 ? `exit ${code}: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : null);
-      res({ ok: code === 0 && !!text && !error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
+      res({ ok: code === 0 && (!!submission || !!text) && !error, processOk: code === 0 && !error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
         model: parsed.model || model || null, exit: code, error, ms: Date.now() - t0, pid: child.pid, stderrTail: stderr.slice(-2000) });
     };
     child.on('error', (e) => done(null, e.message));

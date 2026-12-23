@@ -1,4 +1,5 @@
 'use strict';
+const SCHEMAS=require('./submission-schemas');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -470,8 +471,12 @@ function create(h) {
   const state = (id) => db().prepare('SELECT * FROM perf_scans WHERE scan_id=?').get(id);
   function sourceMirror(scan) {
     if (scanSpec(scan).runner !== 'opencode') return '';
-    // OpenCode intentionally has no shell. Materialize pinned tracked regular text files in the
-    // scanner's cache so native read tools can inspect callers without reading a different HEAD.
+    const dest=sourceDirectory(scan);
+    return `Pinned-source mirror: ${dest}. Use native read/glob/grep tools there; no shell or Git execution is needed. Never read target source from another checkout revision.`;
+  }
+  function sourceDirectory(scan) {
+    // Materialize pinned tracked regular text files for workers using native read tools,
+    // so scratch workspaces can inspect callers without reading a different HEAD.
     const base = path.join(h.stateDir(), 'perf-sources');
     const dest = path.join(base, scan.commit_sha);
     if (!fs.existsSync(dest)) {
@@ -489,7 +494,7 @@ function create(h) {
         try { fs.renameSync(tmp, dest); } catch (e) { if (!['EEXIST', 'ENOTEMPTY'].includes(e.code)) throw e; }
       } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
     }
-    return `Pinned-source mirror: ${dest}. Use native read/glob/grep tools there; no shell or Git execution is needed. Never read target source from another checkout revision.`;
+    return dest;
   }
   const readAt = (scan) => {
     if (!sourceTrees.has(scan.commit_sha)) sourceTrees.set(scan.commit_sha, new Map(h.lsTree(scan.commit_sha).map((f) => [f.path, f.sha])));
@@ -730,52 +735,17 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
           }
         }
       }
-      // Each attempt independently confirms the finding and assesses solutions. One bounded fresh
-      // attempt can correct a rejected reply; never use a JSON-only repair agent or relax validation.
-      for (let attempt = 0; attempt < 2; attempt++) {
-        let r;
-        try {
-          r = await agentCall({ ctx: { ...ctx, scanId: scan.id, ownsWork: () => !!db().prepare(
-            "SELECT 1 FROM perf_details WHERE scan_id=? AND finding_id=? AND owner=? AND state IN ('confirming','alternatives')"
-          ).get(scan.id, detail.finding_id, owner), onOutput: (text) => {
-            if (text.includes('ASSESSING_ALTERNATIVES')) db().prepare("UPDATE perf_details SET state='alternatives' WHERE scan_id=? AND finding_id=? AND owner=? AND state='confirming'").run(scan.id, detail.finding_id, owner);
-          } }, prompt: assessmentPrompt(scan, detail), kind: 'assessment', unit: detail.finding_id });
-          const emptyReply = r.exit === 0 && r.text === '' && !r.error;
-          if (!r.ok && !emptyReply) throw new Error(r.error || 'assessment runner failed');
-        } catch (e) {
-          if (attempt) throw new Error(`${detail.error}\nCorrection runner did not complete: ${e.message}`);
-          throw e;
-        }
-        const artifact = path.join(artifacts, `${detail.finding_id}-${specHash(owner)}${attempt ? '-correction' : ''}.json`);
-        fs.mkdirSync(artifacts, { recursive: true });
-        const temporary = `${artifact}.${process.pid}.tmp`;
-        fs.writeFileSync(temporary, JSON.stringify({ context_key: contextKey(scan), finding: detail.finding_id, text: r.text, saved: now() }), { mode: 0o600 });
-        fs.renameSync(temporary, artifact);
-        let assessment;
-        try {
-          if (r.text === '') throw new Error('assessment reply is empty');
-          assessment = extractAssessment(r.text);
-          if (assessment == null) throw new Error('assessment reply must contain a complete JSON object');
-          validateAssessment(assessment, read, scanSpec(scan).performance.assessmentVersion, { locate: true });
-        } catch (e) {
-          const feedback = [...new Set([detail.error, e.message].filter(Boolean).flatMap((message) => message.split('\n')))].join('\n');
-          if (attempt || h.stopping()) throw new Error(feedback);
-          const retry = tx((d) => {
-            const current = getScan(scan.id);
-            if (current.status !== 'active') return false;
-            const why = h.limitReason(current);
-            if (why) { setScanStatus(scan.id, 'stopped'); h.cfgSet(`stop_reason:${scan.id}`, why); return false; }
-            return d.prepare("UPDATE perf_details SET state='confirming',error=?,updated=? WHERE scan_id=? AND finding_id=? AND owner=? AND state IN ('confirming','alternatives')")
-              .run(feedback, now(), scan.id, detail.finding_id, owner).changes > 0;
-          });
-          if (!retry) throw new Error(feedback);
-          detail = { ...detail, error: feedback };
-          h.log(`assessment #${detail.finding_id}: validation failed; retrying once with feedback: ${e.message}`);
-          continue;
-        }
-        submitAssessment(scan, detail.finding_id, owner, assessment, read);
-        return;
-      }
+      const ownsAssessment=()=>(!ctx.ownsWork || ctx.ownsWork()) && !!db().prepare("SELECT 1 FROM perf_details WHERE scan_id=? AND finding_id=? AND owner=? AND state IN ('confirming','alternatives')").get(scan.id,detail.finding_id,owner);
+      const r=await agentCall({ctx:{...ctx,scanId:scan.id,ownsWork:ownsAssessment},prompt:assessmentPrompt(scan,detail),kind:'assessment',unit:detail.finding_id,
+        submission:{owner,progress:(phase)=>{
+          if(phase==='alternatives') db().prepare("UPDATE perf_details SET state='alternatives' WHERE scan_id=? AND finding_id=? AND owner=? AND state='confirming'").run(scan.id,detail.finding_id,owner);
+        },tasks:[{id:detail.finding_id,schema:SCHEMAS.assessment,
+          owns:ownsAssessment,
+          submit:(assessment)=>{
+            validateAssessment(assessment,read,scanSpec(scan).performance.assessmentVersion,{locate:true});
+            submitAssessment(scan,detail.finding_id,owner,assessment,read); return assessment;
+          }}]}});
+      if(!r.ok) throw Error(r.error || 'assessment submission failed');
     } catch (e) {
       db().prepare("UPDATE perf_details SET state='failed',error=?,owner=NULL,updated=? WHERE scan_id=? AND finding_id=? AND owner=?")
         .run(e.message, now(), scan.id, detail.finding_id, owner);
@@ -788,6 +758,14 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const key = contextKey(scan);
     const eligible = new Set(db().prepare("SELECT path FROM files WHERE scan_id=? AND (state!='excluded' OR reason='performance: not selected')").all(scan.id).map((f) => f.path));
     const parse = (text) => { const plan=validateDiscovery(RN.extractJson(text),readAt(scan),eligible); if (scanSpec(scan).performance.areaVersion && !Array.isArray(plan.areas)) throw Error('discovery requires areas'); return plan; };
+    // Recovery belongs to this scan, including forced runs. Force only bypasses
+    // discoveries from other scans with the same semantic context.
+    const recoveryKey = specHash({ scan:scan.id, discovery:contextKey(scan,performance), component });
+    const recovered = h.recoverSubmission(recoveryKey);
+    if (recovered) {
+      try { return parse(JSON.stringify(recovered)); }
+      catch (e) { h.log(`saved discovery receipt rejected; restarting discovery: ${e.message}`); }
+    }
     if (component && !JSON.parse(scan.options_json).force) {
       const cached = db().prepare('SELECT * FROM perf_discoveries WHERE context_key=?').get(contextKey(scan, performance));
       if (cached) {
@@ -807,24 +785,21 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     if (previous) {
       try { return parse(previous); } catch (e) { error = e.message; }
     }
-    for (let attempt = 0; attempt < 2 && !h.stopping(); attempt++) {
-      const why = h.limitReason(getScan(scan.id));
-      if (why || getScan(scan.id).status !== 'active') throw new Error(why || 'discovery stopped');
-      const prompt = error ? `PERFORMANCE DISCOVERY CORRECTION\nPinned commit: ${scan.commit_sha}\nRepository: ${h.repoRoot()}\n${sourceMirror(scan)}\nYour discovery failed validation: ${error}\nPreserve the discovered functions and complete paths; correct the rejected schema/source evidence. Never silently drop unsupported edges: represent unresolved dispatch explicitly with a reason and source evidence. Edge kind is exactly call|branch|async|recursion|unresolved. Recheck the pinned source if necessary. Never build, test, profile or modify target files. Reply with the corrected complete discovery JSON only.\nFrozen instructions:\n${performance.instructions}\n${SOURCE_ONLY}\nPrevious reply:\n${previous}` : discoveryPrompt(scan, performance);
-      const r = await agentCall({ ctx: { ...ctx, scanId: scan.id }, prompt, kind: error ? 'discovery-fix' : 'discovery', unit: component });
-      if (!r.ok) throw new Error(r.error || 'discovery runner failed');
-      previous = r.text;
-      fs.mkdirSync(path.dirname(artifact), { recursive: true });
-      const temporary = `${artifact}.${process.pid}.tmp`;
-      fs.writeFileSync(temporary, JSON.stringify({ context_key: key, text: previous, saved: now() }), { mode: 0o600 });
-      fs.renameSync(temporary, artifact);
-      try { return parse(previous); } catch (e) { error = e.message; }
-    }
-    throw new Error(error || 'discovery stopped');
+    const r=await agentCall({ctx:{...ctx,scanId:scan.id},prompt:discoveryPrompt(scan,performance)+(error?`\nHistorical discovery rejected: ${error}`:''),kind:'discovery',unit:component,
+      submission:{cacheKey:recoveryKey,tasks:[{id:component || `discovery-${scan.id}`,schema:SCHEMAS.discovery,submit:(payload)=>{
+        const plan=validateDiscovery(payload,readAt(scan),eligible);
+        if(scanSpec(scan).performance.areaVersion && !Array.isArray(plan.areas)) throw Error('discovery requires areas');
+        if(!component) saveDiscovery(scan,plan);
+        else db().prepare('INSERT OR IGNORE INTO perf_discoveries(context_key,commit_sha,snapshot_json,plan_json,plan_hash,source_scan,created) VALUES(?,?,?,?,?,?,?)')
+          .run(contextKey(scan,performance),scan.commit_sha,JSON.stringify(performance),JSON.stringify(plan),specHash(plan),scan.id,now());
+        return plan;
+      }}]}});
+    if(!r.ok) throw Error(r.error || 'discovery submission failed');
+    return r.submitted[0].result;
   }
   async function discover(scan, ctx) {
     const performance = scanSpec(scan).performance;
-    if (performance.strategy !== 'ensemble') { saveDiscovery(scan, await discoverPart(scan, ctx)); return; }
+    if (performance.strategy !== 'ensemble') { const plan=await discoverPart(scan,ctx); if(!state(scan.id).catalog_json) saveDiscovery(scan,plan); return; }
     const components = performance.components;
     if (!Array.isArray(components) || components.length !== STRATEGIES.length || STRATEGIES.some((s) => components.filter((c) => c.strategy === s && typeof c.instructions === 'string' && c.instructions.trim()).length !== 1)) throw new Error('ensemble requires all three frozen component procedures');
     const results = await Promise.allSettled(components.map(async (c) => ({ strategy: c.strategy,
@@ -891,7 +866,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       if (!fs.existsSync(file)) throw new Error(`validated ensemble ${pass.strategy} required before submission; run the scan to complete its independent reviews`);
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (saved.key !== reviewKey(scan, chunk, pass.strategy)) throw new Error(`ensemble ${pass.strategy} does not match the current review context`);
-      const reply = RN.extractJson(saved.text), keys = items.map((it) => it.path);
+      const reply = saved.result ?? RN.extractJson(saved.text), keys = items.map((it) => it.path);
       const findings = pass.units ? validateCoverage(reply, pass.units, pass.checks, pass.read, keys) : reply;
       replies.push(validateReviewCandidates(scan, findings, keys, pass.read));
     }
@@ -902,47 +877,44 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     }
   }
   async function reviewChunk(scan, chunkId, ctx, prompt, keys) {
-    const chunk = db().prepare('SELECT items_json,context_json FROM chunks WHERE scan_id=? AND id=?').get(scan.id, chunkId);
+    const chunk = db().prepare('SELECT items_json,context_json,owner,state FROM chunks WHERE scan_id=? AND id=?').get(scan.id, chunkId);
     const passes = reviewPasses(scan, JSON.parse(chunk.items_json), prompt);
     if (!passes) return agentCall({ ctx, prompt, kind: 'review', unit: chunkId });
     if (!passes.length) return { ok: false, error: 'ensemble chunk has no discovery perspectives' };
     const directory = reviewArtifact(scan, chunkId);
     const results = await Promise.allSettled(passes.map(async (pass) => {
       const file = path.join(directory, `${pass.strategy}.json`), key = reviewKey(scan, chunk, pass.strategy);
-      const parse = (text) => {
-        const reply=RN.extractJson(text);
+      const parse = (reply) => {
         if (!pass.units) return validateReviewCandidates(scan, reply, keys);
         const findings=validateCoverage(reply,pass.units,pass.checks,pass.read,keys);
         pass.coverage=reply.coverage;
         return validateReviewCandidates(scan, findings, keys, pass.read);
       };
       if (fs.existsSync(file)) {
-        try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); if (saved.key === key) return parse(saved.text); } catch (e) { /* fresh independent review */ }
+        try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); if (saved.key === key) return parse(saved.result ?? RN.extractJson(saved.text)); } catch (e) { /* fresh independent review */ }
       }
-      const r = await agentCall({ ctx, prompt: pass.prompt, kind: 'review', unit: `${chunkId}:${pass.strategy}` });
-      if (!r.ok) throw new Error(r.error || 'component review failed');
-      fs.mkdirSync(directory, { recursive: true });
-      let attempt;
-      if (pass.trackAttempts) {
-        const dir=path.join(directory,'attempts'); fs.mkdirSync(dir,{recursive:true});
-        attempt=path.join(dir,`${pass.strategy}-${specHash([key,now(),r.text])}.json`);
-        fs.writeFileSync(attempt,JSON.stringify({ key,strategy:pass.strategy,text:r.text,saved:now(),
-          ...(pass.units ? {coverage_units:pass.units,coverage_checks:pass.checks} : {}) }),{mode:0o600});
+      // Artifact identity is semantic; a paid receipt belongs to this scan.
+      const recoveryKey=specHash({scan:scan.id,review:key});
+      const recovered=h.recoverSubmission(recoveryKey);
+      if(recovered) {
+        const reply=parse(recovered);
+        fs.mkdirSync(directory,{recursive:true});
+        fs.writeFileSync(file,JSON.stringify({key,strategy:pass.strategy,result:recovered,recovered_receipt:true,saved:now(),...(pass.units?{validated_coverage:pass.coverage}:{})}),{mode:0o600});
+        return reply;
       }
-      let reply;
-      try { reply=parse(r.text); }
-      catch (e) {
-        if (attempt) { const record=JSON.parse(fs.readFileSync(attempt,'utf8')); record.validation_error=e.message; fs.writeFileSync(attempt,JSON.stringify(record),{mode:0o600}); }
-        throw e;
-      }
-      const tmp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ key, strategy: pass.strategy, text: r.text, saved: now(),
-        ...(pass.units ? {coverage_units:pass.units,coverage_checks:pass.checks,validated_coverage:pass.coverage} : {}) }), { mode: 0o600 });
-      fs.renameSync(tmp, file);
+      const r=await agentCall({ctx,prompt:pass.prompt,kind:'review',unit:`${chunkId}:${pass.strategy}`,
+        submission:{owner:chunk.owner,cacheKey:recoveryKey,tasks:[{id:`${chunkId}:${pass.strategy}`,schema:pass.units ? {type:'object',required:['findings','coverage'],properties:{findings:SCHEMAS.findings(keys),coverage:{type:'array'}}} : SCHEMAS.findings(keys),
+          owns:()=>!!db().prepare("SELECT 1 FROM chunks WHERE id=? AND scan_id=? AND state='claimed' AND owner=?").get(chunkId,scan.id,chunk.owner),submit:(payload)=>{parse(payload);return payload;}}]}});
+      if(!r.ok) throw Object.assign(Error(r.error || 'component submission failed'),{exhausted:r.submission?.tasks.some((t)=>!t.accepted && t.attempts>=3)});
+      const payload=r.submitted[0].result, reply=parse(payload);
+      fs.mkdirSync(directory,{recursive:true});
+      const record={key,strategy:pass.strategy,result:payload,submission:r.submission,saved:now(),...(pass.units?{coverage_units:pass.units,coverage_checks:pass.checks,validated_coverage:pass.coverage}:{})};
+      if(pass.trackAttempts) {const dir=path.join(directory,'attempts');fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,`${pass.strategy}-${specHash([key,now(),payload])}.json`),JSON.stringify(record),{mode:0o600});}
+      const tmp=`${file}.${process.pid}.tmp`;fs.writeFileSync(tmp,JSON.stringify(record),{mode:0o600});fs.renameSync(tmp,file);
       return reply;
     }));
     const failed = results.find((r) => r.status === 'rejected');
-    return failed ? { ok: false, error: failed.reason.message } : { ok: true, text: JSON.stringify(mergeCandidates(results.map((r) => r.value), keys)) };
+    return failed ? { ok: false, error: failed.reason.message,exhausted:failed.reason.exhausted } : { ok: true, result: mergeCandidates(results.map((r) => r.value), keys) };
   }
   function invalidateReviews(scan, chunkId) {
     if (scanSpec(scan).performance.strategy !== 'ensemble') return;
@@ -955,7 +927,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       try {
         const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
         if (saved.key !== reviewKey(scan, chunk, pass.strategy)) throw new Error('stale review');
-        const reply = RN.extractJson(saved.text);
+        const reply = saved.result ?? RN.extractJson(saved.text);
         validateReviewCandidates(scan, pass.units ? validateCoverage(reply, pass.units, pass.checks, pass.read, keys) : reply, keys, pass.read);
       } catch (e) { fs.rmSync(file, { force: true }); }
     }
@@ -1357,15 +1329,12 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const s = scanSpec(scan);
     const ctx = { scanId: scan.id, runner: s.runner, model: s.model, effort: s.effort, extra: s.runnerArgs };
     const prompt = `PERFORMANCE PATH AUDIT\nIndependently validate each discovered call path at pinned commit ${scan.commit_sha} in repository ${h.repoRoot()}.\nCheck source edges, actual dispatch, repeated product operation and hotness assumptions. Unresolved edges must remain unresolved.\nValidate every edge independently so unresolved side branches do not erase supported core reachability. Include each edge's zero-based index, status and source-supported reason. Validate the root operation too. A path is validated only if all edges are validated; unsupported if its root or an edge is unsupported, otherwise unresolved.\nNever build, test, profile or edit files. Reply with JSON {"paths":[{"id":"path id","status":"validated|unsupported|unresolved","reason":"source facts","root_validated":true,"edges":[{"index":0,"status":"validated|unsupported|unresolved","reason":"source facts"}]}]}, one entry per path.\nDiscovery: ${scan.plan_json}`;
-    const r = await agentCall({ ctx, prompt, kind: 'path-audit', unit: `benchmark-${b.id}` });
-    if (!r.ok) { h.log(`path audit failed: ${r.error}`); return; }
-    const audit = RN.extractJson(r.text), plan = JSON.parse(scan.plan_json);
-    db().prepare('INSERT INTO perf_audit_history(scan_id,protocol_version,plan_hash,response_json,created) VALUES(?,?,?,?,?)')
-      .run(scan.id, 2, state(scan.id).plan_hash, JSON.stringify({ raw: r.text, parsed: audit }), now());
+    const r=await agentCall({ctx,prompt,kind:'path-audit',unit:`benchmark-${b.id}`,submission:{tasks:[{id:`audit-${scan.id}`,schema:SCHEMAS.audit,submit:(audit)=>{
+      const plan=JSON.parse(scan.plan_json);
     const ids = new Set(Array.isArray(audit?.paths) ? audit.paths.map((p) => p.id) : []);
     if (!Array.isArray(audit?.paths) || ids.size !== plan.paths.length || audit.paths.length !== plan.paths.length
       || plan.paths.some((p) => !ids.has(p.id)) || audit.paths.some((p) => !['validated', 'unsupported', 'unresolved'].includes(p.status) || !p.reason)) {
-      h.log('path audit rejected: expected a disposition for every path'); return;
+      throw Error('path audit requires a disposition for every path');
     }
     for (const p of plan.paths) {
       const disposition = audit.paths.find((x) => x.id === p.id);
@@ -1374,7 +1343,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         if (!Array.isArray(disposition.edges) || edgeIds.size !== p.edges.length || disposition.edges.length !== p.edges.length
           || p.edges.some((_, i) => !edgeIds.has(i)) || disposition.edges.some((e) => !['validated','unresolved','unsupported'].includes(e.status) || !e.reason)
           || typeof disposition.root_validated !== 'boolean') {
-          h.log(`path audit rejected: expected every edge and root disposition for ${p.id}`); return;
+          throw Error(`path audit requires every edge and root disposition for ${p.id}`);
         }
         for (const edge of disposition.edges) if (p.edges[edge.index].kind === 'unresolved') edge.status = 'unresolved';
         disposition.status = !disposition.root_validated || disposition.edges.some((e) => e.status === 'unsupported') ? 'unsupported'
@@ -1385,9 +1354,15 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         disposition.reason += '; discovery retains unresolved dispatch';
       }
     }
-    db().prepare('UPDATE perf_trials SET path_audit_json=? WHERE benchmark_id=? AND strategy=? AND round=?')
-      .run(JSON.stringify(audit), b.id, trial.strategy, trial.round);
+
+      db().prepare('INSERT INTO perf_audit_history(scan_id,protocol_version,plan_hash,response_json,created) VALUES(?,?,?,?,?)')
+        .run(scan.id,2,state(scan.id).plan_hash,JSON.stringify({parsed:audit}),now());
+      db().prepare('UPDATE perf_trials SET path_audit_json=? WHERE benchmark_id=? AND strategy=? AND round=?').run(JSON.stringify(audit),b.id,trial.strategy,trial.round);
+      return audit;
+    }}]}});
+    if(!r.ok) h.log(`path audit failed: ${r.error}`);
   }
+
   function benchmarkReport(b) {
     const trials = db().prepare('SELECT * FROM perf_trials WHERE benchmark_id=? ORDER BY round,strategy').all(b.id);
     // Qualified labels vary across agents (notably trait syntax). Match physical regions at this
@@ -1553,7 +1528,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       out(JSON.stringify({ ...summary, strategy_version: strategy_snapshot.version, validated_functions: functions.length, validated_paths: paths.length }));
     }
   }
-  return { initialize, applyDiscovery, state, contextKey, discoveryPrompt, reviewContext, enqueue, finalize, recover, execute,
+  return { initialize, applyDiscovery, state, contextKey, discoveryPrompt, reviewContext, sourceDirectory, enqueue, finalize, recover, execute,
     details, summary, findings, findingView, selectAreas, areas, saveDiscovery, show, paths, command, reviewChunk, invalidateReviews, validateSubmission };
 }
 

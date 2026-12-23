@@ -1,38 +1,17 @@
 export const meta = {
   name: 'bug-scan-bugs',
-  description: 'Execute only the selected stages of a persisted bugs job with independent native workers',
-  whenToUse: 'After explicit advance --prepare; accepts apiVersion, cliPath, repoPath, storePath and jobId',
-  phases: [{ title: 'Selected stages', detail: 'ownership, source validation, cost admission and recovery are enforced by the CLI' }],
+  description: 'Launch one prepared native batch; completion is read from the store by the supervising host',
+  phases: [{title:'Selected stages',detail:'independent investigation and validated CLI submissions'}],
 }
-if (args.apiVersion !== 1 || !args.cliPath || !args.repoPath || !/^job-\d+$/.test(args.jobId || '')) throw Error('Expected {apiVersion:1,cliPath,repoPath,storePath?,jobId}')
-const word = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
-const prefix = `${args.storePath ? `BUGSCAN_HOME=${word(args.storePath)} ` : ''}node ${word(args.cliPath)} -C ${word(args.repoPath)}`
-const command = (argv) => `${prefix} ${argv.map(word).join(' ')}`
-const object = { type: 'object', additionalProperties: true }
-async function inspect() {
-  return agent(`Run exactly ${command(['job','plan',args.jobId,'--json'])}. Return the complete parsed JSON response unchanged. This is bookkeeping; do not investigate findings or start workers.`,
-    {label:`plan ${args.jobId}`,schema:object})
-}
+if(args.batchVersion!==2 || !args.batchId || !args.cliPath || !args.repoPath || !Array.isArray(args.work) || args.type!=='bugs')
+  throw Error('Workflow batch contract changed. Refresh preparation with job batch job-N --json before launching.')
+const word=(s)=>"'"+String(s).replace(/'/g,"'\\''")+"'"
+const prefix=`${args.storePath ? `BUGSCAN_HOME=${word(args.storePath)} ` : ''}node ${word(args.cliPath)} -C ${word(args.repoPath)}`
 phase('Selected stages')
-// Two stages at most, with an extra round for an interrupted/competing native worker.
-for (let round=0;round<3;round++) {
-  const plan=await inspect()
-  if (!plan || plan.error || !plan.work?.length) break
-  if (plan.type !== 'bugs') throw Error('Job type does not match this Workflow')
-  if (plan.work.some((w) => w.runner !== 'claude')) return {apiVersion:1,jobs:[plan],error:{code:'capability_missing',message:'Native Workflow needs Claude stage models; use CLI resume for the frozen runner'},nextActions:[{command:'resume',args:['--job',args.jobId]}]}
-  const queue=[...plan.work]
-  await parallel(Array.from({length:Math.min(plan.execution?.concurrency || 1,queue.length)}, () => async () => {
-    for (;;) {
-      const work=queue.shift(); if (!work) break
-      try {
-        const r=await agent(`Run ${command(work.claimArgs)}. If task is null, return {"submitted":false}. Otherwise read task.prompt and check only the claimed source at its pinned commit. Follow its result contract. Use available native tracker/MCP tools when requested. Submit your JSON result through task.submitArgs (append --file with your result file). Do not run resume, advance, plan or claim a second task. Return {"submitted":true} only after validated submission succeeds.`,
-          {label:`${work.stage} ${args.jobId}`,schema:object,...(work.model?{model:work.model}:{}),...(work.effort?{effort:work.effort}:{})})
-        if (!r?.submitted) await agent(`Run exactly ${command(['job','release',args.jobId,'--owner',work.owner,'--json'])}. Return its JSON.`,{label:'release claim',schema:object})
-      } catch(e) {
-        log(`worker failed: ${String(e?.message || e)}`)
-        await agent(`Run exactly ${command(['job','release',args.jobId,'--owner',work.owner,'--json'])}. Return its JSON.`,{label:'release claim',schema:object})
-      }
-    }
-  }))
-}
-return agent(`Run exactly ${command(['status','--job',args.jobId,'--json'])}. Return its complete JSON response unchanged. Do not request additional stages or approve pending costs.`,{label:`status ${args.jobId}`,schema:object})
+await parallel(args.work.map((work)=>async()=>{
+  try {
+    await agent(`${work.prompt}\nSubmit through this validated CLI command with --file <result-file>:\n${prefix} ${work.submitArgs.map(word).join(' ')}\nRead the receipt. Correct rejected or missing tasks in this session, at most three submissions per unresolved task. Retain accepted siblings. Do not claim additional work or publish issues. Final prose has no effect on completion.`,
+      {label:`${work.stage} ${args.operation}`,...(work.model?{model:work.model}:{}),...(work.effort?{effort:work.effort}:{})})
+  } catch(e) {log(`worker ended: ${String(e?.message || e)}`)}
+}))
+return {batchVersion:2,batchId:args.batchId,operation:args.operation}
