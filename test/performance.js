@@ -234,6 +234,7 @@ test('combined trial filters reflect the displayed recommendation, benefit and L
   assert.equal(retained.id,id);
   assert.equal(retained.benefit.evidence,'unknown');
   assert.equal(list('--recommendation','pending').length,0);
+  assert.equal(list('--recommendation','assessed,retained').length,1);
   assert.equal(list('--benefit-evidence',a.alternatives[0].benefit.evidence).length,0);
   assert.equal(list('--min-loc',0).length,0);
   f.exec("UPDATE perf_details SET assessment_json=json_set(assessment_json,'$.retained_current',json('{}'))");
@@ -1996,6 +1997,7 @@ test('cross-profile fuzzy matches show snippets from the selected scan even with
   assert.equal(JSON.parse(snapshot.payload_json).snippet,revised.trim().split('\n')[1]);
   f.exec(`UPDATE finding_observations SET payload_json=json_set(payload_json,'$.snippet','stale snippet') WHERE scan_id=${middle}`);
   const rows=(...flags)=>JSON.parse(f.run(['perf','findings','--json',...flags]));
+  f.exec(`UPDATE perf_details SET candidate_json=json_remove(candidate_json,'$.snippet') WHERE scan_id=${middle}`);
   const [selected]=rows('--profile','y','--min-confidence','.8');
   assert.equal(selected.scan_id,middle);
   assert.equal(selected.snippet,revised.trim().split('\n')[1]);
@@ -2003,6 +2005,18 @@ test('cross-profile fuzzy matches show snippets from the selected scan even with
   assert.equal(rows('--scan',`${middle},${latest}`,'--min-confidence','.8').length,0);
   const historical=JSON.parse(f.run(['findings','list','--scan',middle,'--json'])).results[0];
   assert.equal(historical.snippet,selected.snippet);
+});
+
+test('saved performance snippets survive an unavailable blob without invoking git cat-file', t => {
+  const f=fixture(t);f.profile();
+  const id=f.start();f.apply(id);f.submit(id,f.claim(id));
+  const trace=path.join(f.dir,'git.trace');
+  f.exec(`UPDATE files SET blob_sha='${'0'.repeat(40)}' WHERE scan_id=${id} AND path='src/a.js'`);
+  const [row]=JSON.parse(f.run(['perf','findings','--scan',id,'--limit',1,'--json'],null,{GIT_TRACE:trace}));
+  assert.equal(row.snippet,source.trim().split('\n')[1]);
+  const commands=fs.readFileSync(trace,'utf8');
+  assert.match(commands,/ls-tree/);
+  assert.doesNotMatch(commands,/cat-file blob/);
 });
 
 test('explicit retention supersedes a preferred proposal and unresolved retention shows its investigation', t => {

@@ -1112,16 +1112,17 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const alt = p?.alternatives.find((x) => x.id === recommendation.alternative_id);
     const file = p && db().prepare('SELECT blob_sha,unit FROM files WHERE scan_id=? AND path=?').get(p.scan_id, r.path);
     const blob = file?.blob_sha;
-    // Legacy snapshots can contain a different profile's merged snippet.
-    let snippet = null;
-    if (blob && o?.line) {
+    const saved = p && db().prepare('SELECT candidate_json FROM perf_details WHERE scan_id=? AND finding_id=?').get(p.scan_id, r.id)?.candidate_json;
+    const candidate = saved ? JSON.parse(saved) : null;
+    // Only legacy candidates need a blob read. Their observation snapshots
+    // can contain a different profile's merged snippet.
+    let snippet = candidate?.snippet ?? null;
+    if (snippet === null && blob && o?.line) {
       try { snippet = h.lineText(blob, o.line) || null; }
       catch { /* The pinned object may no longer be available locally. */ }
     }
     const snapshot = p && db().prepare('SELECT payload_json FROM finding_observations WHERE scan_id=? AND finding_id=?').get(p.scan_id,r.id);
     const observed = snapshot && JSON.parse(snapshot.payload_json);
-    const saved = p && db().prepare('SELECT candidate_json FROM perf_details WHERE scan_id=? AND finding_id=?').get(p.scan_id, r.id)?.candidate_json;
-    const candidate = saved ? JSON.parse(saved) : null;
     return { ...r, ...o, performance: p, scan_id: p?.scan_id ?? null, commit_sha: p?.commit_sha ?? r.commit_sha,
       blob_sha: p ? blob ?? null : r.blob_sha,
       unit: file?.unit ?? null, snippet,

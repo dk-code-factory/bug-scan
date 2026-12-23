@@ -128,6 +128,18 @@ test('recommendation filters match completed review projections before alternati
     }
   }
 });
+test('performance severity uses the observation even when review impact differs', t => {
+  const f=fixture(t);f.profile();const id=f.start();f.apply(id);
+  f.submit(id,f.claim(id),[{...candidate,severity:'low'}]);
+  api(f,['advance','--scan',id,'--all-ready','--to','end']);
+  const list=(severity)=>api(f,['findings','list','--scan',id,'--severity',severity,'--recommendation','assessed,retained']);
+  const [row]=list('low').results;
+  assert.equal(row.severity,'low');
+  assert.equal(row.impact,'high');
+  assert.equal(list('high').count,0);
+  const invalid=f.cmd(['findings','list','--scan',id,'--recommendation','assessed,bad','--json']);
+  assert.equal(JSON.parse(invalid.stdout).error.code,'invalid_filter');
+});
 test('retention belongs to alternatives even when historical reviews included it', t => {
   const {f,id}=ready(t);
   const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
