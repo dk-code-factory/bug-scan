@@ -3088,3 +3088,42 @@ test('plan-context --reply omits apply-plan CLI command for headless planners', 
   assert.doesNotMatch(headless, /apply-plan|BUGSCAN_HOME|bug-scan\.js/);
   assert.match(headless, /Reply with exactly one JSON object with this shape:/);
 });
+
+test('codex scan workers omit typeList while non-codex scans and codex triage keep it', (t) => {
+  const f = fixture(t, { 'src/a.js': 'const a = null;\nconsole.log(a.x);\n' });
+  f.profile('codex-scan', ['--model', 'codex:gpt-test']);
+  f.profile('claude-scan', ['--model', 'opus']);
+
+  const codexScan = f.start('codex-scan');
+  const codexInline = f.run(['claim', '--inline', '--rules', '--reply', codexScan, '--owner', 'cx1']);
+  assert.doesNotMatch(codexInline, /type: exactly one of/);
+  assert.doesNotMatch(codexInline, /injection, authn\/authz/);
+  assert.doesNotMatch(codexInline, /"type":"<type>"/);
+  assert.doesNotMatch(codexInline, /fixed types listed/);
+  assert.match(codexInline, /category: your own short free-form tag/);
+  f.run(['release', codexScan, '--owner', 'cx1']);
+
+  const codexFile = f.run(['claim', '--rules', codexScan, '--owner', 'cx2']);
+  assert.doesNotMatch(codexFile, /type: exactly one of/);
+  assert.doesNotMatch(codexFile, /injection, authn\/authz/);
+  assert.doesNotMatch(codexFile, /"type":"<type>"/);
+  assert.doesNotMatch(codexFile, /fixed types the claim output lists/);
+  const chunk = Number(codexFile.match(/^CHUNK (\d+)/)[1]);
+  f.run(['submit', codexScan, chunk, '--owner', 'cx2'], {
+    'src/a.js': [{ line: 2, severity: 'high', category: 'nil-deref', title: 'Null dereference on a.x', detail: 'a is null', evidence: 'src/a.js:2', confidence: 0.9 }],
+  });
+  assert.equal(f.sql('SELECT type FROM findings')[0].type, 'crash');
+
+  const claudeScan = f.start('claude-scan', ['--force']);
+  const claudeInline = f.run(['claim', '--inline', '--rules', '--reply', claudeScan, '--owner', 'cl1']);
+  assert.match(claudeInline, /type: exactly one of/);
+  assert.match(claudeInline, /security: injection, authn\/authz/);
+  assert.match(claudeInline, /"type":"<type>"/);
+  assert.match(claudeInline, /fixed types listed/);
+
+  const triageStart = f.run(['auto-triage', 'start', '--scan', codexScan, '--model', 'codex:gpt-test']);
+  const runId = Number(triageStart.match(/auto-triage run (\d+)/)[1]);
+  const triageClaim = f.run(['auto-triage', 'claim', '--rules', '--reply', runId, '--owner', 'tr1']);
+  assert.match(triageClaim, /type: the kind of bug.*exactly one of:/);
+  assert.match(triageClaim, /security: injection, authn\/authz/);
+});

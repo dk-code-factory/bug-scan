@@ -1951,15 +1951,17 @@ function cmdClaim(a) {
     }
   }
   if (dismissedText) emitL(dismissedText);
+  const omitTypeList = scanRunner(scan, spec, so) === 'codex';
   if (a.f.rules) {
     // the default agent (fallback when the plugin agent type is not loaded) has no reviewer instructions;
     // a headless runner agent (--reply) gets the variant that answers instead of submitting. A registered
     // profile carries its own copy, so a plugin upgrade does not change a profile's review.
     const frozen = spec && spec.reviewer ? (a.f.reply ? spec.reviewer.reply : spec.reviewer.agent) : null;
-    const text = frozen || pluginText(a.f.reply ? 'prompts/reviewer.md' : 'agents/reviewer.md');
+    let text = frozen || pluginText(a.f.reply ? 'prompts/reviewer.md' : 'agents/reviewer.md');
+    if (text && omitTypeList && !isPerf(scan)) text = text.replace(/,\s*type\s*\(one of the\s+fixed types[^)]*\)/, '');
     if (text) { emitL('== REVIEWER INSTRUCTIONS =='); emitL(text); }
   }
-  renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emitL });
+  renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, omitTypeList, emitL });
   const text = buf.join('\n');
   db().prepare('UPDATE chunks SET context_json=COALESCE(?,context_json), prompt_sha=? WHERE id=?').run(
     so.replay && prevCtx ? null : JSON.stringify({ ...(isPerf(scan) ? { discovery: perf.state(scanId).plan_hash, callPaths: perf.reviewContext(scan, items) } : {}), unitHint: unit && unit.hint ? unit.hint : null, dismissed: dismissedText || null }),
@@ -1967,8 +1969,19 @@ function cmdClaim(a) {
   out(text);
 }
 
+function scanRunner(scan, spec = scanSpec(scan), so = JSON.parse(scan.options_json)) {
+  return (spec && (spec.runner || (spec.model ? RN.splitModel(spec.model).runner : null)))
+    || (so && (so.runner || (so.model ? RN.splitModel(so.model).runner : null)))
+    || null;
+}
+
 /** Code (inline or as files to read) and the submit/reply instructions of a claimed chunk. */
-function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emitL }) {
+function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, omitTypeList = false, emitL }) {
+  const typeField = omitTypeList ? (isPerf(scan) ? '"type":"performance",' : '') : '"type":"<type>",';
+  const emitTypeAndCategory = () => {
+    if (omitTypeList) emitL('category: your own short free-form tag (e.g. "nil-deref", "fd-leak").');
+    else emitL(`type: exactly one of\n${typeList()}\ncategory: your own short free-form tag (e.g. "nil-deref", "fd-leak").`);
+  };
   if (a.f.inline) {
     const keys = `{${items.map((it) => JSON.stringify(it.slice !== undefined ? `${it.path}#${it.slice}` : it.path) + ': [ ]').join(', ')}}`;
     const submitHelp = () => {
@@ -1979,8 +1992,8 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
         emitL('== SUBMIT (once, after reviewing everything) ==');
         emitL(`${cliPrefix()} submit ${scanId} ${c.id}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''} <<'EOF'\n${keys}\nEOF`);
       }
-      emitL('Each key maps to that file\'s confirmed findings: [] if none, else objects {"line":N,"end_line":N,"severity":"critical|high|medium|low","type":"<type>","category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0}.');
-      emitL(`type: exactly one of\n${typeList()}\ncategory: your own short free-form tag (e.g. "nil-deref", "fd-leak").`);
+      emitL(`Each key maps to that file's confirmed findings: [] if none, else objects {"line":N,"end_line":N,"severity":"critical|high|medium|low",${typeField}"category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0}.`);
+      emitTypeAndCategory();
     };
     const texts = items.map((it) => {
       const lines = catBlob(blobs.get(it.path)).split('\n');
@@ -2019,9 +2032,9 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
     emitL(`- ${it.path}${rng}\n    read: ${how}`);
   }
   emitL('== SUBMIT (once per file/slice above, as soon as you finish it) ==');
-  emitL(`${cliPrefix()} submit ${scanId} ${c.id}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''} --file <path> [--slice <k>] <<'EOF'\n[ {"path":"...","line":N,"end_line":N,"severity":"critical|high|medium|low","type":"<type>","category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0} ]\nEOF`);
+  emitL(`${cliPrefix()} submit ${scanId} ${c.id}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''} --file <path> [--slice <k>] <<'EOF'\n[ {"path":"...","line":N,"end_line":N,"severity":"critical|high|medium|low",${typeField}"category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0} ]\nEOF`);
   emitL('Submit [] for a file with no confirmed issues.');
-  emitL(`type: exactly one of\n${typeList()}\ncategory: your own short free-form tag (e.g. "nil-deref", "fd-leak").`);
+  emitTypeAndCategory();
 }
 
 function normTitle(t) { return String(t).toLowerCase().replace(/[`'"]/g, '').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim(); }

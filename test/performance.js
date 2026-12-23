@@ -380,6 +380,7 @@ test('performance discovery gates planning, validates scope, and records complet
   assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?', id)[0].plan_json, null);
   f.apply(id);
   const claim = f.run(['claim', id, '--inline', '--owner', 'owner']); assert.match(claim, /request.*cost/s); assert.match(claim, /performance.*provisional/s);
+  assert.doesNotMatch(claim, /type: exactly one of/); assert.match(claim, /"type":"performance"/);
   const chunk = Number(claim.match(/^CHUNK (\d+)/)[1]);
   assert.notEqual(f.cmd(['submit', id, chunk, '--owner', 'wrong'], { 'src/a.js': [candidate] }).status, 0);
   assert.notEqual(f.cmd(['submit', id, chunk, '--owner', 'owner'], { 'src/a.js': [{ ...candidate, path: 'src/b.js' }] }).status, 0);
