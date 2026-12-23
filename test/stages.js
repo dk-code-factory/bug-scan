@@ -306,6 +306,34 @@ function candidates(t, type='perf', runner='codex', profileFlags=[]) {
   const ids=f.sql('SELECT finding_id FROM seen WHERE scan_id=? ORDER BY finding_id',id).map(r=>r.finding_id);
   assert.equal(ids.length,3); return {f,id,ids};
 }
+test('stage text searches literal values without matching absent results', t => {
+  const {f,id,ids}=candidates(t,'bugs');
+  const list=()=>api(f,['findings','list','--scan',id,'--text','null']);
+  assert.equal(list().count,0);
+  finishTriage(f,id,ids[0],triageVerdict({note:'Null guard is missing'}));
+  assert.deepEqual(list().results.map(r=>r.id),[ids[0]]);
+});
+test('a later reuse job cannot mask a rerun completed after reuse',t=>{
+  const {f,id,ids:[finding]}=candidates(t,'bugs');
+  const initial=finishTriage(f,id,finding,triageVerdict());
+  const rerun=api(f,triageJobs(f,id,finding,'--prepare','--rerun')).jobs[0];
+  const reuse=api(f,triageJobs(f,id,finding)).jobs[0];
+  assert.equal(reuse.results[0].taskId,initial.results[0].taskId);
+  const task=api(f,['job','claim',rerun.jobId,'--owner','second']).task;
+  api(f,['job','submit',rerun.jobId,task.taskId,'--owner','second'],triageVerdict({severity:'low'}));
+  const result=api(f,['findings','list','--scan',id,'--severity','low']);
+  assert.deepEqual(result.results.map(r=>r.id),[finding]);
+  assert.equal(result.results[0].stages.triage.taskId,task.taskId);
+});
+test('rerunning an inconclusive review clears the blocker on success',t=>{
+  const {f,id}=ready(t);
+  const first=api(f,['advance','--scan',id,'--all-ready'],null,{FAKE_PERF_INCONCLUSIVE:'1'}).jobs[0];
+  assert.equal(first.counts.blocked,1);
+  const retried=api(f,['advance','--scan',id,'--ids',first.selection[0].findingId,'--rerun','--to','end']).jobs[0];
+  assert.equal(retried.status,'completed');
+  assert.equal(retried.results.length,2);
+  assert.equal(retried.counts.blocked,0);
+});
 test('scan runner failure appears in persistent supervisor diagnostics without completing work',t=>{
   const f=fixture(t);
   f.run(['profile','register','bug','--type','bugs','--stage','scan','--prompt','default','--model','codex:m1','--no-plan']);
@@ -939,7 +967,7 @@ test('native cost attribution matches repo/store ownership and leaves missing us
   assert.equal(api(f,['status','--job',j.jobId]).jobs[0].spend.unpricedCalls,1);
   const dir=path.join(f.env.CLAUDE_CONFIG_DIR,'projects','p','s','subagents','workflows','w');fs.mkdirSync(dir,{recursive:true});
   const word=s=>`'${String(s).replace(/'/g,"'\\''")}'`;
-  const prompt=`Run BUGSCAN_HOME=${word(f.env.BUGSCAN_HOME)} node ${word(CLI)} -C ${word(f.repo)} job claim ${j.jobId} --owner native-cost`;
+  const prompt=`${'a'.repeat(70000)} Run BUGSCAN_HOME=${word(f.env.BUGSCAN_HOME)} node ${word(CLI)} -C ${word(f.repo)} job claim ${j.jobId} --owner native-cost`;
   const entries=[{type:'user',message:{content:prompt}},{type:'assistant',timestamp:new Date().toISOString(),message:{id:'m',model:'claude-opus-5-5',usage:{input_tokens:100,output_tokens:20}}}];
   fs.writeFileSync(path.join(dir,'agent-owned.jsonl'),entries.map(e=>JSON.stringify(e)).join('\n'));
   const usage=api(f,['status','--job',j.jobId]).jobs[0].spend;
@@ -1370,6 +1398,9 @@ function mixedNativeJob(t,gate) {
 test('native batch persists admitted work when a later stage awaits approval',t=>{
   const {f,job}=mixedNativeJob(t,'approval'),batch=api(f,['job','batch',job.jobId]);
   assert.equal(batch.work.length,1);assert.equal(batch.work[0].stage,'review');
+  const gate=f.sql("SELECT status,estimate_json FROM cost_stages WHERE operation=? AND stage='alternatives'",job.jobId)[0];
+  assert.equal(gate.status,'pending');
+  assert.equal(JSON.parse(gate.estimate_json).units,2);
   assert.equal(f.sql('SELECT COUNT(*) n FROM native_batches')[0].n,1);
   assert.equal(f.sql("SELECT COUNT(*) n FROM stage_tasks WHERE state='running'")[0].n,1);
   const recovered=api(f,['job','batch-status',job.jobId,batch.batchId]);

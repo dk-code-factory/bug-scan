@@ -656,6 +656,18 @@ test('scan removal rechecks liveness under its write lock (scan 25)', { timeout:
   assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE scan_id=? AND state!='void'", scan)[0].n, 1);
 });
 
+test('native scan executor charges count against the next claim', async t => {
+  const f=fixture(t); f.profile(); const scan=f.start('p',['--max-usd','1']);
+  const dir=path.join(f.env.CLAUDE_CONFIG_DIR,'projects/p/s/subagents/workflows/wf_x');
+  fs.mkdirSync(dir,{recursive:true});
+  await workflow('scan',{cli:CLI,root:f.repo,home:f.store,scanId:scan},async prompt=>{
+    fs.writeFileSync(path.join(dir,'agent-executor.jsonl'),[
+      {type:'user',message:{content:prompt}},
+      {type:'assistant',message:{id:'cost',model:'claude-opus-5-5',usage:{output_tokens:60000}}},
+    ].map(JSON.stringify).join('\n')+'\n');
+  });
+  assert.match(f.run(['claim',scan]),/^NONE \(spend/);
+});
 test('JSON-escaped Workflow paths retain spend attribution and cached costs (scan 25)', (t) => {
   const f = fixture(t, undefined, 'store"with\\escapes'); f.profile(); const scan = f.start('p', ['--max-usd', '1']);
   const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'projects/p/s/subagents/workflows/wf_x'); fs.mkdirSync(dir, { recursive: true });
@@ -1676,7 +1688,7 @@ test('repeated native triage preparation respects occupied lanes',t=>{
   assert.equal(f.sql('SELECT COUNT(*) n FROM triage_groups')[0].n,2);
   for (const n of [1,0]) assert.equal(JSON.parse(f.run(['auto-triage','batch',1,'--json'])).work.length,n);
 });
-test('native legacy triage pins the prepared HEAD for mixed-origin findings and later source reads',t=>{
+test('native legacy triage pins the prepared HEAD for mixed-origin findings and later source reads',async t=>{
   const f=fixture(t);f.profile();
   const firstCommit=f.git('rev-parse','HEAD');f.drain(f.start(),[bug]);
   f.write('src/a.js','function a() { return 2; }\n');const secondCommit=f.commit();
@@ -1694,6 +1706,17 @@ test('native legacy triage pins the prepared HEAD for mixed-origin findings and 
   assert.match(work.prompt,/do not read source from working-tree paths or a later HEAD/);
   assert.match(work.prompt,/#123 \(src\/a.js:1\)/);
   assert.ok(!work.prompt.includes('in the current checkout'));
+  assert.doesNotMatch(work.prompt,/never run bug-scan|final answer is the submission|never.*create files/);
+  assert.match(work.prompt,/RESULT FILE.*taskId.*result.id/);
+  assert.match(work.prompt,/"taskId":1,"result":\{"id":1/);
+  await workflow('auto-triage',batch,async prompt=>{
+    const dir=path.join(f.env.CLAUDE_CONFIG_DIR,'projects/p/s/subagents/workflows/wf_native');
+    fs.mkdirSync(dir,{recursive:true});
+    fs.writeFileSync(path.join(dir,'agent-triage.jsonl'),[
+      {type:'user',message:{content:prompt}},
+      {type:'assistant',timestamp:new Date().toISOString(),message:{id:'cost',model:'claude-opus-5-5',usage:{input_tokens:101,output_tokens:1}}},
+    ].map(JSON.stringify).join('\n')+'\n');
+  });
   f.write('src/a.js','// later report #999\nfunction a() { return 4; }\n');const laterCommit=f.commit();
   assert.notEqual(laterCommit,analysisCommit);
   const saved=JSON.parse(f.sql('SELECT work_json FROM native_batches WHERE id=?',batch.batchId)[0].work_json)[0];
@@ -1702,6 +1725,9 @@ test('native legacy triage pins the prepared HEAD for mixed-origin findings and 
   fs.writeFileSync(resultFile,JSON.stringify([1,2].map(id=>({taskId:id,result:{id,verdict:'real',severity:'high',type:'logic',fix_loc:2,issue:null,issue_search:{},note:`Checked src/a.js at ${analysisCommit}.`}}))));
   assert.equal(JSON.parse(f.run(work.submitArgs.map(arg=>arg==='<result-file>'?resultFile:arg))).accepted,true);
   assert.equal(f.sql('SELECT COUNT(*) n FROM submission_receipts WHERE session_id=?',session.id)[0].n,2);
+  f.run(['cost','replay','--json']);
+  const observed=f.sql("SELECT usage_json FROM cost_observations WHERE operation='triage-1'")[0];
+  assert.equal(JSON.parse(observed.usage_json).input,101);
   assert.equal(f.sql('SELECT commit_sha FROM submission_sessions WHERE id=?',session.id)[0].commit_sha,analysisCommit);
   assert.equal(f.sql('SELECT status FROM triage_runs WHERE id=1')[0].status,'done');
 });

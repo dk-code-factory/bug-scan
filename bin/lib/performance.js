@@ -17,6 +17,11 @@ const DIRECTIONS = {
   'cost-centers': 'Start at expensive repeated operations (allocation, copying, parsing, synchronization, I/O, algorithms) and trace callers back to product operations.',
   bidirectional: 'Independently explore frequent product entry points downwards and expensive repeated operations upwards; reconcile both sets of call paths.',
 };
+function reviewComponents(components, plan, items) {
+  const paths = new Set(items.map((it) => it.path));
+  return components.filter((c) => plan.targets.some((t) => paths.has(t.path)
+    && t.origins?.some((o) => o.strategy === c.strategy && o.selected !== false)));
+}
 function ensembleReview() {
   return { version: 1, windowLines: 240,
     checks: ['copies', 'materialization', 'reuse', 'guards', 'concurrency', 'algorithms', 'io', 'retention'],
@@ -819,8 +824,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       || new Set(protocol.checks).size !== protocol.checks.length || protocol.checks.some((c) => typeof c !== 'string' || !c.trim())
       || typeof protocol.instructions !== 'string' || !protocol.instructions.trim()
       || STRATEGIES.some((s) => typeof protocol.perspectives?.[s] !== 'string' || !protocol.perspectives[s].trim()))) throw new Error('invalid frozen ensemble review protocol');
-    const passes=components.filter((c) => plan.targets.some((t) => items.some((it) => it.path === t.path)
-      && t.origins?.some((o) => o.strategy === c.strategy && o.selected !== false))).map((c) => ({ strategy: c.strategy, trackAttempts:!!protocol,
+    const passes=reviewComponents(components, plan, items).map((c) => ({ strategy: c.strategy, trackAttempts:!!protocol,
       prompt: prompt.replace(original, reviewContext(scan, items, c.strategy)) + `\nIndependent ${c.strategy} review. ${protocol ? protocol.perspectives[c.strategy] : DIRECTIONS[c.strategy]} Review all owned source, including lifecycle, error and background branches; do not assume other passes will find an issue. No other pass's candidates are supplied. ${SOURCE_ONLY}` }));
     if (protocol) {
       const read=readAt(scan), units=coverageUnits(items, read, protocol.windowLines);
@@ -1532,4 +1536,4 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     details, summary, findings, findingView, selectAreas, areas, saveDiscovery, show, paths, command, reviewChunk, invalidateReviews, validateSubmission };
 }
 
-module.exports = { catalogPlan, STRATEGIES, SCAN_STRATEGIES, SOURCE_ONLY, mergeDiscoveries, mergeCandidates, coverageUnits, validateCoverage, RUST_COMMIT, snapshot, profileSnapshot, isPerformance, createLaneBudget, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };
+module.exports = { reviewComponents, catalogPlan, STRATEGIES, SCAN_STRATEGIES, SOURCE_ONLY, mergeDiscoveries, mergeCandidates, coverageUnits, validateCoverage, RUST_COMMIT, snapshot, profileSnapshot, isPerformance, createLaneBudget, extractAssessment, validateDiscovery, validateAssessment, locateAssessmentEvidence, migrate, create };

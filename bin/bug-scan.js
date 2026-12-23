@@ -3533,16 +3533,16 @@ function transcriptSpendUsd(scan) {
   d.exec(`CREATE TABLE IF NOT EXISTS spend_files2 (path TEXT PRIMARY KEY, size INTEGER NOT NULL, scan_key TEXT,
     usd REAL NOT NULL, last_id TEXT)`);
   // Reclassify unmatched transcripts and owners previously read with undecoded JSON escapes.
-  if (cfgGet('_spend_owner_format') !== '4') tx(() => {
+  if (cfgGet('_spend_owner_format') !== '5') tx(() => {
     d.prepare("DELETE FROM spend_files2 WHERE scan_key='' OR scan_key IS NULL OR instr(scan_key,char(92))>0").run();
-    cfgSet('_spend_owner_format', '4');
+    cfgSet('_spend_owner_format', '5');
   });
   const keys = transcriptKeys(scan), key = [...keys][0];
   // an agent belongs to this scan when its task command runs the CLI against this repo + state + scan;
   // the prefix is matched on the command itself (code under review may mention BUGSCAN_HOME too)
   // The owner (repo, state dir, scan) is parsed from the task command itself — never judged against
   // the scan that happens to ask first, since other scans (calibration rounds) share the cache.
-  const owner = new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) (?:claim(?: --(?:inline|rules))*|release|plan-context|apply-plan) (\\d+)\\b`);
+  const owner = new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) (?:claim(?: --(?:inline|rules))*|release|plan-context|apply-plan|run) (\\d+)\\b`);
   const since = Date.parse(scan.created) - 60000;
   const get = d.prepare('SELECT size, scan_key, usd, last_id FROM spend_files2 WHERE path=?');
   const put = d.prepare(`INSERT INTO spend_files2(path,size,scan_key,usd,last_id) VALUES(?,?,?,?,?)
@@ -5532,7 +5532,7 @@ function atBatch(a) {
   for(let i=0;i<Math.min(run.lanes || 10,16);i++) {
     const owner=`native-triage-${crypto.randomUUID()}`,saved=CAPTURE;CAPTURE=[];
     let prompt;
-    try {atClaim({pos:[String(run.id)],f:{owner,rules:true,reply:true}},analysisCommit);prompt=CAPTURE.join('\n');}finally{CAPTURE=saved;}
+    try {atClaim({pos:[String(run.id)],f:{owner,rules:true}},analysisCommit);prompt=CAPTURE.join('\n');}finally{CAPTURE=saved;}
     const group=db().prepare("SELECT * FROM triage_groups WHERE run_id=? AND owner=? AND state='claimed'").get(run.id,owner);
     if(!group) break;
     const ids=JSON.parse(group.ids_json).filter((id)=>!db().prepare('SELECT 1 FROM triage_results WHERE run_id=? AND finding_id=?').get(run.id,id));
@@ -5733,24 +5733,25 @@ function atClaim(a, analysisCommit = null) {
     out('that errored: a failed search keeps the finding from being filed, a false "done" files a duplicate.');
   } else out('No tracker given for this run: skip the duplicate search; submit "issue": null and "issue_search": {}.');
   if (a.f.rules) {
-    const def = path.join(PLUGIN_ROOT, a.f.reply ? 'prompts' : 'agents', 'triager.md');
+    const def = analysisCommit ? path.join(PLUGIN_ROOT,'prompts','native-triager.md') : path.join(PLUGIN_ROOT, a.f.reply ? 'prompts' : 'agents', 'triager.md');
     if (fs.existsSync(def)) {
       out('\n== TRIAGER INSTRUCTIONS ==');
-      let rules=fs.readFileSync(def, 'utf8').replace(/^---[\s\S]*?---\n/, '').trim();
-      if (analysisCommit) rules=rules.replace('in the current checkout', `at pinned analysis commit ${analysisCommit}`);
-      out(rules);
+      out(fs.readFileSync(def, 'utf8').replace(/^---[\s\S]*?---\n/, '').trim());
     }
   }
   const searchTmpl = Object.fromEntries(trackers.map((t) => [t, { status: 'done|failed', queries: ['<query>', '<query>'] }]));
-  const tmpl = JSON.stringify(ids.map((id) => ({ id, verdict: 'real|false_positive|wontfix|unsure', severity: 'critical|high|medium|low', type: '<type>', fix_loc: 0, issue: null, issue_search: searchTmpl, note: '...' })));
-  if (a.f.reply) {
+  const results = ids.map((id) => ({ id, verdict: 'real|false_positive|wontfix|unsure', severity: 'critical|high|medium|low', type: '<type>', fix_loc: 0, issue: null, issue_search: searchTmpl, note: '...' }));
+  if (analysisCommit) {
+    out('\n== RESULT FILE (one entry per finding, with matching taskId and result.id) ==');
+    out(JSON.stringify(results.map((result) => ({ taskId:result.id, result }))));
+  } else if (a.f.reply) {
     out('\n== REPLY (your final answer is the submission; do not run any submit command) ==');
     out('Reply with exactly one JSON array, nothing before or after it, one object per finding of the group:');
-    out(tmpl);
+    out(JSON.stringify(results));
   } else {
     out('\n== SUBMIT (once, every finding of the group) ==');
     out(`${cliPrefix()} auto-triage submit ${runId} ${g.gid}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''} <<'EOF'`);
-    out(tmpl);
+    out(JSON.stringify(results));
     out('EOF');
   }
   out('verdict: real = the bug exists as described (or its core does); false_positive = it does not (a guard, contract or');
@@ -6814,9 +6815,12 @@ const costs = COST_CONTEXT.create({ db, tx, cfgGet, cfgSet, catBlob, getScan, sc
   emit:(s) => process.stderr.write(s + '\n'), countBlobs:costBlobLines, isTest:(p) => TEST_PAT.test(p), runnerOf:(m) => m ? RN.splitModel(m).runner : null,
   stateDir, cacheRoots, hash:specHash, jobDescriptor:(id,stage,historical) => stages.descriptor(id,stage,historical), jobRows:(id,stage) => stages.usage(id,stage).rows, calProtocol:(name) => specHash({ prompt:resolvePrompt(name).text.trim(),reviewer:reviewerSnapshot() }), workflowTriageRows:(run) => {
     const owner=new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) auto-triage claim(?: --(?:rules|reply))* (\\d+)\\b`);
+    const submit=new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) 'auto-triage' 'validated-submit' (${SHW_RE}) '--owner' (${SHW_RE})`);
+    const sessions=new Map(db().prepare("SELECT id,owner FROM submission_sessions WHERE operation=? AND stage='triage'").all(`triage-${run.id}`).map((s)=>[s.id,s.owner]));
     const files=recentAgentTranscripts(Date.parse(run.created)-60000).filter((f) => {
-      const task=COST_WORKFLOW.task(f.p), m=task.match(owner);
-      if (!m || Number(m[3]) !== run.id || unshw(m[2]) !== repoRoot()) return false;
+      const task=COST_WORKFLOW.task(f.p), native=task.match(submit), m=native || task.match(owner);
+      if (!m || unshw(m[2]) !== repoRoot()) return false;
+      if (native ? sessions.get(unshw(m[3])) !== unshw(m[4]) : Number(m[3]) !== run.id) return false;
       const ownerHome=m[1] ? unshw(m[1]) : storeDirectory(repositoryKey(repoRoot(),false) || sha1(repoRoot(),12));
       return path.resolve(ownerHome) === path.resolve(process.env.BUGSCAN_HOME || stateDir());
     });

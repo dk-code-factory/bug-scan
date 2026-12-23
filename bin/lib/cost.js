@@ -67,7 +67,7 @@ function estimate(spec, local = [], shared = [], price) {
     usd = median(costs); range = [Math.min(...costs) * 0.6, Math.max(...costs) * 1.8];
   } else {
     const proxy=spec.stage === 'verification';
-    const candidateStage = spec.mode === 'perf' && ['review','alternatives'].includes(spec.stage) && spec.operation?.startsWith('job-');
+    const candidateStage = spec.mode === 'perf' && ['review','alternatives'].includes(spec.stage) && (spec.operation === 'preview' || spec.operation?.startsWith('job-'));
     const prior=EMPIRICAL.rates[`${spec.mode || 'bug'}:${candidateStage ? 'assessment' : proxy ? 'triage' : spec.stage}`] || EMPIRICAL.rates['bug:review'];
     basis = `bundled empirical token rates (${prior.observations} observations) scaled by production LOC/candidates${proxy ? '; triage proxy for uncalibrated isolated verification' : ''}`;
     usage = Object.fromEntries(TOKEN_KEYS.map((k) => [k,Math.round(units*prior.usage[k])]));
@@ -177,7 +177,7 @@ function replay(observations, price, limit = DEFAULT_THRESHOLD, options = {}) {
       return estimate({...c,units:count},local,shared,price).usd;
     };
     const e = payload?.candidates ? { usd:payload.candidates.reduce((n,c) => n+component(c),0) }
-      : estimate({ ...s, units },local,shared,price);
+      : estimate({ ...s, operation:o.operation, units },local,shared,price);
     const ask = e.usd > limit, expensive = o.usd > limit;
     result.stages++; result.approvals += +ask; result.missedExpensive += +(!ask && expensive); result.promptsBelowThreshold += +(ask && !expensive);
     result.rows.push({ operation: o.operation, stage: o.stage, forecast: e.usd, actual: o.usd, approval: ask }); earlier.push(o);

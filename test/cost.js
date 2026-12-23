@@ -186,6 +186,8 @@ function contextFixture() {
   d.exec(`CREATE TABLE files(scan_id INTEGER,path TEXT,blob_sha TEXT,state TEXT,reason TEXT,slices_json TEXT,slices_done TEXT);
     CREATE TABLE scans(id INTEGER,status TEXT,kind TEXT,cal_id INTEGER);
     CREATE TABLE triage_runs(id INTEGER,status TEXT);
+    CREATE TABLE submission_sessions(id TEXT,operation TEXT,stage TEXT);
+    CREATE TABLE submission_receipts(id TEXT,session_id TEXT);
     CREATE TABLE perf_trials(scan_id INTEGER,benchmark_id INTEGER,round INTEGER);
     CREATE TABLE perf_benchmarks(id INTEGER,status TEXT);
     CREATE TABLE calibrations(id INTEGER,init_id INTEGER,model TEXT,effort TEXT,profile_name TEXT,sample_json TEXT,sample_bytes INTEGER,medium_kb INTEGER,single INTEGER,init_opts TEXT,role TEXT,status TEXT);
@@ -199,6 +201,59 @@ function contextFixture() {
     price,emit:()=>{},isTest:(p)=>p.startsWith('test/'),runnerOf:()=> 'codex',hash:JSON.stringify,calProtocol:()=> 'p',stateDir:()=>'/unused',cacheRoots:()=>[]};
   return {d,h,c:require('../bin/lib/cost-context').create(h),reads:()=>reads};
 }
+test('cold performance preview and replay use the admission rate per finding',()=>{
+  for (const stage of ['review','alternatives']) {
+    const job={...desc,operation:'job-1',mode:'perf',stage,units:1};
+    const actual=C.estimate(job,[],[],price);
+    assert.equal(actual.usage.cacheRead,Math.round(C.EMPIRICAL.rates['perf:assessment'].usage.cacheRead));
+    assert.deepEqual(C.estimate({...job,operation:'preview'},[],[],price).usage,actual.usage);
+    const history=[{operation:job.operation,stage,signature:actual.signature,units:1,missing:0,usd:10,ended:'2026-01'}];
+    assert.equal(C.replay(history,price).rows[0].forecast,actual.usd);
+  }
+});
+test('ensemble discovery counts components and review weights the selected chunk perspectives',()=>{
+  const {d,h}=contextFixture();
+  try {
+    d.exec(`CREATE TABLE perf_scans(scan_id INTEGER,discovery_state TEXT);
+      INSERT INTO perf_scans VALUES(1,'pending');
+      CREATE TABLE chunks(id INTEGER PRIMARY KEY,scan_id INTEGER,state TEXT,items_json TEXT);
+      INSERT INTO files VALUES(1,'a','a','pending',NULL,NULL,'[]'),(1,'b','b','pending',NULL,NULL,'[]');
+      INSERT INTO chunks VALUES(1,1,'pending','[{"path":"a"}]'),(2,1,'pending','[{"path":"b"}]')`);
+    const performance=require('../bin/lib/performance').snapshot('ensemble');
+    const [a,b]=performance.components.map(({strategy})=>({strategy}));
+    const plan={targets:[{path:'a',origins:[a,{...b,selected:false}]},{path:'b',origins:[a,b]}]};
+    h.getScan=()=>({id:1,options_json:'{}',plan_json:JSON.stringify(plan)});
+    h.scanSpec=()=>({performance});
+    const c=require('../bin/lib/cost-context').create(h);
+    assert.equal(c.descriptor('scan-1','discovery').units,18);
+    d.exec("UPDATE perf_scans SET discovery_state='awaiting_selection'");
+    assert.equal(c.descriptor('scan-1','discovery').units,0);
+    d.exec("UPDATE perf_scans SET discovery_state='done'");
+    assert.equal(c.descriptor('scan-1','review').units,2*2+4*3);
+    d.exec(`DELETE FROM chunks; INSERT INTO chunks VALUES(3,1,'pending','[{"path":"a"},{"path":"b"}]')`);
+    assert.equal(c.descriptor('scan-1','review').units,6*3);
+  } finally { d.close(); }
+});
+test('verification harvest uses accepted submissions even after a failed exit',()=>{
+  const {d,c}=contextFixture();
+  try {
+    d.exec(`DROP TABLE agent_runs;
+      CREATE TABLE agent_runs(id INTEGER,cost_operation TEXT,cost_stage TEXT,input_tokens INTEGER,output_tokens INTEGER,usd REAL,started TEXT,ended TEXT,ok INTEGER);
+      INSERT INTO agent_runs VALUES(1,'verification-a','verification',1,2,3,'2026-01','2026-02',1),
+        (2,'verification-b','verification',3,4,5,'2026-01','2026-02',0);
+      INSERT INTO submission_sessions VALUES('a','verification-a','verification'),('b','verification-b','verification');
+      INSERT INTO submission_receipts VALUES('accepted','b');`);
+    for (const operation of ['verification-a','verification-b']) {
+      const e=C.estimate({...desc,operation,stage:'verification',units:1},[],[],price);
+      C.admit(d,e,{thresholdUsd:null},()=>{});
+    }
+    c.harvest();
+    assert.deepEqual(c.observations().map(r=>[r.operation,r.usd]),[['verification-b',5]]);
+    d.exec("INSERT INTO submission_receipts VALUES('later','a')");
+    c.harvest();
+    assert.equal(c.observations().length,2);
+  } finally { d.close(); }
+});
 test('disabled cost notices include the estimation progress message', () => {
   const {d,h}=contextFixture(), notices=[];
   try {
@@ -329,7 +384,10 @@ test('whole-job history includes failed calibration spend without treating faile
     const context=require('../bin/lib/cost-context').create(h);
     context.harvest();
     assert.equal(context.observations().some((r)=>r.operation==='init-1'),false);
-    d.exec("UPDATE calibrations SET status='done'");
+    d.exec("UPDATE calibrations SET status='abandoned',init_id=NULL");
+    require('../bin/lib/cost-context').create(h).harvest();
+    assert.equal(context.observations().some((r)=>r.operation==='calibration-1'),false);
+    d.exec("UPDATE calibrations SET status='done',init_id=1");
     context.harvest();
     const rows=context.observations(), job=rows.find((r)=>r.operation==='init-1');
     assert.equal(job.usd,60); assert.equal(job.missing,0);

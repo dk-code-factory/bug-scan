@@ -32,7 +32,7 @@ function rows(files, messageUsd, priceSource = () => 'list') {
   return result;
 }
 function task(file) {
-  let text; try { text=fs.readFileSync(file,'utf8').slice(0,64000); } catch { return ''; }
+  let text; try { text=fs.readFileSync(file,'utf8'); } catch { return ''; }
   const strings=(v) => typeof v === 'string' ? v : Array.isArray(v) ? v.map(strings).join(' ') : v && typeof v === 'object' ? Object.values(v).map(strings).join(' ') : '';
   const tasks=[];
   for (const line of text.split('\n')) {
