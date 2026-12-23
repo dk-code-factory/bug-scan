@@ -103,6 +103,8 @@ function create(h) {
       ...(perf?.candidate_json ? JSON.parse(perf.candidate_json) : {}), id, scanId:scan.id, commit_sha:scan.commit_sha };
     return result;
   }
+  // Keep each bug view's object identity through filtering, sorting and API
+  // rendering so the displayed verdict matches the severity used for selection.
   const projectedTriage=new WeakMap();
   function observationView(scan, row) {
     const observation=observe(scan,row.id);
@@ -259,9 +261,9 @@ function create(h) {
     if (!f['all-ready'] && !selectors.some((k) => f[k] !== undefined)) fail('selection_required','select findings with --ids, filters, or --all-ready');
     // Here --profile configures the destination stage, not the candidate scan's profile.
     let rows = load(scan,triageConfig ? f : {...f,profile:undefined},triageConfig);
-    checkSelection(f.ids,rows);
     if (f['all-ready']) rows = isPerf(scan) ? rows.filter((r) => state(scan,r.id).next)
       : rows.filter((r) => needsTriage(triagePlan(scan,r,f,triageConfig || profile(scan,f,'triage'))));
+    checkSelection(f.ids,rows);
     if (f.limit !== undefined) {
       const limit = Number(f.limit);
       if (!Number.isSafeInteger(limit) || limit < 1) fail('invalid_selection','--limit must be a positive integer');

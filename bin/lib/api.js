@@ -41,6 +41,8 @@ function create(h) {
     const commit=h.git(['rev-parse','--verify',`${a.f.commit || 'HEAD'}^{commit}`]).trim();
     const opts=h.optsFromProfile(p,a.f);
     if (a.f['dry-run']) {
+      // Keep these replay flags in sync with optsFromProfile, createScan and
+      // runScan. The action substitutes pinned identifiers and omits --dry-run.
       const args=['--type',type,'--commit',commit];
       if (p.id) args.push('--profile',`#${p.id}`);
       for (const key of ['label','force-path','incremental-from','hot-paths','concurrency','max-usd','max-5h-pct','threshold-usd']) {

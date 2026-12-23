@@ -421,6 +421,22 @@ test('CLI findings rejects partial ID selections and reports pinned severity and
   assert.equal(api(f,['findings','list','--scan',id,'--severity','medium','--ids',first]).results[0].severity,'medium');
 });
 
+test('CLI all-ready validates every explicit ID before applying the limit', t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  finishTriage(f,id,ids[0],triageVerdict());
+  const common=['--scan',id,'--all-ready','--limit',1];
+  const preview=api(f,['advance',...common,'--ids',ids.slice(1).join(','),'--dry-run']);
+  assert.equal(preview.selection.length,1);
+  for (const args of [['advance','--prepare'],['verify','--repo','example/demo','--base',f.git('rev-parse','HEAD'),'--worktree',f.repo]]) {
+    const result=f.cmd([...args,...common,'--ids',ids.join(','),'--json']);
+    assert.notEqual(result.status,0);
+    const {error}=JSON.parse(result.stdout);
+    assert.equal(error.code,'invalid_selection');
+    assert.ok(error.message.endsWith('filters: '+ids[0]));
+  }
+  assert.equal(f.sql('SELECT COUNT(*) n FROM stage_jobs')[0].n,1);
+});
+
 test('CLI empty explicit IDs cannot broaden a selection', t=>{
   const {f,id}=candidates(t,'bugs');
   for (const args of [['findings','list'],['advance','--prepare'],['verify'],['cost','estimate']]) {
