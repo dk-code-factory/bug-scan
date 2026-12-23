@@ -339,14 +339,30 @@ for(const failure of ['listen','open','descriptor'])test(`executor releases its 
   assert.equal(r.ok,false);assert.match(r.error,new RegExp(`${failure} failed`));assert.equal(released,1);
   assert.equal(f.d.prepare("SELECT COUNT(*) n FROM submission_sessions WHERE state='active'").get().n,0);
 });
-test('revocation between request authorization and the result transaction prevents persistence',t=>{
+for(const state of ['revoked','expired']) test(`session ${state} between request authorization and transaction stops retries`,t=>{
   const f=fixture(t),s=f.open([f.task('a')]);
-  f.beforeTransaction(()=>f.service.revoke('scan-1'));
+  f.beforeTransaction(()=>state==='revoked' ? f.service.revoke('scan-1')
+    : f.d.prepare("UPDATE submission_sessions SET expires='2000-01-01' WHERE id=?").run(s.id));
   const response=f.submit(s,{value:'must not persist'});
   assert.equal(response.accepted,false);assert.equal(response.outcomes[0].error.code,'expired_session');
   assert.equal(f.d.prepare('SELECT COUNT(*) n FROM results').get().n,0);
   assert.equal(f.d.prepare('SELECT COUNT(*) n FROM submission_receipts').get().n,0);
-  assert.equal(f.service.status(s.id).state,'revoked');
+  assert.equal(f.service.status(s.id).state,state);
+  assert.equal(response.error.retryable,false);
+});
+test('correcting a sibling preserves lost ownership and terminal retry state',t=>{
+  const f=fixture(t),s=f.open([f.task('a',()=>false),f.task('b')],'map');
+  const first=f.submit(s,{a:{value:'late'},b:{}});
+  assert.equal(first.error.retryable,true);
+  assert.equal(first.outcomes[0].error.code,'ownership_lost');
+  const corrected=f.submit(s,{b:{value:'corrected'}});
+  assert.equal(corrected.error.retryable,false);
+  assert.deepEqual(corrected.unresolved,['a']);
+  assert.deepEqual(corrected.outcomes.find(r=>r.taskId==='a'),first.outcomes[0]);
+  const malformed=f.service.request(s.id,s.token,'submit_result',{rawResult:'{',parseError:'invalid'});
+  assert.equal(malformed.error.retryable,false);
+  assert.equal(f.service.status(s.id).tasks[0].attempts,1);
+  assert.equal(f.service.status(s.id).tasks[0].error.code,'ownership_lost');
 });
 test('map tool schema permits correcting only unresolved files and application checks initial coverage',t=>{
   const f=fixture(t),s=f.open([f.task('a'),f.task('b')],'map');

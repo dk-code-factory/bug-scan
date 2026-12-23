@@ -2350,53 +2350,73 @@ function installRunner(f, name, script) {
   return () => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; };
 }
 
+// A detached fixture records its own identity before signalling readiness. A PID read
+// after supervisor shutdown may already have been reused by an unrelated process.
+function detachedFixture(pidFile) {
+  return `const fs=require('node:fs'),RN=require(${JSON.stringify(path.join(ROOT,'bin/lib/runners'))});
+    const file=${JSON.stringify(pidFile)};
+    fs.writeFileSync(file+'.tmp',JSON.stringify({pid:process.pid,identity:RN.processIdentity(process.pid)}));
+    fs.renameSync(file+'.tmp',file);
+    setTimeout(()=>{},15000); console.log('ready');`;
+}
+
+function fixtureAlive({pid, identity}) {
+  if (!identity || !(pid > 0) || RN.processIdentity(pid) !== identity) return false;
+  if (process.platform === 'linux') return true; // processIdentity already excludes zombies.
+  const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], {encoding:'utf8',timeout:1000});
+  return !/^Z/.test((ps.stdout || '').trim());
+}
+
+async function assertFixtureExited(pidFile) {
+  const child = JSON.parse(fs.readFileSync(pidFile,'utf8'));
+  assert.ok(child.pid > 0 && child.identity);
+  // Pipe closure can precede process exit. Wait only for the observed child.
+  for (let i=0; i<50 && fixtureAlive(child); i++) await new Promise(resolve=>setTimeout(resolve,20));
+  assert.ok(!fixtureAlive(child),'fixture still alive');
+}
+
+function stopFixture(pidFile) {
+  if (!fs.existsSync(pidFile)) return;
+  const child = JSON.parse(fs.readFileSync(pidFile,'utf8'));
+  if (fixtureAlive(child) && RN.processIdentity(child.pid)===child.identity) {
+    try { process.kill(child.pid,'SIGKILL'); } catch {}
+  }
+}
+
 test('synchronous supervisor exit kills a detached agent', async (t) => {
   const f=fixture(t), pidFile=path.join(f.dir,'agent.pid');
-  t.after(installRunner(f,'opencode',`require('fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid));
-    console.log('ready'); setTimeout(()=>{},15000);`));
-  const r=spawnSync(process.execPath,['-e',`
-    const RN=require(${JSON.stringify(path.join(ROOT,'bin/lib/runners'))});
-    RN.runAgent({runner:'opencode',cwd:process.cwd(),prompt:'fixture',full:true,onOutput:()=>process.exit(0),timeoutMs:4000});`],
-    {env:f.env,cwd:f.repo,timeout:6000,encoding:'utf8'});
-  const pid=fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile)) : null;
-  const identity=RN.processIdentity(pid);
+  t.after(installRunner(f,'opencode',detachedFixture(pidFile)));
   try {
+    const r=spawnSync(process.execPath,['-e',`
+      const RN=require(${JSON.stringify(path.join(ROOT,'bin/lib/runners'))});
+      RN.runAgent({runner:'opencode',cwd:process.cwd(),prompt:'fixture',full:true,onOutput:()=>process.exit(0),timeoutMs:4000});`],
+      {env:f.env,cwd:f.repo,timeout:6000,encoding:'utf8'});
     assert.equal(r.status,0,r.stderr);
-    assert.ok(pid>0);
-    for(let n=0;n<50 && RN.processIdentity(pid);n++) await new Promise(resolve=>setTimeout(resolve,20));
-    assert.equal(RN.processIdentity(pid),null);
-  } finally {
-    if(identity && RN.processIdentity(pid)===identity) { try { process.kill(pid,'SIGKILL'); } catch {} }
-  }
+    await assertFixtureExited(pidFile);
+  } finally { stopFixture(pidFile); }
 });
 
 for (const [detached,noPs] of [[false,false],[true,false],...(process.platform==='linux'?[[true,true]]:[])])
 test(`timeout closes orphaned output pipes after the agent leader exits (detached=${detached}, noPs=${noPs}) (#61)`, async (t) => {
   const f = fixture(t), pidFile = path.join(f.dir, 'child.pid');
-  t.after(installRunner(f, 'opencode', `const {spawn}=require('node:child_process'),fs=require('node:fs');
-    const c=spawn(process.execPath,['-e','setTimeout(()=>{},15000)'],{detached:${detached},stdio:['ignore',1,2]});
-    fs.writeFileSync(${JSON.stringify(pidFile)},String(c.pid));process.exit(0);`));
-  t.after(() => RN.killAll('SIGKILL'));
+  t.after(installRunner(f, 'opencode', `const {spawn}=require('node:child_process');
+    spawn(process.execPath,['-e',${JSON.stringify(detachedFixture(pidFile))}],{detached:${detached},stdio:['ignore',1,2]});
+    process.exit(0);`));
   const oldPath=process.env.PATH;
-  if(noPs) {
-    fs.writeFileSync(path.join(f.dir,'ps'),'#!/bin/sh\nexit 1\n',{mode:0o755});
-    t.after(()=>{process.env.PATH=oldPath;});
-    process.env.PATH=f.dir+path.delimiter+oldPath;
-  }
-  const promise = RN.runAgent({ runner: 'opencode', cwd: f.repo, prompt: 'fixture', full: true, timeoutMs: 300 });
   let timer;
-  const result = await Promise.race([promise, new Promise((resolve) => { timer = setTimeout(() => resolve(null), 2000); })]); clearTimeout(timer);
-  assert.ok(result, 'timeout never resolved after its process exited'); assert.match(result.error, /timed out/);
-  process.env.PATH=oldPath;
-  const pid = Number(fs.readFileSync(pidFile, 'utf8')), identity = RN.processIdentity(pid);
   try {
-    assert.ok(pid > 0);
-    // Pipe closure can precede process exit. Wait only for the observed child.
-    for (let i=0; i<50 && identity && RN.processIdentity(pid)===identity; i++)
-      await new Promise(resolve => setTimeout(resolve,10));
-    assert.ok(!identity || RN.processIdentity(pid)!==identity, 'orphan still alive');
+    if(noPs) {
+      fs.writeFileSync(path.join(f.dir,'ps'),'#!/bin/sh\nexit 1\n',{mode:0o755});
+      process.env.PATH=f.dir+path.delimiter+oldPath;
+    }
+    const promise = RN.runAgent({ runner: 'opencode', cwd: f.repo, prompt: 'fixture', full: true, timeoutMs: 500 });
+    const result = await Promise.race([promise, new Promise((resolve) => { timer = setTimeout(() => resolve(null), 3000); })]);
+    assert.ok(result, 'timeout never resolved after its process exited'); assert.match(result.error, /timed out/);
+    await assertFixtureExited(pidFile);
   } finally {
-    if (identity && RN.processIdentity(pid) === identity) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    clearTimeout(timer);
+    process.env.PATH=oldPath;
+    try { RN.killAll('SIGKILL'); } finally { stopFixture(pidFile); }
   }
 });
 
