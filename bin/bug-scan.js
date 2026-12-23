@@ -143,9 +143,7 @@ const GENERATED_PAT = new RegExp(
   '|\\.(min\\.js|min\\.css|snap|pb\\.go|pb\\.cc|pb\\.h|pb2\\.py|pb2_grpc\\.py)$' +
   '|(_generated|\\.generated|_gen)\\.[a-z]+$' +
   '|(^|/)(vendor|vendored|node_modules|dist|\\.pnp|third_party|thirdparty|3rdparty)/', 'i');
-const TEST_PAT = new RegExp(
-  '(^|/)(tests?|spec|specs|__tests__|testdata|testing|fixtures|test-?utils?|bench(mark)?s?)/|' +
-  '(^|/)(test_[^/]+|[^/]+_test|[^/]+_tests|[^/]+\\.test|[^/]+\\.spec|[^/]+Test|[^/]+Tests)\\.[a-z]+$', 'i');
+const TEST_PAT = require('./lib/test-path');
 
 const LANG = {
   '.py': 'python', '.pyi': 'python', '.pyx': 'cython', '.js': 'js', '.mjs': 'js', '.cjs': 'js',
@@ -3819,7 +3817,7 @@ function headBlobs() {
   return m;
 }
 
-function loadFindings(f, { defaultTriage = ['open', 'confirmed'], project = (row) => row } = {}) {
+function loadFindings(f, { performanceFilters = false, defaultTriage = ['open', 'confirmed'], project = (row) => row } = {}) {
   const d = db();
   const where = [];
   const params = [];
@@ -3828,19 +3826,21 @@ function loadFindings(f, { defaultTriage = ['open', 'confirmed'], project = (row
   const selectedProfiles = f.profile ? listFlag(f.profile).flatMap((ref) => !/[@#]/.test(ref) && d.prepare('SELECT 1 FROM review_profiles WHERE name=?').get(ref)
     ? d.prepare('SELECT id FROM review_profiles WHERE name=?').all(ref).map((p) => p.id) : [getProfile(ref).id]) : null;
   // Performance confirmation belongs to the newest observation within the selected scope.
-  const confirmation = `CASE WHEN findings.type='performance' THEN
-    (SELECT CASE p.confirmation WHEN 'confirmed' THEN 'confirmed' WHEN 'rejected' THEN 'not_confirmed' ELSE NULL END
-      FROM perf_details p JOIN seen x ON x.finding_id=p.finding_id AND x.scan_id=p.scan_id
+  const observation = `FROM perf_details p JOIN seen x ON x.finding_id=p.finding_id AND x.scan_id=p.scan_id
       WHERE p.finding_id=findings.id${selectedScans ? ` AND p.scan_id IN (${selectedScans.join(',')})` : ''}
       ${selectedProfiles ? `AND x.profile_id IN (${selectedProfiles.join(',')})` : ''}
-      ORDER BY p.scan_id DESC LIMIT 1) ELSE findings.confirmation END`;
+      ORDER BY p.scan_id DESC LIMIT 1`;
+  const observed = (field) => performanceFilters ? `(SELECT x.${field} ${observation})` : field;
+  const confirmation = `CASE WHEN findings.type='performance' THEN
+    (SELECT CASE p.confirmation WHEN 'confirmed' THEN 'confirmed' WHEN 'rejected' THEN 'not_confirmed' ELSE NULL END
+      ${observation}) ELSE findings.confirmation END`;
   const sev = listFlag(f.severity);
   if (sev) {
     const expanded = sev.flatMap((s) => (s.endsWith('+') ? SEVERITIES.filter((x) => SEV_RANK[x] >= SEV_RANK[s.slice(0, -1)]) : [s]));
-    where.push(`severity IN (${expanded.map(() => '?').join(',')})`); params.push(...expanded);
+    where.push(`${observed('severity')} IN (${expanded.map(() => '?').join(',')})`); params.push(...expanded);
   }
   const cat = listFlag(f.category);
-  if (cat) { where.push(`(${cat.map(() => 'category LIKE ?').join(' OR ')})`); params.push(...cat.map((c) => `%${c}%`)); }
+  if (cat) { where.push(`(${cat.map(() => `${observed('category')} LIKE ?`).join(' OR ')})`); params.push(...cat.map((c) => `%${c}%`)); }
   if (!f.type && !f.ids && !(f.scan && listFlag(f.scan).some((ref) => isPerf(scanByRef(ref))))) where.push("COALESCE(type,'')!='performance'");
   const typ = listFlag(f.type);
   if (typ) {
@@ -3878,7 +3878,7 @@ function loadFindings(f, { defaultTriage = ['open', 'confirmed'], project = (row
   if (f.scan) { /* handled above */ } else if (f.latest) { where.push('id IN (SELECT finding_id FROM seen WHERE scan_id=(SELECT MAX(id) FROM scans WHERE kind=\'scan\' AND status!=\'deleted\'))'); }
   if (f.gone) where.push('gone_scan IS NOT NULL');
   else if (!f['include-gone'] && !f.ids) where.push('gone_scan IS NULL');
-  if (f['min-confidence']) { where.push('COALESCE(confidence,1) >= ?'); params.push(Number(f['min-confidence'])); }
+  if (f['min-confidence']) { where.push(`COALESCE(${observed('confidence')},1) >= ?`); params.push(Number(f['min-confidence'])); }
   if (f.unit) { where.push('unit = ?'); params.push(f.unit); }
   if (f['max-fix-loc'] !== undefined) { where.push('fix_loc IS NOT NULL AND fix_loc <= ?'); params.push(Number(f['max-fix-loc'])); }
   if (f.text) {
@@ -6713,7 +6713,7 @@ workers:   job batch|batch-status|plan|claim|submit|release job-N (structured na
            Full contract: skills/bugs/references/api.md
 Legacy compatibility commands follow:
 upgrade:   upgrade [--json]     (import all legacy code-scan cache data; source retained as backup)
-performance: perf scan [--profile p] [--detach] | perf findings [--confirmation pending,confirmed,rejected] [--recommendation assessed,investigate,pending,rejected] [--min-loc N] [--max-loc N] [--sort loc] [--text s] [--scan s] [--format table|md|json|csv] [--out file] [--json]
+performance: perf scan [--profile p] [--detach] | perf findings [--confirmation pending,confirmed,rejected] [--recommendation assessed,retained,investigate,pending,rejected] [--min-loc N] [--max-loc N] [--sort loc] [--text s] [--scan s] [--format table|md|json|csv] [--out file] [--json]
            advanced filters: --impact high,medium,low --benefit-evidence static-work-reduction,modeled,measured,unknown
            perf show <id> [--scan s] [--json] | perf paths --scan s | perf benchmark start|continue|report [id]
            advanced profiles: profile register <name> --prompt performance --model m [--strategy entry-points|cost-centers|bidirectional|ensemble]

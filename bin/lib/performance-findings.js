@@ -10,14 +10,21 @@ function recommendation(p) {
   if (!a || !['done','reviewed'].includes(p?.state)) return { status: 'pending', action: 'await independent assessment; suggestions remain provisional', alternative_id: null };
   if (p.confirmation === 'rejected') return { status: 'rejected', action: 'no fix recommended: finding rejected', alternative_id: null };
   if (p.confirmation === 'inconclusive') return {status:'investigate',action:a.rationale,alternative_id:null};
+  if (a.retained_current) {
+    const {decision, reason} = a.retained_current;
+    const plan = decision === 'unresolved' && a.measurement ? ' ' + a.measurement : '';
+    return { status: decision === 'lost' ? 'retained' : 'investigate',
+      action: `Retain current (${decision}): ${reason}${plan}`, alternative_id: null };
+  }
   const alt = p.alternatives.find((x) => x.id === a.preferred && x.status === 'assessed' && !x.questions.length);
   if (p.confirmation === 'confirmed' && alt) return { status: 'assessed', action: alt.change, alternative_id: alt.id };
-  return { status: 'investigate', action: a.retained_current ? `Retain current (${a.retained_current.decision}): ${a.retained_current.reason}` : a.measurement || 'further source investigation required', alternative_id: null };
+  return { status: 'investigate', action: a.measurement || 'further source investigation required', alternative_id: null };
 }
 function status(r) {
   if (r.recommendation.status === 'pending') return r.performance?.state === 'failed' ? 'Assessment failed; confirmation pending' : 'Assessment pending';
   if (r.confirmation === 'rejected') return 'Rejected';
   if (r.confirmation === 'inconclusive') return 'Inconclusive; further investigation needed';
+  if (r.recommendation.status === 'retained') return 'Source-confirmed; current implementation retained';
   return r.recommendation.status === 'assessed' ? 'Source-confirmed; proposal assessed (not runtime-tested)' : 'Source-confirmed; further investigation needed';
 }
 function action(r) {

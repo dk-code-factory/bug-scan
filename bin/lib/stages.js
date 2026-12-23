@@ -216,7 +216,7 @@ function create(h) {
     });
   }
   function load(scan,f,triageConfig) {
-    if (f.recommendation && !['assessed','investigate','pending'].includes(f.recommendation)) fail('invalid_filter','--recommendation must be assessed|investigate|pending');
+    if (f.recommendation && !['assessed','retained','investigate','pending'].includes(f.recommendation)) fail('invalid_filter','--recommendation must be assessed|retained|investigate|pending');
     if (f['ready-for'] && !(isPerf(scan)?['review','alternatives']:['triage']).includes(f['ready-for'])) fail('invalid_filter','--ready-for must name a stage in this scan type');
     if (f['benefit-evidence'] && !['static-work-reduction','modeled','measured','unknown'].includes(f['benefit-evidence'])) fail('invalid_filter','invalid benefit evidence');
     for (const k of ['min-loc','max-loc']) if (f[k]!==undefined && (!Number.isFinite(Number(f[k])) || Number(f[k])<0)) fail('invalid_filter',`--${k} must be nonnegative`);
@@ -228,7 +228,7 @@ function create(h) {
       {project:(r) => observationView(scan,r)});
     const selected=filter(scan,rows,f,triageConfig);
     if (locSort) {
-      const size=(r) => {const a=state(scan,r.id).alternatives?.result;return a?.alternatives.find((x) => x.id===a.preferred)?.loc.max ?? null;};
+      const size=(r) => {const a=state(scan,r.id).alternatives?.result;return a?.retained_current ? null : a?.alternatives.find((x) => x.id===a.preferred)?.loc.max ?? null;};
       selected.sort((a,b) => size(a)===null?size(b)===null?a.id-b.id:1:size(b)===null?-1:(size(a)-size(b))*(locSort.endsWith(':desc')?-1:1));
     }
     return isPerf(scan) && (f.area || f.component || f['scoring-type'] || f['group-by'] || h.listFlag(f.sort)?.some((s)=>s.startsWith('score'))) ? VIEW.select(selected.map((r)=>h.perfView(scan,r)),f) : selected;
@@ -287,7 +287,7 @@ function create(h) {
       if (f.recommendation && recommendation.status !== f.recommendation) return false;
       if (f['min-loc'] === undefined && f['max-loc'] === undefined && !f['benefit-evidence']) return true;
       if (!a) return false;
-      return a.alternatives.filter((x) => (!f['min-loc'] && !f['max-loc']) || x.id===a.preferred).some((x) => (!f['benefit-evidence'] || x.benefit.evidence === f['benefit-evidence'])
+      return a.alternatives.filter((x) => (f['min-loc'] === undefined && f['max-loc'] === undefined) || x.id===recommendation.alternative_id).some((x) => (!f['benefit-evidence'] || x.benefit.evidence === f['benefit-evidence'])
         && (f['min-loc'] === undefined || x.loc.min >= Number(f['min-loc'])) && (f['max-loc'] === undefined || x.loc.max <= Number(f['max-loc'])));
     });
     return rows;
@@ -306,6 +306,10 @@ function create(h) {
         const row = db().prepare('SELECT * FROM findings WHERE id=?').get(p.findingId);
         db().prepare('INSERT INTO stage_triage_snapshots VALUES(?,?,?)').run(t.id,row.triage_reopen_version,triageAnnotations(row));
       } else if (p.stage==='review') {
+        // Preserve the combined benchmark verdict before follow-up stages replace it.
+        db().prepare(`INSERT OR IGNORE INTO perf_trial_assessments(scan_id,finding_id,assessment_json)
+          SELECT d.scan_id,d.finding_id,d.assessment_json FROM perf_details d JOIN perf_trials t ON t.scan_id=d.scan_id
+          WHERE d.scan_id=? AND d.finding_id=? AND d.state='done' AND d.assessment_json IS NOT NULL`).run(j.scan_id,p.findingId);
         db().prepare("UPDATE perf_details SET confirmation='pending',state='pending',assessment_json=NULL WHERE scan_id=? AND finding_id=?").run(j.scan_id,p.findingId);
         db().prepare('DELETE FROM perf_alternatives WHERE scan_id=? AND finding_id=?').run(j.scan_id,p.findingId);
       }

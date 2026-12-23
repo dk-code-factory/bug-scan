@@ -1,4 +1,5 @@
 'use strict';
+const TEST_PAT = require('./test-path');
 
 // Persist the output at submission time. Readers must never recompute historical scores.
 const POLICY_VERSION = 'perf-tradeoffs-v1';
@@ -39,9 +40,9 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
   const ranges = new Map(); let counted = 0;
   for (const f of current.scope.functions) {
     text(f.function,'complete function name');
-    const documentation = /(^|\/)docs(\/|\.)/.test(f.path);
+    const documentation = /(^|\/)docs(\/|\.(?:md|rst|txt)$)/.test(f.path);
     const executableDocumentation = /\.(?:[cm]?js|jsx|tsx?)$/.test(f.path);
-    if (/(^|\/)(tests?|benches|examples|fixtures)(\/|\.)|(?:[._-](?:test|spec)\.)/.test(f.path) || documentation && !executableDocumentation) throw Error('LOC scope must exclude non-production content');
+    if (TEST_PAT.test(f.path) || /(^|\/)(tests?|benches|examples|fixtures)(\/|\.)|(?:[._-](?:test|spec)\.)/.test(f.path) || documentation && !executableDocumentation) throw Error('LOC scope must exclude non-production content');
     const lines = read(f.path);
     if (!Number.isInteger(f.start) || !Number.isInteger(f.end) || f.start < 1 || f.end < f.start || f.end > lines.length) throw Error('invalid LOC function range');
     const prior = ranges.get(f.path) || [];

@@ -419,9 +419,8 @@ test('failed discovery remains resumable; empty discovery and clean review are s
   assert.equal(f.sql('SELECT COUNT(*) n FROM chunks')[0].n, 0);
   f.run(['continue', '--scan', id]); assert.match(f.run(['run', id]), /completed candidates/);
   const empty = f.start('perf', ['--force']);
-  // New profile prevents cached discovery, so fake empty discovery is actually exercised.
-  f.profile('empty', 'entry-points'); const emptyId = f.start('empty');
-  assert.match(f.run(['run', emptyId], null, { FAKE_PERF_EMPTY: '1' }), /completed discovery with no candidates/);
+  assert.equal(f.sql('SELECT discovery_state FROM perf_scans WHERE scan_id=?',empty)[0].discovery_state,'pending');
+  assert.match(f.run(['run', empty], null, { FAKE_PERF_EMPTY: '1' }), /completed discovery with no candidates/);
   f.profile('clean', 'cost-centers'); const cleanId = f.start('clean');
   assert.match(f.run(['run', cleanId], null, { FAKE_PERF_CLEAN: '1' }), /completed review with no findings/);
   assert.notEqual(empty, id);
@@ -1897,4 +1896,85 @@ test('historical parent-attributed sessions recover their scan binding from acco
     const old=sessions.find(s=>s.id===session.id);
     for(const key of ['operation','commit_sha','allowed_tasks_json','state']) assert.equal(session[key],old[key]);
   }
+});
+
+test('empty ensemble completes without losing its catalog', t => {
+  const f=fixture(t); f.profile('empty','ensemble');
+  const id=f.start('empty');
+  f.run(['run',id],null,{FAKE_PERF_EMPTY:'1'});
+  const row=f.sql('SELECT status,catalog_json FROM scans s JOIN perf_scans p ON s.id=p.scan_id WHERE s.id=?',id)[0];
+  assert.equal(row.status,'done');
+  assert.deepEqual(JSON.parse(row.catalog_json).areas,[]);
+});
+
+test('obsolete area IDs preserve discovery and a completed context-only selection stays frozen', t => {
+  const f=fixture(t); f.profile();
+  const p=plan();
+  p.targets.push({id:'bg',path:'src/b.js',function:'background',start:1,end:1,hotness:'context',confidence:.5,selected:false});
+  p.paths.push({id:'bg',operation:'refresh',frequency:'daily',kind:'background',nodes:['bg'],edges:[]});
+  p.areas.push({id:'bg',name:'Refresh',description:'Refresh context',component:'proxy',paths:['bg'],related_paths:[]});
+  const file=path.join(f.dir,'areas.json');fs.writeFileSync(file,JSON.stringify(p));
+  const initial=JSON.parse(f.run(['scan','--type','perf','--profile','perf','--hot-paths','obsolete','--json'],null,{FAKE_PERF_DISCOVERY:file}));
+  assert.equal(initial.performance.selection_required,true);
+  assert.deepEqual(initial.performance.areas,p.areas);
+  const resume=(area)=>f.cmd(['resume','--scan',initial.scanId,'--hot-paths',area,'--json']);
+  assert.equal(JSON.parse(resume('bg').stdout).status,'done');
+  assert.match(JSON.parse(resume('request').stdout).error.message,/frozen/);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM chunks WHERE state='pending'")[0].n,0);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='discovery'")[0].n,1);
+});
+
+test('historical performance filters and source fields stay on the chosen observation', t => {
+  const f=fixture(t); f.profile();
+  const first=f.start(); f.apply(first);
+  const old={...candidate,confidence:.9};delete old.detail;
+  f.submit(first,f.claim(first),[old]);
+  const blob=f.git('rev-parse','HEAD:src/a.js');
+  fs.appendFileSync(path.join(f.repo,'src/a.js'),'// later revision\n');f.commit();
+  const next=f.start(); f.apply(next);
+  f.submit(next,f.claim(next),[{...candidate,confidence:.4,severity:'low',detail:'later detail',evidence:'later evidence'}]);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n,1);
+  const rows=(scan,...flags)=>JSON.parse(f.run(['perf','findings','--scan',scan,'--json',...flags]));
+  const [before]=rows(first,'--min-confidence','.8','--severity','high');
+  assert.equal(before.confidence,.9);
+  assert.equal(before.blob_sha,blob);
+  assert.equal(before.detail,null);
+  assert.equal(before.evidence,null);
+  assert.equal(rows(next,'--min-confidence','.8').length,0);
+  assert.equal(rows(next)[0].detail,'later detail');
+});
+
+test('explicit retention supersedes a preferred proposal and unresolved retention shows its investigation', t => {
+  const f=fixture(t); f.profile();const id=f.start();f.run(['run',id]);
+  const a=assessment(), file=path.join(f.dir,'assessment.json');
+  a.retained_current={decision:'lost',reason:'extra CPU outweighs savings'};
+  a.alternatives[0].resources.changes[0].cpu={before:10,after:100};
+  fs.writeFileSync(file,JSON.stringify(a));
+  f.advance(id,{FAKE_PERF_ALTERNATIVES:file});
+  const list=(recommendation)=>JSON.parse(f.run(['perf','findings','--scan',id,'--recommendation',recommendation,'--json']));
+  assert.equal(list('assessed').length,0);
+  const [retained]=list('retained');
+  assert.equal(retained.recommendation.alternative_id,null);
+  assert.match(retained.next_action,/extra CPU/);
+  assert.equal(JSON.parse(f.run(['findings','list','--scan',id,'--recommendation','retained','--json'])).count,1);
+  a.retained_current={decision:'unresolved',reason:'missing measurements'};
+  a.preferred=null;a.measurement='Collect allocation samples for large request payloads.';
+  fs.writeFileSync(file,JSON.stringify(a));
+  f.run(['advance','--scan',id,'--ids',retained.id,'--to','alternatives','--rerun','--json'],null,{FAKE_PERF_ALTERNATIVES:file});
+  assert.match(list('investigate')[0].next_action,/Collect allocation samples/);
+  assert.match(f.run(['perf','show',retained.id]),/Collect allocation samples/);
+});
+
+test('follow-up review cannot replace a completed benchmark assessment or change its costs', t => {
+  const f=fixture(t); f.profile('base');
+  f.run(['perf','benchmark','start','--profile','base','--commit',f.git('rev-parse','HEAD')]);
+  const report=()=>JSON.parse(f.run(['perf','benchmark','report','--json']));
+  const before=report();assert.equal(before.complete,true);
+  const trial=before.trials[0];
+  assert.ok(trial.confirmed.length);
+  f.run(['advance','--scan',trial.scan,'--all-ready','--to','review','--json'],null,{FAKE_PERF_REJECT:'1'});
+  assert.equal(f.sql('SELECT confirmation FROM perf_details WHERE scan_id=?',trial.scan)[0].confirmation,'rejected');
+  const after=report();
+  assert.equal(after.complete,true);
+  assert.deepEqual(after.trials[0],trial);
 });

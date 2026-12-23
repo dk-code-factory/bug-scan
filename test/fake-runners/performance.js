@@ -51,9 +51,10 @@ module.exports = (prompt) => {
     return JSON.stringify({...review,confirmation:process.env.FAKE_PERF_INCONCLUSIVE ? 'inconclusive' : process.env.FAKE_PERF_REJECT ? 'rejected' : 'confirmed'});
   }
   if (prompt.startsWith('PERFORMANCE ALTERNATIVES')) {
-    const {alternatives,preferred,selection_rationale,measurement,current} = assessment;
+    const {alternatives,preferred,selection_rationale,measurement,current,retained_current} = process.env.FAKE_PERF_ALTERNATIVES
+      ? JSON.parse(fs.readFileSync(process.env.FAKE_PERF_ALTERNATIVES,'utf8')) : assessment;
     if (process.env.FAKE_PERF_NO_RESOURCES) alternatives[0].resources=null;
-    return JSON.stringify({alternatives,preferred,selection_rationale,measurement,current});
+    return JSON.stringify({alternatives,preferred,selection_rationale,measurement,current,retained_current});
   }
   if (prompt.startsWith('BUG TRIAGE GROUP')) {
     if (process.env.FAKE_TRIAGE_REPLY) return fs.readFileSync(process.env.FAKE_TRIAGE_REPLY, 'utf8');

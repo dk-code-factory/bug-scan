@@ -135,11 +135,11 @@ test('explicit source-operation models yield estimated scores without runtime me
   assert.throws(()=>evaluate(a),/assessed alternative missing requires a calculated score/);
 });
 test('deployed browser source can be scored under docs while documentation and test scopes are rejected',()=>{
-  for (const path of ['docs/app.js','docs/runtime.mjs','docs/view.ts']) {
+  for (const path of ['docs/app.js','docs/runtime.mjs','docs/view.ts','src/api/docs.go','src/api/docs.py']) {
     const a=assessment();for (const f of a.current.scope.functions) f.path=path;
     assert.ok(Number.isFinite(evaluate(a).score));
   }
-  for (const path of ['docs/README.md','docs/app.test.js','docs/examples/app.js','fixtures/app.js']) {
+  for (const path of ['docs/README.md','docs/app.test.js','docs/examples/app.js','fixtures/app.js','src/__tests__/parser.js','src/test_parser.py']) {
     const a=assessment();a.current.scope.functions[0].path=path;
     assert.throws(()=>evaluate(a),/non-production/);
   }
