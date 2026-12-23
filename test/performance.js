@@ -620,6 +620,18 @@ test('Workflow performance entry uses the identical pinned executor with fake ru
   assert.equal(result.batchVersion,2); assert.equal(result.operations[0].id,id); assert.equal(f.sql('SELECT status FROM scans WHERE id=?', id)[0].status, 'done');
 });
 
+test('stop preserves completed detection unless a legacy performance worker owns an assessment', (t) => {
+  const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
+  const stop = () => JSON.parse(f.run(['stop', '--scan', id, '--json'])).status;
+  assert.equal(stop(), 'done');
+  const claim = f.run(['perf', 'assessment-claim', id, '--owner', 'external']);
+  assert.match(claim, /^ASSESSMENT /);
+  assert.equal(stop(), 'stopped');
+  const finding = f.sql('SELECT id FROM findings')[0].id;
+  f.run(['perf', 'assessment-submit', id, finding, '--owner', 'external'], assessment());
+  assert.equal(stop(), 'done');
+});
+
 test('performance assessment ownership survives stop and rejects reclaimed workers', (t) => {
   const f = fixture(t); f.profile(); const id = f.start(); f.apply(id); f.submit(id, f.claim(id));
   const finding = f.sql('SELECT id FROM findings')[0].id;

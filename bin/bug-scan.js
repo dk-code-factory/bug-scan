@@ -1628,7 +1628,11 @@ function cmdStop(a) {
   for (const selected of scans) {
     const scan = tx((d) => {
       const scan = getScan(selected.id);
-      if (['active', 'stopped'].includes(scan.status)) {
+      // Legacy performance workers can claim an assessment after detection is done.
+      const assessing = scan.status === 'done' && isPerf(scan) && d.prepare(
+        "SELECT 1 FROM perf_details WHERE scan_id=? AND state IN ('confirming','alternatives') AND owner IS NOT NULL LIMIT 1"
+      ).get(scan.id);
+      if (['active', 'stopped'].includes(scan.status) || assessing) {
         scan.status = a.f.close ? 'closed' : 'stopped';
         setScanStatus(scan.id, scan.status);
       }
