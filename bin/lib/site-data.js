@@ -56,8 +56,9 @@ function anonymizeSiteData(source) {
     const references = new Map(scans.map((s) => [sourceKey(s.id, s.store), s]));
     for (const group of [...(r.compares || []), ...(r.efforts || []).map((e) => ({ store: e.store, scans: e.rows }))]) {
       for (const s of group.scans) {
-        const k = sourceKey(s.id, group.store);
-        if (!references.has(k)) references.set(k, { store: group.store, id: s.id });
+        const store = s.store ?? group.store;
+        const k = sourceKey(s.id, store);
+        if (!references.has(k)) references.set(k, { store, id: s.id });
       }
     }
     const storeOrder = new Map();
@@ -82,7 +83,7 @@ function anonymizeSiteData(source) {
         revision: revision(s), ...fields(s, scanMetrics), severity: severity(s.severity),
         triage: counts(s.triage, 'confirmed false_positive open wontfix fixed duplicate'), confirmedSeverity: severity(s.confirmedSeverity) })),
       compares: (r.compares || []).map((c) => ({ ...fields(c, 'basisKb basisFiles both'),
-        scans: c.scans.map((s) => ({ id: scanId(s.id, c.store), model: model(s.model),
+        scans: c.scans.map((s) => ({ id: scanId(s.id, s.store ?? c.store), model: model(s.model),
           ...fields(s, rowMetrics), severity: severity(s.severity) })) })),
       inits: (r.inits || []).map((i, n) => ({ id: n + 1, ...fields(i, 'sampleKb issues'),
         rows: i.rows.map((x) => ({ ...setup(x), ...fields(x, 'chunkKb quality qA qB usdPer100Kb usdPer1kLoc findings calibrationUsd'), status: status(x.status) })) })),

@@ -279,3 +279,168 @@ test('concurrent upgrades publish each entry once', async (t) => {
   for (let i = 0; i < 8; i++) assert.deepEqual(f.rows(path.join(f.dest, `store-${i}`)), ['saved']);
   assert.equal(fs.readdirSync(f.dest).some((n) => n.startsWith('legacy-')), false);
 });
+
+function checkout(t) {
+  const f = fixture(t), cwd = path.join(f.cache, 'checkout');
+  fs.mkdirSync(cwd);
+  const env = { ...process.env, ...f.env, BUGSCAN_HOME: '', BUGSCAN_READONLY_REPO: '',
+    GIT_AUTHOR_NAME: 'fixture', GIT_COMMITTER_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'test@example.org', GIT_COMMITTER_EMAIL: 'test@example.org' };
+  const command = (exe, args) => spawnSync(exe, args, { cwd, env, encoding: 'utf8', timeout: 10000 });
+  const git = (...args) => {
+    const r = command('git', args); assert.equal(r.status, 0, r.stderr); return r.stdout.trim();
+  };
+  git('init', '-q');
+  const cli = (...args) => command(process.execPath, [require.resolve('../bin/bug-scan.js'), ...args]);
+  return { ...f, cwd, git, cli };
+}
+
+test('a profile registered on an unborn branch survives the first commit', (t) => {
+  const f = checkout(t);
+  const result = f.cli('profile', 'register', 'before-commit', '--prompt', 'default', '--model', 'opus');
+  assert.equal(result.status, 0, result.stderr);
+  f.git('commit', '--allow-empty', '-m', 'initial');
+  const profiles = f.cli('profile', 'list');
+  assert.equal(profiles.status, 0, profiles.stderr);
+  assert.match(profiles.stdout, /before-commit@1/);
+});
+
+test('merging an earlier-sorting unrelated root preserves the checkout store', (t) => {
+  const f = checkout(t), { repositoryKey } = require('../bin/lib/repository');
+  const tree = f.git('write-tree');
+  const [other, first] = ['one', 'two'].map(msg => f.git('commit-tree', tree, '-m', msg)).sort();
+  f.git('update-ref', 'HEAD', first);
+  const key = repositoryKey(f.cwd, false);
+  assert.ok(!fs.existsSync(path.join(f.cwd, '.git/bug-scan-store-key')));
+  assert.equal(repositoryKey(f.cwd), key);
+  f.git('merge', '--allow-unrelated-histories', '-m', 'join', other);
+  assert.deepEqual(f.git('rev-list', '--max-parents=0', 'HEAD').split('\n').sort(), [other, first]);
+  assert.equal(repositoryKey(f.cwd, false), key);
+});
+
+test('automatic and explicit import failures leave unimported diagnostic stores untouched', (t) => {
+  const f = checkout(t);
+  f.git('commit', '--allow-empty', '-m', 'first');
+  const key = require('../bin/lib/repository').repositoryKey(f.cwd, false);
+  const legacy = path.join(f.store(key), 'codescan.db'), before = fs.readFileSync(legacy);
+  fs.mkdirSync(path.join(f.source, '!broken'));
+  fs.writeFileSync(path.join(f.source, '!broken/codescan.db'), 'not a database');
+  for (const args of [['profile', 'list'], ['upgrade']]) {
+    const result = f.cli(...args);
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /not a database/);
+    assert.deepEqual(fs.readFileSync(legacy), before);
+  }
+});
+
+test('a new earlier entry cannot displace an interrupted archive receipt', (t) => {
+  const f = fixture(t);
+  f.store('z'); f.store('z', f.dest, 'current');
+  const rename = fs.renameSync;
+  let archive;
+  fs.renameSync = (from, to) => {
+    rename(from, to);
+    if (path.basename(to).startsWith('legacy-z-')) { archive = to; throw new Error('publication interrupted'); }
+  };
+  try { assert.throws(() => f.upgrade(), /publication interrupted/); } finally { fs.renameSync = rename; }
+  f.store('a');
+  const result = f.upgrade();
+  assert.deepEqual(result.imported.map(e => e.name), ['a']);
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(f.rows(archive), ['saved']);
+  assert.deepEqual(f.rows(path.join(f.dest, 'z')), ['current']);
+  assert.equal(f.upgrade().imported.length, 0);
+});
+
+test('checkpointing committed WAL frames does not publish a duplicate archive', (t) => {
+  const f = fixture(t), dir = f.store('live'), file = path.join(dir, 'codescan.db');
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO data VALUES('wal')");
+    assert.ok(fs.statSync(file + '-wal').size);
+    f.upgrade();
+  } finally { db.close(); }
+  assert.ok(!fs.existsSync(file + '-wal'));
+  assert.equal(f.upgrade().imported.length, 0);
+  assert.deepEqual(f.rows(path.join(f.dest, 'live')), ['saved', 'wal']);
+  const changed = new DatabaseSync(file);
+  try { changed.exec("INSERT INTO data VALUES('changed')"); } finally { changed.close(); }
+  const result = f.upgrade();
+  assert.equal(result.imported.length, 1);
+  assert.deepEqual(f.rows(result.imported[0].destination), ['saved', 'wal', 'changed']);
+});
+
+for (const conflict of [false, true]) test(`a missing nested store triggers a fresh snapshot (conflict=${conflict})`, (t) => {
+  const f = fixture(t);
+  f.store('group/a'); f.store('group/b');
+  if (conflict) f.store('group/b', f.dest, 'current');
+  const original = f.upgrade().imported[0].destination;
+  fs.rmSync(path.join(original, 'a'), { recursive: true });
+  const result = f.upgrade();
+  assert.equal(result.imported.length, 1);
+  assert.deepEqual(f.rows(path.join(result.imported[0].destination, 'a')), ['saved']);
+  assert.deepEqual(f.rows(path.join(original, 'b')), ['saved']);
+  if (conflict) assert.deepEqual(f.rows(path.join(f.dest, 'group/b')), ['current']);
+  assert.equal(f.upgrade().imported.length, 0);
+});
+
+test('matching store links still require an independent snapshot', (t) => {
+  const f = fixture(t), external = f.store('external', f.cache);
+  fs.mkdirSync(f.dest);
+  for (const root of [f.source, f.dest]) fs.symlinkSync(external, path.join(root, 'linked'));
+  const result = f.upgrade();
+  assert.equal(result.imported.length, 1);
+  assert.ok(result.imported[0].archived);
+  assert.equal(f.upgrade().imported.length, 0);
+  fs.rmSync(external, { recursive: true });
+  assert.deepEqual(f.rows(result.imported[0].destination), ['saved']);
+});
+
+test('an unreadable store marker in a shared checkout falls back to the root key', (t) => {
+  const f = checkout(t), { repositoryKey } = require('../bin/lib/repository');
+  f.git('commit', '--allow-empty', '-m', 'first');
+  const key = repositoryKey(f.cwd);
+  const marker = path.join(f.cwd, '.git/bug-scan-store-key');
+  const read = fs.readFileSync;
+  fs.readFileSync = (file, ...args) => {
+    if (file === marker) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    return read(file, ...args);
+  };
+  try {
+    assert.equal(repositoryKey(f.cwd), key);
+    assert.equal(repositoryKey(f.cwd, false), key);
+  } finally { fs.readFileSync = read; }
+});
+
+test('an unborn orphan branch cannot pin the path key over existing history', (t) => {
+  const f = checkout(t), { repositoryKey } = require('../bin/lib/repository');
+  f.git('commit', '--allow-empty', '-m', 'first');
+  const established = repositoryKey(f.cwd, false), branch = f.git('branch', '--show-current');
+  f.git('switch', '--orphan', 'new-history');
+  repositoryKey(f.cwd);
+  assert.ok(!fs.existsSync(path.join(f.cwd, '.git/bug-scan-store-key')));
+  f.git('switch', branch);
+  assert.equal(repositoryKey(f.cwd), established);
+});
+
+test('a committed orphan cannot pin its store for unrelated existing branches', (t) => {
+  const f = checkout(t), { repositoryKey } = require('../bin/lib/repository');
+  f.git('commit', '--allow-empty', '-m', 'first');
+  const established = repositoryKey(f.cwd, false), branch = f.git('branch', '--show-current');
+  f.git('switch', '--orphan', 'new-history');
+  f.git('commit', '--allow-empty', '-m', 'independent');
+  assert.notEqual(repositoryKey(f.cwd), established);
+  assert.ok(!fs.existsSync(path.join(f.cwd, '.git/bug-scan-store-key')));
+  f.git('switch', branch);
+  assert.equal(repositoryKey(f.cwd), established);
+});
+
+test('an unrelated remote-tracking root does not prevent pinning the current local branch', (t) => {
+  const f = checkout(t), { repositoryKey } = require('../bin/lib/repository');
+  const tree = f.git('write-tree');
+  const [other, first] = ['one', 'two'].map(msg => f.git('commit-tree', tree, '-m', msg)).sort();
+  f.git('update-ref', 'HEAD', first);
+  f.git('update-ref', 'refs/remotes/origin/other', other);
+  const key = repositoryKey(f.cwd);
+  assert.equal(fs.readFileSync(path.join(f.cwd, '.git/bug-scan-store-key'), 'utf8').trim(), key);
+  f.git('merge', '--allow-unrelated-histories', '-m', 'join', 'refs/remotes/origin/other');
+  assert.equal(repositoryKey(f.cwd), key);
+});

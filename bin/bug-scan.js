@@ -37,6 +37,14 @@ function packageVersion() {
 }
 const diagnostics = DIAGNOSTICS.create({db,installedVersion:packageVersion() || 'unknown'});
 let invocation = {phase:'startup'};
+let importingCache = false;
+function importCacheForCli(options) {
+  // Leave this set on throw so fatal() cannot open a legacy store for writing.
+  importingCache = true;
+  const result = upgradeCache(options);
+  importingCache = false;
+  return result;
+}
 function recordDiagnostic(event) {
   try { return diagnostics.record(event); }
   catch { process.stderr.write('bug-scan: local diagnostic persistence failed; original task state retained\n'); }
@@ -6992,7 +7000,7 @@ const COMMANDS = {
     else if (sub==='inspect') result=diagnostics.inspect(id);
     else if (sub==='assess') result=diagnostics.assess(id,JSON.parse(fs.readFileSync(a.f.file || 0,'utf8')));
     else if (sub==='search') result=await diagnostics.search(id);
-    else if (sub==='resolve') result=await diagnostics.resolve(id,{match:a.f.match,fix:a.f.fix,authorized:a.f.authorized==='true',rationale:a.f.rationale});
+    else if (sub==='resolve') result=await diagnostics.resolve(id,{match:a.f.match,searchId:a.f['search-id'],fix:a.f.fix,authorized:a.f.authorized==='true',rationale:a.f.rationale});
     else STAGES.fail('invalid_request','diagnostics list|inspect|assess|search|resolve');
     process.stdout.write(JSON.stringify({apiVersion:1,results:result},null,2)+'\n');
   },
@@ -7006,7 +7014,7 @@ const COMMANDS = {
   drafts: cmdDrafts, calibrate: cmdCalibrate, 'verify-prompt': cmdVerifyPrompt, 'verification-submit':cmdVerificationSubmit, 'auto-triage': cmdAutoTriage, init: cmdInit, statusline: cmdStatusline, limits: cmdLimits, 'statusline-path': () => out(rateLimitsPath()), 'file-gh': cmdFileGh, 'record-filing': cmdRecordFiling,
   run: cmdRun, runners: cmdRunners, 'run-prompt': cmdRunPrompt, install: cmdInstall,
   upgrade: (a) => {
-    const result = upgradeCache();
+    const result = importCacheForCli();
     if (a.f.json) { out(JSON.stringify(result, null, 2)); return; }
     out(`imported ${result.imported.length} entries from ${result.source} into ${result.destination}; ${result.skipped} already imported`);
     for (const entry of result.imported) out(`${entry.name} → ${entry.destination}${entry.archived ? ' (existing destination preserved)' : ''}`);
@@ -7041,7 +7049,7 @@ function main() {
   } : COMMANDS[cmd];
   if (!fn) die(`unknown command '${cmd}'\n${HELP}`);
   if (cmd !== 'upgrade' && !process.env.BUGSCAN_HOME && process.env.BUGSCAN_READONLY_REPO !== '1') {
-    upgradeCache({ automatic: true });
+    importCacheForCli({ automatic: true });
   }
   if (parsed.f['approval-threshold-usd'] !== undefined) parsed.f['threshold-usd'] = parsed.f['approval-threshold-usd'];
   return fn(parsed);
@@ -7050,7 +7058,8 @@ function main() {
 function fatal(e) {
   RN.killAll('SIGKILL');
   let failureDiagnostics=[];
-  if (!invocation.phase.startsWith('diagnostics')) {
+  // A failed import may leave only the legacy backup available to stateDir().
+  if (!importingCache && !invocation.phase.startsWith('diagnostics')) {
     try {
       const scanId=e.details?.scanId || invocation.scanId || (invocation.jobId?stages.job(invocation.jobId).scan_id:null);
       diagnostics.record({key:`cli:${process.pid}:${crypto.randomUUID()}`,...invocation,scanId,code:e.code || 'internal_error',message:e.message || String(e)});

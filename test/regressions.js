@@ -1387,6 +1387,175 @@ test('bug-scan retains costs from legacy transcript command prefixes', (t) => {
   assert.equal(JSON.parse(f.run(['scans', '--json']))[0].usd, 1.2);
 });
 
+test('site export selects eligible linked copies after migration, including older calibration schemas', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
+  f.profile(); f.drain(f.start());
+  const cache = path.join(f.dir, 'cache'), config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  const external = path.join(f.dir, 'external');
+  fs.mkdirSync(external);
+  fs.symlinkSync(path.join(f.store, 'codescan.db'), path.join(external, 'codescan.db'));
+  for (const root of ['bug-scan', 'code-scan']) {
+    fs.mkdirSync(path.join(cache, root), { recursive: true });
+    fs.symlinkSync(external, path.join(cache, root, 'shared'));
+  }
+  const upgrade = () => JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache })).imported[0];
+  const exportData = () => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out],
+      { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache, BUGSCAN_STORES: '' }, encoding: 'utf8', timeout: 15000 });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(fs.readFileSync(out, 'utf8')).repos;
+  };
+  const sizes = () => exportData().flatMap((repo) => repo.scans.map((scan) => scan.kb));
+  fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1, minCurveFindings: 1 }));
+  f.exec(`UPDATE files SET bytes=4096;
+    INSERT INTO calibrations(id, model, profile_name, commit_sha, sample_json, sample_bytes, medium_kb, status, created, updated)
+      SELECT 1, 'claude-opus-5-5', profile_name, commit_sha, '[]', 4096, 8, 'done', created, updated FROM scans WHERE id=1;
+    INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,kind,cal_id,created,updated)
+      SELECT 2,commit_sha,profile_name,profile_hash,'{"chunkKb":8}','done','cal',1,created,updated FROM scans WHERE id=1;
+    INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,kind,cal_id,created,updated)
+      SELECT 3,commit_sha,profile_name,profile_hash,'{"chunkKb":16}','done','cal',1,created,updated FROM scans WHERE id=1;
+    INSERT INTO cal_findings(scan_id,path,line,severity,category,title) VALUES(2,'src/a.js',1,'high','logic','example');
+    ALTER TABLE calibrations DROP COLUMN init_id;`);
+  assert.ok(upgrade().archived);
+  fs.symlinkSync(f.store, path.join(cache, 'bug-scan/alternate'));
+  f.exec('UPDATE files SET bytes=8192');
+  const live = exportData();
+  assert.deepEqual(live.flatMap(repo => repo.scans.map(scan => scan.kb)), [8]);
+  assert.equal(live.flatMap(repo => repo.curves).length, 1);
+  fs.renameSync(external, external + '-offline');
+  assert.deepEqual(sizes(), [8], 'the direct database alias still owns the live version');
+  fs.renameSync(external + '-offline', external);
+  fs.unlinkSync(path.join(cache, 'bug-scan/alternate'));
+  f.exec("UPDATE scans SET status='active' WHERE id=1");
+  assert.deepEqual(sizes(), [4]);
+  // The next backup has a greater scan boundary, but scan 1 is incomplete.
+  f.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,kind,created,updated)
+    SELECT 4,commit_sha,profile_name,profile_hash,options_json,'active','scan',created,updated FROM scans WHERE id=1`);
+  assert.ok(upgrade().archived);
+  fs.renameSync(external, external + '-offline');
+  assert.deepEqual(sizes(), [4]);
+});
+
+test('site export keeps long labels out of bounded CLI responses without changing the original', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
+  f.profile(); f.drain(f.start());
+  f.exec("UPDATE scans SET label=hex(zeroblob(65536)) WHERE id=1");
+  const preload = path.join(f.dir, 'small-buffer.cjs'), config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  fs.writeFileSync(preload, `const cp = require('node:child_process'), spawn = cp.spawnSync;
+    cp.spawnSync = (exe, args, opts) => spawn(exe, args, args.includes('scans') ? {...opts, maxBuffer:4096} : opts);`);
+  fs.writeFileSync(config, JSON.stringify({ minScanKb: 1 }));
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', path.dirname(f.store), '--config', config, '--out', out],
+    { cwd: f.repo, env: { ...f.env, NODE_OPTIONS: '--require=' + preload }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).repos[0].scans.length, 1);
+  assert.equal(f.sql('SELECT length(label) n FROM scans WHERE id=1')[0].n, 131072);
+});
+
+test('different alias filters preserve eligible pairs with one copy of each scan', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
+  f.profile('first'); f.drain(f.start('first'));
+  f.run(['profile', 'register', 'second', '--prompt', 'default', '--model', 'sonnet', '--chunk-kb', '8', '--no-plan']);
+  f.drain(f.start('second', ['--force']));
+  const home = path.join(f.dir, 'aliases'), config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  fs.mkdirSync(home);
+  for (const key of ['a', 'b', 'c']) fs.symlinkSync(f.store, path.join(home, key));
+  fs.writeFileSync(config, JSON.stringify({ stores: { a: { excludeScans: [2] } }, minScanKb: 1 }));
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', home, '--config', config, '--out', out],
+    { cwd: f.repo, env: f.env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  const repos = JSON.parse(fs.readFileSync(out, 'utf8')).repos;
+  assert.equal(repos.length, 1);
+  const [repo] = repos;
+  assert.equal(repo.scans.length, 2);
+  assert.equal(repo.compares.length, 1);
+  assert.deepEqual(repo.compares[0].scans.map(s => s.id).sort(), repo.scans.map(s => s.id).sort());
+});
+
+test('linked copies under different names retain comparison members, uniqueness and independent IDs', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
+  f.profile('first'); f.drain(f.start('first'));
+  f.run(['profile', 'register', 'second', '--prompt', 'default', '--model', 'sonnet', '--chunk-kb', '8', '--no-plan']);
+  f.drain(f.start('second', ['--force']));
+  const cache = path.join(f.dir, 'cache'), config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  for (const [root, key] of [['code-scan', 'backup'], ['bug-scan', 'live']]) {
+    fs.mkdirSync(path.join(cache, root), { recursive: true });
+    fs.symlinkSync(f.store, path.join(cache, root, key));
+  }
+  const upgraded = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+  assert.equal(upgraded.imported[0].archived, false);
+  const backup = upgraded.imported[0].destination;
+  // Both stores independently allocate ID 3. Only the backup exports ID 2.
+  f.drain(f.start('second', ['--force']));
+  f.exec("UPDATE files SET bytes=8192 WHERE scan_id=1");
+  const run = (args, input) => f.run(args, input, { BUGSCAN_HOME: backup });
+  const id = Number(run(['start', '--profile', 'second', '--force']).match(/^scan (\d+)/m)[1]);
+  assert.equal(id, 3);
+  const claim = run(['claim', id]);
+  run(['submit', id, Number(claim.match(/^CHUNK (\d+)/m)[1]), '--file', 'src/a.js'], []);
+  run(['claim', id]);
+  fs.writeFileSync(config, JSON.stringify({ stores: { live: { excludeScans: [2] } }, minScanKb: 1 }));
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out],
+    { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache, BUGSCAN_STORES: '' }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  const repos = JSON.parse(fs.readFileSync(out, 'utf8')).repos;
+  assert.equal(repos.length, 1);
+  const [repo] = repos;
+  assert.equal(repo.scans.length, 4);
+  const preferred = repo.scans.find(s => s.kb === 8);
+  assert.equal(preferred.uniqueAgainst, 2);
+  assert.equal(repo.compares.length, 3);
+  const partners = repo.compares.map(pair => {
+    assert.ok(pair.scans.some(s => s.id === preferred.id));
+    return pair.scans.find(s => s.id !== preferred.id).id;
+  });
+  assert.deepEqual(partners.sort(), repo.scans.filter(s => s !== preferred).map(s => s.id).sort());
+});
+
+test('site export prefers a live matching store link and falls back to its independent backup', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
+  f.profile(); f.drain(f.start());
+  const cache = path.join(f.dir, 'cache'), config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  for (const root of ['bug-scan', 'code-scan']) {
+    fs.mkdirSync(path.join(cache, root), { recursive: true });
+    fs.symlinkSync(f.store, path.join(cache, root, 'shared'));
+  }
+  const upgraded = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+  assert.ok(upgraded.imported[0].archived);
+  fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 1 }));
+  const count = () => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out],
+      { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache, BUGSCAN_STORES: '' }, encoding: 'utf8', timeout: 15000 });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(fs.readFileSync(out, 'utf8')).repos.reduce((n, repo) => n + repo.scans.length, 0);
+  };
+  assert.equal(count(), 1);
+  // The archive and live store each allocate ID 2 independently.
+  const live = f.env.BUGSCAN_HOME;
+  try {
+    f.env.BUGSCAN_HOME = upgraded.imported[0].destination;
+    const id = Number(f.run(['start', '--profile', 'p', '--force']).match(/^scan (\d+)/m)[1]);
+    assert.equal(id, 2);
+    const claim = f.run(['claim', id]);
+    f.run(['submit', id, Number(claim.match(/^CHUNK (\d+)/m)[1]), '--file', 'src/a.js'], []);
+    f.run(['claim', id]);
+  } finally { f.env.BUGSCAN_HOME = live; }
+  assert.equal(count(), 2);
+  const next = f.start('p', ['--force']); assert.equal(next, 2); f.drain(next);
+  // Even equal timestamps cannot place an archive-only scan below its import boundary.
+  const archive = new DatabaseSync(path.join(upgraded.imported[0].destination, 'codescan.db'));
+  try { archive.prepare('UPDATE scans SET created=? WHERE id=2').run(f.sql('SELECT created FROM scans WHERE id=2')[0].created); }
+  finally { archive.close(); }
+  assert.equal(count(), 3);
+  const second = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+  assert.ok(second.imported[0].archived);
+  assert.equal(count(), 3);
+  f.drain(f.start('p', ['--force']));
+  fs.unlinkSync(path.join(cache, 'bug-scan/shared'));
+  assert.equal(count(), 4, 'legacy link is now the selected live store');
+  fs.renameSync(f.store, f.store + '-offline');
+  assert.equal(count(), 3, 'overlapping backups share only their first scan');
+});
+
 test('bug-scan exports both cache roots and prefers canonical stores for duplicate keys', (t) => {
   const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) }); f.profile(); f.drain(f.start());
   const cache = path.join(f.dir, 'cache');

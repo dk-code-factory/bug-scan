@@ -58,14 +58,24 @@ function stage(key, home) {
   fs.mkdirSync(dir, { recursive: true });
   // SQLite reads one consistent snapshot, even if a writer checkpoints or resets its WAL.
   const source = new DatabaseSync(path.join(home, key, 'codescan.db'), { readOnly: true });
-  let imported = false;
+  const db = path.join(dir, 'codescan.db');
   try {
     source.exec('PRAGMA busy_timeout=30000');
-    imported = q(source, "SELECT value FROM config WHERE key='_upgrade_origins'").some((r) => JSON.parse(r.value).length > 0);
-    source.prepare('VACUUM INTO ?').run(path.join(dir, 'codescan.db'));
-  }
-  finally { source.close(); }
-  return { xdg, db: path.join(dir, 'codescan.db'), home, imported };
+    source.prepare('VACUUM INTO ?').run(db);
+  } finally { source.close(); }
+  const copy = new DatabaseSync(db);
+  try {
+    // Labels are not exported. Leave them out of the scratch copy so that
+    // long labels cannot exhaust the scan-list subprocess output buffer.
+    if (copy.prepare('PRAGMA table_info(scans)').all().some(c => c.name === 'label')) {
+      copy.exec('UPDATE scans SET label=NULL WHERE label IS NOT NULL');
+    }
+    const origins = JSON.parse(q(copy, "SELECT value FROM config WHERE key='_upgrade_origins'")[0]?.value || '[]');
+    const receipt = q(copy, "SELECT value FROM config WHERE key='_upgrade_import'")[0];
+    const { linkedHome, linkedDatabase } = receipt && JSON.parse(receipt.value) || {};
+    const linked = linkedHome && origins.findLast((o) => o.home === linkedHome);
+    return { snapshot: { xdg, db, home, imported: origins.length > 0 }, linked, linkedDatabase };
+  } finally { copy.close(); }
 }
 
 function cli(st, cwd, key, a) {
@@ -115,8 +125,8 @@ const num = (v) => (v === undefined || v === '-' || v === '' ? null : Number(v))
 
 function exportStore(key, home) {
   const cfg = (CONFIG.stores || {})[key] || {};
-  if (cfg.skip) return [];
-  const st = stage(key, home);
+  const { snapshot: st, include, aliases, scanIdentity, storeKey } = home;
+  const repeated = new Map();
   let db = new DatabaseSync(st.db, { readOnly: true });
   const conf = Object.fromEntries(q(db, 'SELECT key, value FROM config').map((r) => [r.key, r.value]));
   // local checkouts that ran against this store (from the spend cache keys), plus configured ones
@@ -133,10 +143,9 @@ function exportStore(key, home) {
   const usd = new Map();
   let scanList = [];
   for (const p of paths) {
-    const o = cli(st, p, key, ['scans', '--json', '--limit', '1000']);
+    const o = cli(st, p, key, ['scans', '--json', '--status', 'done', '--limit', '-1']);
     if (!o || !o.trim().startsWith('[')) throw new Error(`cannot enumerate scans in store ${key}`);
-    const rows = JSON.parse(o);
-    scanList = rows;
+    scanList = JSON.parse(o);
   }
   const cwd = paths[0];
   db = new DatabaseSync(st.db, { readOnly: true });
@@ -196,8 +205,14 @@ function exportStore(key, home) {
       WHERE x.scan_id=? AND (f.triage IN ('confirmed','fixed','wontfix') OR f.confirmation='confirmed') GROUP BY 1`, r.id).map((x) => [x.s, x.n]));
     const repo = repoOf(r.id);
     const lang = cfg.lang || langOf(r.id);
-    bucket(repo, lang).scans.push({
-      id: r.id, store: key, profile: r.profile, model: sp.model, runner: (runs[0] && runs[0].runner) || (/^[a-z]+:/.test(sp.model || '') ? sp.model.split(':')[0] : 'claude'),
+    const identity = scanIdentity(s);
+    const prior = aliases.scans.get(identity);
+    if (prior && prior.repo !== repo) continue;
+    // Compare the entire eligible set in this copy. Only suppress duplicate
+    // scan rows after collecting pairs and uniqueness from this snapshot.
+    const rows = bucket(repo, lang).scans;
+    rows.push({
+      id: r.id, store: storeKey, profile: r.profile, model: sp.model, runner: (runs[0] && runs[0].runner) || (/^[a-z]+:/.test(sp.model || '') ? sp.model.split(':')[0] : 'claude'),
       effort: sp.effort, chunkKb: sp.chunkKb, commit: s.commit_sha, files: r.reviewed, kb: Math.round(bytes / 1024),
       findings: r.findings, severity: sev, triage: tri, triaged: conf_ + fp, precision: conf_ + fp ? round(conf_ / (conf_ + fp)) : null,
       usd: u ? round(u) : null, usdPer100Kb: u && bytes ? round(u / (bytes / 1024) * 100) : null, hours: ms > 0 ? round(ms / 3600000, 1) : null,
@@ -205,6 +220,8 @@ function exportStore(key, home) {
       usdPerConfirmed: u && conf_ ? round(u / conf_) : null, agentMinutes: agentMin ? round(agentMin, 1) : null,
       agentMinPer100Kb: agentMin && bytes ? round(agentMin / (bytes / 1024) * 100, 1) : null, wallMinutes: wall ? round(wall / 60000, 1) : null,
     });
+    if (prior) repeated.set(s.id, prior.scan);
+    else aliases.scans.set(identity, { repo, scan: rows.at(-1) });
   }
 
   // unique findings: what no other scan of the same repository (in this store) found, on files they all reviewed
@@ -264,6 +281,7 @@ function exportStore(key, home) {
     if (!rows.some((r) => r.status === 'done') || issues < (CONFIG.minInitIssues || 5)) continue;
     for (const r of rows) if (!r.usdPer100Kb) { r.usdPer100Kb = null; r.usdPer1kLoc = null; r.calibrationUsd = r.calibrationUsd || null; }
     const repo = calCommitRepo(c0.commit_sha);
+    if (!include('init', c0)) continue;
     bucket(repo, null).inits.push({ store: key, id, sampleKb: Math.round(c0.sample_bytes / 1024), issues, created: c0.created.slice(0, 10), rows });
   }
   for (const cal of q(db, "SELECT * FROM calibrations WHERE status IN ('done','failed') ORDER BY id")) {
@@ -272,6 +290,7 @@ function exportStore(key, home) {
       .sort((x, y) => x.kb - y.kb);
     // one or two issues in the whole sample make a flat or 0/1 curve that says nothing about chunk size
     if (rounds.length < 2 || rounds.reduce((x, r) => x + (r.findings || 0), 0) < (CONFIG.minCurveFindings || 6) || new Set(rounds.map((r) => r.score)).size < 2) continue;
+    if (!include('curve', cal)) continue;
     bucket(calCommitRepo(cal.commit_sha), null).curves.push({ store: key, id: cal.id, model: cal.model, effort: cal.effort || null, init: cal.init_id, resultKb: cal.result_kb, status: cal.status, decision: cal.decision, rounds });
   }
 
@@ -364,12 +383,65 @@ function exportStore(key, home) {
         else p.usd = (p.usd ?? 0) + a.usd / recipients.length;
       }
     }
+    if (!parts.size || !include('triage', t)) continue;
     for (const [repo, p] of parts) bucket(repo, null).triage.push({ model: t.model, runner: t.runner || null, effort: t.effort || null,
       groupSize: t.group_size, findings: p.n, verdicts: p.verdicts, severityChanged: p.changed,
       usd: p.unpriced ? null : round(p.usd), usdPerFinding: !p.unpriced && p.usd != null && p.n ? round(p.usd / p.n, 3) : null });
   }
   db.close();
+  for (const b of byRepo.values()) {
+    b.scans = b.scans.filter((scan) => {
+      const preferred = repeated.get(scan.id);
+      if (!preferred) return true;
+      // Keep metrics from one real comparison, preferring the broadest
+      // available comparison over the singleton or narrower live view.
+      if (scan.uniqueAgainst > (preferred.uniqueAgainst || 0)) {
+        for (const field of ['unique', 'uniqueConfirmed', 'uniqueAgainst', 'uniqueBasisKb']) preferred[field] = scan[field];
+      }
+      return false;
+    });
+    b.compares = b.compares.filter((pair) => {
+      for (const member of pair.scans) member.store = repeated.get(member.id)?.store ?? storeKey;
+      const ids = JSON.stringify(pair.scans.map((s) => JSON.stringify([s.store, s.id])).sort());
+      if (aliases.pairs.has(ids)) return false;
+      aliases.pairs.add(ids);
+      return true;
+    });
+    for (const row of [...(b.efforts || []), ...b.inits, ...b.curves]) row.store = storeKey;
+  }
   return [...byRepo.values()];
+}
+
+// Prefer the live store, then backups with the furthest import boundary.
+// Only claim records when they pass export filters on the migrated snapshot.
+function* orderedStores(stores) {
+  const groups = new Map();
+  for (const [key, st] of stores) {
+    const physical = fs.realpathSync(path.join(st.snapshot.home, key, 'codescan.db'));
+    const origin = st.linkedDatabase || st.linked && path.join(st.linked.home, 'codescan.db');
+    const group = origin && fs.existsSync(origin) ? fs.realpathSync(origin) : origin || physical;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push({ key, st, physical, boundary: st.linked?.maxScanId ?? Infinity });
+  }
+  for (const [group, copies] of groups) {
+    copies.sort((a, b) => b.boundary - a.boundary);
+    const aliases = { key: copies[0].key, scans: new Map(), pairs: new Set() };
+    const seen = new Set(), byDatabase = new Map();
+    for (const { key, st, physical, boundary } of copies) {
+      const include = (kind, row) => {
+        if (copies.length === 1) return true;
+        const identity = JSON.stringify([kind, row.id, row.created]);
+        if (seen.has(identity)) return false;
+        seen.add(identity);
+        return true;
+      };
+      // Independent scans can reuse a live ID and timestamp. Only rows within
+      // the import boundary have the original database as their owner.
+      const scanIdentity = (row) => JSON.stringify([row.id > boundary ? physical : group, row.id, row.created]);
+      if (!byDatabase.has(physical)) byDatabase.set(physical, key);
+      yield [key, { ...st, include, aliases, scanIdentity, storeKey: byDatabase.get(physical) }];
+    }
+  }
 }
 
 async function main() {
@@ -377,14 +449,14 @@ async function main() {
   for (const home of HOMES) {
     if (!explicitHome && !fs.existsSync(home)) continue;
     const keys = fs.readdirSync(home).filter((k) => fs.existsSync(path.join(home, k, 'codescan.db')));
-    for (const key of keys) if (!stores.has(key)) stores.set(key, home);
+    for (const key of keys) if (!stores.has(key) && !CONFIG.stores?.[key]?.skip) stores.set(key, stage(key, home));
   }
   const merged = new Map();
-  for (const [key, home] of stores) {
+  for (const [key, st] of orderedStores(stores)) {
     log(`store ${key}`);
-    for (const b of exportStore(key, home)) {
-      if (!b.scans.length && !(b.efforts || []).length && !b.inits.length && !b.curves.length && !b.triage.length) continue;
-      const k = b.repo || `?${key}`;
+    for (const b of exportStore(key, st)) {
+      if (!b.scans.length && !b.compares.length && !(b.efforts || []).length && !b.inits.length && !b.curves.length && !b.triage.length) continue;
+      const k = b.repo || `?${st.aliases.key}`;
       if (!merged.has(k)) merged.set(k, { repo: b.repo, lang: b.lang, scans: [], compares: [], inits: [], curves: [], triage: [] });
       const m = merged.get(k);
       m.lang = m.lang || b.lang;
