@@ -33,8 +33,8 @@ function agentCallHarness({d,service,runner=RN,tx=fn=>fn(),...overrides}) {
     costs:{parent:()=>({operation:'scan-1',stage:'assessment'}),ensure(){}},PERF:{SOURCE_ONLY:'Read source only.'},
     RN:runner,submissions:service,tx,repoRoot:()=>'/repo',stateDir:()=>os.tmpdir(),path,
     now:()=>new Date().toISOString(),runnerTask:()=>`pid:${process.pid}`,crypto:require('node:crypto'),
-    usageUsd:()=>({usd:0,estimated:true}),STOPPING:false,
-    db:()=>({prepare:sql=>sql.startsWith('INSERT INTO agent_runs') ? {run(){}} : d.prepare(sql)}),...overrides,
+    recordDiagnostic(){},usageUsd:()=>({usd:0,estimated:true}),STOPPING:false,
+    db:()=>({prepare:sql=>sql.startsWith('INSERT INTO agent_runs') ? {run(){return {lastInsertRowid:1};}} : d.prepare(sql)}),...overrides,
   });
 }
 test('reject then correct in one session, immutable idempotent receipts and atomic persistence',t=>{
@@ -243,7 +243,7 @@ test('executor ownership validation and actual spawn exclude concurrent reclaim 
   const runner={exports:{}};
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../bin/lib/runners.js'),'utf8'),{
     module:runner,Buffer,setTimeout,clearTimeout,
-    require:name=>name==='child_process' ? {spawn:()=>{
+    require:name=>name==='child_process' ? {spawnSync:require('node:child_process').spawnSync,spawn:()=>{
       assert.equal(checked,true);assert.equal(depth,1);
       assert.throws(()=>competitor.prepare("UPDATE claims SET owner='reclaimed'").run(),/locked/);
       spawned=true;setImmediate(()=>child.emit('close',0));return child;
@@ -358,4 +358,18 @@ test('old session tables migrate additively and retain bindings and receipts',t=
     INSERT INTO submission_sessions VALUES('legacy',1,'/repo','pinned','scan-17','owner','review','["a"]','hash','active','today','tomorrow',NULL);`);
   S.migrate(d);S.migrate(d);
   assert.deepEqual({...d.prepare('SELECT id,commit_sha,operation,scan_id,allowed_tasks_json FROM submission_sessions').get()},{id:'legacy',commit_sha:'pinned',operation:'scan-17',scan_id:17,allowed_tasks_json:'["a"]'});
+});
+
+test('mixed numeric and string task ids cannot consume two attempts',t=>{
+  const f=fixture(t),s=f.open([f.task(1)],'id-array');
+  const r=f.submit(s,[{id:1,value:'ok'},{id:'1',value:'again'}]);
+  assert.equal(r.error.code,'wrong_task');
+  assert.equal(f.service.status(s.id).tasks[0].attempts,1);
+  assert.equal(f.submit(s,[{id:1,value:'ok'}]).accepted,true);
+});
+test('a receipt committed before omitted tasks are charged stays accepted',t=>{
+  const f=fixture(t),s=f.open([f.task('a')],'map');
+  f.beforeTransaction(()=>assert.equal(f.submit(s,{a:{value:'other worker'}}).accepted,true));
+  assert.equal(f.submit(s,{}).accepted,true);
+  assert.equal(f.service.status(s.id).tasks[0].attempts,1);
 });

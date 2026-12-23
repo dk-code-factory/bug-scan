@@ -1295,7 +1295,7 @@ test('verification recovery reuses its accepted receipt and upstream binding bef
   const prompt=f.run(['verify-prompt',id,'--repo','acme/toy','--base',base,'--worktree',f.repo]);
   const file=path.join(f.dir,'verification.md');fs.writeFileSync(file,prompt);
   const args=['run-prompt',file,'--operation','verification-recovery'];
-  f.run(args,null,{FAKE_EMPTY_FINAL:'1'});
+  assert.equal(JSON.parse(f.run(args,null,{FAKE_EMPTY_FINAL:'1'})).verdict,'false_positive');
   assert.equal(f.sql("SELECT commit_sha FROM submission_sessions WHERE stage='verification'")[0].commit_sha,base);
   assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,1);
   const recovered=JSON.parse(f.run(args,null,{FAKE_FAIL:'must not start another worker'}));assert.equal(recovered.verdict,'false_positive');
@@ -1424,6 +1424,11 @@ test('a verification operation cannot overwrite a headless receipt through a nat
   const independent=args.map(v=>v==='shared-verification'?'independent-verification':v);
   fs.writeFileSync(file,JSON.stringify({verdict:'wontfix',note:'Independent source check',issue:null}));
   assert.equal(JSON.parse(f.run(independent)).accepted,true);
+  const retry=['run-prompt',promptFile,'--operation','independent-verification'];
+  assert.equal(JSON.parse(f.run(retry)).verdict,'wontfix');
+  fs.writeFileSync(promptFile,prompt.replace('acme/toy','acme/other'));
+  assert.match(f.cmd(retry).stderr,/binding differs/);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='verification'")[0].n,1);
   assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,2);
 });
 

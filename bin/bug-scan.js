@@ -6441,10 +6441,12 @@ async function cmdRunPrompt(a) {
   if(verification) {
     const bound=JSON.parse(verification[1]);
     if(!Number.isSafeInteger(bound.findingId) || !/^[\w.-]+\/[\w.-]+$/.test(bound.repo || '') || !/^[a-f0-9]{40,64}$/.test(bound.base || '')) die('invalid verification descriptor');
-    const previous=db().prepare(`SELECT r.result_json FROM submission_receipts r JOIN submission_sessions s ON s.id=r.session_id
+    const previous=db().prepare(`SELECT r.result_json,s.commit_sha,d.details_json FROM submission_receipts r JOIN submission_sessions s ON s.id=r.session_id
       JOIN submission_descriptors d ON d.session_id=s.id WHERE s.operation=? AND s.stage='verification' AND r.task_id=? AND d.kind='verification'
-      AND d.details_json=? ORDER BY r.created DESC LIMIT 1`).get(ctx.costOperation,String(bound.findingId),JSON.stringify(bound));
+      ORDER BY r.created DESC LIMIT 1`).get(ctx.costOperation,String(bound.findingId));
     if(previous) {
+      if(previous.commit_sha!==bound.base || JSON.parse(previous.details_json).repo!==bound.repo)
+        die('verification binding differs from accepted operation');
       if(!a.f.operation) db().prepare('DELETE FROM config WHERE key=?').run(verificationKey);
       out(previous.result_json); return;
     }
@@ -6456,7 +6458,7 @@ async function cmdRunPrompt(a) {
   const r = await agentCall({ ctx, prompt, kind: 'verification', full: !!a.f.full && !ctx.sourceOnly,submission });
   if (!r.ok) die(`${ctx.runner} agent failed: ${r.error}`);
   if (!a.f.operation) db().prepare('DELETE FROM config WHERE key=?').run(verificationKey);
-  out(r.text);
+  out(submission ? JSON.stringify(r.submitted[0].result) : r.text);
 }
 
 function cmdRunners(a) {

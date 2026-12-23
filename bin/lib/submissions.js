@@ -71,6 +71,15 @@ function create({db, tx, now = () => new Date().toISOString()}) {
   function record(id,taskId,payload,outcome) {
     db().prepare('INSERT INTO submission_attempts(session_id,task_id,payload_json,outcome_json,created) VALUES(?,?,?,?,?)').run(id,taskId,JSON.stringify(payload) ?? 'null',JSON.stringify(outcome),now());
   }
+  // Call with the write lock held, after checking authorization and receipts.
+  function rejectUnresolved(id,task,payload,reason) {
+    const taskId=task.taskId;
+    const error={...reason,taskId,retryable:reason.retryable && task.attempts<2};
+    db().prepare('UPDATE submission_tasks SET attempts=MIN(3,attempts+1),last_error_json=? WHERE session_id=? AND task_id=?').run(JSON.stringify(error),id,taskId);
+    const outcome={accepted:false,taskId,error};
+    record(id,taskId,payload,outcome);
+    return outcome;
+  }
   function submitOne(id, taskId, payload, authorize) {
     const h=handlers.get(id), task=h.tasks.get(taskId);
     if (!task) return rejection(new SubmissionError('wrong_task','task is outside this session',taskId),taskId);
@@ -135,7 +144,7 @@ function create({db, tx, now = () => new Date().toISOString()}) {
         const bad=Object.keys(args.result).filter((key)=>!h.tasks.has(key)); if(bad.length) throw new SubmissionError('wrong_task',`unassigned files: ${bad.join(', ')}`,'result');
         outcomes=Object.entries(args.result).map(([key,value])=>submitOne(id,key,value,authorize));
       } else if(h.format==='id-array') {
-        if(!Array.isArray(args.result) || new Set(args.result.map((r)=>r?.id)).size!==args.result.length || args.result.some((r)=>!h.tasks.has(String(r?.id)))) throw new SubmissionError('wrong_task','result must contain unique assigned finding ids','result.id');
+        if(!Array.isArray(args.result) || new Set(args.result.map((r)=>r?.id)).size!==args.result.length || args.result.some((r)=>!Number.isSafeInteger(r?.id) || !h.tasks.has(String(r.id)))) throw new SubmissionError('wrong_task','result must contain unique assigned finding ids','result.id');
         outcomes=args.result.map((r)=>submitOne(id,String(r.id),r,authorize));
       } else if (h.tasks.size===1) {const taskId=[...h.tasks.keys()][0];const payload=Array.isArray(args.result) && args.result.length===1 && String(args.result[0]?.taskId)===taskId && Object.hasOwn(args.result[0],'result') ? args.result[0].result : args.result;outcomes=[submitOne(id,taskId,payload,authorize)];}
       else {
@@ -148,12 +157,14 @@ function create({db, tx, now = () => new Date().toISOString()}) {
         outcomes=args.result.map((r)=>submitOne(id,String(r.taskId),r.result,authorize));
       }
       const supplied=new Set(outcomes.map((outcome)=>outcome.taskId));
-      for(const task of status(id).tasks) if(!task.accepted && !supplied.has(task.taskId)) {
-        const error={code:task.attempts>=3?'attempts_exhausted':'missing_task',taskId:task.taskId,location:`result.${task.taskId}`,explanation:'No result supplied for this unresolved task',retryable:task.attempts<2};
-        db().prepare('UPDATE submission_tasks SET attempts=MIN(3,attempts+1),last_error_json=? WHERE session_id=? AND task_id=?').run(JSON.stringify(error),id,task.taskId);
-        const outcome={accepted:false,taskId:task.taskId,error};outcomes.push(outcome);record(id,task.taskId,null,outcome);
-      }
-      const st=status(id);
+      const st=supplied.size===h.tasks.size ? status(id) : tx(()=>{
+        authorize();
+        for(const task of status(id).tasks) if(!task.accepted && !supplied.has(task.taskId)) {
+          const error={code:task.attempts>=3?'attempts_exhausted':'missing_task',location:`result.${task.taskId}`,explanation:'No result supplied for this unresolved task',retryable:true};
+          outcomes.push(rejectUnresolved(id,task,null,error));
+        }
+        return status(id);
+      });
       const rejected=outcomes.find((outcome)=>!outcome.accepted);
       return {accepted:st.complete && !rejected,sessionId:id,outcomes,unresolved:st.unresolved,...(rejected && st.complete?{error:rejected.error}:st.complete?{}:{error:{code:'incomplete_submission',location:'result',explanation:'Correct rejected or missing tasks using these per-task outcomes.',retryable:st.tasks.some((t)=>!t.accepted && t.attempts<3)}})};
     } catch(e) {
@@ -165,11 +176,7 @@ function create({db, tx, now = () => new Date().toISOString()}) {
             const unresolved=status(id).tasks.filter((t)=>!t.accepted);
             result.unresolved=unresolved.map((t)=>t.taskId);
             result.error.retryable=result.error.retryable && unresolved.some((t)=>t.attempts<2);
-            result.outcomes=unresolved.map((t)=>{
-              const error={...result.error,taskId:t.taskId,retryable:result.error.retryable && t.attempts<2};
-              db().prepare('UPDATE submission_tasks SET attempts=MIN(3,attempts+1),last_error_json=? WHERE session_id=? AND task_id=?').run(JSON.stringify(error),id,t.taskId);
-              const outcome={accepted:false,taskId:t.taskId,error};record(id,t.taskId,args,outcome);return outcome;
-            });
+            result.outcomes=unresolved.map((task)=>rejectUnresolved(id,task,args,result.error));
             record(id,null,args,result);
           }); } catch(error) { return rejection(error); }
         } else record(id,null,args,result);
