@@ -88,7 +88,13 @@ function create(h) {
     if (operation.startsWith('scan-')) {
       const s = getScan(id), meta = scanMeta(s,stage), p = scanSpec(s)?.performance;
       const ensemble = p?.strategy === 'ensemble';
-      let passes = ensemble && stage === 'discovery' ? p.components.length : 1;
+      let passes = 1;
+      if (ensemble && stage === 'discovery') {
+        // Historical work must use the original provenance, never today's cache.
+        const components = historical && s.plan_json && JSON.parse(s.plan_json).components;
+        passes = historical ? (components || p.components).filter((c) => !c.reused_from).length
+          : p.components.filter((c) => !h.cachedComponent(s,c)).length;
+      }
       let units = scanLoc(id, !historical && stage === 'review', stage === 'discovery', historical);
       if (ensemble && stage === 'review' && units) {
         // Before discovery a benchmark has no chunk plan. Reserve all perspectives.
@@ -251,7 +257,11 @@ function create(h) {
         WHERE s.operation=? AND s.stage='verification'`).all(stage.operation);
       // Plain agent prompts have no validated submission contract.
       const complete=sessions.length ? sessions.some((s) => s.receipt) : rows.at(-1)?.ok;
-      if (rows.length && complete) entries.push({desc:JSON.parse(stage.estimate_json),rows});
+      if (rows.length && complete) {
+        const desc = JSON.parse(stage.estimate_json);
+        desc.protocol = C.verificationProtocol(sessions.length > 0);
+        entries.push({desc,rows});
+      }
       else if (sessions.length && !complete) d.prepare("DELETE FROM cost_observations WHERE operation=? AND stage='verification'").run(stage.operation);
     }
     for (const { desc, rows } of entries) {

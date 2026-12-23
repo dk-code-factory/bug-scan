@@ -40,7 +40,12 @@ function rows(files, messageUsd, priceSource = () => 'list') {
 }
 function task(file) {
   let text; try { text=fs.readFileSync(file,'utf8'); } catch { return ''; }
-  const strings=(v) => typeof v === 'string' ? v : Array.isArray(v) ? v.map(strings).join(' ') : v && typeof v === 'object' ? Object.values(v).map(strings).join(' ') : '';
+  function strings(v) {
+    if (typeof v === 'string') return v;
+    if (!v || typeof v !== 'object') return '';
+    if (v.type === 'text' && typeof v.text === 'string') return v.text;
+    return Object.values(v).map(strings).join('\n');
+  }
   const tasks=[];
   for (const line of text.split('\n')) {
     let e; try { e=JSON.parse(line); } catch { continue; }

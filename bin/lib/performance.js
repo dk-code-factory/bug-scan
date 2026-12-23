@@ -758,6 +758,10 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       h.log(`assessment #${detail.finding_id} failed: ${e.message}`);
     }
   }
+  function cachedComponent(scan, performance) {
+    if (JSON.parse(scan.options_json).force) return null;
+    return db().prepare('SELECT * FROM perf_discoveries WHERE context_key=?').get(contextKey(scan,performance));
+  }
   async function discoverPart(scan, ctx, performance = scanSpec(scan).performance, component = null) {
     const artifact = path.join(h.stateDir(), 'scans', String(scan.id), component ? `performance-discovery-${component}-reply.json` : 'performance-discovery-reply.json');
     const key = contextKey(scan);
@@ -771,8 +775,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       try { return parse(JSON.stringify(recovered)); }
       catch (e) { h.log(`saved discovery receipt rejected; restarting discovery: ${e.message}`); }
     }
-    if (component && !JSON.parse(scan.options_json).force) {
-      const cached = db().prepare('SELECT * FROM perf_discoveries WHERE context_key=?').get(contextKey(scan, performance));
+    if (component) {
+      const cached = cachedComponent(scan,performance);
       if (cached) {
         const plan = parse(cached.plan_json);
         plan.discovery_reuse = { scan: cached.source_scan, context_key: cached.context_key, plan_hash: cached.plan_hash };
@@ -1532,7 +1536,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       out(JSON.stringify({ ...summary, strategy_version: strategy_snapshot.version, validated_functions: functions.length, validated_paths: paths.length }));
     }
   }
-  return { initialize, applyDiscovery, state, contextKey, discoveryPrompt, reviewContext, sourceDirectory, enqueue, finalize, recover, execute,
+  return { initialize, applyDiscovery, state, contextKey, cachedComponent, discoveryPrompt, reviewContext, sourceDirectory, enqueue, finalize, recover, execute,
     details, summary, findings, findingView, selectAreas, areas, saveDiscovery, show, paths, command, reviewChunk, invalidateReviews, validateSubmission };
 }
 

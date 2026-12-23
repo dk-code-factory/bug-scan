@@ -198,7 +198,7 @@ function contextFixture() {
     cfgGet:(k)=>d.prepare('SELECT value FROM config WHERE key=?').get(k)?.value ?? null,
     cfgSet:(k,v)=>d.prepare('INSERT OR REPLACE INTO config VALUES(?,?)').run(k,v),
     catBlob:(sha)=>{reads++;return hashes[sha];},getScan:(id)=>({id,options_json:'{}',profile_hash:'p'}),scanSpec:()=>null,
-    price,emit:()=>{},isTest:(p)=>p.startsWith('test/'),runnerOf:()=> 'codex',hash:JSON.stringify,calProtocol:()=> 'p',stateDir:()=>'/unused',cacheRoots:()=>[]};
+    price,emit:()=>{},cachedComponent:()=>null,isTest:(p)=>p.startsWith('test/'),runnerOf:()=> 'codex',hash:JSON.stringify,calProtocol:()=> 'p',stateDir:()=>'/unused',cacheRoots:()=>[]};
   return {d,h,c:require('../bin/lib/cost-context').create(h),reads:()=>reads};
 }
 test('cold performance preview and replay use the admission rate per finding',()=>{
@@ -226,6 +226,13 @@ test('ensemble discovery counts components and review weights the selected chunk
     h.scanSpec=()=>({performance});
     const c=require('../bin/lib/cost-context').create(h);
     assert.equal(c.descriptor('scan-1','discovery').units,18);
+    h.cachedComponent=(_scan,component)=>component.strategy===a.strategy;
+    assert.equal(c.descriptor('scan-1','discovery').units,12);
+    h.cachedComponent=()=>true;
+    assert.equal(c.descriptor('scan-1','discovery').units,0);
+    plan.components=[{...a,reused_from:{scan:2}},b,performance.components[2]];
+    assert.equal(c.descriptor('scan-1','discovery',true).units,12);
+    h.cachedComponent=()=>false;
     d.exec("UPDATE perf_scans SET discovery_state='awaiting_selection'");
     assert.equal(c.descriptor('scan-1','discovery').units,0);
     d.exec("UPDATE perf_scans SET discovery_state='done'");
@@ -234,7 +241,7 @@ test('ensemble discovery counts components and review weights the selected chunk
     assert.equal(c.descriptor('scan-1','review').units,6*3);
   } finally { d.close(); }
 });
-test('read-only ensemble history must use the same workload denominator', t=>{
+test('read-only history must use compatible verification and ensemble protocols', t=>{
   const {d,h}=contextFixture();
   t.after(()=>d.close());
   const fs=require('node:fs'),path=require('node:path');
@@ -252,6 +259,11 @@ test('read-only ensemble history must use the same workload denominator', t=>{
     store.exec('CREATE TABLE cost_observations(signature TEXT,units REAL,usage_json TEXT,usd REAL,missing INTEGER,ended TEXT)');
     const add=store.prepare("INSERT INTO cost_observations VALUES(?,1,?,100,0,'2026-01')");
     const usage=JSON.stringify({input:1,output:1,cacheRead:0,cacheWrite:0});
+    const verification={...desc,stage:'verification',protocol:C.verificationProtocol(true)};
+    add.run(C.signature({...verification,protocol:'isolated-v1'}),usage);
+    assert.equal(c.forecast(verification).observations,0);
+    add.run(C.signature(verification),usage);
+    assert.equal(c.forecast(verification).observations,1);
     for (const stage of ['discovery','review']) {
       const current=c.descriptor('scan-1',stage);
       const legacy=JSON.stringify({version:performance.version,instructions:performance.instructions,
@@ -278,6 +290,7 @@ test('verification harvest uses accepted submissions even after a failed exit',(
     }
     c.harvest();
     assert.deepEqual(c.observations().map(r=>[r.operation,r.usd]),[['verification-b',5]]);
+    assert.equal(JSON.parse(c.observations()[0].signature).protocol,C.verificationProtocol(true));
     d.exec("INSERT INTO submission_receipts VALUES('later','a')");
     c.harvest();
     assert.equal(c.observations().length,2);

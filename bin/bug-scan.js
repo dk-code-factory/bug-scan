@@ -6566,7 +6566,7 @@ async function cmdRunPrompt(a) {
     if(typeof bound.worktree==='string' && bound.worktree) ctx.sourceDirectories=[path.resolve(bound.worktree)];
     submission={commit:bound.base,descriptor:{kind:'verification',details:bound},tasks:[{id:bound.findingId,schema:{type:'object',required:['verdict','note','issue'],properties:{verdict:{enum:['confirmed','false_positive','wontfix']},note:{type:'string'},issue:{type:['object','null']}}},submit:(payload)=>recordVerification(bound.findingId,bound.repo,bound.base,payload,ctx.costOperation)}]};
   }
-  costs.ensure(ctx.costOperation, 'verification', { flag:a.f['threshold-usd'], desc: { operation:ctx.costOperation, stage:'verification', units:1, workload:'one isolated verification', model:ctx.model, runner:ctx.runner, effort:ctx.effort, protocol:'isolated-v1' } });
+  costs.ensure(ctx.costOperation, 'verification', { flag:a.f['threshold-usd'], desc: { operation:ctx.costOperation, stage:'verification', units:1, workload:'one isolated verification', model:ctx.model, runner:ctx.runner, effort:ctx.effort, protocol:COST.verificationProtocol(!!submission) } });
   const r = await agentCall({ ctx, prompt, kind: 'verification', full: !!a.f.full && !ctx.sourceOnly,submission });
   if (!r.ok) die(`${ctx.runner} agent failed: ${r.error}`);
   if (!a.f.operation) db().prepare('DELETE FROM config WHERE key=?').run(verificationKey);
@@ -6812,7 +6812,7 @@ function costBlobLines(shas, { historical = false } = {}) {
   return counts;
 }
 
-const costs = COST_CONTEXT.create({ db, tx, cfgGet, cfgSet, catBlob, getScan, scanSpec, price:usageUsd,
+const costs = COST_CONTEXT.create({ db, tx, cfgGet, cfgSet, catBlob, getScan, scanSpec, price:usageUsd, cachedComponent:perf.cachedComponent,
   emit:(s) => process.stderr.write(s + '\n'), countBlobs:costBlobLines, isTest:(p) => TEST_PAT.test(p), runnerOf:(m) => m ? RN.splitModel(m).runner : null,
   stateDir, cacheRoots, hash:specHash, jobDescriptor:(id,stage,historical) => stages.descriptor(id,stage,historical), jobRows:(id,stage) => stages.usage(id,stage).rows, calProtocol:(name) => specHash({ prompt:resolvePrompt(name).text.trim(),reviewer:reviewerSnapshot() }), workflowTriageRows:(run) => {
     const owner=new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) auto-triage claim(?: --(?:rules|reply))* (\\d+)\\b`);

@@ -50,6 +50,9 @@ function migrate(d) {
   }
 }
 function median(xs) { const x = xs.slice().sort((a,b) => a-b); return x.length % 2 ? x[(x.length-1)/2] : (x[x.length/2-1]+x[x.length/2])/2; }
+function verificationProtocol(validated) {
+  return validated ? 'isolated-receipt-v2' : 'isolated-plain-v2';
+}
 function signature(spec) {
   return JSON.stringify({ stage: spec.stage, model: spec.model || null, runner: spec.runner || null,
     effort: spec.effort || null, mode: spec.mode || 'bug', strategy: spec.strategy || null, protocol: spec.protocol || null });
@@ -167,7 +170,7 @@ function replay(observations, price, limit = DEFAULT_THRESHOLD, options = {}) {
     const component=(c) => {
       let count=c.units;
       if (c.scopeLoc !== undefined) {
-        count=c.scopeLoc*(c.passes || 1);
+        count=c.scopeLoc*(c.passes ?? 1);
         if (c.stage === 'assessment') {
           const histories=eligible.filter((h) => h.signature === signature(c) && h.production_loc > 0 && h.missing === 0);
           const rate=histories.length ? histories.reduce((n,h) => n+h.units,0)/histories.reduce((n,h) => n+h.production_loc,0) : EMPIRICAL.assessmentCandidatesPerLoc;
@@ -184,4 +187,4 @@ function replay(observations, price, limit = DEFAULT_THRESHOLD, options = {}) {
   }
   return result;
 }
-module.exports = { EMPIRICAL, DEFAULT_THRESHOLD, threshold, userFile, readUser, writeUser, effective, migrate, signature, estimate, summarizeAttempts, admit, notice, ApprovalRequired, replay };
+module.exports = { verificationProtocol, EMPIRICAL, DEFAULT_THRESHOLD, threshold, userFile, readUser, writeUser, effective, migrate, signature, estimate, summarizeAttempts, admit, notice, ApprovalRequired, replay };
