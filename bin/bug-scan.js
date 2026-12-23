@@ -6776,7 +6776,7 @@ report:    report-config show|set <k> <v>|unset <k> | render [filters] [--target
 const perf = PERF.create({
   diagnostic:recordDiagnostic,
   db, tx, now, specHash, getScan, scanSpec, out, git, catBlob, lineText, pack, setScanStatus, agentCall, RN, lsTree, repoRoot, stateDir, recoverSubmission:(key)=>submissions.recover(key),
-  hasClaimedChunks, pathMatcher, stopping: () => STOPPING, limitReason, cfgSet, log, runnerTask, loadFindings, listFlag, scanByRef, emit, cmdShow,
+  hasClaimedChunks, pathMatcher, stopping: () => STOPPING, limitReason, cfgSet, log, runnerTask, loadFindings, sortRows, listFlag, scanByRef, emit, cmdShow,
   runnableProfile, getProfile, rejectSpecFlags, defaultProfileRef, defaultModelChoice, preferredRunner, specFromFlags, builtinPrompt, pluginText, registerSpec,
   costStage: (scan, stage) => { const at = costs.parent({ scanId:scan.id }, stage); return costs.ensure(at.operation, at.stage); },
   costBenchmark: (id, f) => {

@@ -1061,7 +1061,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const scanRefs = a.f.scan || (latest ? String(latest) : undefined);
     const rows = a.f.latest && !a.f.scan && !latest ? [] : h.loadFindings({ ...a.f, scan: scanRefs,
       latest: undefined, stale: undefined, 'no-stale': undefined, type: 'performance', confirmation: undefined, text: undefined,
-      sort: locSort || scoreSort ? 'id' : a.f.sort || 'id' }, {performanceFilters:true});
+      sort: 'id' }, {performanceFilters:true});
     let currentBlobs = null;
     try { currentBlobs = new Map(h.lsTree('HEAD').map((x) => [x.path,x.sha])); } catch { /* HEAD unavailable: source freshness stays unknown. */ }
     // The observation ID and filtering predicates come from one SQLite read.
@@ -1080,8 +1080,10 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const unknownLoc = data.filter((r) => !r.estimated_loc).length;
     data = data.filter((r) => (a.f['max-loc'] === undefined || r.estimated_loc && r.estimated_loc.max <= Number(a.f['max-loc']))
       && (a.f['min-loc'] === undefined || r.estimated_loc && r.estimated_loc.min >= Number(a.f['min-loc'])));
+    // Sort the selected observation's fields before grouping and applying the limit.
     if (locSort) data.sort((x,z) => !x.estimated_loc ? !z.estimated_loc ? x.id-z.id : 1 : !z.estimated_loc ? -1
       : (x.estimated_loc.max-z.estimated_loc.max) * (sorts[0].endsWith(':desc') ? -1 : 1) || x.id-z.id);
+    else if (!scoreSort) h.sortRows(data,a.f.sort);
     data=VIEW.select(data,a.f);
     const matched = data.length;
     if (a.f.limit) data = data.slice(0, Number(a.f.limit));

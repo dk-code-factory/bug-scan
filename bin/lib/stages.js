@@ -270,7 +270,12 @@ function create(h) {
       const severity=isPerf(scan) ? r.severity : triage?.severity || original.severity;
       const selected=h.listFlag(f.severity), ranks={low:1,medium:2,high:3,critical:4};
       if (selected && !selected.some((s) => s.endsWith('+') ? ranks[severity]>=ranks[s.slice(0,-1)] : severity===s)) return false;
-      if (f.confirmation && !h.listFlag(f.confirmation).some((c) => c==='all' || c===confirmation || c==='not_confirmed' && confirmation==='rejected' || c==='pending' && confirmation==='unchecked' || c==='rejected' && confirmation==='rejected')) return false;
+      if (f.confirmation) {
+        // Combined benchmark assessments have a verdict without a standalone review task.
+        const verdict = stages.review?.status === 'not_requested' ? h.perfView(scan,r).confirmation : confirmation;
+        if (!h.listFlag(f.confirmation).some((c) => c==='all' || c===verdict || c==='not_confirmed' && verdict==='rejected'
+          || c==='pending' && verdict==='unchecked' || c==='unchecked' && verdict==='pending')) return false;
+      }
       if (categories && !categories.some((category) => categoryMatch.get(original.category,`%${category}%`).matches)) return false;
       if (f['min-confidence'] && !((original.confidence ?? 1) >= Number(f['min-confidence']))) return false;
       if (f.unit && original.unit !== f.unit) return false;

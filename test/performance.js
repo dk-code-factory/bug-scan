@@ -233,6 +233,9 @@ test('combined trial filters reflect the displayed recommendation, benefit and L
   const [retained]=list('--recommendation','retained','--benefit-evidence','unknown');
   assert.equal(retained.id,id);
   assert.equal(retained.benefit.evidence,'unknown');
+  assert.equal(list('--confirmation','confirmed','--recommendation','retained')[0].id,id);
+  assert.equal(list('--confirmation','pending','--recommendation','retained').length,0);
+  assert.equal(list('--confirmation','unchecked').length,0);
   assert.equal(list('--recommendation','pending').length,0);
   assert.equal(list('--recommendation','assessed,retained').length,1);
   assert.equal(list('--benefit-evidence',a.alternatives[0].benefit.evidence).length,0);
@@ -1980,6 +1983,23 @@ test('historical performance filters and source fields stay on the chosen observ
   assert.equal(before.evidence,null);
   assert.equal(rows(next,'--min-confidence','.8').length,0);
   assert.equal(rows(next)[0].detail,'later detail');
+});
+
+test('performance sorting and limit use the chosen observation before a later confidence reversal', t => {
+  const f=fixture(t);f.profile();
+  const record=(confidence,other)=>{
+    const id=f.start();f.apply(id);
+    f.submit(id,f.claim(id),[{...candidate,confidence},
+      {...candidate,line:1,title:'Redundant array allocation',category:'allocation',confidence:other}]);
+    return id;
+  };
+  const first=record(.9,.6);
+  fs.appendFileSync(path.join(f.repo,'src/a.js'),'// later revision\n');f.commit();
+  const next=record(.4,.8);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n,2);
+  const top=(scan)=>JSON.parse(f.run(['perf','findings','--scan',scan,'--sort','confidence:desc','--limit',1,'--json']));
+  assert.deepEqual(top(first).map(r=>[r.title,r.confidence]),[[candidate.title,.9]]);
+  assert.deepEqual(top(next).map(r=>[r.title,r.confidence]),[['Redundant array allocation',.8]]);
 });
 
 test('cross-profile fuzzy matches show snippets from the selected scan even with stale snapshots', t => {
