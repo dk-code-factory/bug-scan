@@ -1717,3 +1717,81 @@ test('evidence line snapping handles off-by-few shifts and rejects ambiguous, di
     {path:'src/a.js',line:5,end_line:6,quote:'const uniqueA = 5;\nconst uniqueB = 6;'},
   ]);
 });
+
+test('headless triage retries a missing receipt in a fresh session',t=>{
+  const {f,id,ids}=candidates(t,'bugs','agy');
+  const job=api(f,['advance','--scan',id,'--ids',ids[0],'--group-size',1],null,
+    {FAKE_MISS_FIRST:'1',FAKE_FALSE_SUCCESS:'1'}).jobs[0];
+  assert.equal(job.status,'completed');
+  assert.equal(job.submissions.length,2);
+  const failed=job.submissions.find(s=>!s.complete);
+  assert.equal(failed.tasks[0].attempts,0);
+  const info=JSON.parse(failed.process_json).diagnostics;
+  assert.equal(info.runner,'agy');
+  assert.ok(info.mcp.tools.includes('submit_result'));
+  assert.ok(info.stderr.bytes>0);
+  assert.doesNotMatch(failed.process_json,/private diagnostic sample|All work successfully/);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='triage'")[0].n,2);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM submission_receipts")[0].n,1);
+});
+
+test('missing receipts stop after three workers and remain resumable',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const job=api(f,['advance','--scan',id,'--ids',ids[0]],null,{FAKE_NO_SUBMISSION:'1'}).jobs[0];
+  assert.equal(job.status,'failed');
+  assert.equal(job.submissions.length,3);
+  assert.match(job.results[0].error,/submission incomplete/);
+  assert.equal(api(f,['resume','--job',job.jobId]).jobs[0].status,'completed');
+});
+
+test('worker recovery respects validation limits, permanent errors and rate limits',()=>{
+  const {retryDelay}=require('../bin/lib/stage-recovery');
+  const result={submission:{tasks:[{attempts:0}]},error:'HTTP 429'};
+  assert.deepEqual([1,2,3].map(i=>retryDelay(result,i)),[1000,2000,null]);
+  assert.equal(retryDelay({...result,error:'invalid model'},1),null);
+  assert.equal(retryDelay({...result,submissionProbe:{status:'failed'}},1),0);
+  result.submission.tasks[0].attempts=3;
+  assert.equal(retryDelay({...result,processOk:true},1),null);
+});
+
+test('failure window trips above 30 percent and remains open until resume',()=>{
+  const window=require('../bin/lib/stage-recovery').failureWindow();
+  for(const ok of [false,false,false,true,true,true,true,true,true]) window.record(ok);
+  assert.equal(window.tripped,false);
+  window.record(true);
+  assert.equal(window.tripped,false);
+  window.record(false);
+  assert.equal(window.tripped,false);
+  for(let i=0;i<3;i++) window.record(false);
+  assert.equal(window.tripped,true);
+  for(let i=0;i<10;i++) window.record(true);
+  assert.equal(window.tripped,true);
+});
+
+test('worker recovery rechecks the job budget before retrying',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const response=f.cmd(['advance','--scan',id,'--ids',ids[0],'--max-usd','0.000001','--json'],
+    null,{FAKE_NO_SUBMISSION:'1'});
+  assert.equal(JSON.parse(response.stdout).error.code,'budget_exhausted');
+  assert.equal(f.sql("SELECT COUNT(*) n FROM agent_runs WHERE kind='triage'")[0].n,1);
+  assert.equal(f.sql('SELECT state FROM stage_tasks')[0].state,'queued');
+});
+
+test('worker recovery pauses scheduling after repeated missing receipts and resumes the queue',t=>{
+  const f=fixture(t);
+  f.run(['profile','register','chosen','--prompt','default','--model','codex:m1','--no-plan']);
+  const id=api(f,['scan','--type','bugs','--profile','chosen','--prepare']).scanId;
+  const rows=Array.from({length:6},(_,i)=>({...candidate,type:'logic',title:'Bug '+i,category:'group-'+i}));
+  f.run(['submit',id,f.claim(id),'--owner','reviewer'],{'src/a.js':rows,'src/b.js':[]});
+  const job=api(f,['advance','--scan',id,'--all-ready','--concurrency',1,'--group-size',1],
+    null,{FAKE_NO_SUBMISSION:'1'}).jobs[0];
+  assert.equal(job.status,'failed');
+  assert.match(job.error,/last 10 worker calls/);
+  assert.equal(job.submissions.length,10);
+  assert.equal(job.counts.failed,4);
+  assert.equal(job.results.filter(r=>r.status==='queued').length,2);
+  const resumed=api(f,['resume','--job',job.jobId]).jobs[0];
+  assert.equal(resumed.status,'completed');
+  assert.equal(resumed.counts.completed,6);
+  assert.equal(resumed.error,null);
+});

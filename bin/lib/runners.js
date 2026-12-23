@@ -808,7 +808,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
   let submissionConfig=null;
   try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission,{repository:cwd,sourceDirectories}); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
-  catch(e) { if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);} return {ok:false,error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
+  catch(e) { if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);} return {ok:false,submissionProbe:{status:'failed'},error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
   if(submissionConfig?.cwd) {
     prompt+=needsSourceMirror(runner) ? `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`
       : `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
@@ -955,7 +955,8 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
       const text = codexMount ? replacePathVariants(rawText, [codexMount.mountDir], codexMount.origResolved) : rawText;
       const error = failure || errMsg || parsed.error || (code !== 0 ? `exit ${code}: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : null);
       res({ ok: code === 0 && (!!submission || !!text) && !error, processOk: code === 0 && !error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
-        model: parsed.model || model || null, exit: code, error, ms: Date.now() - t0, pid: child.pid, stderrTail: stderr.slice(-2000) });
+        model: parsed.model || model || null, exit: code, error, ms: Date.now() - t0, pid: child.pid, stderrTail: stderr.slice(-2000),
+        submissionProbe:submissionConfig ? {status:'ready',tools:submissionConfig.tools} : undefined });
     };
     child.on('error', (e) => done(null, e.message));
     child.on('close', (code, sig) => done(code === null ? -1 : code, sig ? `killed by ${sig}` : null));
