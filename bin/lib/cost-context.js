@@ -59,9 +59,12 @@ function create(h) {
   }
   function scanMeta(s, stage) {
     const spec = scanSpec(s) || {}, o = JSON.parse(s.options_json), p = spec.performance;
+    // Old ensemble history used one discovery pass and every review perspective
+    // per file. Read-only stores cannot be reharvested with the new denominators.
+    const weighted = p?.strategy === 'ensemble' && ['discovery','review'].includes(stage);
     return { stage, model: spec.model || o.model, runner: spec.runner || o.runner || h.runnerOf(o.model), effort: spec.effort || null,
       mode: p ? 'perf' : 'bug', strategy: p?.strategy || null,
-      protocol: p ? h.hash({ version:p.version, instructions:p.instructions, review:p.review, assessment:p.assessmentVersion, components:p.components, prompt:spec.prompt, reviewer:spec.reviewer }) : (spec.prompt ? h.hash({ prompt:spec.prompt, reviewer:spec.reviewer }) : s.profile_hash) };
+      protocol: p ? h.hash({ version:p.version, instructions:p.instructions, review:p.review, assessment:p.assessmentVersion, components:p.components, prompt:spec.prompt, reviewer:spec.reviewer, ...(weighted ? {ensembleUnits:2} : {}) }) : (spec.prompt ? h.hash({ prompt:spec.prompt, reviewer:spec.reviewer }) : s.profile_hash) };
   }
   function parent(ctx, kind) {
     if (ctx.costOperation) return { operation: ctx.costOperation, stage: ctx.costStage || kind };

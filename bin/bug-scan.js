@@ -5539,6 +5539,7 @@ function atBatch(a) {
     const descriptor={runId:run.id,gid:group.gid,ids};
     const session=submissions.open({repository:repoRoot(),commit:analysisCommit,operation:`triage-${run.id}`,owner,stage:'triage'},legacyTriageTasks(descriptor,owner));
     db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(session.id,'legacy-triage',JSON.stringify(descriptor));
+    prompt=`${COST_WORKFLOW.triageMarker(repoRoot(),stateDir(),session.id,owner)}\n${prompt}`;
     work.push({owner,prompt,model:modelAlias(run.model),effort:run.effort,submitArgs:['auto-triage','validated-submit',session.id,'--owner',owner,'--file','<result-file>']});
   }
   const batchId=crypto.randomUUID();
@@ -6817,8 +6818,13 @@ const costs = COST_CONTEXT.create({ db, tx, cfgGet, cfgSet, catBlob, getScan, sc
     const owner=new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) auto-triage claim(?: --(?:rules|reply))* (\\d+)\\b`);
     const submit=new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) 'auto-triage' 'validated-submit' (${SHW_RE}) '--owner' (${SHW_RE})`);
     const sessions=new Map(db().prepare("SELECT id,owner FROM submission_sessions WHERE operation=? AND stage='triage'").all(`triage-${run.id}`).map((s)=>[s.id,s.owner]));
+    const markers=new Set([...sessions].map(([id,worker])=>COST_WORKFLOW.triageMarker(repoRoot(),stateDir(),id,worker)));
     const files=recentAgentTranscripts(Date.parse(run.created)-60000).filter((f) => {
-      const task=COST_WORKFLOW.task(f.p), native=task.match(submit), m=native || task.match(owner);
+      const task=COST_WORKFLOW.task(f.p);
+      const marker=task.match(/^BUGSCAN_TRIAGE_V1 [a-f0-9]{64}$/m);
+      if (marker) return markers.has(marker[0]);
+      // Historical transcripts predate the marker. Retain both original command formats.
+      const native=task.match(submit), m=native || task.match(owner);
       if (!m || unshw(m[2]) !== repoRoot()) return false;
       if (native ? sessions.get(unshw(m[3])) !== unshw(m[4]) : Number(m[3]) !== run.id) return false;
       const ownerHome=m[1] ? unshw(m[1]) : storeDirectory(repositoryKey(repoRoot(),false) || sha1(repoRoot(),12));

@@ -1,5 +1,12 @@
 'use strict';
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
+// Bind native worker transcripts to the saved lease independently of how the
+// Workflow renders and quotes its validated-submit command.
+function triageMarker(root,store,session,owner) {
+  const digest=createHash('sha256').update(JSON.stringify([root,store,session,owner])).digest('hex');
+  return `BUGSCAN_TRIAGE_V1 ${digest}`;
+}
 // Workflow spend_files2 owns transcripts; normalized headless runs are deliberately not read here.
 function rows(files, messageUsd, priceSource = () => 'list') {
   const result=[];
@@ -43,4 +50,4 @@ function task(file) {
   }
   return tasks.join('\n');
 }
-module.exports={ rows,task };
+module.exports={ rows,task,triageMarker };

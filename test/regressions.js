@@ -1712,10 +1712,18 @@ test('native legacy triage pins the prepared HEAD for mixed-origin findings and 
   await workflow('auto-triage',batch,async prompt=>{
     const dir=path.join(f.env.CLAUDE_CONFIG_DIR,'projects/p/s/subagents/workflows/wf_native');
     fs.mkdirSync(dir,{recursive:true});
-    fs.writeFileSync(path.join(dir,'agent-triage.jsonl'),[
-      {type:'user',message:{content:prompt}},
-      {type:'assistant',timestamp:new Date().toISOString(),message:{id:'cost',model:'claude-opus-5-5',usage:{input_tokens:101,output_tokens:1}}},
-    ].map(JSON.stringify).join('\n')+'\n');
+    assert.match(prompt,/^BUGSCAN_TRIAGE_V1 [a-f0-9]{64}\n/);
+    const legacy=prompt.slice(prompt.indexOf('\n')+1);
+    const reordered=prompt.replace(/'auto-triage' 'validated-submit' .*?\. Replace/,
+      `auto-triage validated-submit ${session.id} --file result.json --owner ${work.owner}. Replace`);
+    assert.notEqual(reordered,prompt);
+    const other=require('../bin/lib/cost-workflow').triageMarker(f.repo,f.store,session.id,'other-owner');
+    for (const [name,content,input] of [['original',prompt,101],['reordered',reordered,7],['legacy',legacy,11],['other',other+'\n'+legacy,200]]) {
+      fs.writeFileSync(path.join(dir,`agent-${name}.jsonl`),[
+        {type:'user',message:{content}},
+        {type:'assistant',timestamp:new Date().toISOString(),message:{id:'cost',model:'claude-opus-5-5',usage:{input_tokens:input,output_tokens:1}}},
+      ].map(JSON.stringify).join('\n')+'\n');
+    }
   });
   f.write('src/a.js','// later report #999\nfunction a() { return 4; }\n');const laterCommit=f.commit();
   assert.notEqual(laterCommit,analysisCommit);
@@ -1727,7 +1735,7 @@ test('native legacy triage pins the prepared HEAD for mixed-origin findings and 
   assert.equal(f.sql('SELECT COUNT(*) n FROM submission_receipts WHERE session_id=?',session.id)[0].n,2);
   f.run(['cost','replay','--json']);
   const observed=f.sql("SELECT usage_json FROM cost_observations WHERE operation='triage-1'")[0];
-  assert.equal(JSON.parse(observed.usage_json).input,101);
+  assert.equal(JSON.parse(observed.usage_json).input,119);
   assert.equal(f.sql('SELECT commit_sha FROM submission_sessions WHERE id=?',session.id)[0].commit_sha,analysisCommit);
   assert.equal(f.sql('SELECT status FROM triage_runs WHERE id=1')[0].status,'done');
 });

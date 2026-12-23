@@ -234,6 +234,35 @@ test('ensemble discovery counts components and review weights the selected chunk
     assert.equal(c.descriptor('scan-1','review').units,6*3);
   } finally { d.close(); }
 });
+test('read-only ensemble history must use the same workload denominator', t=>{
+  const {d,h}=contextFixture();
+  t.after(()=>d.close());
+  const fs=require('node:fs'),path=require('node:path');
+  const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'cost-shared-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const dir=path.join(root,'other');
+  fs.mkdirSync(dir);
+  const performance=require('../bin/lib/performance').snapshot('ensemble');
+  h.scanSpec=()=>({performance});
+  h.cacheRoots=()=>[root];
+  d.exec("CREATE TABLE perf_scans(scan_id INTEGER,discovery_state TEXT); INSERT INTO files VALUES(1,'a','a','pending',NULL,NULL,'[]')");
+  const c=require('../bin/lib/cost-context').create(h);
+  const store=new DatabaseSync(path.join(dir,'codescan.db'));
+  try {
+    store.exec('CREATE TABLE cost_observations(signature TEXT,units REAL,usage_json TEXT,usd REAL,missing INTEGER,ended TEXT)');
+    const add=store.prepare("INSERT INTO cost_observations VALUES(?,1,?,100,0,'2026-01')");
+    const usage=JSON.stringify({input:1,output:1,cacheRead:0,cacheWrite:0});
+    for (const stage of ['discovery','review']) {
+      const current=c.descriptor('scan-1',stage);
+      const legacy=JSON.stringify({version:performance.version,instructions:performance.instructions,
+        review:performance.review,assessment:performance.assessmentVersion,components:performance.components});
+      add.run(C.signature({...current,protocol:legacy}),usage);
+      assert.equal(c.forecast(current).observations,0);
+      add.run(C.signature(current),usage);
+      assert.equal(c.forecast(current).observations,1);
+    }
+  } finally { store.close(); }
+});
 test('verification harvest uses accepted submissions even after a failed exit',()=>{
   const {d,c}=contextFixture();
   try {
