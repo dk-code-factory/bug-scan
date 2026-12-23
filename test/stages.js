@@ -325,6 +325,19 @@ test('a later reuse job cannot mask a rerun completed after reuse',t=>{
   assert.deepEqual(result.results.map(r=>r.id),[finding]);
   assert.equal(result.results[0].stages.triage.taskId,task.taskId);
 });
+test('a confirmed verdict reused after a failed rerun remains visible in filters',t=>{
+  const {f,id,ids:[finding]}=candidates(t,'bugs');
+  const initial=finishTriage(f,id,finding,triageVerdict());
+  const rerun=api(f,triageJobs(f,id,finding,'--rerun'),null,{FAKE_FAIL:'synthetic failure'}).jobs[0];
+  assert.equal(rerun.status,'failed');
+  const show=()=>api(f,['findings','show',finding,'--scan',id]).results[0].stages.triage;
+  assert.equal(show().status,'failed');
+  const reuse=api(f,triageJobs(f,id,finding)).jobs[0];
+  assert.equal(reuse.selection[0].action,'reuse');
+  assert.equal(show().taskId,initial.results[0].taskId);
+  assert.deepEqual(api(f,['findings','list','--scan',id,'--confirmation','confirmed']).results.map(r=>r.id),[finding]);
+  assert.equal(api(f,['status','--job',rerun.jobId]).jobs[0].status,'failed');
+});
 test('rerunning an inconclusive review clears the blocker on success',t=>{
   const {f,id}=ready(t);
   const first=api(f,['advance','--scan',id,'--all-ready'],null,{FAKE_PERF_INCONCLUSIVE:'1'}).jobs[0];

@@ -1696,7 +1696,7 @@ test('native legacy triage pins the prepared HEAD for mixed-origin findings and 
   assert.deepEqual(f.sql('SELECT commit_sha FROM findings ORDER BY id').map(r=>r.commit_sha),[firstCommit,secondCommit]);
   f.write('src/a.js','// existing report #123\nfunction a() { return 3; }\n');const analysisCommit=f.commit();
   f.run(['auto-triage','start','1,2','--runner','claude','--model','sonnet','--effort','low','--group-size','5']);
-  const batch=JSON.parse(f.run(['auto-triage','batch',1,'--json']));assert.equal(batch.work.length,1);
+  const batch=JSON.parse(f.run(['auto-triage','batch',1,'--json'],undefined,{BUGSCAN_HOME:f.store+path.sep}));assert.equal(batch.work.length,1);
   const work=batch.work[0],session=f.sql("SELECT * FROM submission_sessions WHERE operation='triage-1'")[0];
   assert.equal(session.commit_sha,analysisCommit);assert.match(session.commit_sha,/^[a-f0-9]{40}$/);
   assert.deepEqual(JSON.parse(session.allowed_tasks_json),['1','2']);
@@ -1717,7 +1717,9 @@ test('native legacy triage pins the prepared HEAD for mixed-origin findings and 
     const reordered=prompt.replace(/'auto-triage' 'validated-submit' .*?\. Replace/,
       `auto-triage validated-submit ${session.id} --file result.json --owner ${work.owner}. Replace`);
     assert.notEqual(reordered,prompt);
-    const other=require('../bin/lib/cost-workflow').triageMarker(f.repo,f.store,session.id,'other-owner');
+    const {triageMarker,readTriageMarker}=require('../bin/lib/cost-workflow');
+    assert.equal(readTriageMarker(prompt),triageMarker(f.repo+path.sep,f.store,session.id,work.owner));
+    const other=triageMarker(f.repo,f.store,session.id,'other-owner');
     for (const [name,content,input] of [['original',prompt,101],['reordered',reordered,7],['legacy',legacy,11],['other',other+'\n'+legacy,200],
       ['blocks',[{type:'text',text:reordered}],13],['wrong-blocks',[{type:'text',text:other+'\n'+legacy}],400]]) {
       fs.writeFileSync(path.join(dir,`agent-${name}.jsonl`),[

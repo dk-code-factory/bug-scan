@@ -99,10 +99,14 @@ function create(h) {
     for (const id of ids) db().prepare('INSERT OR IGNORE INTO finding_observations VALUES(?,?,?)').run(scan.id,id,JSON.stringify(observe(scan,id)));
   }
   function scanTriage(scan, id) {
+    // Show an unfinished or failed request when it is the latest job. If the
+    // latest job has a verdict, prefer the newest completed task over older
+    // verdicts reused while that task was still running.
     const t = db().prepare(`SELECT t.*,r.payload_json,owner.commit_sha FROM stage_job_items i
       JOIN stage_jobs j ON j.id=i.job_id JOIN stage_tasks t ON t.id=i.task_id JOIN stage_jobs owner ON owner.id=t.job_id
       LEFT JOIN stage_results r ON r.task_id=t.id WHERE j.scan_id=? AND i.finding_id=? AND i.stage='triage'
-      ORDER BY t.id DESC LIMIT 1`).get(scan.id,id);
+      ORDER BY CASE WHEN t.state='completed' THEN MAX(j.id) FILTER (WHERE t.state='completed') OVER ()
+        ELSE j.id END DESC, t.id DESC LIMIT 1`).get(scan.id,id);
     return publicTask(t);
   }
   function state(scan, id, f = {}, triageConfig) {
