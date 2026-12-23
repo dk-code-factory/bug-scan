@@ -754,10 +754,14 @@ test('run-prompt prices Codex from actual arguments and never reads ignored user
   f.env.CODEX_HOME = f.dir;
   fs.writeFileSync(path.join(f.dir,'config.toml'),'model = "gpt-6.2-astra"');
   t.after(installRunner(f,'codex',`
-    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'answer'}}));
+    const text=JSON.stringify(process.argv.slice(2));
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}));
     console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:0,output_tokens:100}}));`));
   for (const args of ['-m gpt-6.2-sol', '--model=gpt-6.2-sol', '']) {
-    f.run(['run-prompt','src/a.js','--runner','codex'],undefined,{BUGSCAN_CODEX_ARGS:args});
+    const argv=JSON.parse(f.run(['run-prompt','src/a.js','--runner','codex'],undefined,{BUGSCAN_CODEX_ARGS:args}));
+    assert.ok(argv.includes('--ignore-user-config'));
+    const received=argv.filter((arg,i)=>/^(-m|--model)(=|$)/.test(arg) || ['-m','--model'].includes(argv[i-1]));
+    assert.deepEqual(received,args ? args.split(' ') : []);
     const row=f.sql('SELECT model,usd_source FROM agent_runs ORDER BY id DESC LIMIT 1')[0];
     assert.equal(row.model,args?'gpt-6.2-sol':null);
     assert.equal(row.usd_source,args?'list':'fallback');
@@ -2367,11 +2371,11 @@ function fixtureAlive({pid, identity}) {
   return !/^Z/.test((ps.stdout || '').trim());
 }
 
-async function assertFixtureExited(pidFile) {
+async function assertFixtureExited(pidFile,delay=require('node:timers/promises').setTimeout) {
   const child = JSON.parse(fs.readFileSync(pidFile,'utf8'));
   assert.ok(child.pid > 0 && child.identity);
   // Pipe closure can precede process exit. Wait only for the observed child.
-  for (let i=0; i<50 && fixtureAlive(child); i++) await new Promise(resolve=>setTimeout(resolve,20));
+  for (let i=0; i<50 && fixtureAlive(child); i++) await delay(20);
   assert.ok(!fixtureAlive(child),'fixture still alive');
 }
 
@@ -2403,20 +2407,30 @@ test(`timeout closes orphaned output pipes after the agent leader exits (detache
     spawn(process.execPath,['-e',${JSON.stringify(detachedFixture(pidFile))}],{detached:${detached},stdio:['ignore',1,2]});
     process.exit(0);`));
   const oldPath=process.env.PATH;
-  let timer;
+  const delay = require('node:timers/promises').setTimeout;
+  let leader;
+  t.mock.timers.enable({apis:['setTimeout']});
   try {
     if(noPs) {
       fs.writeFileSync(path.join(f.dir,'ps'),'#!/bin/sh\nexit 1\n',{mode:0o755});
       process.env.PATH=f.dir+path.delimiter+oldPath;
     }
-    const promise = RN.runAgent({ runner: 'opencode', cwd: f.repo, prompt: 'fixture', full: true, timeoutMs: 500 });
-    const result = await Promise.race([promise, new Promise((resolve) => { timer = setTimeout(() => resolve(null), 3000); })]);
+    const promise = RN.runAgent({runner:'opencode',cwd:f.repo,prompt:'fixture',full:true,timeoutMs:500,
+      onSpawn:pid=>{leader=pid;}});
+    // Advance the runner deadline only once the orphan has published its identity
+    // and the leader has exited. Real time bounds both setup and pipe cleanup.
+    const deadline=Date.now()+6000;
+    while (!fs.existsSync(pidFile) || !leader || RN.processIdentity(leader)) {
+      assert.ok(Date.now()<deadline,'orphan setup timed out');
+      await delay(20);
+    }
+    t.mock.timers.tick(500);
+    const result = await Promise.race([promise,delay(3000,null,{ref:false})]);
     assert.ok(result, 'timeout never resolved after its process exited'); assert.match(result.error, /timed out/);
-    await assertFixtureExited(pidFile);
+    await assertFixtureExited(pidFile,delay);
   } finally {
-    clearTimeout(timer);
     process.env.PATH=oldPath;
-    try { RN.killAll('SIGKILL'); } finally { stopFixture(pidFile); }
+    try { RN.killAll('SIGKILL'); } finally { t.mock.timers.reset(); stopFixture(pidFile); }
   }
 });
 

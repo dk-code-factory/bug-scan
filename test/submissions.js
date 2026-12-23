@@ -152,7 +152,10 @@ test('performance schemas distinguish ensemble, discovery and combined review in
   assert.deepEqual(finding.properties.severity.enum,['high','medium','low']);
   assert.deepEqual(finding.properties.type.enum,['performance']);
   assert.ok(finding.required.includes('type') && finding.required.includes('line'));
+  assert.deepEqual(finding.properties.line,{type:'integer',minimum:1});
   assert.ok(schemas.discovery.required.includes('reason'));
+  const reason=new RegExp(schemas.discovery.properties.reason.pattern);
+  assert.ok(!reason.test('') && !reason.test('  \n\t') && reason.test(' no targets '));
   assert.equal(schemas.discovery.properties.reason.type,'string');
   assert.deepEqual(schemas.assessment.properties.confirmation.enum,['confirmed','rejected']);
   assert.ok(schemas.review.properties.confirmation.enum.includes('inconclusive'));
