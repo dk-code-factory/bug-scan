@@ -1219,10 +1219,31 @@ test('site export prefers a live matching store link and falls back to its indep
     return JSON.parse(fs.readFileSync(out, 'utf8')).repos.reduce((n, repo) => n + repo.scans.length, 0);
   };
   assert.equal(count(), 1);
-  f.drain(f.start('p', ['--force']));
+  // The archive and live store each allocate ID 2 independently.
+  const live = f.env.BUGSCAN_HOME;
+  try {
+    f.env.BUGSCAN_HOME = upgraded.imported[0].destination;
+    const id = Number(f.run(['start', '--profile', 'p', '--force']).match(/^scan (\d+)/m)[1]);
+    assert.equal(id, 2);
+    const claim = f.run(['claim', id]);
+    f.run(['submit', id, Number(claim.match(/^CHUNK (\d+)/m)[1]), '--file', 'src/a.js'], []);
+    f.run(['claim', id]);
+  } finally { f.env.BUGSCAN_HOME = live; }
   assert.equal(count(), 2);
+  const next = f.start('p', ['--force']); assert.equal(next, 2); f.drain(next);
+  // Even equal timestamps cannot place an archive-only scan below its import boundary.
+  const archive = new DatabaseSync(path.join(upgraded.imported[0].destination, 'codescan.db'));
+  try { archive.prepare('UPDATE scans SET created=? WHERE id=2').run(f.sql('SELECT created FROM scans WHERE id=2')[0].created); }
+  finally { archive.close(); }
+  assert.equal(count(), 3);
+  const second = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+  assert.ok(second.imported[0].archived);
+  assert.equal(count(), 3);
+  f.drain(f.start('p', ['--force']));
+  fs.unlinkSync(path.join(cache, 'bug-scan/shared'));
+  assert.equal(count(), 4, 'legacy link is now the selected live store');
   fs.renameSync(f.store, f.store + '-offline');
-  assert.equal(count(), 1);
+  assert.equal(count(), 3, 'overlapping backups share only their first scan');
 });
 
 test('bug-scan exports both cache roots and prefers canonical stores for duplicate keys', (t) => {

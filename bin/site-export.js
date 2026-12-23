@@ -58,24 +58,19 @@ function stage(key, home) {
   fs.mkdirSync(dir, { recursive: true });
   // SQLite reads one consistent snapshot, even if a writer checkpoints or resets its WAL.
   const source = new DatabaseSync(path.join(home, key, 'codescan.db'), { readOnly: true });
-  let imported = false;
+  const db = path.join(dir, 'codescan.db');
   try {
     source.exec('PRAGMA busy_timeout=30000');
-    imported = q(source, "SELECT value FROM config WHERE key='_upgrade_origins'").some((r) => JSON.parse(r.value).length > 0);
-    // A matching store link gets a separate backup during import. Prefer the
-    // live store while that name still resolves to the same external directory.
-    if (imported && key.startsWith('legacy-')) {
-      const receipt = q(source, "SELECT value FROM config WHERE key='_upgrade_import'")[0];
-      const origin = receipt && JSON.parse(receipt.value);
-      if (origin?.linkedHome) {
-        const canonical = path.join(home, path.basename(origin.source));
-        if (fs.existsSync(path.join(canonical, 'codescan.db')) && fs.realpathSync(canonical) === origin.linkedHome) return null;
-      }
-    }
-    source.prepare('VACUUM INTO ?').run(path.join(dir, 'codescan.db'));
-  }
-  finally { source.close(); }
-  return { xdg, db: path.join(dir, 'codescan.db'), home, imported };
+    source.prepare('VACUUM INTO ?').run(db);
+  } finally { source.close(); }
+  const copy = new DatabaseSync(db, { readOnly: true });
+  try {
+    const origins = JSON.parse(q(copy, "SELECT value FROM config WHERE key='_upgrade_origins'")[0]?.value || '[]');
+    const receipt = key.startsWith('legacy-') && q(copy, "SELECT value FROM config WHERE key='_upgrade_import'")[0];
+    const linkedHome = receipt && JSON.parse(receipt.value)?.linkedHome;
+    const linked = linkedHome && origins.findLast((o) => o.home === linkedHome);
+    return { snapshot: { xdg, db, home, imported: origins.length > 0 }, linked, duplicates: {} };
+  } finally { copy.close(); }
 }
 
 function cli(st, cwd, key, a) {
@@ -125,9 +120,7 @@ const num = (v) => (v === undefined || v === '-' || v === '' ? null : Number(v))
 
 function exportStore(key, home) {
   const cfg = (CONFIG.stores || {})[key] || {};
-  if (cfg.skip) return [];
-  const st = stage(key, home);
-  if (!st) return [];
+  const { snapshot: st, duplicates } = home;
   let db = new DatabaseSync(st.db, { readOnly: true });
   const conf = Object.fromEntries(q(db, 'SELECT key, value FROM config').map((r) => [r.key, r.value]));
   // local checkouts that ran against this store (from the spend cache keys), plus configured ones
@@ -178,7 +171,7 @@ function exportStore(key, home) {
   };
 
   // full scans
-  const excl = new Set((cfg.excludeScans || []).map(Number));
+  const excl = new Set([...(cfg.excludeScans || []).map(Number), ...(duplicates.scans || [])]);
   for (const r of scanList.filter((x) => x.status === 'done' && !excl.has(x.id))) {
     const s = q(db, 'SELECT * FROM scans WHERE id=?', r.id)[0];
     const sp = specOf(s);
@@ -265,6 +258,7 @@ function exportStore(key, home) {
     return s ? repoOf(s.id) : calRepo;
   };
   for (const id of inits) {
+    if (duplicates.inits?.has(id)) continue;
     const c0 = q(db, 'SELECT * FROM calibrations WHERE init_id=? ORDER BY id LIMIT 1', id)[0];
     const o = cli(st, cwd, key, ['init', 'report', String(id)]);
     const rows = tsv(o, 'model\t').map((r) => ({ model: r.model, effort: r.effort === '-' ? null : r.effort, chunkKb: num((r.chunk || '').replace('KB', '')),
@@ -278,6 +272,7 @@ function exportStore(key, home) {
     bucket(repo, null).inits.push({ store: key, id, sampleKb: Math.round(c0.sample_bytes / 1024), issues, created: c0.created.slice(0, 10), rows });
   }
   for (const cal of q(db, "SELECT * FROM calibrations WHERE status IN ('done','failed') ORDER BY id")) {
+    if (duplicates.calibrations?.has(cal.id)) continue;
     const rounds = tsv(cli(st, cwd, key, ['calibrate', 'report', String(cal.id)]), 'size\t')
       .filter((r) => /^[\d.]+$/.test(r.score)).map((r) => ({ kb: num(r.size.replace('KB', '')), score: num(r.score), findings: num(r.findings) }))
       .sort((x, y) => x.kb - y.kb);
@@ -345,6 +340,7 @@ function exportStore(key, home) {
 
   // auto-triage: verdict mix and price per finding, by triage model
   for (const t of q(db, 'SELECT * FROM triage_runs')) {
+    if (duplicates.triage_runs?.has(t.id)) continue;
     const results = q(db, `SELECT r.*, f.first_scan FROM triage_results r JOIN findings f ON f.id=r.finding_id WHERE r.run_id=?`, t.id);
     const groups = new Map(q(db, 'SELECT gid, ids_json FROM triage_groups WHERE run_id=?', t.id)
       .map((g) => [String(g.gid), JSON.parse(g.ids_json)]));
@@ -383,17 +379,52 @@ function exportStore(key, home) {
   return [...byRepo.values()];
 }
 
+// Prefer the selected live store, then the backup with the furthest import
+// boundary. A new scan in an archive can reuse an ID from the live store.
+function markLinkedCopies(stores) {
+  const groups = new Map();
+  for (const [key, st] of stores) {
+    const home = st.linked?.home || fs.realpathSync(path.join(st.snapshot.home, key));
+    if (!groups.has(home)) groups.set(home, []);
+    groups.get(home).push(st);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2 || !group.some((st) => st.linked)) continue;
+    const boundary = (st) => st.linked?.maxScanId ?? Infinity;
+    group.sort((a, b) => boundary(b) - boundary(a));
+    const seen = new Set();
+    for (const st of group) {
+      const db = new DatabaseSync(st.snapshot.db, { readOnly: true });
+      try {
+        for (const table of ['scans', 'calibrations', 'triage_runs']) {
+          const fields = table === 'calibrations' ? 'id,created,init_id' : 'id,created';
+          for (const row of q(db, `SELECT ${fields} FROM ${table}`)) {
+            if (table === 'scans' && row.id > boundary(st)) continue;
+            const identity = JSON.stringify([table, row.id, row.created]);
+            if (st.linked && seen.has(identity)) {
+              (st.duplicates[table] ??= new Set()).add(row.id);
+              if (row.init_id != null) (st.duplicates.inits ??= new Set()).add(row.init_id);
+            }
+            seen.add(identity);
+          }
+        }
+      } finally { db.close(); }
+    }
+  }
+}
+
 async function main() {
   const stores = new Map();
   for (const home of HOMES) {
     if (!explicitHome && !fs.existsSync(home)) continue;
     const keys = fs.readdirSync(home).filter((k) => fs.existsSync(path.join(home, k, 'codescan.db')));
-    for (const key of keys) if (!stores.has(key)) stores.set(key, home);
+    for (const key of keys) if (!stores.has(key) && !CONFIG.stores?.[key]?.skip) stores.set(key, stage(key, home));
   }
+  markLinkedCopies(stores);
   const merged = new Map();
-  for (const [key, home] of stores) {
+  for (const [key, st] of stores) {
     log(`store ${key}`);
-    for (const b of exportStore(key, home)) {
+    for (const b of exportStore(key, st)) {
       if (!b.scans.length && !(b.efforts || []).length && !b.inits.length && !b.curves.length && !b.triage.length) continue;
       const k = b.repo || `?${key}`;
       if (!merged.has(k)) merged.set(k, { repo: b.repo, lang: b.lang, scans: [], compares: [], inits: [], curves: [], triage: [] });
