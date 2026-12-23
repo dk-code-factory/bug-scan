@@ -41,8 +41,10 @@ function repositoryKey(cwd, remember = true) {
     // A committed orphan can be the first branch visited after upgrading.
     // Keep unrelated branch histories independent when there is no prior pin.
     if (roots.length && git(['rev-parse', '--is-shallow-repository']) === 'false') {
-      const all = git(['rev-list', '--max-parents=0', '--all', 'HEAD']);
-      if (all !== roots[0]) return key;
+      // Remote-tracking refs can include unrelated projects fetched for a
+      // later merge. Only existing local branches can block this first pin.
+      const localRoots = git(['rev-list', '--max-parents=0', '--branches', 'HEAD']);
+      if (localRoots !== roots[0]) return key;
     }
     // Publish complete contents at once, without overwriting another process's winning key.
     const tmp = `${marker}.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;

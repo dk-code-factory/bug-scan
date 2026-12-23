@@ -432,3 +432,15 @@ test('a committed orphan cannot pin its store for unrelated existing branches', 
   f.git('switch', branch);
   assert.equal(repositoryKey(f.cwd), established);
 });
+
+test('an unrelated remote-tracking root does not prevent pinning the current local branch', (t) => {
+  const f = checkout(t), { repositoryKey } = require('../bin/lib/repository');
+  const tree = f.git('write-tree');
+  const [other, first] = ['one', 'two'].map(msg => f.git('commit-tree', tree, '-m', msg)).sort();
+  f.git('update-ref', 'HEAD', first);
+  f.git('update-ref', 'refs/remotes/origin/other', other);
+  const key = repositoryKey(f.cwd);
+  assert.equal(fs.readFileSync(path.join(f.cwd, '.git/bug-scan-store-key'), 'utf8').trim(), key);
+  f.git('merge', '--allow-unrelated-histories', '-m', 'join', 'refs/remotes/origin/other');
+  assert.equal(repositoryKey(f.cwd), key);
+});

@@ -125,8 +125,8 @@ const num = (v) => (v === undefined || v === '-' || v === '' ? null : Number(v))
 
 function exportStore(key, home) {
   const cfg = (CONFIG.stores || {})[key] || {};
-  const { snapshot: st, include, aliases } = home;
-  const repeated = new Set();
+  const { snapshot: st, include, aliases, scanIdentity, storeKey } = home;
+  const repeated = new Map();
   let db = new DatabaseSync(st.db, { readOnly: true });
   const conf = Object.fromEntries(q(db, 'SELECT key, value FROM config').map((r) => [r.key, r.value]));
   // local checkouts that ran against this store (from the spend cache keys), plus configured ones
@@ -205,14 +205,14 @@ function exportStore(key, home) {
       WHERE x.scan_id=? AND (f.triage IN ('confirmed','fixed','wontfix') OR f.confirmation='confirmed') GROUP BY 1`, r.id).map((x) => [x.s, x.n]));
     const repo = repoOf(r.id);
     const lang = cfg.lang || langOf(r.id);
-    if (!include('scan', s)) {
-      // A second alias may allow additional pairs through its exclusion list.
-      // Keep the shared member through comparison, then emit its scan only once.
-      if (aliases.scans.get(s.id) !== repo) continue;
-      repeated.add(s.id);
-    } else aliases.scans.set(s.id, repo);
-    bucket(repo, lang).scans.push({
-      id: r.id, store: key, profile: r.profile, model: sp.model, runner: (runs[0] && runs[0].runner) || (/^[a-z]+:/.test(sp.model || '') ? sp.model.split(':')[0] : 'claude'),
+    const identity = scanIdentity(s);
+    const prior = aliases.scans.get(identity);
+    if (prior && prior.repo !== repo) continue;
+    // Compare the entire eligible set in this copy. Only suppress duplicate
+    // scan rows after collecting pairs and uniqueness from this snapshot.
+    const rows = bucket(repo, lang).scans;
+    rows.push({
+      id: r.id, store: storeKey, profile: r.profile, model: sp.model, runner: (runs[0] && runs[0].runner) || (/^[a-z]+:/.test(sp.model || '') ? sp.model.split(':')[0] : 'claude'),
       effort: sp.effort, chunkKb: sp.chunkKb, commit: s.commit_sha, files: r.reviewed, kb: Math.round(bytes / 1024),
       findings: r.findings, severity: sev, triage: tri, triaged: conf_ + fp, precision: conf_ + fp ? round(conf_ / (conf_ + fp)) : null,
       usd: u ? round(u) : null, usdPer100Kb: u && bytes ? round(u / (bytes / 1024) * 100) : null, hours: ms > 0 ? round(ms / 3600000, 1) : null,
@@ -220,6 +220,8 @@ function exportStore(key, home) {
       usdPerConfirmed: u && conf_ ? round(u / conf_) : null, agentMinutes: agentMin ? round(agentMin, 1) : null,
       agentMinPer100Kb: agentMin && bytes ? round(agentMin / (bytes / 1024) * 100, 1) : null, wallMinutes: wall ? round(wall / 60000, 1) : null,
     });
+    if (prior) repeated.set(s.id, prior.scan);
+    else aliases.scans.set(identity, { repo, scan: rows.at(-1) });
   }
 
   // unique findings: what no other scan of the same repository (in this store) found, on files they all reviewed
@@ -388,14 +390,24 @@ function exportStore(key, home) {
   }
   db.close();
   for (const b of byRepo.values()) {
-    b.scans = b.scans.filter((s) => !repeated.has(s.id));
+    b.scans = b.scans.filter((scan) => {
+      const preferred = repeated.get(scan.id);
+      if (!preferred) return true;
+      // Keep metrics from one real comparison, preferring the broadest
+      // available comparison over the singleton or narrower live view.
+      if (scan.uniqueAgainst > (preferred.uniqueAgainst || 0)) {
+        for (const field of ['unique', 'uniqueConfirmed', 'uniqueAgainst', 'uniqueBasisKb']) preferred[field] = scan[field];
+      }
+      return false;
+    });
     b.compares = b.compares.filter((pair) => {
-      const ids = JSON.stringify(pair.scans.map((s) => s.id).sort((a, b) => a - b));
+      for (const member of pair.scans) member.store = repeated.get(member.id)?.store ?? storeKey;
+      const ids = JSON.stringify(pair.scans.map((s) => JSON.stringify([s.store, s.id])).sort());
       if (aliases.pairs.has(ids)) return false;
       aliases.pairs.add(ids);
       return true;
     });
-    for (const row of [...b.scans, ...b.compares, ...(b.efforts || []), ...b.inits, ...b.curves]) row.store = aliases.key;
+    for (const row of [...(b.efforts || []), ...b.inits, ...b.curves]) row.store = storeKey;
   }
   return [...byRepo.values()];
 }
@@ -412,20 +424,22 @@ function* orderedStores(stores) {
     groups.get(group).push({ key, st, physical, boundary: st.linked?.maxScanId ?? Infinity });
   }
   for (const [group, copies] of groups) {
+    copies.sort((a, b) => b.boundary - a.boundary);
+    const aliases = { key: copies[0].key, scans: new Map(), pairs: new Set() };
     const seen = new Set(), byDatabase = new Map();
-    for (const { key, st, physical, boundary } of copies.sort((a, b) => b.boundary - a.boundary)) {
+    for (const { key, st, physical, boundary } of copies) {
       const include = (kind, row) => {
         if (copies.length === 1) return true;
-        // IDs above the imported maximum belong to this backup, even if
-        // another store allocated the same ID at the same time.
-        const owner = kind === 'scan' && row.id > boundary ? physical : group;
-        const identity = JSON.stringify([owner, kind, row.id, row.created]);
+        const identity = JSON.stringify([kind, row.id, row.created]);
         if (seen.has(identity)) return false;
         seen.add(identity);
         return true;
       };
-      if (!byDatabase.has(physical)) byDatabase.set(physical, { key, scans: new Map(), pairs: new Set() });
-      yield [key, { ...st, include, aliases: byDatabase.get(physical) }];
+      // Independent scans can reuse a live ID and timestamp. Only rows within
+      // the import boundary have the original database as their owner.
+      const scanIdentity = (row) => JSON.stringify([row.id > boundary ? physical : group, row.id, row.created]);
+      if (!byDatabase.has(physical)) byDatabase.set(physical, key);
+      yield [key, { ...st, include, aliases, scanIdentity, storeKey: byDatabase.get(physical) }];
     }
   }
 }

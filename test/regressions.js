@@ -1285,6 +1285,46 @@ test('different alias filters preserve eligible pairs with one copy of each scan
   assert.deepEqual(repo.compares[0].scans.map(s => s.id).sort(), repo.scans.map(s => s.id).sort());
 });
 
+test('linked copies under different names retain comparison members, uniqueness and independent IDs', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
+  f.profile('first'); f.drain(f.start('first'));
+  f.run(['profile', 'register', 'second', '--prompt', 'default', '--model', 'sonnet', '--chunk-kb', '8', '--no-plan']);
+  f.drain(f.start('second', ['--force']));
+  const cache = path.join(f.dir, 'cache'), config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  for (const [root, key] of [['code-scan', 'backup'], ['bug-scan', 'live']]) {
+    fs.mkdirSync(path.join(cache, root), { recursive: true });
+    fs.symlinkSync(f.store, path.join(cache, root, key));
+  }
+  const upgraded = JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache }));
+  assert.equal(upgraded.imported[0].archived, false);
+  const backup = upgraded.imported[0].destination;
+  // Both stores independently allocate ID 3. Only the backup exports ID 2.
+  f.drain(f.start('second', ['--force']));
+  f.exec("UPDATE files SET bytes=8192 WHERE scan_id=1");
+  const run = (args, input) => f.run(args, input, { BUGSCAN_HOME: backup });
+  const id = Number(run(['start', '--profile', 'second', '--force']).match(/^scan (\d+)/m)[1]);
+  assert.equal(id, 3);
+  const claim = run(['claim', id]);
+  run(['submit', id, Number(claim.match(/^CHUNK (\d+)/m)[1]), '--file', 'src/a.js'], []);
+  run(['claim', id]);
+  fs.writeFileSync(config, JSON.stringify({ stores: { live: { excludeScans: [2] } }, minScanKb: 1 }));
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out],
+    { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache, BUGSCAN_STORES: '' }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  const repos = JSON.parse(fs.readFileSync(out, 'utf8')).repos;
+  assert.equal(repos.length, 1);
+  const [repo] = repos;
+  assert.equal(repo.scans.length, 4);
+  const preferred = repo.scans.find(s => s.kb === 8);
+  assert.equal(preferred.uniqueAgainst, 2);
+  assert.equal(repo.compares.length, 3);
+  const partners = repo.compares.map(pair => {
+    assert.ok(pair.scans.some(s => s.id === preferred.id));
+    return pair.scans.find(s => s.id !== preferred.id).id;
+  });
+  assert.deepEqual(partners.sort(), repo.scans.filter(s => s !== preferred).map(s => s.id).sort());
+});
+
 test('site export prefers a live matching store link and falls back to its independent backup', (t) => {
   const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
   f.profile(); f.drain(f.start());

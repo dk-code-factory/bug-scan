@@ -262,9 +262,9 @@ function importCache({ automatic = false, env = process.env } = {}) {
       const stageDir = fs.mkdtempSync(path.join(destination, STAGE)), staged = path.join(stageDir, 'entry');
       try {
         stage = path.basename(stageDir); save(false);
-        const canonical = path.join(destination, name);
-        const linkedHome = content !== from && fs.existsSync(canonical) && fs.realpathSync(canonical) === content
-          ? content : undefined;
+        // Another key may point to this same external store. Record the
+        // origin even when the destination name itself has no conflict.
+        const linkedHome = content !== from ? content : undefined;
         const digest = snapshot(content, staged, from, stamp, source, linkedHome);
         if (intact && prior.digest === digest) {
           entries.set(name, { ...prior, stamp }); result.skipped++; continue;
