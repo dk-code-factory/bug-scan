@@ -2954,3 +2954,25 @@ test('codex network triage and full modes isolate repo under /tmp and leave non-
   assert.equal(fs.realpathSync(claudeSeen.cwd), realRepo);
   assert.ok(claudeSeen.prompt.includes(f.repo));
 });
+
+test('planner context stays structural and omits review-profile text', (t) => {
+  const f = fixture(t, { 'src/a.js': 'const a=1;\n' });
+  f.profile('p', ['--prompt', 'security']);
+  const scan = f.start('p');
+  const ctx = f.run(['plan-context', scan]);
+  assert.doesNotMatch(ctx, /== REVIEW PROFILE/);
+  assert.doesNotMatch(ctx, /security-sensitive|untrusted|injection|exploited/i);
+  assert.match(ctx, /== DIRECTORY DIGEST/);
+  assert.match(ctx, /== INSTRUCTIONS ==/);
+});
+
+test('plan-context --reply omits apply-plan CLI command for headless planners', (t) => {
+  const f = fixture(t, { 'src/a.js': 'const a=1;\n' });
+  f.profile();
+  const scan = f.start();
+  const interactive = f.run(['plan-context', scan]);
+  const headless = f.run(['plan-context', '--reply', scan]);
+  assert.match(interactive, /apply-plan/);
+  assert.doesNotMatch(headless, /apply-plan|BUGSCAN_HOME|bug-scan\.js/);
+  assert.match(headless, /Reply with exactly one JSON object with this shape:/);
+});
