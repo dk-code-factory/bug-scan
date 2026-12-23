@@ -120,7 +120,8 @@ function snapshot(source, dest, logicalSource, stamp, legacyRoot, linkedHome) {
           defaultKey: path.dirname(home) === legacyRoot && /^[0-9a-f]{12}$/.test(path.basename(home)) ? path.basename(home) : null });
         const put = copy.prepare('INSERT OR REPLACE INTO config(key,value) VALUES(?,?)');
         put.run('_upgrade_origins', JSON.stringify(origins));
-        put.run('_upgrade_import', JSON.stringify({ source: logicalSource, stamp, linkedHome }));
+        const linkedDatabase = linkedHome && fs.realpathSync(file);
+        put.run('_upgrade_import', JSON.stringify({ source: logicalSource, stamp, linkedHome, linkedDatabase }));
       }
     } finally { copy.close(); }
     fs.chmodSync(target, stat.mode & 0o777);

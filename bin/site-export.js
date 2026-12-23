@@ -63,13 +63,18 @@ function stage(key, home) {
     source.exec('PRAGMA busy_timeout=30000');
     source.prepare('VACUUM INTO ?').run(db);
   } finally { source.close(); }
-  const copy = new DatabaseSync(db, { readOnly: true });
+  const copy = new DatabaseSync(db);
   try {
+    // Labels are not exported. Leave them out of the scratch copy so that
+    // long labels cannot exhaust the scan-list subprocess output buffer.
+    if (copy.prepare('PRAGMA table_info(scans)').all().some(c => c.name === 'label')) {
+      copy.exec('UPDATE scans SET label=NULL WHERE label IS NOT NULL');
+    }
     const origins = JSON.parse(q(copy, "SELECT value FROM config WHERE key='_upgrade_origins'")[0]?.value || '[]');
     const receipt = q(copy, "SELECT value FROM config WHERE key='_upgrade_import'")[0];
-    const linkedHome = receipt && JSON.parse(receipt.value)?.linkedHome;
+    const { linkedHome, linkedDatabase } = receipt && JSON.parse(receipt.value) || {};
     const linked = linkedHome && origins.findLast((o) => o.home === linkedHome);
-    return { snapshot: { xdg, db, home, imported: origins.length > 0 }, linked };
+    return { snapshot: { xdg, db, home, imported: origins.length > 0 }, linked, linkedDatabase };
   } finally { copy.close(); }
 }
 
@@ -120,7 +125,8 @@ const num = (v) => (v === undefined || v === '-' || v === '' ? null : Number(v))
 
 function exportStore(key, home) {
   const cfg = (CONFIG.stores || {})[key] || {};
-  const { snapshot: st, include } = home;
+  const { snapshot: st, include, aliases } = home;
+  const repeated = new Set();
   let db = new DatabaseSync(st.db, { readOnly: true });
   const conf = Object.fromEntries(q(db, 'SELECT key, value FROM config').map((r) => [r.key, r.value]));
   // local checkouts that ran against this store (from the spend cache keys), plus configured ones
@@ -199,7 +205,12 @@ function exportStore(key, home) {
       WHERE x.scan_id=? AND (f.triage IN ('confirmed','fixed','wontfix') OR f.confirmation='confirmed') GROUP BY 1`, r.id).map((x) => [x.s, x.n]));
     const repo = repoOf(r.id);
     const lang = cfg.lang || langOf(r.id);
-    if (!include('scan', s)) continue;
+    if (!include('scan', s)) {
+      // A second alias may allow additional pairs through its exclusion list.
+      // Keep the shared member through comparison, then emit its scan only once.
+      if (aliases.scans.get(s.id) !== repo) continue;
+      repeated.add(s.id);
+    } else aliases.scans.set(s.id, repo);
     bucket(repo, lang).scans.push({
       id: r.id, store: key, profile: r.profile, model: sp.model, runner: (runs[0] && runs[0].runner) || (/^[a-z]+:/.test(sp.model || '') ? sp.model.split(':')[0] : 'claude'),
       effort: sp.effort, chunkKb: sp.chunkKb, commit: s.commit_sha, files: r.reviewed, kb: Math.round(bytes / 1024),
@@ -376,6 +387,16 @@ function exportStore(key, home) {
       usd: p.unpriced ? null : round(p.usd), usdPerFinding: !p.unpriced && p.usd != null && p.n ? round(p.usd / p.n, 3) : null });
   }
   db.close();
+  for (const b of byRepo.values()) {
+    b.scans = b.scans.filter((s) => !repeated.has(s.id));
+    b.compares = b.compares.filter((pair) => {
+      const ids = JSON.stringify(pair.scans.map((s) => s.id).sort((a, b) => a - b));
+      if (aliases.pairs.has(ids)) return false;
+      aliases.pairs.add(ids);
+      return true;
+    });
+    for (const row of [...b.scans, ...b.compares, ...(b.efforts || []), ...b.inits, ...b.curves]) row.store = aliases.key;
+  }
   return [...byRepo.values()];
 }
 
@@ -385,13 +406,13 @@ function* orderedStores(stores) {
   const groups = new Map();
   for (const [key, st] of stores) {
     const physical = fs.realpathSync(path.join(st.snapshot.home, key, 'codescan.db'));
-    const origin = st.linked && path.join(st.linked.home, 'codescan.db');
+    const origin = st.linkedDatabase || st.linked && path.join(st.linked.home, 'codescan.db');
     const group = origin && fs.existsSync(origin) ? fs.realpathSync(origin) : origin || physical;
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push({ key, st, physical, boundary: st.linked?.maxScanId ?? Infinity });
   }
   for (const [group, copies] of groups) {
-    const seen = new Set();
+    const seen = new Set(), byDatabase = new Map();
     for (const { key, st, physical, boundary } of copies.sort((a, b) => b.boundary - a.boundary)) {
       const include = (kind, row) => {
         if (copies.length === 1) return true;
@@ -403,7 +424,8 @@ function* orderedStores(stores) {
         seen.add(identity);
         return true;
       };
-      yield [key, { ...st, include }];
+      if (!byDatabase.has(physical)) byDatabase.set(physical, { key, scans: new Map(), pairs: new Set() });
+      yield [key, { ...st, include, aliases: byDatabase.get(physical) }];
     }
   }
 }
@@ -419,8 +441,8 @@ async function main() {
   for (const [key, st] of orderedStores(stores)) {
     log(`store ${key}`);
     for (const b of exportStore(key, st)) {
-      if (!b.scans.length && !(b.efforts || []).length && !b.inits.length && !b.curves.length && !b.triage.length) continue;
-      const k = b.repo || `?${key}`;
+      if (!b.scans.length && !b.compares.length && !(b.efforts || []).length && !b.inits.length && !b.curves.length && !b.triage.length) continue;
+      const k = b.repo || `?${st.aliases.key}`;
       if (!merged.has(k)) merged.set(k, { repo: b.repo, lang: b.lang, scans: [], compares: [], inits: [], curves: [], triage: [] });
       const m = merged.get(k);
       m.lang = m.lang || b.lang;

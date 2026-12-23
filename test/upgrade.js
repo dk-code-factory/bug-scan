@@ -420,3 +420,15 @@ test('an unborn orphan branch cannot pin the path key over existing history', (t
   f.git('switch', branch);
   assert.equal(repositoryKey(f.cwd), established);
 });
+
+test('a committed orphan cannot pin its store for unrelated existing branches', (t) => {
+  const f = checkout(t), { repositoryKey } = require('../bin/lib/repository');
+  f.git('commit', '--allow-empty', '-m', 'first');
+  const established = repositoryKey(f.cwd, false), branch = f.git('branch', '--show-current');
+  f.git('switch', '--orphan', 'new-history');
+  f.git('commit', '--allow-empty', '-m', 'independent');
+  assert.notEqual(repositoryKey(f.cwd), established);
+  assert.ok(!fs.existsSync(path.join(f.cwd, '.git/bug-scan-store-key')));
+  f.git('switch', branch);
+  assert.equal(repositoryKey(f.cwd), established);
+});

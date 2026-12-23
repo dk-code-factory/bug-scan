@@ -1236,6 +1236,9 @@ test('site export selects eligible linked copies after migration, including olde
   const live = exportData();
   assert.deepEqual(live.flatMap(repo => repo.scans.map(scan => scan.kb)), [8]);
   assert.equal(live.flatMap(repo => repo.curves).length, 1);
+  fs.renameSync(external, external + '-offline');
+  assert.deepEqual(sizes(), [8], 'the direct database alias still owns the live version');
+  fs.renameSync(external + '-offline', external);
   fs.unlinkSync(path.join(cache, 'bug-scan/alternate'));
   f.exec("UPDATE scans SET status='active' WHERE id=1");
   assert.deepEqual(sizes(), [4]);
@@ -1245,6 +1248,41 @@ test('site export selects eligible linked copies after migration, including olde
   assert.ok(upgrade().archived);
   fs.renameSync(external, external + '-offline');
   assert.deepEqual(sizes(), [4]);
+});
+
+test('site export keeps long labels out of bounded CLI responses without changing the original', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
+  f.profile(); f.drain(f.start());
+  f.exec("UPDATE scans SET label=hex(zeroblob(65536)) WHERE id=1");
+  const preload = path.join(f.dir, 'small-buffer.cjs'), config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  fs.writeFileSync(preload, `const cp = require('node:child_process'), spawn = cp.spawnSync;
+    cp.spawnSync = (exe, args, opts) => spawn(exe, args, args.includes('scans') ? {...opts, maxBuffer:4096} : opts);`);
+  fs.writeFileSync(config, JSON.stringify({ minScanKb: 1 }));
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', path.dirname(f.store), '--config', config, '--out', out],
+    { cwd: f.repo, env: { ...f.env, NODE_OPTIONS: '--require=' + preload }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).repos[0].scans.length, 1);
+  assert.equal(f.sql('SELECT length(label) n FROM scans WHERE id=1')[0].n, 131072);
+});
+
+test('different alias filters preserve eligible pairs with one copy of each scan', (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
+  f.profile('first'); f.drain(f.start('first'));
+  f.run(['profile', 'register', 'second', '--prompt', 'default', '--model', 'sonnet', '--chunk-kb', '8', '--no-plan']);
+  f.drain(f.start('second', ['--force']));
+  const home = path.join(f.dir, 'aliases'), config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  fs.mkdirSync(home);
+  for (const key of ['a', 'b', 'c']) fs.symlinkSync(f.store, path.join(home, key));
+  fs.writeFileSync(config, JSON.stringify({ stores: { a: { excludeScans: [2] } }, minScanKb: 1 }));
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', home, '--config', config, '--out', out],
+    { cwd: f.repo, env: f.env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  const repos = JSON.parse(fs.readFileSync(out, 'utf8')).repos;
+  assert.equal(repos.length, 1);
+  const [repo] = repos;
+  assert.equal(repo.scans.length, 2);
+  assert.equal(repo.compares.length, 1);
+  assert.deepEqual(repo.compares[0].scans.map(s => s.id).sort(), repo.scans.map(s => s.id).sort());
 });
 
 test('site export prefers a live matching store link and falls back to its independent backup', (t) => {

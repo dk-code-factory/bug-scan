@@ -38,6 +38,12 @@ function repositoryKey(cwd, remember = true) {
   }
   const key = crypto.createHash('sha1').update(roots[0] || path.resolve(cwd)).digest('hex').slice(0, 12);
   if (remember && marker) {
+    // A committed orphan can be the first branch visited after upgrading.
+    // Keep unrelated branch histories independent when there is no prior pin.
+    if (roots.length && git(['rev-parse', '--is-shallow-repository']) === 'false') {
+      const all = git(['rev-list', '--max-parents=0', '--all', 'HEAD']);
+      if (all !== roots[0]) return key;
+    }
     // Publish complete contents at once, without overwriting another process's winning key.
     const tmp = `${marker}.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
     try {
