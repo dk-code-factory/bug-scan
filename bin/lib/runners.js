@@ -184,14 +184,19 @@ const RUNNERS = {
         ...(o.model ? ['-m', o.model] : []), ...effortArgs('codex', o), ...extra, '-'];
     },
     parse(stdout) {
-      let text = '', err = null;
+      let text = '', err = null, turnFailed = null, trailingErr = null;
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-      let sawUsage = false, missingUsage = false;
+      let sawUsage = false, missingUsage = false, sawTurnCompleted = false;
       const validCount = (v) => Number.isSafeInteger(v) && v >= 0;
       for (const e of jsonLines(stdout)) {
         const it = e.item || {};
-        if (/^item\./.test(e.type || '') && (it.type === 'agent_message' || it.item_type === 'agent_message') && it.text) text = it.text;
+        if (/^item\./.test(e.type || '') && (it.type === 'agent_message' || it.item_type === 'agent_message') && it.text) {
+          text = it.text;
+          if (it.phase !== 'commentary') trailingErr = null;
+        }
         if (e.type === 'turn.completed') {
+          sawTurnCompleted = true;
+          trailingErr = null;
           const u = e.usage;
           if (!u || !validCount(u.input_tokens) || !validCount(u.output_tokens)
             || (u.cached_input_tokens !== undefined && !validCount(u.cached_input_tokens))
@@ -206,11 +211,19 @@ const RUNNERS = {
           usage.cacheRead += cached;
           usage.output += u.output_tokens;
         }
-        if (e.type === 'turn.failed' || e.type === 'error') err = (e.error && e.error.message) || e.message || 'error';
+        if (e.type === 'turn.failed') {
+          const msg = (e.error && e.error.message) || e.message || 'error';
+          err = msg;
+          turnFailed = msg;
+        } else if (e.type === 'error') {
+          const msg = (e.error && e.error.message) || e.message || 'error';
+          err = msg;
+          if (!sawTurnCompleted) trailingErr = msg;
+        }
       }
       // Interrupted streams can contain useful text without any terminal usage. Keep cost unknown;
       // an explicit all-zero usage event remains a reported zero, distinct from missing accounting.
-      return { text, error: text ? null : err, usage: sawUsage && !missingUsage ? usage : null, costUsd: null, model: null };
+      return { text, error: turnFailed || trailingErr || (text ? null : err), usage: sawUsage && !missingUsage ? usage : null, costUsd: null, model: null };
     },
   },
   gemini: {
