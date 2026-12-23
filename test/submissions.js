@@ -174,8 +174,14 @@ for(const runner of RN.ORDER) test(`${runner} isolated configuration invokes act
   const args=config.args, old=process.env.OPENCODE_CONFIG_CONTENT;
   if(runner==='opencode')process.env.OPENCODE_CONFIG_CONTENT=config.env.OPENCODE_CONFIG_CONTENT;
   let server;
-  if(['gemini','agy','cursor'].includes(runner)) {
-    const rel={gemini:'.gemini/settings.json',agy:'.agents/mcp_config.json',cursor:'.cursor/mcp.json'}[runner];
+  if(runner==='agy') {
+    assert.ok(args.includes('--no-server'));
+    assert.equal(config.env.HOME,path.join(config.directory,'home'));
+    const file=path.join(config.env.HOME,'.gemini/config/mcp_config.json');
+    assert.equal(fs.statSync(file).mode&0o777,0o600);
+    server=JSON.parse(fs.readFileSync(file)).mcpServers.bug_scan_submission;
+  } else if(['gemini','cursor'].includes(runner)) {
+    const rel={gemini:'.gemini/settings.json',cursor:'.cursor/mcp.json'}[runner];
     server=JSON.parse(fs.readFileSync(path.join(config.cwd,rel))).mcpServers.bug_scan_submission;
   } else server=MCP.config(runner,args);
   if(old===undefined)delete process.env.OPENCODE_CONFIG_CONTENT;else process.env.OPENCODE_CONFIG_CONTENT=old;
@@ -219,6 +225,30 @@ test('Gemini scratch workspace includes only trusted repository and pinned sourc
   }
   assert.equal(fs.readFileSync(settings,'utf8'),'{"userSetting":"preserve"}');
 });
+test('agy workers isolate MCP config and cleanup preserves the shared login',t=>{
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-agy-home-'));
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+  t.mock.method(os,'homedir',()=>home);
+  const login='.gemini/antigravity-unified-session',file='.gemini/config/mcp_config.json';
+  fs.mkdirSync(path.dirname(path.join(home,file)),{recursive:true});
+  fs.writeFileSync(path.join(home,login),'fixture');
+  fs.writeFileSync(path.join(home,file),'original');
+  const workers=[false,true].map(progress=>{
+    const config=CONFIG.prepare('agy',{progress});
+    t.after(()=>config.cleanup());
+    assert.equal(fs.realpathSync(path.join(config.env.HOME,login)),fs.realpathSync(path.join(home,login)));
+    const args=RN.RUNNERS.agy.argv({prompt:'test',submissionTools:config.tools});
+    const settings=JSON.parse(args[args.indexOf('--settings')+1]);
+    assert.equal(settings.permissions.allow.includes('mcp(bug_scan_submission/report_progress)'),progress);
+    return config;
+  });
+  workers[0].cleanup();
+  const server=JSON.parse(fs.readFileSync(path.join(workers[1].env.HOME,file))).mcpServers.bug_scan_submission;
+  assert.deepEqual(server,workers[1].server);
+  workers[1].cleanup();
+  assert.equal(fs.readFileSync(path.join(home,file),'utf8'),'original');
+  assert.equal(fs.readFileSync(path.join(home,login),'utf8'),'fixture');
+});
 test('agy triage reads a pinned file from scratch through an oversized prompt in a relative store',async t=>{
   const f=fixture(t),dir=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-agy-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
@@ -226,6 +256,14 @@ test('agy triage reads a pinned file from scratch through an oversized prompt in
   for(const root of [repo,mirror]) {fs.mkdirSync(root);fs.writeFileSync(path.join(root,'a.js'),root===repo?'moved':'pinned');}
   fs.writeFileSync(fake,`#!${process.execPath}
     const fs=require('node:fs'),path=require('node:path');
+    const assert=require('node:assert/strict');
+    assert.ok(process.argv.includes('--no-server'));
+    const settings=JSON.parse(process.argv[process.argv.indexOf('--settings')+1]);
+    assert.equal(settings.toolPermission,'request-review');
+    assert.ok(settings.permissions.deny.includes('write_file(*)'));
+    assert.deepEqual(settings.permissions.allow.filter(x=>x.startsWith('mcp(')),
+      ['mcp(bug_scan_submission/submit_result)','mcp(bug_scan_submission/submission_status)']);
+    assert.ok(require(${JSON.stringify(require.resolve('./fake-runners/mcp-client'))}).config('agy',process.argv));
     const wrapper=process.argv[process.argv.indexOf('-p')+1];
     const prompt=fs.readFileSync(wrapper.match(/^Read the file (.+) completely/)[1],'utf8');
     const roots=JSON.parse(prompt.match(/Pinned-source directories supplied by the supervisor: (\\[.*?\\])/)[1]);
