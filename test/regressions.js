@@ -866,6 +866,40 @@ test('completed calibration without usage evidence is unpriced, while explicit z
   assert.match(zero,/recommended:/); assert.equal(measured['$/100KB'],'0.00'); assert.equal(measured['missing cost'],'0');
 });
 
+for (const legacy of [false, true]) test(`init report keeps cost and quality when a sample blob is unavailable (legacy=${legacy})`, (t) => {
+  const f=fixture(t, {'src/a.js':'a();\n', 'src/b.js':'b();\n'});
+  f.run(['init','start','--models','opus','--efforts','low','--sizes','8']);
+  const scan=f.sql('SELECT id FROM scans')[0].id;
+  f.drain(scan,[bug]);
+  f.exec(`INSERT INTO agent_runs(scan_id,kind,runner,started,ok,usd,usd_source)
+    VALUES(${scan},'review','claude','2026-12-19',1,2,'reported');
+    UPDATE calibrations SET status='done',result_kb=8`);
+  const sample=JSON.parse(f.sql('SELECT sample_json FROM calibrations')[0].sample_json);
+  assert.equal(sample.b.length,2);
+  const setSample=()=>{
+    const d=f.db();
+    try {
+      d.prepare('UPDATE calibrations SET sample_json=?,init_opts=CASE WHEN ? THEN NULL ELSE init_opts END')
+        .run(JSON.stringify(legacy ? sample.b : sample), Number(legacy));
+    } finally { d.close(); }
+  };
+  const report=()=>{
+    const text=f.run(['init','report',1]);
+    const lines=text.split('\n'), header=lines.find(l=>l.startsWith('model\t')).split('\t');
+    const values=lines.find(l=>l.startsWith('claude-opus-5-5\t')).split('\t');
+    return {text,row:Object.fromEntries(header.map((key,i)=>[key,values[i]]))};
+  };
+  setSample();
+  const before=report().row;
+  assert.ok(Number(before['$/1kLOC'])>0 && Number(before['$/100KB'])>0 && Number(before.quality)>0);
+  sample.b[1].sha='f'.repeat(40);
+  setSample();
+  const after=report();
+  assert.match(after.text,/\/ - lines/);
+  assert.match(after.text,/recommended:/);
+  assert.deepEqual(after.row,{...before,'$/1kLOC':'-'});
+});
+
 test('missing prices do not lower measured quality requirements in modern or legacy recommendations (#81)', () => {
   const source=fs.readFileSync(CLI,'utf8');
   const compare=source.slice(source.indexOf('function initCompare('),source.indexOf('\nfunction calibrationSpend('));

@@ -238,10 +238,14 @@ function isOwnedRepo() {
   return ownedRepo;
 }
 
+function tryCatBlob(sha) {
+  return git(['cat-file', 'blob', sha], { buffer: true, allowFail: true })?.toString('utf8') ?? null;
+}
+
 function catBlob(sha) {
-  const b = git(['cat-file', 'blob', sha], { buffer: true, allowFail: true });
-  if (!b) throw new Error(`cannot read pinned Git blob ${sha}`);
-  return b.toString('utf8');
+  const text = tryCatBlob(sha);
+  if (text === null) throw new Error(`cannot read pinned Git blob ${sha}`);
+  return text;
 }
 
 function stateDir() {
@@ -2525,7 +2529,12 @@ function sampleLines(cal, batch) {
   const key = `${cal.id}|${batch || ''}`;
   if (!sampleLinesCache.has(key)) {
     let n = 0;
-    for (const t of sampleFiles(cal, batch)) n += (catBlob(t.sha).match(/\n/g) || []).length;
+    // An exported store can retain prices and scores without the original checkout.
+    for (const t of sampleFiles(cal, batch)) {
+      const text = tryCatBlob(t.sha);
+      if (text === null) { n = null; break; }
+      n += (text.match(/\n/g) || []).length;
+    }
     sampleLinesCache.set(key, n);
   }
   return sampleLinesCache.get(key);
@@ -2679,7 +2688,7 @@ function initPoint(cal, sizeKb, sc, withUsd) {
     const kA = batchBytes(cal, 'a') / 1024, kB = batchBytes(cal, 'b') / 1024;
     const lA = got.a ? sampleLines(cal, 'a') : 0, lB = got.b ? sampleLines(cal, 'b') : 0;
     p.usd100 = 100 * ((got.a && kA ? w.a * ua / kA : 0) + (got.b && kB ? w.b * ub / kB : 0));
-    p.usdKloc = 1000 * ((lA ? w.a * ua / lA : 0) + (lB ? w.b * ub / lB : 0));
+    p.usdKloc = (got.a && !lA) || (got.b && !lB) ? null : 1000 * ((lA ? w.a * ua / lA : 0) + (lB ? w.b * ub / lB : 0));
   }
   return p;
 }
@@ -2963,7 +2972,7 @@ function initCompareLegacy(initId, truth) {
     const priced=at.length && COST.summarizeAttempts(at.flatMap((r) => scanAttemptRows(getScan(r.scanId)))).usd !== null;
     const per100 = c.sample_bytes ? usdAt / (c.sample_bytes / 1024) * 100 : 0;
     const lines = sampleLines(c);
-    const perKloc = lines ? usdAt / lines * 1000 : 0;
+    const perKloc = lines ? usdAt / lines * 1000 : null;
     const row = { model: c.model, effort: null, status: c.status, chunkKb: size, qa: null, qb: null, quality, usdPer100Kb: priced ? per100 : null, usdPerKloc: priced ? perKloc : null,
       calibrationUsd: spend.usd, spend, findings: all.filter((f) => atIds.has(f.round.scanId)).length };
     if (truth) {
@@ -3079,11 +3088,11 @@ function cmdInit(a) {
     const truth = a.f.truth ? JSON.parse(fs.readFileSync(a.f.truth, 'utf8')) : null;
     const cmp = initCompare(initId, truth);
     const c0 = cals[0];
-    if (cmp.legacy) out(`init ${initId}: ${kb(c0.sample_bytes)} / ${sampleLines(c0)} lines sample, ${cmp.issues} distinct issues found across all models and sizes`);
+    if (cmp.legacy) out(`init ${initId}: ${kb(c0.sample_bytes)} / ${sampleLines(c0) ?? '-'} lines sample, ${cmp.issues} distinct issues found across all models and sizes`);
     else {
       const s = JSON.parse(c0.sample_json);
-      out(`init ${initId}: A ${s.a.length} biggest file(s) ${kb(batchBytes(c0, 'a'))} / ${sampleLines(c0, 'a')} lines, ${cmp.batchIssues.a} issues; ` +
-        `B ${s.b.length} small file(s) ${kb(batchBytes(c0, 'b'))} / ${sampleLines(c0, 'b')} lines${s.unit ? ` in ${s.unit}` : ''}, ${cmp.batchIssues.b} issues`);
+      out(`init ${initId}: A ${s.a.length} biggest file(s) ${kb(batchBytes(c0, 'a'))} / ${sampleLines(c0, 'a') ?? '-'} lines, ${cmp.batchIssues.a} issues; ` +
+        `B ${s.b.length} small file(s) ${kb(batchBytes(c0, 'b'))} / ${sampleLines(c0, 'b') ?? '-'} lines${s.unit ? ` in ${s.unit}` : ''}, ${cmp.batchIssues.b} issues`);
     }
     const f2 = (v) => (v === null || v === undefined ? '-' : v.toFixed(2));
     out(['model', 'effort', 'chunk', 'qA', 'qB', 'quality', '$/100KB', '$/1kLOC', 'findings', ...(truth ? ['recall'] : []), 'calibration $', 'status',
