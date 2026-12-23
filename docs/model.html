@@ -74,16 +74,16 @@
 <h2>By preference</h2>
 <p class="note"><b>All rows come from one study: 10 full scans of a single 995KB TypeScript + Rust codebase.</b> Treat the gaps as a guide, not a universal ranking.</p>
 <div class="table-wrap"><table id="pref-table" class="pref"><tr><th class="l">you want</th><th class="l">model and effort</th><th>recall</th><th>$/100KB</th><th>$/confirmed</th><th>agent-min/100KB</th></tr>
-<tr><td class="l"><b>Cheapest</b></td><td class="l">Codex gpt-6.1-sol <code>medium</code></td><td data-l="recall">0.23</td><td data-l="$/100KB">$0.30</td><td data-l="$/confirmed">$0.07</td><td data-l="agent-min/100KB">11.7</td></tr>
-<tr><td class="l"><b>Most findings</b></td><td class="l">Two scans, findings merged: Codex gpt-6.1-sol <code>xhigh</code> and Opus 5.5 <code>max</code></td><td data-l="recall">0.66</td><td data-l="$/100KB">$6.64</td><td data-l="$/confirmed">$0.46</td><td data-l="agent-min/100KB">45.0</td></tr>
-<tr><td class="l"><b>Best value</b></td><td class="l">Codex gpt-6.1-sol <code>xhigh</code></td><td data-l="recall">0.40</td><td data-l="$/100KB">$0.75</td><td data-l="$/confirmed">$0.10</td><td data-l="agent-min/100KB">21.8</td></tr>
+<tr><td class="l"><b>Cheapest</b></td><td class="l">Codex gpt-6.1-sol <code>low</code></td><td data-l="recall">0.17</td><td data-l="$/100KB">$0.24</td><td data-l="$/confirmed">$0.08</td><td data-l="agent-min/100KB">10.2</td></tr>
+<tr><td class="l"><b>Most findings</b></td><td class="l">Codex gpt-6.1-sol, all six measured efforts combined</td><td data-l="recall">0.76</td><td data-l="$/100KB">$3.54</td><td data-l="$/confirmed">–</td><td data-l="agent-min/100KB">78.0</td></tr>
+<tr><td class="l"><b>Best value</b></td><td class="l">Codex gpt-6.1-sol <code>medium</code></td><td data-l="recall">0.23</td><td data-l="$/100KB">$0.30</td><td data-l="$/confirmed">$0.07</td><td data-l="agent-min/100KB">11.7</td></tr>
 <tr><td class="l"><b>Quickest</b>, or <b>Claude only</b> <span class="muted">(finds least)</span></td><td class="l">Opus 5.5 <code>low</code></td><td data-l="recall">0.12</td><td data-l="$/100KB">$0.78</td><td data-l="$/confirmed">$0.27</td><td data-l="agent-min/100KB">1.6</td></tr>
 </table></div>
 <ul class="note">
 <li><b>recall</b>: severity-weighted share of the 217 confirmed issues found by any of the 10 scans.</li>
 <li><b>$/confirmed</b>: scan price divided by the number of confirmed issues it found (a plain count, not severity-weighted).</li>
 <li><b>agent-min/100KB</b>: reviewer-agent time summed over all agents, not wall clock. Agents run in parallel, so a scan finishes much sooner.</li>
-<li><b>Best value</b>: the effort past which more effort barely adds recall. Codex <code>max</code> reaches 0.41 at $0.86. Lower levels cost less per confirmed issue but find less.</li>
+<li><b>Best value</b>: the lowest price per confirmed issue among individual runs. The study reports recall for combinations but omits their distinct confirmed counts.</li>
 <li><b>Quickest</b>: Opus <code>low</code> also finished first by the clock, 4 minutes for the 995KB scan against 24–53 for Codex, but found about half as much as Codex <code>medium</code> (0.12 vs 0.23).</li>
 <li><b>Claude only</b>: Opus recall by effort was <code>low</code> 0.12 ($0.78), <code>medium</code> 0.15 ($1.01), <code>high</code> 0.17 ($1.20), <code>max</code> 0.35 ($5.89). <code>low</code>, <code>medium</code> and <code>high</code> are within noise of each other, so the table shows <code>low</code>, the cheapest. The only measurable step is <code>max</code>: about three times the recall of <code>low</code> at about 7.5 times the price. See <a href="effort.html">Pick effort</a>. Fable 5.2 was not in this study; see <a href="#models">Recommendations</a> for when to use it.</li>
 <li><b>Sonnet and Haiku</b> were not in this study. On the small benchmark sample below they cost less ($0.41 and $0.04/100KB), but Sonnet was inconsistent (0.09 on the C++ sample) and Haiku found 2 of 7 known bugs.</li>

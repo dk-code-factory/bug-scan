@@ -123,6 +123,54 @@ function tsv(text, header) {
 }
 const num = (v) => (v === undefined || v === '-' || v === '' ? null : Number(v));
 
+// init report derives LOC from Git blobs. An unrelated fallback checkout can still
+// produce a report, but cannot supply that denominator.
+function hasSample(cwd, calibration) {
+  const sample = JSON.parse(calibration.sample_json);
+  const files = Array.isArray(sample) ? sample : [...(sample.a || []), ...(sample.b || [])];
+  if (!files.length || !files.every((f) => /^[a-f0-9]{40,64}$/.test(f.sha))) return false;
+  const r = spawnSync('git', ['-C', cwd, 'cat-file', '--batch-check=%(objecttype)'], {
+    input: files.map((f) => f.sha).join('\n') + '\n', encoding: 'utf8', timeout: 30000,
+  });
+  return r.status === 0 && r.stdout === 'blob\n'.repeat(files.length);
+}
+
+// The latest occurrence owns the mutable row, including any manual corrections.
+// Older scans use their attached tasks (including reuse), ordered by task ID.
+function scanVerdicts(db, scanId) {
+  const results = new Map(db.prepare(`SELECT i.finding_id, t.scan_id, r.payload_json, snap.reopen_version
+    FROM stage_jobs j JOIN stage_job_items i ON i.job_id=j.id
+    JOIN stage_tasks t ON t.id=i.task_id JOIN stage_results r ON r.task_id=t.id
+    LEFT JOIN stage_triage_snapshots snap ON snap.task_id=t.id
+    WHERE j.scan_id=? AND i.stage='triage' ORDER BY i.task_id`).all(scanId)
+    .map((x) => [x.finding_id, x]));
+  const verdicts = new Map();
+  // Like applyTriage, resolve the latest surviving observation. A removed scan
+  // can leave last_scan dangling and cross-profile reports retain the old SHA.
+  for (const f of db.prepare(`SELECT f.id, f.triage, f.confirmation, f.triage_reopen_version,
+      latest.id latest_id, latest.commit_sha=s.commit_sha current, x.severity observed, f.severity, f.severity_locked
+      FROM seen x JOIN findings f ON f.id=x.finding_id JOIN scans s ON s.id=x.scan_id
+      JOIN scans latest ON latest.id=(SELECT y.scan_id FROM seen y JOIN scans z ON z.id=y.scan_id
+        WHERE y.finding_id=x.finding_id AND z.status!='deleted' ORDER BY y.scan_id DESC LIMIT 1)
+      WHERE x.scan_id=?`).all(scanId)) {
+    const task = results.get(f.id);
+    // Reusing an already completed task attaches it without updating findings.
+    // Honor explicit decisions, including a reopening after that task.
+    const reused = task && task.scan_id !== scanId && f.triage === 'open' && !f.confirmation
+      && (task.reopen_version ?? 0) === f.triage_reopen_version;
+    const useTask = task && !(f.current && f.triage === 'duplicate') && (f.latest_id !== scanId || reused);
+    const result = useTask ? JSON.parse(task.payload_json) : null;
+    const triage = result ? ({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[result.verdict]
+      : f.current ? f.triage : 'open';
+    const confirmed = ['confirmed','fixed','wontfix'].includes(triage)
+      || (!result && f.current && triage === 'open' && f.confirmation === 'confirmed');
+    const severity = f.latest_id === scanId && f.severity_locked ? f.severity
+      : result?.severity ?? (f.current && f.severity_locked ? f.severity : f.observed ?? f.severity);
+    verdicts.set(f.id, { triage, confirmed, falsePositive: triage === 'false_positive', severity });
+  }
+  return verdicts;
+}
+
 function exportStore(key, home) {
   const cfg = (CONFIG.stores || {})[key] || {};
   const { snapshot: st, include, aliases, scanIdentity, storeKey } = home;
@@ -131,7 +179,7 @@ function exportStore(key, home) {
   const conf = Object.fromEntries(q(db, 'SELECT key, value FROM config').map((r) => [r.key, r.value]));
   // local checkouts that ran against this store (from the spend cache keys), plus configured ones
   const cands = new Set();
-  for (const r of q(db, "SELECT DISTINCT substr(scan_key,1,instr(scan_key,'|')-1) p FROM spend_files2 WHERE usd>0 AND scan_key LIKE '/%'")) cands.add(r.p);
+  for (const r of q(db, "SELECT DISTINCT substr(scan_key,1,instr(scan_key,'|')-1) p FROM spend_files2 WHERE scan_key LIKE '/%'")) cands.add(r.p);
   // Custom BUGSCAN_HOME directories can also have 12-hex names. Keep their recorded checkout;
   // cli() tests the actual root-commit key before choosing the XDG layout.
   const paths = [...cands].filter((p) => fs.existsSync(p) && git(p, ['rev-parse', '--show-toplevel']));
@@ -149,10 +197,12 @@ function exportStore(key, home) {
   }
   const cwd = paths[0];
   db = new DatabaseSync(st.db, { readOnly: true });
-  for (const r of q(db, 'SELECT scan_id, SUM(usd) u, COUNT(*) n, COUNT(usd) priced FROM agent_runs GROUP BY scan_id')) {
+  for (const r of db.prepare("SELECT scan_id, SUM(usd) u, COUNT(*) n, COUNT(usd) priced FROM agent_runs WHERE kind IN ('plan','review') GROUP BY scan_id").all()) {
     usd.set(r.scan_id, r.priced === r.n ? r.u : null);
   }
-  for (const r of q(db, 'SELECT scan_key, SUM(usd) u FROM spend_files2 GROUP BY scan_key')) {
+  // A transcript seen while pricing another scan is cached with a zero
+  // placeholder before any usage has been read. It is not a measured price.
+  for (const r of q(db, 'SELECT scan_key, SUM(usd) u FROM spend_files2 WHERE usd > 0 OR last_id IS NOT NULL GROUP BY scan_key')) {
     const parts = (r.scan_key || '').split('|');
     if (parts.length === 3 && /^\d+$/.test(parts[2])) {
       const id = Number(parts[2]);
@@ -175,34 +225,70 @@ function exportStore(key, home) {
     return byRepo.get(repo);
   };
 
+  const reviewedBytes = (id) => db.prepare("SELECT SUM(bytes) b FROM files WHERE scan_id=? AND state='reviewed'").get(id).b || 0;
+  const verdicts = new Map();
+  function verdictsFor(id) {
+    if (!verdicts.has(id)) verdicts.set(id, scanVerdicts(db, id));
+    return verdicts.get(id);
+  }
+  // Keep compare's clustering and pooled truth, but count only explicit
+  // false-positive verdicts. An unsure result can also be marked not_confirmed.
+  function comparison(ids) {
+    const output = cli(st, cwd, key, ['compare', ...ids.map(String), '--json', '--list', 'none']);
+    const c = output && JSON.parse(output);
+    if (!c?.basis) return null;
+    const rank = { critical: 4, high: 3, medium: 2, low: 1 };
+    for (const k of c.clusters) {
+      const observed = Object.keys(k.seenBy).flatMap((id) => k.findings.map((fid) => verdictsFor(Number(id)).get(fid))).filter(Boolean);
+      const confirmed = observed.filter((v) => v.confirmed);
+      k.confirmed = confirmed.length > 0;
+      k.falsePositive = !k.confirmed && observed.some((v) => v.falsePositive);
+      k.settled = confirmed.sort((a, b) => rank[b.severity] - rank[a.severity])[0]?.severity;
+    }
+    for (const x of c.scans) {
+      const mine = c.clusters.filter((k) => k.seenBy[x.id]);
+      x.confirmed = mine.filter((k) => k.confirmed).length;
+      x.falsePositive = mine.filter((k) => k.falsePositive).length;
+      const judged = x.confirmed + x.falsePositive;
+      x.precision = judged ? x.confirmed / judged : null;
+    }
+    return c;
+  }
+
+  function chunkTiming(scanId) {
+    // The union of claim-to-submit intervals excludes pauses and counts overlapping chunks once.
+    const iv = q(db, "SELECT claimed_at a, done_at b FROM chunks WHERE scan_id=? AND state='done' AND claimed_at IS NOT NULL AND done_at IS NOT NULL", scanId)
+      .map((x) => [Date.parse(x.a), Date.parse(x.b)]).filter(([a, b]) => b >= a).sort((x, y) => x[0] - y[0]);
+    let wall = 0, end = -Infinity, chunkMin = 0;
+    for (const [a, b] of iv) { chunkMin += (b - a) / 60000; if (b > end) { wall += b - Math.max(a, end); end = b; } }
+    return { wallMinutes: wall ? round(wall / 60000, 1) : null, chunkMin };
+  }
+
   // full scans
   const excl = new Set((cfg.excludeScans || []).map(Number));
   for (const r of scanList.filter((x) => x.status === 'done' && !excl.has(x.id))) {
     const s = q(db, 'SELECT * FROM scans WHERE id=?', r.id)[0];
     const sp = specOf(s);
     if (sp.performance) continue; // Static performance impact is not a correctness benchmark score.
-    const bytes = (q(db, "SELECT SUM(bytes) b FROM files WHERE scan_id=? AND state='reviewed'", r.id)[0] || {}).b || 0;
+    const bytes = reviewedBytes(r.id);
     if (bytes < (CONFIG.minScanKb || 100) * 1024) continue;
     const sev = Object.fromEntries(q(db, 'SELECT COALESCE(x.severity, f.severity) s, COUNT(*) n FROM seen x JOIN findings f ON f.id=x.finding_id WHERE x.scan_id=? GROUP BY 1', r.id).map((x) => [x.s, x.n]));
-    const tri = Object.fromEntries(q(db, 'SELECT f.triage t, COUNT(*) n FROM seen x JOIN findings f ON f.id=x.finding_id WHERE x.scan_id=? GROUP BY 1', r.id).map((x) => [x.t, x.n]));
-    const conf_ = (q(db, `SELECT COUNT(*) n FROM seen x JOIN findings f ON f.id=x.finding_id
-      WHERE x.scan_id=? AND (f.triage IN ('confirmed','fixed','wontfix') OR f.confirmation='confirmed')`, r.id)[0] || {}).n || 0;
-    const fp = (q(db, `SELECT COUNT(*) n FROM seen x JOIN findings f ON f.id=x.finding_id
-      WHERE x.scan_id=? AND f.triage='false_positive' AND COALESCE(f.confirmation,'')!='confirmed'`, r.id)[0] || {}).n || 0;
-    const runs = q(db, "SELECT runner, SUM(usd) u, COUNT(*) n FROM agent_runs WHERE scan_id=? GROUP BY runner", r.id);
+    const tri = {}, confSev = {};
+    let conf_ = 0, fp = 0;
+    for (const v of verdictsFor(r.id).values()) {
+      tri[v.triage] = (tri[v.triage] || 0) + 1;
+      if (v.confirmed) {
+        conf_++;
+        confSev[v.severity] = (confSev[v.severity] || 0) + 1;
+      } else if (v.falsePositive) fp++;
+    }
+    const runs = q(db, "SELECT runner FROM agent_runs WHERE scan_id=? AND kind='review' LIMIT 1", r.id);
     // noPrice: scans whose spend record is known to be incomplete (lost transcripts) show no price
-    const u = (cfg.noPrice || []).map(Number).includes(r.id) ? 0 : usd.get(r.id) || 0;
+    const u = (cfg.noPrice || []).map(Number).includes(r.id) ? null : usd.get(r.id) ?? null;
     const ms = Date.parse(s.updated) - Date.parse(s.created);
-    // review time: reviewer-agent minutes (process time from the runner, else claim→submit per chunk) and wall clock
-    // as the union of chunk intervals, so pauses between runs (limits, restarts) do not count
-    const iv = q(db, "SELECT claimed_at a, done_at b FROM chunks WHERE scan_id=? AND state='done' AND claimed_at IS NOT NULL AND done_at IS NOT NULL", r.id)
-      .map((x) => [Date.parse(x.a), Date.parse(x.b)]).filter(([a, b]) => b >= a).sort((x, y) => x[0] - y[0]);
-    let wall = 0, end = -Infinity, chunkMin = 0;
-    for (const [a, b] of iv) { chunkMin += (b - a) / 60000; if (b > end) { wall += b - Math.max(a, end); end = b; } }
+    const { wallMinutes, chunkMin } = chunkTiming(r.id);
     const procMin = (q(db, "SELECT SUM((julianday(ended) - julianday(started)) * 1440) m FROM agent_runs WHERE scan_id=? AND kind='review' AND ended IS NOT NULL", r.id)[0] || {}).m;
     const agentMin = procMin || chunkMin || null;
-    const confSev = Object.fromEntries(q(db, `SELECT f.severity s, COUNT(*) n FROM seen x JOIN findings f ON f.id=x.finding_id
-      WHERE x.scan_id=? AND (f.triage IN ('confirmed','fixed','wontfix') OR f.confirmation='confirmed') GROUP BY 1`, r.id).map((x) => [x.s, x.n]));
     const repo = repoOf(r.id);
     const lang = cfg.lang || langOf(r.id);
     const identity = scanIdentity(s);
@@ -215,10 +301,10 @@ function exportStore(key, home) {
       id: r.id, store: storeKey, profile: r.profile, model: sp.model, runner: (runs[0] && runs[0].runner) || (/^[a-z]+:/.test(sp.model || '') ? sp.model.split(':')[0] : 'claude'),
       effort: sp.effort, chunkKb: sp.chunkKb, commit: s.commit_sha, files: r.reviewed, kb: Math.round(bytes / 1024),
       findings: r.findings, severity: sev, triage: tri, triaged: conf_ + fp, precision: conf_ + fp ? round(conf_ / (conf_ + fp)) : null,
-      usd: u ? round(u) : null, usdPer100Kb: u && bytes ? round(u / (bytes / 1024) * 100) : null, hours: ms > 0 ? round(ms / 3600000, 1) : null,
+      usd: round(u), usdPer100Kb: u != null && bytes ? u / (bytes / 1024) * 100 : null, hours: ms > 0 ? round(ms / 3600000, 1) : null,
       confirmed: conf_, falsePositive: fp, untriaged: r.findings - conf_ - fp, confirmedSeverity: confSev,
-      usdPerConfirmed: u && conf_ ? round(u / conf_) : null, agentMinutes: agentMin ? round(agentMin, 1) : null,
-      agentMinPer100Kb: agentMin && bytes ? round(agentMin / (bytes / 1024) * 100, 1) : null, wallMinutes: wall ? round(wall / 60000, 1) : null,
+      usdPerConfirmed: u != null && conf_ ? round(u / conf_) : null, agentMinutes: agentMin ? round(agentMin, 1) : null,
+      agentMinPer100Kb: agentMin && bytes ? round(agentMin / (bytes / 1024) * 100, 1) : null, wallMinutes,
     });
     if (prior) repeated.set(s.id, prior.scan);
     else aliases.scans.set(identity, { repo, scan: rows.at(-1) });
@@ -227,10 +313,8 @@ function exportStore(key, home) {
   // unique findings: what no other scan of the same repository (in this store) found, on files they all reviewed
   for (const b of byRepo.values()) {
     if (b.scans.length < 2) continue;
-    const o = cli(st, cwd, key, ['compare', ...b.scans.map((x) => String(x.id)), '--json', '--list', 'none']);
-    if (!o) continue;
-    const c = JSON.parse(o);
-    if (!c.basis) continue; // Across-commit lineage comparisons have a different result shape.
+    const c = comparison(b.scans.map((x) => x.id));
+    if (!c) continue; // Across-commit lineage comparisons have a different result shape.
     for (const sc of b.scans) {
       const mine = (c.clusters || []).filter((k) => k.seenBy[sc.id]);
       const only = mine.filter((k) => Object.keys(k.seenBy).length === 1);
@@ -250,10 +334,8 @@ function exportStore(key, home) {
       const A = b.scans[i], B = b.scans[j];
       if (A.model === B.model && A.effort === B.effort) continue;
       if (studyIds.has(A.id) || studyIds.has(B.id)) continue; // study scans are compared together below
-      const o = cli(st, cwd, key, ['compare', String(A.id), String(B.id), '--json', '--list', 'none']);
-      if (!o) continue;
-      const c = JSON.parse(o);
-      if (!c.basis || c.basis.bytes < (CONFIG.minScanKb || 100) * 1024) continue;
+      const c = comparison([A.id, B.id]);
+      if (!c || c.basis.bytes < (CONFIG.minScanKb || 100) * 1024) continue;
       const clusters = c.clusters || [];
       const sevBy = (id) => { const o = {}; for (const k of clusters) { const v = k.seenBy[id]; if (v) o[v.severity] = (o[v.severity] || 0) + 1; } return o; };
       b.compares.push({
@@ -272,14 +354,14 @@ function exportStore(key, home) {
   };
   for (const id of inits) {
     const c0 = q(db, 'SELECT * FROM calibrations WHERE init_id=? ORDER BY id LIMIT 1', id)[0];
-    const o = cli(st, cwd, key, ['init', 'report', String(id)]);
+    const checkout = paths.filter(Boolean).concat(ROOT).find((p) => hasSample(p, c0));
+    const o = cli(st, checkout || cwd, key, ['init', 'report', String(id)]);
     const rows = tsv(o, 'model\t').map((r) => ({ model: r.model, effort: r.effort === '-' ? null : r.effort, chunkKb: num((r.chunk || '').replace('KB', '')),
-      quality: num(r.quality), qA: num(r.qA), qB: num(r.qB), usdPer100Kb: num(r['$/100KB']), usdPer1kLoc: num(r['$/1kLOC']), findings: num(r.findings), calibrationUsd: num(r['calibration $']), status: r.status }))
+      quality: num(r.quality), qA: num(r.qA), qB: num(r.qB), usdPer100Kb: num(r['$/100KB']), usdPer1kLoc: checkout ? num(r['$/1kLOC']) : null, findings: num(r.findings), calibrationUsd: num(r['calibration $']), status: r.status }))
       .filter((r) => r.status !== 'abandoned' && r.status !== 'running');
     const head = ((o || '').split('\n')[0] || '');
     const issues = num((head.match(/(\d+) distinct issues/) || [])[1]) ?? [...head.matchAll(/(\d+) issues/g)].reduce((s, m) => s + Number(m[1]), 0);
     if (!rows.some((r) => r.status === 'done') || issues < (CONFIG.minInitIssues || 5)) continue;
-    for (const r of rows) if (!r.usdPer100Kb) { r.usdPer100Kb = null; r.usdPer1kLoc = null; r.calibrationUsd = r.calibrationUsd || null; }
     const repo = calCommitRepo(c0.commit_sha);
     if (!include('init', c0)) continue;
     bucket(repo, null).inits.push({ store: key, id, sampleKb: Math.round(c0.sample_bytes / 1024), issues, created: c0.created.slice(0, 10), rows });
@@ -297,21 +379,18 @@ function exportStore(key, home) {
   // effort studies: the same code reviewed by each model at several effort levels, all compared at once
   const effortStudies = [];
   for (const sd of studies) {
-    const o = cli(st, cwd, key, ['compare', ...sd.scans.map(String), '--json', '--list', 'none']);
-    if (!o) continue;
-    const c = JSON.parse(o);
-    if (!c.basis || !Array.isArray(c.scans)) continue;
+    const c = comparison(sd.scans);
+    if (!c) continue;
     const all = [...byRepo.values()].flatMap((b) => b.scans);
     const clusters = c.clusters || [];
     const sevW = { critical: 4, high: 3, medium: 2, low: 1 };
-    const settledSeverity = new Map(q(db, `SELECT id,severity FROM findings
-      WHERE triage IN ('confirmed','fixed','wontfix') OR confirmation='confirmed'`).map((r) => [r.id, r.severity]));
     const rows = c.scans.map((x) => {
       const saved = q(db, 'SELECT * FROM scans WHERE id=?', x.id)[0];
       const sp = saved ? specOf(saved) : {};
       const u = (cfg.noPrice || []).map(Number).includes(x.id) ? null : usd.get(x.id) ?? null;
-      const sc = all.find((y) => y.id === x.id) || { model: sp.model, effort: sp.effort,
-        usd: u == null ? null : round(u), usdPer100Kb: u == null || !c.basis.bytes ? null : round(u / (c.basis.bytes / 1024) * 100) };
+      const bytes = reviewedBytes(x.id);
+      const sc = all.find((y) => y.id === x.id) || { model: sp.model, effort: sp.effort, wallMinutes: chunkTiming(x.id).wallMinutes,
+        usdPer100Kb: u == null || !bytes ? null : u / (bytes / 1024) * 100 };
       const tok = q(db, `SELECT COUNT(*) agents, SUM(input_tokens) i, SUM(output_tokens) o, SUM(cache_read) cr, SUM(cache_write) cw, SUM(1 - ok) failed,
         SUM((julianday(ended) - julianday(started)) * 86400) secs FROM agent_runs WHERE scan_id=? AND kind='review'`, x.id)[0] || {};
       const mine = clusters.filter((k) => k.seenBy[x.id]);
@@ -320,19 +399,18 @@ function exportStore(key, home) {
       // confirmed findings at the severity triage settled on (reviewers grade severity differently)
       const confirmedSeverity = {};
       for (const k of mine.filter((k) => k.confirmed)) {
-        const settled = k.findings.map((id) => settledSeverity.get(id))
-          .filter(Boolean).sort((a, b) => sevW[b] - sevW[a])[0] || k.severity;
+        const settled = k.settled || k.severity;
         confirmedSeverity[settled] = (confirmedSeverity[settled] || 0) + 1;
       }
       // severity-weighted share of the confirmed issues any effort level found: recall against the pooled truth
       const realW = clusters.filter((k) => k.confirmed).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
       const gotW = mine.filter((k) => k.confirmed).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
       return {
-        id: x.id, model: sc.model || x.model, effort: sc.effort, findings: x.findings, severity, confirmedSeverity, unique: x.unique, share: round(x.share),
+        id: x.id, model: sc.model || x.model, effort: sc.effort, kb: bytes / 1024, findings: x.findings, severity, confirmedSeverity, unique: x.unique, share: round(x.share),
         confirmed: x.confirmed, falsePositive: x.falsePositive, untriaged: x.findings - x.confirmed - x.falsePositive,
-        precision: round(x.precision), confirmedRecall: realW ? round(gotW / realW) : null,
+        precision: round(x.precision), confirmedRecall: realW ? gotW / realW : null,
         highPlus: mine.filter((k) => k.severity === 'critical' || k.severity === 'high').length,
-        usd: sc.usd, usdPer100Kb: sc.usdPer100Kb, usdPerConfirmed: sc.usd && x.confirmed ? round(sc.usd / x.confirmed) : null,
+        usd: u, usdPer100Kb: sc.usdPer100Kb, usdPerConfirmed: u != null && x.confirmed ? u / x.confirmed : null,
         agents: tok.agents || 0, failedAgents: tok.failed || 0, outputTokens: tok.o || null, inputTokens: (tok.i || 0) + (tok.cr || 0) + (tok.cw || 0) || null,
         agentMinutes: tok.secs ? round(tok.secs / 60, 1) : null, wallMinutes: sc.wallMinutes ?? null,
       };
@@ -343,7 +421,7 @@ function exportStore(key, home) {
       const gotW = clusters.filter((k) => k.confirmed && ids.some((i) => k.seenBy[i])).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
       const parts = ids.map((i) => rows.find((r) => r.id === i)).filter(Boolean);
       const usd_ = parts.length === ids.length && parts.every((r) => r.usd != null) ? parts.reduce((s_, r) => s_ + r.usd, 0) : null;
-      return { runs: parts.map((r) => ({ model: r.model, effort: r.effort })), recall: realW ? round(gotW / realW) : null, usd: round(usd_) };
+      return { runs: parts.map((r) => ({ rowIndex: rows.indexOf(r), model: r.model, effort: r.effort })), recall: realW ? gotW / realW : null, usd: usd_ };
     });
     const repo = repoOf(sd.scans[0]);
     effortStudies.push({ store: key, combos, repo, title: sd.title || null, basisKb: Math.round(c.basis.bytes / 1024), basisFiles: c.basis.files, issues: clusters.length,
