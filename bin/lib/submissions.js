@@ -141,6 +141,8 @@ function create({db, tx, now = () => new Date().toISOString()}) {
       let outcomes;
       if(h.format==='map') {
         if(!args.result || typeof args.result!=='object' || Array.isArray(args.result)) throw new SubmissionError('invalid_request','result must be an object keyed by owned file','result');
+        if(Object.hasOwn(args.result,'error') && !h.tasks.has('error'))
+          throw new SubmissionError('invalid_result','reviewer returned an error instead of findings','result.error');
         const bad=Object.keys(args.result).filter((key)=>!h.tasks.has(key)); if(bad.length) throw new SubmissionError('wrong_task',`unassigned files: ${bad.join(', ')}`,'result');
         outcomes=Object.entries(args.result).map(([key,value])=>submitOne(id,key,value,authorize));
       } else if(h.format==='id-array') {

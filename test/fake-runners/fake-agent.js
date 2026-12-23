@@ -38,7 +38,7 @@ function answer() {
     const fixing = prompt.includes('rejected by its validator');
     const bad = process.env.FAKE_BAD_ONCE && !fixing && keys.some((k) => k.endsWith('buf.c')) && !fs.existsSync(path.join(process.env.FAKE_BAD_ONCE, 'done'));
     if (bad) fs.writeFileSync(path.join(process.env.FAKE_BAD_ONCE, 'done'), '1');
-    const o = {};
+    const o = process.env.FAKE_REVIEW_REFUSAL ? {error:'No review was performed.'} : {};
     for (const k of keys) {
       o[k] = k.endsWith('buf.c') ? [{ line: 1, severity: bad ? 'bad' : 'high', type: 'memory-safety', category: 'use-after-free',
         title: 'write after free in f', detail: 'b freed then written', evidence: 'buf.c:1', confidence: 0.9 }] : [];
