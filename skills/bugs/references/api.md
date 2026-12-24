@@ -11,6 +11,16 @@ Use argument arrays when invoking scripts. Never interpolate user input into an 
 | bugs | inventory, planning, candidate detection | triage |
 | perf | source call-path discovery, candidate detection | review, then alternatives |
 
+Bug discovery checks severity inside the reviewer session. Every candidate needs
+`severity_justification`. Medium and higher trigger a per-file checklist. Answer each
+question on the corresponding candidate, and provide `revised_title` and
+`revised_detail` when severity changes. `findings show` includes the initial wording
+and answers under `discovery`. Exact file and starting-line matches also request
+`duplicate_checks` at every severity. On each requested candidate set `duplicate_check`
+to `{"answer":"no"}` or answer yes with `of` copied from a supplied match reference
+and an `explanation` of the shared cause. Scan status lists duplicate links under
+`duplicates`. See `documentation/submissions.md` for the submission contract.
+
 A scan always stops at candidates. It never requests triage, independent review or alternatives.
 Model benchmarking and chunk calibration are optional operations, never automatic prerequisites.
 
@@ -221,6 +231,13 @@ never an agent-generated status envelope. Empty or misleading agent summaries ha
 Old saved arguments must be refreshed. Native workers retain host tracker/MCP tools and submit using
 the descriptor's `submitArgs` with `--file RESULT_JSON`; grouped results are `[{taskId,result}]` and
 corrections can include only unresolved tasks. Check accepted receipts and per-task diagnostics.
+Every final bug triage result requires `severity_justification`. For a
+`reassessment_required` outcome, investigate the returned checklist and resubmit
+the full unresolved result with `reassessment` containing each exact question once,
+an `answer` of `yes` or `no`, and an `explanation` for each yes. Answer no for
+unverified claims. Checklist requests leave the validation attempt budget unchanged.
+When severity changes from detection or the first submission, supply a neutral
+`revised_title` and a `revised_detail` covering the trigger, verified impact and limits.
 The existing direct `job plan|claim|submit|release` commands remain available for compatibility.
 Models, selection, prompts, scoring, cost approval and ownership remain bound to the prepared job.
 See `documentation/submissions.md` for persistence tables, transport and recovery.

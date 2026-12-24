@@ -58,9 +58,9 @@ module.exports = (prompt) => {
   }
   if (prompt.startsWith('BUG TRIAGE GROUP')) {
     if (process.env.FAKE_TRIAGE_REPLY) return fs.readFileSync(process.env.FAKE_TRIAGE_REPLY, 'utf8');
-    return JSON.stringify([...prompt.matchAll(/^== TASK (\d+) ==$/gm)].map((m) => ({taskId:String(m[1]),result:{verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'source checked',evidence:[{path:'src/a.js',line:2,quote:process.env.FAKE_TRIAGE_BAD_TASK===m[1]?'invented':'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]}})));
+    return JSON.stringify([...prompt.matchAll(/^== TASK (\d+) ==$/gm)].map((m) => ({taskId:String(m[1]),result:{verdict:'real',severity:process.env.FAKE_TRIAGE_SEVERITY || 'low',severity_justification:'Verified fixture impact.',revised_title:'Copy skips a value',revised_detail:'Copying an unsupported input omits that value.',type:'logic',fix_loc:2,note:'source checked',evidence:[{path:'src/a.js',line:2,quote:process.env.FAKE_TRIAGE_BAD_TASK===m[1]?'invented':'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]}})));
   }
-  if (prompt.startsWith('BUG TRIAGE')) return JSON.stringify({verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'source checked',
+  if (prompt.startsWith('BUG TRIAGE')) return JSON.stringify({verdict:'real',severity:process.env.FAKE_TRIAGE_SEVERITY || 'low',severity_justification:'Verified fixture impact.',revised_title:'Copy skips a value',revised_detail:'Copying an unsupported input omits that value.',type:'logic',fix_loc:2,note:'source checked',
     evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]});
   if (prompt.startsWith('PERFORMANCE ASSESSMENT')) {
     if (prompt.includes('Previous attempt failed validation:')) {

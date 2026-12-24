@@ -12,6 +12,7 @@ const RN = require('../bin/lib/runners');
 const P = require('../bin/lib/performance');
 const CLI = path.resolve(__dirname, '../bin/bug-scan.js');
 const source = 'function request(items) { return items.map(cost); }\nfunction cost(value) { return JSON.parse(JSON.stringify(value)); }\n';
+const fixtureWording = {severity_justification:'Limited to isolated invalid input.',revised_title:'Copy skips a value',revised_detail:'Copying an unsupported input omits that value.'};
 const candidate = { line: 2, severity: 'high', type: 'performance', category: 'serialization', title: 'Serialization round trip per item', detail: 'per request', provisional: ['skip serialization'] };
 const fake = require('./fake-runners/performance');
 const plan = () => JSON.parse(fake('PERFORMANCE DISCOVERY'));
@@ -420,7 +421,7 @@ test('native rejected quote is recorded as expected, preserves ownership and doe
   const {f,id,ids}=candidates(t,'bugs');
   const job=api(f,['advance','--scan',id,'--ids',ids[0],'--prepare']).jobs[0];
   const claim=api(f,['job','claim',job.jobId,'--owner','native']).task;
-  const bad=f.cmd(['job','submit',job.jobId,claim.taskId,'--owner','native','--json'],{verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'synthetic',evidence:[{path:'src/a.js',line:2,quote:'invented'}],issue_search:{},issues:[]});
+  const bad=f.cmd(['job','submit',job.jobId,claim.taskId,'--owner','native','--json'],{verdict:'real',severity:'low',...fixtureWording,type:'logic',fix_loc:2,note:'synthetic',evidence:[{path:'src/a.js',line:2,quote:'invented'}],issue_search:{},issues:[]});
   const response=JSON.parse(bad.stdout);assert.equal(response.error.code,'invalid_evidence');assert.deepEqual(response.diagnostics,[]);
   const saved=JSON.parse(f.run(['diagnostics','list','--all','--json'])).results;
   assert.ok(saved.some((d)=>d.classification==='expected'));
@@ -468,15 +469,19 @@ test('bug triage groups selected findings and never runs on scan completion', t=
   assert.ok(api(f,['findings','list','--scan',id,'--triage','confirmed']).results.every(r=>r.stages.triage.result.verdict==='real'));
   assert.equal(api(f,['findings','list','--scan',id,'--ready-for','triage']).count,0);
 });
+const affirm = reply => reply.checklist.map(question=>({question,answer:'yes',explanation:'Verified against fixture source.'}));
 const triageVerdict = (overrides={}) => ({
-  verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'verified in pinned source',
+  verdict:'real',severity:'low',...fixtureWording,type:'logic',fix_loc:2,note:'verified in pinned source',
   evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[],...overrides
 });
 const triageJobs = (f,scan,ids,...flags) => ['advance','--scan',scan,'--ids',[ids].flat().join(','),...flags];
 function finishTriage(f,scan,id,result,...flags) {
   const job=api(f,triageJobs(f,scan,id,'--prepare',...flags)).jobs[0];
   const task=api(f,['job','claim',job.jobId,'--owner','reviewer']).task;
-  api(f,['job','submit',job.jobId,task.taskId,'--owner','reviewer'],result);
+  const args=['job','submit',job.jobId,task.taskId,'--owner','reviewer'];
+  const reply=api(f,args,result).result;
+  if (reply.status==='reassessment_required')
+    api(f,args,{...result,reassessment:affirm(reply)});
   return job;
 }
 function reportBugs(f,{repeat,rows=candidateReports('bugs')}={}) {
@@ -570,7 +575,7 @@ test('CLI report accepts only configured stage searches with two distinct querie
   const {f,id,ids}=candidates(t,'bugs');
   const good='jira:DEMO', bad='jira:OTHER', extra='jira:UNREQUESTED', duplicate='jira:DUP', padded='jira:PAD';
   const done={status:'done',queries:['query 1','query 2']};
-  finishTriage(f,id,ids[0],triageVerdict({issue_search:{
+  finishTriage(f,id,ids[0],triageVerdict({severity:'high',issue_search:{
     [good]:done,[bad]:{status:'done',queries:['query 1']},[extra]:done,
     [duplicate]:{status:'done',queries:['q','q']},[padded]:{status:'done',queries:['q',' q ']}
   }}),'--trackers',[good,bad,duplicate,padded].join(','));
@@ -857,7 +862,7 @@ test('triage prompt lists accepted types and explains inclusive pinned evidence 
   assert.match(c.prompt,/type is crash\|memory-safety\|leak\|concurrency\|data-integrity\|logic\|error-handling\|integer\|validation\|security\|dos\|other;/);
   assert.match(c.prompt,/line and end_line are 1-based inclusive bounds; omitted end_line defaults to line/);
   assert.match(c.prompt,/Copy quote exactly from those pinned source lines, joined with newline characters, without an extra trailing newline/);
-  const result={verdict:'real',severity:'high',type:'memory-safety',fix_loc:2,note:'checked',evidence:[{path:'src/a.js',line:1,end_line:2,quote:source.trimEnd()}],issue_search:{},issues:[]};
+  const result={verdict:'real',severity:'low',...fixtureWording,type:'memory-safety',fix_loc:2,note:'checked',evidence:[{path:'src/a.js',line:1,end_line:2,quote:source.trimEnd()}],issue_search:{},issues:[]};
   const bad=f.cmd(['job','submit',j.jobId,c.tasks[0].taskId,'--owner','native','--json'],{...result,type:'use-after-free'});
   assert.equal(JSON.parse(bad.stdout).error.code,'invalid_result');
   api(f,['job','submit',j.jobId,c.tasks[0].taskId,'--owner','native'],result);
@@ -869,7 +874,7 @@ test('evidence errors identify the offending item, path and effective range', t=
   const j=api(f,['advance','--scan',id,'--ids',ids[0],'--prepare']).jobs[0];
   const c=api(f,['job','claim',j.jobId,'--owner','native']).task;
   const good={path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'};
-  const result={verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'checked',evidence:[good],issue_search:{},issues:[]};
+  const result={verdict:'real',severity:'low',...fixtureWording,type:'logic',fix_loc:2,note:'checked',evidence:[good],issue_search:{},issues:[]};
   for (const entry of [null,[],{}, {...good,path:'src/untracked.js'}, {...good,line:0}, {...good,line:1,end_line:0}, {...good,line:1.5}, {...good,end_line:3}, {...good,quote:''}, {...good,line:1,end_line:1,quote:'not in pinned source'}]) {
     const submitted=f.cmd(['job','submit',j.jobId,c.taskId,'--owner','native','--json'],{...result,evidence:[good,entry]});
     const {error}=JSON.parse(submitted.stdout);
@@ -901,7 +906,7 @@ test('native grouped submission preserves valid siblings and a live claim cannot
   const c=api(f,['job','claim',j.jobId,'--owner','native','--group']).task;
   assert.equal(c.tasks.length,3);
   assert.equal(JSON.parse(f.cmd(['resume','--job',j.jobId,'--json']).stdout).error.code,'already_running');
-  const result={verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'checked',evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]};
+  const result={verdict:'real',severity:'low',...fixtureWording,type:'logic',fix_loc:2,note:'checked',evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]};
   assert.match(c.prompt,/taskId must be the integer N from the == TASK N == heading, never the candidate's id/);
   const payload=c.tasks.map(t=>({taskId:String(t.taskId),result:{...result}}));
   payload[1].result={...result,evidence:[{path:'src/a.js',line:2,quote:'not in pinned source'}]};
@@ -1516,7 +1521,7 @@ fs.appendFileSync(${JSON.stringify(log)},JSON.stringify(keys)+'\\n');
 (async()=>{const c=await MCP.client(MCP.config('codex',process.argv.slice(2)));try{
 if(!fs.existsSync(${JSON.stringify(marker)})){
   assert.deepEqual(keys,first);fs.writeFileSync(${JSON.stringify(marker)},'started');
-  const result=await c.request('tools/call',{name:'submit_result',arguments:{result:{[first[0]]:[{line:1,severity:'high',type:'logic',category:'fixture',title:'Accepted once',detail:'source checked'}],[first[1]]:null}}});
+  const result=await c.request('tools/call',{name:'submit_result',arguments:{result:{[first[0]]:[{line:1,severity:'low',severity_justification:'Isolated failure.',type:'logic',category:'fixture',title:'Accepted once',detail:'source checked'}],[first[1]]:null}}});
   assert.equal(result.structuredContent.outcomes[0].accepted,true);process.exitCode=8;
 }else{
   assert.deepEqual(keys,[remaining]);assert.deepEqual(Object.keys(JSON.parse(prompt.match(/^Reply with exactly one JSON object[^\\n]*\\n(.+)$/m)[1])),[remaining]);
@@ -1625,7 +1630,7 @@ for(const family of ['job','match','legacy-triage','verification']) test(`${fami
     const job=api(f,['advance','--scan',id,'--ids',ids.slice(0,2).join(','),'--to','triage','--prepare']).jobs[0];
     const claim=api(f,['job','claim',job.jobId,'--owner','native-json','--group']).task;
     sessionId=claim.sessionId;args=[...claim.submitArgs,'--file',file];unwrap=r=>r.result;
-    fs.writeFileSync(file,JSON.stringify(claim.tasks.map((t,i)=>({taskId:t.taskId,result:i?{}:{verdict:'real',severity:'high',type:'logic',fix_loc:2,note:'Pinned source checked',evidence:[{path:'src/a.js',line:2,quote:source.trimEnd().split('\n')[1]}],issue_search:{},issues:[]}}))));
+    fs.writeFileSync(file,JSON.stringify(claim.tasks.map((t,i)=>({taskId:t.taskId,result:i?{}:{verdict:'real',severity:'low',...fixtureWording,type:'logic',fix_loc:2,note:'Pinned source checked',evidence:[{path:'src/a.js',line:2,quote:source.trimEnd().split('\n')[1]}],issue_search:{},issues:[]}}))));
     assert.equal(unwrap(JSON.parse(f.run(args))).outcomes[0].accepted,true);
     assert.equal(f.sql('SELECT scan_id FROM submission_sessions WHERE id=?',sessionId)[0].scan_id,id);
     f.exec(`UPDATE submission_sessions SET scan_id=NULL WHERE id='${sessionId}'`);
@@ -1691,7 +1696,7 @@ test('evidence line snapping handles off-by-few shifts and rejects ambiguous, di
   const fid=api(f,['findings','list','--scan',scan]).results[0].id;
   const j=api(f,['advance','--scan',scan,'--ids',fid,'--prepare']).jobs[0];
   const claim=api(f,['job','claim',j.jobId,'--owner','snap']).task;
-  const base={verdict:'real',severity:'high',type:'logic',fix_loc:1,note:'checked',issue_search:{},issues:[]};
+  const base={verdict:'real',severity:'low',...fixtureWording,type:'logic',fix_loc:1,note:'checked',issue_search:{},issues:[]};
 
   // Equidistant duplicate matches (lines 2 and 4 when reported at line 3) must be rejected.
   let bad=f.cmd(['job','submit',j.jobId,claim.taskId,'--owner','snap','--json'],{...base,evidence:[{path:'src/a.js',line:3,quote:'const dup = true;'}]});
@@ -1794,4 +1799,278 @@ test('worker recovery pauses scheduling after repeated missing receipts and resu
   assert.equal(resumed.status,'completed');
   assert.equal(resumed.counts.completed,6);
   assert.equal(resumed.error,null);
+});
+
+test('severity checklist matches exact questions and computes cumulative ceilings',()=>{
+  const {challenge,assess}=require('../bin/lib/triage-checklist');
+  const levels=['low','medium','high','critical'];
+  for(const [index,severity] of levels.entries()) {
+    const answers=affirm(challenge(1,severity));
+    assert.equal(answers.length,index*5);
+    assert.deepEqual(assess(severity,answers.slice().reverse()),{ceiling:severity});
+    for(let i=0;i<answers.length;i++) {
+      const changed=answers.slice();
+      changed[i]={question:answers[i].question,answer:'no'};
+      assert.equal(assess(severity,changed).ceiling,levels[Math.floor(i/5)]);
+    }
+  }
+  const answers=affirm(challenge(1,'medium'));
+  for (const [change,pattern] of [
+    [a=>a.pop(),/missing/],
+    [a=>a.push(a[0]),/duplicate/],
+    [a=>a[0].question='other',/unknown/],
+    [a=>a[0].answer='maybe',/answer no or yes/],
+    [a=>a[0].explanation='  ',/explanation/],
+    [a=>delete a[0].explanation,/explanation/],
+  ]) {
+    const copy=clone(answers);
+    change(copy);
+    assert.match(assess('medium',copy).error,pattern);
+  }
+});
+
+test('severity checklist survives CLI restarts, escalation and a downgrade to low',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const j=api(f,triageJobs(f,id,ids[0],'--prepare')).jobs[0];
+  const task=api(f,['job','claim',j.jobId,'--owner','worker']).task;
+  const args=['job','submit',j.jobId,task.taskId,'--owner','worker'];
+  const send=result=>api(f,args,result).result;
+  const medium=send(triageVerdict({severity:'medium'}));
+  assert.equal(medium.status,'reassessment_required');
+  assert.equal(medium.checklist.length,5);
+  const critical=send(triageVerdict({severity:'critical',reassessment:affirm(medium)}));
+  assert.equal(critical.checklist.length,15);
+  assert.deepEqual(send(triageVerdict()),critical);
+  const reassessment=affirm(critical);
+  reassessment[1]={question:critical.checklist[1],answer:'no'};
+  const invalid=triageVerdict({severity:'medium',reassessment});
+  assert.match(JSON.parse(f.cmd([...args,'--json'],invalid).stdout).error.message,/at most low/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM stage_results')[0].n,0);
+  const saved=send(triageVerdict({original_severity:'critical',verdict:'unsure',reassessment}));
+  assert.equal(saved.status,'completed');
+  assert.equal(saved.result.original_severity,'medium');
+  assert.deepEqual(saved.result.reassessment,reassessment);
+  assert.equal(saved.result.verdict,'unsure');
+});
+
+test('severity checklist native receipts preserve siblings and validation attempts',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const j=api(f,triageJobs(f,id,ids,'--prepare')).jobs[0];
+  const task=api(f,['job','claim',j.jobId,'--owner','worker','--group']).task;
+  const send=rows=>JSON.parse(f.run(task.submitArgs,rows)).result;
+  const rows=task.tasks.map(({taskId},i)=>({taskId,result:triageVerdict({severity:['low','medium','high'][i]})}));
+  const first=send(rows);
+  assert.equal(first.status,'reassessment_required');
+  assert.equal(first.outcomes[0].accepted,true);
+  assert.deepEqual(f.sql('SELECT attempts FROM submission_tasks WHERE session_id=? ORDER BY task_id',task.sessionId).map(r=>r.attempts),[1,0,0]);
+  const pending=rows.slice(1);
+  for(const [i,row] of pending.entries()) row.result.reassessment=affirm(first.outcomes[i+1]);
+  pending[1].result.reassessment[0].explanation=' ';
+  const second=send(pending);
+  assert.ok(second.outcomes[0].accepted);
+  assert.match(second.outcomes[1].error.explanation,/explanation/);
+  pending[1].result.reassessment=affirm(first.outcomes[2]);
+  const final=send(pending.slice(1));
+  assert.ok(final.accepted);
+  assert.equal(final.outcomes[0].result.result.original_severity,'high');
+  assert.equal(send(pending.slice(1)).outcomes[0].idempotent,true);
+});
+
+test('every final severity requires justification',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  for(const severity of ['low','medium','high','critical']) {
+    const j=api(f,triageJobs(f,id,ids[0],'--prepare','--rerun')).jobs[0];
+    const task=api(f,['job','claim',j.jobId,'--owner','worker']).task;
+    const args=['job','submit',j.jobId,task.taskId,'--owner','worker'];
+    const result=triageVerdict({severity});
+    if(severity!=='low') result.reassessment=affirm(api(f,args,result).result);
+    for(const severity_justification of [undefined,'  ']) {
+      const bad=JSON.parse(f.cmd([...args,'--json'],{...result,severity_justification}).stdout);
+      assert.match(bad.error.message,/severity_justification/);
+    }
+    assert.equal(api(f,args,result).result.result.severity_justification,result.severity_justification);
+  }
+});
+
+test('headless triage answers severity checklist within the same worker',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const j=api(f,triageJobs(f,id,ids),null,{FAKE_TRIAGE_SEVERITY:'high'}).jobs[0];
+  assert.equal(j.status,'completed');
+  assert.equal(triageCalls(f).length,1);
+  for(const row of j.results) assert.equal(row.result.reassessment.length,10);
+});
+
+test('severity changes require fresh title and detail in findings and report drafts',t=>{
+  const {f,id,ids}=candidates(t,'bugs'), finding=ids[0];
+  const show=()=>api(f,['findings','show',finding,'--scan',id]).results[0];
+  const original=show();
+  const j=api(f,triageJobs(f,id,finding,'--prepare')).jobs[0];
+  const task=api(f,['job','claim',j.jobId,'--owner','worker']).task;
+  const args=['job','submit',j.jobId,task.taskId,'--owner','worker'];
+  const result=triageVerdict();
+  for(const [field,value] of [
+    ['revised_title',undefined],['revised_detail',' '],
+    ['revised_title',original.title.toUpperCase()],['revised_detail',original.detail],
+    ['revised_title','new\nheading'],['revised_title','[Low] '+original.title],
+  ]) {
+    const response=JSON.parse(f.cmd([...args,'--json'],{...result,[field]:value}).stdout);
+    assert.equal(response.error.code,'invalid_result');
+    assert.match(response.error.message,new RegExp(field));
+  }
+  api(f,args,result);
+  const revised=show();
+  assert.equal(revised.title,result.revised_title);
+  assert.equal(revised.detail,result.revised_detail);
+  assert.equal(api(f,['findings','list','--scan',id,'--text',result.revised_title]).count,1);
+  const saved=JSON.parse(f.sql('SELECT payload_json FROM finding_observations WHERE scan_id=? AND finding_id=?',id,finding)[0].payload_json);
+  assert.equal(saved.title,original.title);
+  assert.equal(saved.detail,original.detail);
+  const report=api(f,['report','prepare','--ids',finding,'--target','jira:DEMO','--min-severity','low','--allow-unsearched']);
+  const manifest=report.output.match(/^manifest: (.+)$/m)[1];
+  const [draft]=JSON.parse(fs.readFileSync(manifest)).drafts;
+  assert.ok(draft.title.includes(result.revised_title));
+  assert.ok(!draft.title.includes(original.title));
+  const body=fs.readFileSync(draft.body_file,'utf8');
+  assert.ok(body.includes(result.revised_detail));
+  assert.ok(!body.includes(original.detail));
+});
+
+test('same severity needs no rewrite unless the checklist changed the first submission',()=>{
+  const {validateWording}=require('../bin/lib/triage-checklist');
+  const candidate={severity:'medium',title:'Old title',detail:'Old detail'};
+  const fail=(_,message)=>assert.fail(message);
+  validateWording(candidate,{severity:'medium'},fail);
+  assert.throws(()=>validateWording(candidate,{severity:'medium',original_severity:'high'},fail),/revised_title/);
+  assert.throws(()=>validateWording(candidate,{severity:'high'},fail),/revised_title/);
+});
+
+test('bug discovery reassesses mixed findings before storing the file and keeps initial wording',t=>{
+  const f=fixture(t);
+  f.run(['profile','register','bugs','--prompt','default','--model','codex:m1','--no-plan']);
+  const scan=api(f,['scan','--profile','bugs','--prepare']).scanId;
+  const claim=f.run(['claim',scan,'--inline','--owner','reviewer']);
+  assert.match(claim,/--reassess/);
+  const chunk=claim.match(/^CHUNK (\d+)/m)[1];
+  const args=['submit',scan,chunk,'--owner','reviewer','--file','src/a.js','--reassess'];
+  const rows=candidateReports('bugs').map((r,i)=>({...r,severity:['high','medium','low'][i],severity_justification:'Checked the call path.'}));
+  const pending=JSON.parse(f.run(args,rows));
+  assert.equal(pending.status,'reassessment_required');
+  assert.deepEqual(pending.checklist.map(c=>[c.index,c.checklist.length]),[[0,10],[1,5]]);
+  assert.equal(f.sql('SELECT count(*) n FROM findings')[0].n,0);
+  assert.equal(f.cmd(args.slice(0,-1),[]).status,1);
+  assert.deepEqual(pending.duplicate_checks.map(c=>c.index),[1,2]);
+  for(const item of pending.duplicate_checks) rows[item.index].duplicate_check={answer:'no'};
+  for(const item of pending.checklist) rows[item.index].reassessment=affirm(item);
+  rows[0].reassessment[5]={question:pending.checklist[0].checklist[5],answer:'no'};
+  assert.match(f.cmd(args,rows).stderr,/at most medium/);
+  rows[0].severity='medium';
+  assert.match(f.cmd(args,rows).stderr,/revised_title/);
+  Object.assign(rows[0],fixtureWording);
+  delete rows[2].severity_justification;
+  assert.match(f.cmd(args,rows).stderr,/severity_justification/);
+  rows[2].severity_justification='Only an unsupported value triggers the issue.';
+  assert.match(f.cmd(args,rows.slice().reverse()).stderr,/original title/);
+  f.run(args,rows);
+  const result=api(f,['findings','list','--scan',scan]).results;
+  assert.equal(result.length,3);
+  const revised=result.find(r=>r.title===fixtureWording.revised_title);
+  assert.equal(revised.detail,fixtureWording.revised_detail);
+  assert.equal(revised.severity,'medium');
+  assert.equal(revised.discovery.original_title,rows[0].title);
+  assert.equal(revised.discovery.original_severity,'high');
+  assert.equal(revised.discovery.reassessment.length,10);
+  assert.equal(revised.stages.triage.status,'not_requested');
+  assert.equal(f.sql('SELECT count(*) n FROM discovery_checks')[0].n,0);
+  f.run(['submit',scan,chunk,'--file','src/b.js','--owner','reviewer','--reassess'],[]);
+  const j=api(f,triageJobs(f,scan,revised.id,'--prepare')).jobs[0];
+  const task=api(f,['job','claim',j.jobId,'--owner','triager']).task;
+  assert.ok(task.prompt.includes(revised.title));
+  assert.ok(!task.prompt.includes(rows[0].title));
+  assert.ok(!task.prompt.includes('Verified against fixture source.'));
+});
+
+test('headless discovery uses one reviewer, retains clean file receipts and stops before triage',t=>{
+  const f=fixture(t);
+  fs.writeFileSync(path.join(f.repo,'src/buf.c'),'void f(void) {}\n');
+  f.commit();
+  f.run(['profile','register','bugs','--prompt','default','--model','codex:m1','--no-plan']);
+  const scan=api(f,['scan','--profile','bugs'],null,{FAKE_DISCOVERY_DOWNGRADE:'1'});
+  assert.equal(scan.status,'done');
+  const [row]=api(f,['findings','list','--scan',scan.scanId]).results;
+  assert.equal(row.severity,'low');
+  assert.equal(row.discovery.original_severity,'high');
+  assert.match(row.title,/invalid input/);
+  assert.equal(row.stages.triage.status,'not_requested');
+  assert.equal(f.sql("SELECT count(*) n FROM agent_runs WHERE kind='review'")[0].n,1);
+  assert.equal(f.sql("SELECT count(*) n FROM stage_jobs")[0].n,0);
+  assert.ok(f.sql('SELECT attempts FROM submission_tasks').every(r=>r.attempts===1));
+});
+
+test('discovery compares same-line findings even at Low and respects a negative answer despite equal fingerprints',t=>{
+  const f=fixture(t);
+  f.run(['profile','register','bugs','--prompt','default','--model','codex:m1','--no-plan']);
+  const scan=api(f,['scan','--profile','bugs','--prepare']).scanId;
+  const args=['submit',scan,f.claim(scan),'--owner','reviewer','--file','src/a.js','--reassess'];
+  const base={line:2,severity:'low',title:'Value omitted',detail:'Input conversion loses a value',severity_justification:'Limited to malformed input.'};
+  const rows=[base,{...base},{...base,title:'Another description'}, {...base,title:'Third description'}, {...base,line:1,title:'Other line'}];
+  const response=JSON.parse(f.run(args,rows));
+  assert.deepEqual(response.checklist,[]);
+  assert.deepEqual(response.duplicate_checks.map(q=>q.matches.map(m=>m.ref)),[
+    ['candidate:0'],['candidate:0','candidate:1'],['candidate:0','candidate:1','candidate:2']]);
+  const yes=of=>({answer:'yes',of,explanation:'Same trigger and loss of the same field.'});
+  rows[1].duplicate_check={answer:'no'};
+  rows[2].duplicate_check=yes('candidate:1');
+  for(const decision of [undefined,yes('candidate:3'),yes('finding:99'),{answer:'yes',of:'candidate:2',explanation:'  '},{answer:'no',of:'candidate:1'}]) {
+    rows[3].duplicate_check=decision;
+    assert.match(f.cmd(args,rows).stderr,/duplicate_check/);
+    assert.equal(f.sql('SELECT count(*) n FROM findings')[0].n,0);
+  }
+  rows[3].duplicate_check=yes('candidate:2');
+  const output=f.run(args,rows);
+  assert.match(output,/#3 duplicate of #2/);
+  assert.match(output,/#4 duplicate of #2/);
+  const list=()=>api(f,['findings','list','--scan',scan,'--sort','id']).results;
+  const results=list();
+  assert.deepEqual(results.map(r=>r.triage),['open','open','duplicate','duplicate','open']);
+  assert.deepEqual(results.map(r=>r.discovery.duplicate_of),[undefined,undefined,2,2,undefined]);
+  assert.equal(results[0].dupe_group,null);
+  assert.ok(results[1].dupe_group);
+  assert.equal(results[1].dupe_group,results[2].dupe_group);
+  assert.equal(api(f,triageJobs(f,scan,3,'--dry-run')).selection[0].action,'skip');
+  f.run(['dupes']);
+  assert.equal(list()[1].dupe_group,list()[3].dupe_group);
+});
+
+test('headless discovery reports the matching stored finding in the receipt without changing its verdict',t=>{
+  const f=fixture(t);
+  fs.writeFileSync(path.join(f.repo,'src/buf.c'),'void f(void) {}\n');
+  f.commit();
+  f.run(['profile','register','bugs','--prompt','default','--model','codex:m1','--no-plan']);
+  const run=()=>api(f,['scan','--profile','bugs','--force']);
+  const first=run();
+  const [original]=api(f,['findings','list','--scan',first.scanId]).results;
+  f.run(['findings','update','--ids',original.id,'--triage','confirmed','--note','Reviewed by hand']);
+  const second=run();
+  assert.equal(second.status,'done');
+  const [dup]=api(f,['findings','list','--scan',second.scanId,'--triage','duplicate']).results;
+  assert.notEqual(dup.id,original.id);
+  assert.equal(dup.discovery.duplicate_of,original.id);
+  assert.deepEqual(second.duplicates,[{findingId:dup.id,duplicate_of:original.id}]);
+  assert.match(f.run(['findings','list','--scan',second.scanId]),/duplicate of #1/);
+  assert.equal(dup.discovery.duplicate_check.of,'finding:'+original.id);
+  assert.match(dup.note,/duplicate of #1/);
+  assert.equal(dup.stages.triage.status,'not_requested');
+  const saved=api(f,['findings','show',original.id,'--scan',first.scanId]).results[0];
+  assert.equal(saved.note,'Reviewed by hand');
+  assert.equal(saved.triage,'confirmed');
+  const task=second.submissions.flatMap(s=>s.tasks).find(t=>t.taskId==='src/buf.c');
+  assert.equal(task.attempts,1);
+  assert.deepEqual(task.result.duplicates,[{findingId:dup.id,duplicate_of:original.id}]);
+  fs.appendFileSync(path.join(f.repo,'src/buf.c'),'// changed after review\n');
+  f.commit();
+  const third=run();
+  const again=api(f,['findings','list','--scan',third.scanId,'--triage','duplicate']).results;
+  assert.deepEqual(again.map(r=>r.id),[dup.id]);
+  assert.equal(f.sql('SELECT gone_scan FROM findings WHERE id=?',original.id)[0].gone_scan,null);
+  assert.equal(f.sql("SELECT count(*) n FROM agent_runs WHERE kind='review'")[0].n,3);
 });

@@ -124,8 +124,9 @@ has "$(grep '^copilot ' "$FAKE_LOG" | head -1)" '--deny-tool write' && ok copilo
 export BUGSCAN_HOME=$W/state-fix; mkdir -p "$W/badonce"
 P fix --prompt default --model codex:m1 --no-plan --chunk-kb 8; B start --profile fix >/dev/null
 o=$(FAKE_BAD_ONCE=$W/badonce B run 2>&1)
-k=$(Q "SELECT COUNT(*) FROM submission_attempts WHERE json_extract(outcome_json,'$.accepted')=0")
-[ "$k" = 1 ] && has "$(B status)" '\[done\]' && ok submission-correction || bad "submission-correction: $k $o"
+k=$(Q "SELECT COUNT(*) FROM submission_attempts WHERE json_extract(outcome_json,'$.accepted')=0 AND json_extract(outcome_json,'$.status') IS NOT 'reassessment_required'")
+checks=$(Q "SELECT COUNT(*) FROM submission_attempts WHERE json_extract(outcome_json,'$.status')='reassessment_required'")
+[ "$checks" = 1 ] && [ "$k" = 1 ] && has "$(B status)" '\[done\]' && ok submission-correction || bad "submission-correction: $k $o"
 
 # --- the agent CLI itself fails: stop after the planner instead of failing every chunk
 export BUGSCAN_HOME=$W/state-cli-fail

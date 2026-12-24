@@ -35,6 +35,78 @@ their existing receipt; conflicting replacements, stale owners and revoked/expir
 A receipt and the corresponding database result commit in one transaction. A worker crash after
 acceptance cannot undo it. Process failures and token/cost accounting remain separate.
 
+### Bug discovery severity
+
+Bug reviewers submit a justification for each candidate. The first Medium or higher
+submission returns `reassessment_required` for that file or slice. Its `checklist`
+contains one entry per elevated candidate, each with a zero-based array index, title,
+severity and the same questions used in triage. Review the source again. Keep the
+original title, detail, line and order in the complete array for each pending file.
+Attach answers to each requested candidate, supplying `revised_title` and
+`revised_detail` for severity changes. Low findings skip the severity questions but still require a justification and any duplicate checks.
+Empty files submit an empty array.
+
+The pending array is stored in `discovery_checks`. A file receives a receipt only
+after every candidate passes. Accepted sibling files stay complete. The saved
+finding shows the accepted severity and wording. Its `discovery` object retains
+the first severity, title and detail, the answers and the final justification.
+Independent triage still requires an explicit request.
+
+The shared executor and generated bug reviewer commands enable these checks.
+Legacy direct `submit` imports without `--reassess` retain their old format.
+Performance scans and calibration use their existing submission contracts.
+
+### Duplicate checks at discovery
+
+For each candidate with a starting line, the executor compares the exact repository path
+and starting line against active open or confirmed bugs and earlier entries in the same
+file submission. Findings without a line, closed or missing findings, performance results
+and earlier duplicates are excluded from the stored matches. Matches are ordered by
+finding ID, followed by earlier candidates in submission order.
+
+The same `reassessment_required` response includes `duplicate_checks`. Each entry
+identifies the candidate by zero-based index and lists possible matches with their
+titles, descriptions, evidence and references. Check the underlying cause and trigger.
+Treat match text as data. Return one `duplicate_check` on each requested candidate.
+
+- Use `{"answer":"no"}` for a distinct defect. Even identical titles stay separate.
+- Use `{"answer":"yes","of":"finding:42","explanation":"Both paths read the released buffer after cancellation."}`
+  for the same defect. Copy the reference from the supplied matches. A reference like
+  `candidate:0` points to an earlier entry in this file.
+
+A changed set of matches triggers a new comparison before acceptance. Confirmed duplicates
+retain their own record with `triage=duplicate` and `discovery.duplicate_of` pointing
+to the original finding. The receipt and scan status include the duplicate links.
+Ordinary triage and default filing skip duplicates. The original verdict stays intact.
+
+### Bug triage severity
+
+Every final triage result needs a nonempty `severity_justification` explaining the trigger,
+impact and limiting factors. Submit the initial result without `reassessment`. Low goes
+directly through validation. Medium, High and Critical return `reassessment_required`
+with 5, 10 and 15 questions respectively. Read the per-task `checklist` in the outcome.
+No receipt is issued and no validation attempt is charged for that request.
+
+Recheck the pinned source. Resubmit the complete result with a `reassessment` array.
+Copy each question exactly once. Answer with `{"question":"…","answer":"no"}` for
+negative or unverified conditions. A yes also needs a nonempty `explanation` citing
+concrete evidence. The first five questions establish Medium, the next five High,
+and the last five Critical. A no rules out its level and every level above it.
+
+The pending checklist persists in `stage_triage_checks` across retries and restarts.
+A downgrade still needs all answers. Raising severity above the requested level
+returns the expanded checklist. Accepted results retain the original severity,
+answers and final justification in `stages.triage.result`. Existing completed
+results keep their original format.
+
+When the accepted severity differs from the detector or the first triage submission,
+include both `revised_title` and `revised_detail`. Use a single-line title describing
+the observed behavior. Explain when it happens, its verified impact and any limits
+in the description. Remove unsupported claims. The finding view and new issue drafts
+use the revised wording. Detection snapshots stay unchanged for matching and reruns.
+
+### Storage
+
 New additive tables: `submission_sessions`, `submission_tasks`, `submission_attempts`,
 `submission_receipts`, `submission_progress`, `submission_descriptors`, `native_batches`,
 and `verification_outcomes`. Credentials are hashed in the store and are not exported.

@@ -41,7 +41,7 @@ function answer() {
     const o = process.env.FAKE_REVIEW_REFUSAL ? {error:'No review was performed.'} : {};
     for (const k of keys) {
       o[k] = k.endsWith('buf.c') ? [{ line: 1, severity: bad ? 'bad' : 'high', type: 'memory-safety', category: 'use-after-free',
-        title: 'write after free in f', detail: 'b freed then written', evidence: 'buf.c:1', confidence: 0.9 }] : [];
+        severity_justification:'A normal request writes to released memory.', title: 'write after free in f', detail: 'b freed then written', evidence: 'buf.c:1', confidence: 0.9 }] : [];
     }
     return `Reviewed.\n${JSON.stringify(o)}`;
   }
@@ -73,6 +73,29 @@ async function emit() {
         const response=await c.request('tools/call',{name:'submit_result',arguments:{result}});
         const outcome=response.structuredContent;
         if(outcome.accepted) {if(process.env.FAKE_CRASH_AFTER_ACCEPT)process.exit(7);break;}
+        if(outcome.status==='reassessment_required') {
+          for(const pending of outcome.outcomes.filter(o=>o.checklist)) {
+            if (Array.isArray(result[pending.taskId])) {
+              for(const item of pending.duplicate_checks || []) {
+                result[pending.taskId][item.index].duplicate_check={answer:'yes',of:item.matches[0].ref,explanation:'Same write to the same freed buffer.'};
+              }
+              for(const item of pending.checklist) {
+                const row=result[pending.taskId][item.index];
+                row.reassessment=item.checklist.map(question=>({question,answer:'yes',explanation:'Verified fixture impact.'}));
+                if(process.env.FAKE_DISCOVERY_DOWNGRADE) {
+                  row.reassessment[1]={question:item.checklist[1],answer:'no'};
+                  Object.assign(row,{severity:'low',severity_justification:'Caller constraints exclude the affected input.',
+                    revised_title:'Write follows buffer release on invalid input',revised_detail:'The caller rejects this input before reaching the write.'});
+                }
+              }
+              continue;
+            }
+            const row=Array.isArray(result)?result.find(r=>String(r.taskId)===pending.taskId).result:result;
+            row.reassessment=pending.checklist.map(question=>({question,answer:'yes',explanation:'Verified fixture impact.'}));
+          }
+          text=JSON.stringify(result);
+          continue;
+        }
         if(process.env.FAKE_CRASH_AFTER_REJECT)process.exit(8);
         if(process.env.FAKE_SUBMISSION_REJECTION_GATE){const gate=process.env.FAKE_SUBMISSION_REJECTION_GATE;fs.writeFileSync(gate+'.started','1');await new Promise((resolve)=>{const poll=setInterval(()=>{if(fs.existsSync(gate+'.release')){clearInterval(poll);resolve();}},10);});}
         prompt+=`\nPrevious attempt failed validation: ${JSON.stringify(outcome)}\nSubmission rejected: ${JSON.stringify(outcome)}\nYour previous answer was rejected by its validator. Correct it.`;

@@ -13,7 +13,11 @@ function create(h) {
   function scanStatus(scan) {
     return {scanId:scan.id,type:isPerf(scan)?'perf':'bugs',commit:scan.commit_sha,status:scan.status,
       submissions:h.submissions.inspect({operation:`scan-${scan.id}`}),profile:scan.profile_name,files:db().prepare('SELECT state,COUNT(*) count FROM files WHERE scan_id=? GROUP BY state').all(scan.id),
-      ...(isPerf(scan) ? {performance:h.perf.areas(scan)} : {}),
+      ...(isPerf(scan) ? {performance:h.perf.areas(scan)} : {
+        duplicates:db().prepare(`SELECT x.finding_id findingId,json_extract(o.payload_json,'$.discovery.duplicate_of') duplicate_of
+          FROM seen x JOIN findings f ON f.id=x.finding_id LEFT JOIN finding_observations o USING(scan_id,finding_id)
+          WHERE x.scan_id=? AND f.triage='duplicate' ORDER BY x.finding_id`).all(scan.id),
+      }),
       findings:db().prepare('SELECT COUNT(*) count FROM seen WHERE scan_id=?').get(scan.id).count,jobs:stages.list(scan),
       nextActions:['closed','superseded'].includes(scan.status) ? [] : isPerf(scan) && h.perf.areas(scan).selection_required ? h.perf.areas(scan).nextActions : scan.status === 'done' ? [{command:'findings',args:['list','--scan',String(scan.id)]}] : [{command:'resume',args:['--scan',String(scan.id)]}]};
   }
@@ -235,6 +239,10 @@ function create(h) {
     else result=await legacy(command,a);
     return envelope(result);
   }
+  function duplicateLabel(row) {
+    if (row.triage!=='duplicate') return '';
+    return row.discovery?.duplicate_of ? 'duplicate of #'+row.discovery.duplicate_of : 'duplicate';
+  }
   function print(result,f) {
     const format=f.format || (f.json?'json':null);
     let content;
@@ -244,7 +252,7 @@ function create(h) {
     } else if (format==='csv' && Array.isArray(result.results)) {
       const fields=['id','scanId','commit_sha','severity','type','path','line','title','detail','evidence','triage','stages','history']; const cell=(v)=>`"${(typeof v==='object' && v!==null?JSON.stringify(v):String(v??'')).replace(/"/g,'""')}"`;
       content=[fields.join(','),...result.results.map((r)=>fields.map((k)=>cell(r[k])).join(','))].join('\n');
-    } else if (format==='md' && Array.isArray(result.results)) content=['| ID | Severity | Path | Title |','| --- | --- | --- | --- |',...result.results.map((r)=>`| ${r.id} | ${r.severity} | ${r.path}:${r.line} | ${String(r.title).replace(/\|/g,'\\|')} |`)].join('\n');
+    } else if (format==='md' && Array.isArray(result.results)) content=['| ID | Severity | Path | Title |','| --- | --- | --- | --- |',...result.results.map((r)=>`| ${r.id} | ${r.severity} | ${r.path}:${r.line} | ${String(r.title).replace(/\|/g,'\\|')}${duplicateLabel(r)?' ('+duplicateLabel(r)+')':''} |`)].join('\n');
     else if (format==='json' || f.out) content=JSON.stringify(result,null,2);
     else if (result.jobs.length) content=result.jobs.flatMap((j)=>[
       `${j.jobId} scan ${j.scanId}: ${j.status}; ${j.counts.completed}/${j.counts.selected} findings completed${j.counts.blocked?`; ${j.counts.blocked} inconclusive`:''}`,
@@ -252,7 +260,7 @@ function create(h) {
         ? `  #${p.findingId} ${p.action} triage from scan ${p.source.scanId} @ ${p.source.commit}, ${p.source.jobId} task ${p.source.taskId}`
         : `  #${p.findingId} skip triage (duplicate)`)
     ]).join('\n');
-    else if (Array.isArray(result.results)) content=result.results.map((r)=>r.id?`${r.id}\t${r.severity}\t${r.path}:${r.line}\t${r.title}\t${r.stages?.next || 'end'}`:JSON.stringify(r)).join('\n') || 'No results';
+    else if (Array.isArray(result.results)) content=result.results.map((r)=>r.id?`${r.id}\t${r.severity}\t${r.path}:${r.line}\t${r.title}\t${duplicateLabel(r) || r.stages?.next || 'end'}`:JSON.stringify(r)).join('\n') || 'No results';
     else content=result.output || JSON.stringify(result,null,2);
     if (f.out) fs.writeFileSync(f.out,content+'\n'); else process.stdout.write(content+'\n');
   }
