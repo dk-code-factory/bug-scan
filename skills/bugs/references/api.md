@@ -263,15 +263,15 @@ Use `diagnostics list [--scan N|--job job-N] --json`, `inspect SIGNATURE`, `asse
 `search SIGNATURE`, and `resolve SIGNATURE --match URL|none --rationale TEXT [--fix PR]
 [--authorized true]`. These commands never change scan/job/task success, claims or recovery state.
 
-## Repository memory
+## Repository memo
 
 ```text
 memo show --json
-memo ensure [--profile REF] [--commit REV | --scan N] --json
-memo redo [--profile REF] [--commit REV | --scan N] --json
-memo update --if-version N --file PATH [--commit REV] --json
+memo create-if-missing [--profile REF] [--commit REV | --scan N] --json
+memo regenerate [--profile REF] [--commit REV | --scan N] --json
+memo edit --if-version N --file PATH [--commit REV] --json
 ```
 
-Show returns ready or missing. Ensure returns cached or generated. Redo regenerates explicitly. A concurrent writer yields busy during generation. Retry ensure after the writer finishes. Results include apiVersion, status, memo, questions, jobs and nextActions. A memo contains version, commit, updated, text, bytes and reviewers. The source commit records provenance and does not expire the memo. Generation uses a single read-only worker, charged under verification. Profile and cost threshold overrides apply to generation.
+Show returns ready or missing. `create-if-missing` reuses the saved memo or creates the first one. `regenerate` runs a new agent even when a memo exists. A concurrent writer yields busy during generation. Retry `memo create-if-missing` after the writer finishes. Results include apiVersion, status, memo, questions, jobs and nextActions. A memo contains version, commit, updated, text, bytes and reviewers. The source commit records provenance and does not expire the memo. Generation uses a single read-only worker, charged under verification. Profile and cost threshold overrides apply to generation.
 
-Update replaces the Markdown using the last observed version (0 for first import). Use `--file -` for stdin. Read again on conflict. Without --commit the previous source revision is preserved. New scans freeze memos up to 3200 UTF-8 bytes. New bug triage jobs freeze memos up to 6400 bytes. These limits approximate 1000 and 2000 tokens without a tokenizer dependency. Grouped workers see one copy. Old jobs and repeated scans retain their snapshots. A new version prevents sharing or reusing triage across versions. It does not schedule work or clear incremental file history. Use an explicit forced scan to reassess unchanged files. Keep only sanitized operational facts suitable for sharing with the configured model.
+Edit replaces the Markdown using the last observed version (0 for first import). Use `--file -` for stdin. Read again on conflict. Without --commit the previous source revision is preserved. New scans freeze memos up to 3200 UTF-8 bytes. New bug triage jobs freeze memos up to 6400 bytes. These limits approximate 1000 and 2000 tokens without a tokenizer dependency. Grouped workers see one copy. Old jobs and repeated scans retain their snapshots. A new version prevents sharing or reusing triage across versions. It does not schedule work or clear incremental file history. Use an explicit forced scan to reassess unchanged files. Keep only sanitized operational facts suitable for sharing with the configured model.

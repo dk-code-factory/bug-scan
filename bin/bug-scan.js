@@ -7301,7 +7301,7 @@ runner:    run [scan] [--concurrency N] [--detach]     (runner, model and CLI ar
            --discovery-only persists performance discovery and leaves review pending
            runners  (installed agent CLIs, detected host, what a new scan would use) | run-prompt <file> [--runner r] [--model m] [--effort e] [--full]
            auto-triage run [run] | calibrate run [id] | init run [id]   (same flags; agents are headless CLI processes)
-memo:      memo show|ensure|redo [--commit REV] [--profile REF] | memo update --if-version N --file PATH --json
+memo:      memo show | memo regenerate [--commit REV] [--profile REF] | memo edit --if-version N --file PATH --json
 install:   install [--user|--project|--dir d] [--uninstall]   (render skills into ~/.agents/skills for non-Claude hosts)
 planner:   plan-context <scan> [--reply] | apply-plan <scan> --file plan.json | apply-plan <scan> --fallback
 workers:   claim <scan> [--owner token] | release <scan> --owner token | submit <scan> <chunk> --file <path> [--slice k] < findings.json
@@ -7510,7 +7510,6 @@ const operatingMemo = MEMO.create({
 
 const COMMANDS = {
   memo:operatingMemo.command,
-  memory:operatingMemo.command,
   submission:(a)=>{
     if(!['status','export'].includes(a.pos[0])) die('submission status|export [--session ID|--operation OP] [--out FILE]');
     const result=submissions.inspect({session:a.f.session,operation:a.f.operation},a.pos[0]==='export');
@@ -7557,7 +7556,7 @@ function main() {
   if (!cmd || cmd === 'help' || cmd === '--help') { out(HELP); return; }
   if (cmd === 'star-prompt') return cmdStarPrompt(argv.slice(1));
   const canonical = ['scan','advance','resume','findings','config','job','benchmark','report','verify','doctor','uninstall'];
-  API_ACTIVE = canonical.includes(cmd) || cmd === 'memo' || cmd === 'memory';
+  API_ACTIVE = canonical.includes(cmd) || cmd === 'memo';
   const parsed = parseArgs(argv.slice(1),cmd);
   invocation={phase:cmd+(parsed.pos[0]?`:${parsed.pos[0]}`:''),scanId:parsed.f.scan?Number(parsed.f.scan):null,jobId:parsed.f.job || (cmd==='job'?parsed.pos[1]:null)};
   if (parsed.f.help) { API_ACTIVE=false;out(HELP);return; }

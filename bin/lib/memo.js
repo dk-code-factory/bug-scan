@@ -32,20 +32,20 @@ function create(h) {
     if (pos.length > 1 || (f.scan && f.commit)) throw Error('use one action and at most one of --scan or --commit');
     const old = read();
     if (action === 'show') return emit(old?'ready':'missing',old);
-    if (f['dry-run'] && ['ensure','redo','update'].includes(action))
-      return emit(action === 'ensure' && old ? 'cached':'preview',old);
-    if (action === 'update') {
-      if (!f.file || !/^\d+$/.test(f['if-version'])) throw Error('update requires --file PATH or - and --if-version N');
+    if (f['dry-run'] && ['create-if-missing','regenerate','edit'].includes(action))
+      return emit(action === 'create-if-missing' && old ? 'cached':'preview',old);
+    if (action === 'edit') {
+      if (!f.file || !/^\d+$/.test(f['if-version'])) throw Error('edit requires --file PATH or - and --if-version N');
       const commit = h.commit(f.commit || old?.commit || 'HEAD');
       const text = fs.readFileSync(f.file && f.file !== '-' ? f.file : 0,'utf8');
       return emit('updated',save(text,commit,Number(f['if-version'])));
     }
-    if (!['ensure','redo'].includes(action)) throw Error('memo show|ensure|redo|update --if-version N --file PATH');
-    if (old && action === 'ensure') return emit('cached',old);
+    if (!['create-if-missing','regenerate'].includes(action)) throw Error('memo show|create-if-missing|regenerate|edit --if-version N --file PATH');
+    if (old && action === 'create-if-missing') return emit('cached',old);
     const owner = h.runnerTask();
     const state = h.tx(() => {
       const memo = read();
-      if (memo && action === 'ensure') return {status:'cached',memo};
+      if (memo && action === 'create-if-missing') return {status:'cached',memo};
       const lock = h.cfgGet(LOCK);
       if (lock && h.pidAlive(lock)) return {status:'busy',memo};
       h.cfgSet(LOCK,owner);

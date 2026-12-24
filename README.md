@@ -702,8 +702,8 @@ The best correctness-assessed fix may have a negative score. Current code always
 
 Worker results now use validated MCP submissions and atomic receipts. Native Workflows use separately versioned prepared batches (version 2); refresh saved launch arguments. See [submission transport and recovery](documentation/submissions.md).
 
-### Repository operating memory
+### Repository operating memo
 
-The bugs skill calls `memo ensure` before new work. The first call launches one read-only agent for the shared repository store. Subsequent calls reuse its Markdown across branches, profiles, hosts and linked worktrees. The memory skill handles operator answers. For direct CLI automation, call ensure explicitly before scan or advance. The CLI consumes saved context automatically. Performance scans are unaffected.
+The bugs skill calls `memo create-if-missing` before new work. The first call launches one read-only agent for the shared repository store. Subsequent calls reuse its Markdown across branches, profiles, hosts and linked worktrees. The memo skill handles operator answers. For direct CLI automation, call `memo create-if-missing` explicitly before scan or advance. The CLI consumes saved context automatically. Performance scans are unaffected.
 
-Use `$bug-scan-memory show`, `$bug-scan-memory update …` or `$bug-scan-memory redo`. Native plugin hosts expose the memory skill under the bug-scan namespace. See [the CLI contract](skills/bugs/references/api.md#repository-memory).
+Use `$bug-scan-memo show`, `$bug-scan-memo edit …` or `$bug-scan-memo regenerate`. Native plugin hosts expose the memo skill under the bug-scan namespace. See [the CLI contract](skills/bugs/references/api.md#repository-memo).
