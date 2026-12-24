@@ -467,3 +467,70 @@ test('a receipt committed before omitted tasks are charged stays accepted',t=>{
   assert.equal(f.submit(s,{}).accepted,true);
   assert.equal(f.service.status(s.id).tasks[0].attempts,1);
 });
+
+test('broker startup shares chmod failures and releases its socket before retry',async t=>{
+  const {service}=fixture(t),chmod=fs.chmodSync;
+  let failed;
+  t.mock.method(fs,'chmodSync',(file,mode)=>{
+    if(!failed && mode===0o600 && file.endsWith('broker.sock')) {failed=file;throw Error('chmod failed');}
+    return chmod(file,mode);
+  });
+  const attempts=await Promise.allSettled([service.listen(),service.listen()]);
+  for(const attempt of attempts) assert.match(attempt.reason.message,/chmod failed/);
+  assert.equal(fs.existsSync(path.dirname(failed)),false);
+  const retry=await service.listen();
+  assert.notEqual(retry,failed);
+  assert.equal(fs.statSync(retry).mode&0o777,0o600);
+});
+
+test('OpenCode cost requires complete charges across all steps',()=>{
+  const parse=(...costs)=>RN.RUNNERS.opencode.parse(costs.map(cost=>JSON.stringify({
+    type:'step_finish',part:{tokens:{input:3,output:1},cost}
+  })).join('\n'));
+  assert.equal(parse(1,0).costUsd,1);
+  for(const result of [parse(1,undefined),parse(null,2)]) {
+    assert.equal(result.costUsd,null);
+    assert.equal(result.usage.input,6);
+  }
+});
+
+for(const runner of ['cursor','opencode']) test(runner+' can read old triage source and survive a failed cleanup',async t=>{
+  const f=fixture(t),dir=fs.mkdtempSync(path.join(os.tmpdir(),'bugscan-runner-'));
+  const repo=path.join(dir,'repo'),mirror=path.join(dir,'mirror'),fake=path.join(dir,runner);
+  fs.mkdirSync(repo);fs.mkdirSync(mirror);fs.writeFileSync(path.join(mirror,'removed.js'),'pinned');
+  fs.writeFileSync(fake,`#!${process.execPath}
+    const fs=require('node:fs'),path=require('node:path');
+    const prompt=process.argv.find(arg=>arg.includes('Pinned-source directories'));
+    const roots=JSON.parse(prompt.match(/Pinned-source directories supplied by the supervisor: (\\[.*?\\])/)[1]);
+    const text=fs.readFileSync(path.join(roots[0],'removed.js'),'utf8');
+    console.log(JSON.stringify({type:'text',part:{text},result:text}));
+  `,{mode:0o755});
+  const key='BUGSCAN_'+runner.toUpperCase()+'_BIN',previous=process.env[key];process.env[key]=fake;
+  const rm=fs.rmSync;
+  let leftover;
+  t.after(()=>{if(previous===undefined)delete process.env[key];else process.env[key]=previous;
+    rm(dir,{recursive:true,force:true});if(leftover)rm(leftover,{recursive:true,force:true});});
+  t.mock.method(fs,'rmSync',(file,options)=>{
+    if(!leftover && path.basename(file).startsWith('bug-scan-mcp-')) {leftover=file;throw Error('busy');}
+    return rm(file,options);
+  });
+  const agentCall=agentCallHarness({d:f.d,service:f.service,getScan:()=>({id:7,commit_sha:'base'}),
+    repoRoot:()=>repo,stateDir:()=>dir,perf:{sourceDirectory:()=>mirror}});
+  const r=await agentCall({ctx:{runner,scanId:7,stageJob:1,sourceOnly:true},
+    prompt:'triage',kind:'triage',submission:{tasks:[f.task('a')]}});
+  assert.equal(r.processOk,true,r.error);
+  assert.equal(r.text,'pinned');
+  assert.ok(leftover);
+});
+
+test('Darwin cancellation identifies only processes holding a peer of an open output socket',()=>{
+  const source=fs.readFileSync(require.resolve('../bin/lib/runners'),'utf8');
+  const owners=vm.runInNewContext('('+source.slice(source.indexOf('function darwinOutputOwners('),source.indexOf('/** Include descendants'))+')',{
+    process:{pid:12},spawnSync:(command,args)=>{
+      assert.equal(command,'/usr/sbin/lsof');
+      assert.ok(args.includes('-Fpfdn'));
+      return {stdout:'p11\nf1\nd0xabc\np12\nf30\nd0xff\nn->0x000abc\nf31\nd0xfe\nn->0x123\np13\nf1\nd0x123\np14\nf2\nd0xabc\n'};
+    }
+  });
+  assert.deepEqual([...owners({stdout:{_handle:{fd:30}},stderr:{_handle:null}})],[11,14]);
+});

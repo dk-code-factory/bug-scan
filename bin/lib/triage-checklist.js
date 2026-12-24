@@ -11,7 +11,7 @@ function validateWording(candidate, result, fail) {
   const changed = (candidate.severity && candidate.severity !== result.severity) ||
     (result.original_severity && result.original_severity !== result.severity);
   if (!changed && result.revised_title === undefined && result.revised_detail === undefined) return;
-  const label = /^(?:\[(?:critical|high|medium|low)\]|(?:critical|high|medium|low)\s*[:–—-])\s*/i;
+  const label = /^(?:\[(?:critical|high|medium|low)\]|(?:critical|high|medium|low)(?:\s*[:–—]|\s+-|-\s+))\s*/i;
   const normalize = text => String(text || '').trim().replace(label,'').replace(/\s+/g,' ').toLowerCase();
   for (const field of ['title','detail']) {
     const key = 'revised_'+field;

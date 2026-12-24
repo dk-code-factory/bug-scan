@@ -17,6 +17,12 @@ const { spawn, spawnSync } = require('child_process');
 const { envValue } = require('./identity');
 const SUBMISSION_CONFIG = require('./submission-config');
 const submissionConfigs = new Set();
+function cleanupSubmission(config) {
+  try {
+    config.cleanup();
+    submissionConfigs.delete(config);
+  } catch { /* retain for the exit handler to retry */ }
+}
 
 // Read-only shell command prefixes reviewers may run; `gh` read subcommands for issue search during triage.
 // Prefix rules cannot constrain flags, so every command listed must be safe with ANY arguments: no
@@ -339,7 +345,7 @@ const RUNNERS = {
           'bug-scan-review': { mode: 'primary', permission } } }) };
     },
     parse(stdout) {
-      let text = '', cost = 0, sawCost = false, err = null, sawUsage = false, missingUsage = false;
+      let text = '', cost = 0, missingCost = false, err = null, sawUsage = false, missingUsage = false;
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
       for (const e of jsonLines(stdout)) {
         const p = e.part || {};
@@ -351,11 +357,11 @@ const RUNNERS = {
           usage.output += num(t.output) + num(t.reasoning);
           usage.cacheRead += num(t.cache && t.cache.read);
           usage.cacheWrite += num(t.cache && t.cache.write);
-          if (typeof p.cost === 'number') { cost += p.cost; sawCost = true; }
+          if (Number.isFinite(p.cost)) cost += p.cost; else missingCost = true;
         }
         if (e.type === 'error') err = (e.error && ((e.error.data && e.error.data.message) || e.error.message || e.error.name)) || 'error';
       }
-      return { text, error: err, usage: sawUsage && !missingUsage ? usage : null, costUsd: sawCost ? cost : null, model: null };
+      return { text, error: err, usage: sawUsage && !missingUsage ? usage : null, costUsd: sawUsage && !missingCost ? cost : null, model: null };
     },
   },
 };
@@ -730,7 +736,7 @@ function killAll(sig = 'SIGTERM') {
   }
 }
 
-function needsSourceMirror(runner) { return runner === 'gemini' || runner === 'agy'; }
+function needsSourceMirror(runner) { return ['gemini','agy','opencode','cursor'].includes(runner); }
 
 function processRows() {
   // Read the same process table used to match inherited pipes, even in images without ps.
@@ -751,6 +757,29 @@ function processRows() {
   if (ps.status !== 0) return null;
   return ps.stdout.split('\n').map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean)
     .map((m) => ({ pid: Number(m[1]), parent: Number(m[2]), group: Number(m[3]), start: m[4] }));
+}
+
+// On Darwin libuv uses a UNIX socket pair for each child output stream.
+// lsof reports the local socket as d and the peer as n->0x... . Match only
+// peers of our still-open descriptors, even when the original CLI has exited.
+function darwinOutputOwners(child) {
+  const descriptors = new Set([child.stdout, child.stderr].map(stream => stream?._handle?.fd).filter(fd => fd >= 0));
+  if (!descriptors.size) return [];
+  const result = spawnSync('/usr/sbin/lsof', ['-nP', '-U', '-Fpfdn'], { encoding:'utf8', timeout:5000, maxBuffer:16<<20 });
+  if (result.error || !result.stdout) return [];
+  const peers = new Set(), sockets = [];
+  let pid, fd;
+  for (const field of result.stdout.split('\n')) {
+    const value = field.slice(1);
+    if (field[0] === 'p') pid = Number(value);
+    if (field[0] === 'f') fd = Number(value);
+    if (pid === process.pid && descriptors.has(fd) && /^n->0x[0-9a-f]+$/i.test(field))
+      peers.add(BigInt(value.slice(2)));
+    if (pid !== process.pid && /^d0x[0-9a-f]+$/i.test(field))
+      sockets.push([pid,BigInt(value)]);
+  }
+  peers.delete(0n);
+  return sockets.filter(([,device]) => peers.has(device)).map(([pid]) => pid);
 }
 
 /** Include descendants that created their own process groups (notably OpenCode's bash tool). */
@@ -777,6 +806,9 @@ function killTree(child, sig) {
           })) pids.set(r.pid, r.start);
         } catch (e) { /* exited or inaccessible */ }
       }
+    }
+    if (process.platform === 'darwin') {
+      for (const pid of darwinOutputOwners(child)) if (current.has(pid)) pids.set(pid, current.get(pid));
     }
     child.killCaptured = true;
     // An escalation can run after the CLI exits. Never signal an unrelated reused PID.
@@ -808,7 +840,10 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
   if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
   let submissionConfig=null;
   try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission,{repository:cwd,sourceDirectories}); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
-  catch(e) { if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);} return {ok:false,submissionProbe:{status:'failed'},error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
+  catch(e) { if(submissionConfig){cleanupSubmission(submissionConfig);} return {ok:false,submissionProbe:{status:'failed'},error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
+  if (runner==='opencode' && sourceDirectories.length) {
+    prompt+='\nPinned-source directories supplied by the supervisor: '+JSON.stringify(sourceDirectories)+'. Use native read/glob/grep there. The repository checkout may have moved.';
+  }
   if(submissionConfig?.cwd) {
     prompt+=needsSourceMirror(runner) ? `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`
       : `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
@@ -820,7 +855,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
     try {
       codexMount = codexRepoMount(cwd, { writable: !!full });
     } catch (e) {
-      if(submissionConfig){submissionConfig.cleanup();submissionConfigs.delete(submissionConfig);}
+      if(submissionConfig){cleanupSubmission(submissionConfig);}
       return Promise.resolve({ ok: false, error: e.message, exit: null, ms: 0 });
     }
     cwd = codexMount.mountDir;
@@ -845,7 +880,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
     cwd = scratch;
   }
   const cleanup = () => {
-    if(submissionConfig) { submissionConfig.cleanup(); submissionConfigs.delete(submissionConfig); }
+    if(submissionConfig) { cleanupSubmission(submissionConfig); }
     if (codexMount) { try { codexMount.unmount(); } catch (e) { /* best effort */ } }
     if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true }); } catch (e) { /* already gone */ } networkScratchDirs.delete(scratch); }
     if (promptFile) { try { fs.unlinkSync(promptFile); } catch (e) { /* already gone */ } }
