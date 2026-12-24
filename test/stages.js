@@ -1939,6 +1939,54 @@ test('severity changes require fresh title and detail in findings and report dra
   assert.ok(!body.includes(original.detail));
 });
 
+test('bug submissions validate pinned ranges before progress and discard abandoned checklists',t=>{
+  const f=fixture(t);
+  f.run(['profile','register','bugs','--prompt','default','--model','codex:m1','--no-plan']);
+  const scan=api(f,['scan','--profile','bugs','--prepare']).scanId;
+  const chunk=f.claim(scan),args=['submit',scan,chunk,'--owner','reviewer','--file','src/a.js','--reassess'];
+  fs.appendFileSync(path.join(f.repo,'src/a.js'),'new line\n');
+  const row=candidateReports('bugs')[0];
+  for(const range of [{line:3},{line:2,end_line:1},{line:2,endLine:3},{line:null,end_line:2},{line:1.5},{line:'1x'}])
+    assert.match(f.cmd(args,[{...row,...range}]).stderr,/invalid bug finding range/);
+  assert.equal(f.sql('SELECT count(*) n FROM findings')[0].n,0);
+  assert.equal(JSON.parse(f.run(args,[row])).status,'reassessment_required');
+  f.run(['release',scan,'--owner','reviewer']);
+  assert.equal(f.claim(scan),chunk);
+  f.run(args,[]);
+  assert.equal(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'",scan)[0].state,'reviewed');
+});
+
+test('performance verification publishes only authorized drafts and never repeats an ambiguous write',t=>{
+  const {f,ids}=candidates(t,'perf','gemini'),base=f.git('rev-parse','HEAD');
+  const log=path.join(f.dir,'calls'),gh=path.join(f.dir,'gh');
+  fs.writeFileSync(gh,`#!${process.execPath}
+    require('node:fs').appendFileSync(${JSON.stringify(log)},JSON.stringify(process.argv.slice(2))+'\\n');
+    if(process.env.FAKE_UNCERTAIN) process.exit(1);
+    console.log('https://github.com/acme/toy/issues/13');
+  `,{mode:0o755});
+  const args=(id,operation)=>{
+    const prompt=f.run(['verify-prompt',id,'--repo','acme/toy','--base',base,'--worktree',f.repo]);
+    assert.doesNotMatch(prompt,/gh issue create/);
+    assert.match(prompt,/Never publish directly/);
+    const file=path.join(f.dir,'verify-'+id+'.md');fs.writeFileSync(file,prompt);
+    return ['run-prompt',file,'--operation',operation];
+  };
+  const draft={title:'Slow copies',body:'Check `copy` $(ignored)',labels:['bug']};
+  const confirmed={verdict:'confirmed',note:'Pinned source checked',issue:null};
+  const env={PATH:f.dir+path.delimiter+process.env.PATH,FAKE_VERIFICATION:JSON.stringify({...confirmed,draft})};
+  f.run(args(ids[0],'private'),null,env);
+  const publish=[...args(ids[0],'publish'),'--full'];
+  assert.notEqual(f.cmd(publish,null,{...env,FAKE_VERIFICATION:JSON.stringify(confirmed)}).status,0);
+  assert.equal(fs.existsSync(log),false);
+  for(let retry=0;retry<2;retry++) assert.equal(JSON.parse(f.run(publish,null,env)).issue.number,13);
+  assert.deepEqual(JSON.parse(fs.readFileSync(log,'utf8')),['issue','create','--repo','acme/toy','--title',draft.title,'--body',draft.body,'--label','bug']);
+  assert.equal(f.sql('SELECT count(*) n FROM filings')[0].n,1);
+  const ambiguous=[...args(ids[1],'ambiguous'),'--full'];
+  assert.notEqual(f.cmd(ambiguous,null,{...env,FAKE_UNCERTAIN:'1'}).status,0);
+  assert.match(f.cmd(ambiguous,null,env).stderr,/in progress or uncertain/);
+  assert.equal(fs.readFileSync(log,'utf8').trim().split('\n').length,2);
+});
+
 test('same severity needs no rewrite unless the checklist changed the first submission',()=>{
   const {validateWording}=require('../bin/lib/triage-checklist');
   const candidate={severity:'medium',title:'Old title',detail:'Old detail'};
@@ -2081,52 +2129,4 @@ test('headless discovery reports the matching stored finding in the receipt with
   assert.deepEqual(again.map(r=>r.id),[dup.id]);
   assert.equal(f.sql('SELECT gone_scan FROM findings WHERE id=?',original.id)[0].gone_scan,null);
   assert.equal(f.sql("SELECT count(*) n FROM agent_runs WHERE kind='review'")[0].n,3);
-});
-
-test('bug submissions validate pinned ranges before progress and discard abandoned checklists',t=>{
-  const f=fixture(t);
-  f.run(['profile','register','bugs','--prompt','default','--model','codex:m1','--no-plan']);
-  const scan=api(f,['scan','--profile','bugs','--prepare']).scanId;
-  const chunk=f.claim(scan),args=['submit',scan,chunk,'--owner','reviewer','--file','src/a.js','--reassess'];
-  fs.appendFileSync(path.join(f.repo,'src/a.js'),'new line\n');
-  const row=candidateReports('bugs')[0];
-  for(const range of [{line:3},{line:2,end_line:1},{line:2,endLine:3},{line:null,end_line:2},{line:1.5},{line:'1x'}])
-    assert.match(f.cmd(args,[{...row,...range}]).stderr,/invalid bug finding range/);
-  assert.equal(f.sql('SELECT count(*) n FROM findings')[0].n,0);
-  assert.equal(JSON.parse(f.run(args,[row])).status,'reassessment_required');
-  f.run(['release',scan,'--owner','reviewer']);
-  assert.equal(f.claim(scan),chunk);
-  f.run(args,[]);
-  assert.equal(f.sql("SELECT state FROM files WHERE scan_id=? AND path='src/a.js'",scan)[0].state,'reviewed');
-});
-
-test('performance verification publishes only authorized drafts and never repeats an ambiguous write',t=>{
-  const {f,ids}=candidates(t,'perf','gemini'),base=f.git('rev-parse','HEAD');
-  const log=path.join(f.dir,'calls'),gh=path.join(f.dir,'gh');
-  fs.writeFileSync(gh,`#!${process.execPath}
-    require('node:fs').appendFileSync(${JSON.stringify(log)},JSON.stringify(process.argv.slice(2))+'\\n');
-    if(process.env.FAKE_UNCERTAIN) process.exit(1);
-    console.log('https://github.com/acme/toy/issues/13');
-  `,{mode:0o755});
-  const args=(id,operation)=>{
-    const prompt=f.run(['verify-prompt',id,'--repo','acme/toy','--base',base,'--worktree',f.repo]);
-    assert.doesNotMatch(prompt,/gh issue create/);
-    assert.match(prompt,/Never publish directly/);
-    const file=path.join(f.dir,'verify-'+id+'.md');fs.writeFileSync(file,prompt);
-    return ['run-prompt',file,'--operation',operation];
-  };
-  const draft={title:'Slow copies',body:'Check `copy` $(ignored)',labels:['bug']};
-  const confirmed={verdict:'confirmed',note:'Pinned source checked',issue:null};
-  const env={PATH:f.dir+path.delimiter+process.env.PATH,FAKE_VERIFICATION:JSON.stringify({...confirmed,draft})};
-  f.run(args(ids[0],'private'),null,env);
-  const publish=[...args(ids[0],'publish'),'--full'];
-  assert.notEqual(f.cmd(publish,null,{...env,FAKE_VERIFICATION:JSON.stringify(confirmed)}).status,0);
-  assert.equal(fs.existsSync(log),false);
-  for(let retry=0;retry<2;retry++) assert.equal(JSON.parse(f.run(publish,null,env)).issue.number,13);
-  assert.deepEqual(JSON.parse(fs.readFileSync(log,'utf8')),['issue','create','--repo','acme/toy','--title',draft.title,'--body',draft.body,'--label','bug']);
-  assert.equal(f.sql('SELECT count(*) n FROM filings')[0].n,1);
-  const ambiguous=[...args(ids[1],'ambiguous'),'--full'];
-  assert.notEqual(f.cmd(ambiguous,null,{...env,FAKE_UNCERTAIN:'1'}).status,0);
-  assert.match(f.cmd(ambiguous,null,env).stderr,/in progress or uncertain/);
-  assert.equal(fs.readFileSync(log,'utf8').trim().split('\n').length,2);
 });
