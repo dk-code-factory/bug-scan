@@ -72,8 +72,10 @@ function stage(key, home) {
     }
     const origins = JSON.parse(q(copy, "SELECT value FROM config WHERE key='_upgrade_origins'")[0]?.value || '[]');
     const receipt = q(copy, "SELECT value FROM config WHERE key='_upgrade_import'")[0];
-    const { linkedHome, linkedDatabase } = receipt && JSON.parse(receipt.value) || {};
-    const linked = linkedHome && origins.findLast((o) => o.home === linkedHome);
+    const { source: importSource, linkedHome, linkedDatabase } = receipt && JSON.parse(receipt.value) || {};
+    // For ordinary directories 2.9.0 omitted both link fields, but appended
+    // the resolved database home and its scan boundary after any older origins.
+    const linked = linkedHome ? origins.findLast((o) => o.home === linkedHome) : importSource && origins.at(-1);
     return { snapshot: { xdg, db, home, imported: origins.length > 0 }, linked, linkedDatabase };
   } finally { copy.close(); }
 }

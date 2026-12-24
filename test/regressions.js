@@ -1039,6 +1039,49 @@ test('CLI concurrent legacy starts preserve the winning scan', {timeout:15000}, 
   assert.deepEqual(f.sql('SELECT status FROM scans').map(s=>s.status),['active']);
 });
 
+test('inventory separates production names from benchmark and test conventions', (t) => {
+  const files = ['latest.js', 'src/contest.ts', 'benches/throughput.rs', 'src/parser_spec.rb', 'src/ParserTest.java', 'src/ParserTests.cs'];
+  const f = fixture(t, Object.fromEntries(files.map(file => [file, 'example();'])));
+  f.profile(); const scan = f.start();
+  const states = new Map(f.sql('SELECT path,state FROM files WHERE scan_id=?', scan).map(r => [r.path,r.state]));
+  assert.deepEqual(files.map(file => states.get(file)), ['pending','pending','excluded','excluded','excluded','excluded']);
+});
+
+test('concurrent legacy restarts supersede all previous scans of the profile', async (t) => {
+  const f = fixture(t); f.profile(); f.start();
+  const results = await Promise.all([1,2].map(() => asyncCommand(f,['restart','--profile','p']).done));
+  for (const r of results) assert.equal(r.code, 0, r.err);
+  assert.deepEqual(f.sql('SELECT status FROM scans ORDER BY id').map(r => r.status), ['superseded','superseded','active']);
+});
+
+test('continue preserves an external reviewer claim on an active scan', (t) => {
+  const f = fixture(t); f.profile(); const scan = f.start();
+  const claim = f.run(['claim', scan, '--owner', 'external']).match(/^CHUNK (\d+)/)[1];
+  assert.match(f.run(['continue', '--scan', scan]), /still claimed/);
+  f.run(['submit', scan, claim, '--owner', 'external'], { 'src/a.js': [] });
+  assert.equal(f.sql('SELECT state FROM files WHERE scan_id=?', scan)[0].state, 'reviewed');
+});
+
+test('repeat recovers a void whole file and removal cleans only its materialized chunks', (t) => {
+  const f = fixture(t, { 'src/a.js': 'x\n'.repeat(3400) }); f.profile(); const scan = f.start();
+  f.write('src/a.js', 'changed');
+  const claim = id => {
+    const chunk = f.run(['claim', id, '--inline']).match(/^CHUNK (\d+)/)[1];
+    const dir = path.join(f.store, 'chunks', chunk);
+    assert.ok(fs.existsSync(path.join(dir, 'src/a.js')));
+    return dir;
+  };
+  const original = claim(scan);
+  f.run(['stop','--scan',scan,'--now']);
+  const repeat = JSON.parse(f.run(['repeat','--scan',scan,'--prepare','--json'])).scanId;
+  const copy = claim(repeat);
+  f.run(['scans','rm',scan,'--dry-run']);
+  assert.ok(fs.existsSync(original));
+  f.run(['scans','rm',scan]);
+  assert.ok(!fs.existsSync(original));
+  assert.ok(fs.existsSync(copy));
+});
+
 test('CLI repeat retains accepted siblings from a void chunk on resume', (t) => {
   const f=fixture(t,{'src/a.js':'a();','src/b.js':'b();'}); f.profile();
   const scan=f.start(), chunk=f.run(['claim',scan]).match(/^CHUNK (\d+)/)[1];
@@ -1385,6 +1428,36 @@ test('bug-scan retains costs from legacy transcript command prefixes', (t) => {
     { type: 'assistant', message: { id: 'old-cost', model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } },
   ].map(JSON.stringify).join('\n') + '\n');
   assert.equal(JSON.parse(f.run(['scans', '--json']))[0].usd, 1.2);
+});
+
+for (const [link, oldReceipt] of [[false, false], [true, false], [false, true], [true, true]]) test(`site export counts scans once across repeated imports (database link=${link}, old receipt=${oldReceipt})`, (t) => {
+  const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
+  f.profile(); f.drain(f.start());
+  const cache = path.join(f.dir, 'cache'), config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
+  const legacy = path.join(cache, 'code-scan', 'backup');
+  fs.mkdirSync(legacy, { recursive: true });
+  if (link) fs.symlinkSync(path.join(f.store, 'codescan.db'), path.join(legacy, 'codescan.db'));
+  const upgrade = () => {
+    if (!link) fs.copyFileSync(path.join(f.store, 'codescan.db'), path.join(legacy, 'codescan.db'));
+    return JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache })).imported[0];
+  };
+  const first = upgrade();
+  assert.equal(first.archived, false);
+  if (oldReceipt) {
+    // 2.9.0 saved only source and stamp for a store whose directory was not a link.
+    const db = new DatabaseSync(path.join(first.destination, 'codescan.db'));
+    try {
+      db.exec("UPDATE config SET value=json_remove(value,'$.linkedHome','$.linkedDatabase') WHERE key='_upgrade_import'");
+    } finally { db.close(); }
+  }
+  f.drain(f.start('p', ['--force']));
+  assert.ok(upgrade().archived);
+  fs.renameSync(legacy, path.join(f.dir, 'offline'));
+  fs.writeFileSync(config, JSON.stringify({ minScanKb: 1 }));
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out],
+    { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache, BUGSCAN_STORES: '' }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).repos.flatMap(repo => repo.scans).length, 2);
 });
 
 test('site export selects eligible linked copies after migration, including older calibration schemas', (t) => {
@@ -3337,6 +3410,10 @@ test('deleted scan labels can be reassigned and legacy stubs cannot shadow live 
   const newer=f.start('p',['--force']); f.drain(newer,[bug]); f.run(['triage',1,'--set','confirmed']);
   f.run(['scans','label',newer,'shared']); f.run(['scans','rm',newer]);
   assert.equal(f.sql('SELECT label FROM scans WHERE id=?',newer)[0].label,null);
+  for (const ref of ['p','p@1']) {
+    assert.equal(JSON.parse(f.run(['status','--scan',ref,'--json'])).scanId,older);
+    assert.match(f.run(['query','--scan',ref]), /no findings match/);
+  }
   f.run(['scans','label',older,'shared']);
   // Old stores may already have a deleted stub retaining the reassigned label.
   f.exec(`UPDATE scans SET label='shared' WHERE id=${newer}`);

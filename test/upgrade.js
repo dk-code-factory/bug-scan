@@ -331,7 +331,7 @@ test('automatic and explicit import failures leave unimported diagnostic stores 
   }
 });
 
-test('a new earlier entry cannot displace an interrupted archive receipt', (t) => {
+for (const edited of [false, true]) test(`recover an interrupted archive receipt (edited=${edited})`, (t) => {
   const f = fixture(t);
   f.store('z'); f.store('z', f.dest, 'current');
   const rename = fs.renameSync;
@@ -342,12 +342,44 @@ test('a new earlier entry cannot displace an interrupted archive receipt', (t) =
   };
   try { assert.throws(() => f.upgrade(), /publication interrupted/); } finally { fs.renameSync = rename; }
   f.store('a');
-  const result = f.upgrade();
-  assert.deepEqual(result.imported.map(e => e.name), ['a']);
-  assert.equal(result.skipped, 1);
+  const log = path.join(archive, 'logs/agent.txt');
+  if (edited) fs.writeFileSync(log, 'edited');
+  const result = f.upgrade({ automatic: true });
+  assert.deepEqual(result.imported.map(e => e.name), edited ? ['a', 'z'] : ['a']);
+  assert.equal(result.skipped, edited ? 0 : 1);
+  if (edited) {
+    assert.equal(fs.readFileSync(log, 'utf8'), 'edited');
+    assert.deepEqual(f.rows(result.imported[1].destination), ['saved']);
+  }
   assert.deepEqual(f.rows(archive), ['saved']);
   assert.deepEqual(f.rows(path.join(f.dest, 'z')), ['current']);
   assert.equal(f.upgrade().imported.length, 0);
+});
+
+test('restoring a previous legacy archive reuses its receipt and imports later entries', (t) => {
+  const f = fixture(t), original = f.store('a'), backup = path.join(f.cache, 'backup');
+  f.store('a', f.dest, 'current');
+  const first = f.upgrade().imported[0];
+  fs.renameSync(original, backup);
+  f.store('a', f.source, 'updated');
+  const second = f.upgrade().imported[0];
+  fs.renameSync(original, path.join(f.cache, 'updated'));
+  fs.renameSync(backup, original);
+  f.store('z');
+  assert.deepEqual(f.upgrade().imported.map(e => e.name), ['z']);
+  assert.deepEqual(f.rows(first.destination), ['saved']);
+  assert.deepEqual(f.rows(second.destination), ['updated']);
+});
+
+test('first lookup after a multi-root merge pins the store before later merges', (t) => {
+  const f = checkout(t), { repositoryKey } = require('../bin/lib/repository');
+  const tree = f.git('write-tree');
+  const [later, first, other] = ['one', 'two', 'three'].map(msg => f.git('commit-tree', tree, '-m', msg)).sort();
+  f.git('update-ref', 'HEAD', first);
+  f.git('merge', '--allow-unrelated-histories', '-m', 'join', other);
+  const key = repositoryKey(f.cwd);
+  f.git('merge', '--allow-unrelated-histories', '-m', 'join again', later);
+  assert.equal(repositoryKey(f.cwd, false), key);
 });
 
 test('checkpointing committed WAL frames does not publish a duplicate archive', (t) => {
@@ -421,9 +453,10 @@ test('an unborn orphan branch cannot pin the path key over existing history', (t
   assert.equal(repositoryKey(f.cwd), established);
 });
 
-test('a committed orphan cannot pin its store for unrelated existing branches', (t) => {
+for (const shallow of [false, true]) test(`a committed orphan cannot pin its store for unrelated existing branches (shallow=${shallow})`, (t) => {
   const f = checkout(t), { repositoryKey } = require('../bin/lib/repository');
   f.git('commit', '--allow-empty', '-m', 'first');
+  if (shallow) fs.writeFileSync(path.join(f.cwd, '.git/shallow'), f.git('rev-parse', 'HEAD') + '\n');
   const established = repositoryKey(f.cwd, false), branch = f.git('branch', '--show-current');
   f.git('switch', '--orphan', 'new-history');
   f.git('commit', '--allow-empty', '-m', 'independent');

@@ -124,12 +124,13 @@ function create({db, installedVersion, provider = github(), identity = processId
       const containing=[];
       for (const r of published) if (await provider.contains(pr.mergeCommit,r.tag)) containing.push(r);
       if (!containing.length) return {status:'fixed_but_unreleased',issue:issue.url,fix:pr.url,message:'The fix is merged but no published release contains it.'};
-      const fixed=containing[0];
-      if (!version(fixed.tag)) return {...unknown,fix:pr.url,release:fixed.url,fixedTag:fixed.tag,message:'A published release contains the fix, but its tag does not identify a comparable version. No upgrade is established.'};
+      const first=containing[0];
+      if (!version(first.tag)) return {...unknown,fix:pr.url,release:first.url,fixedTag:first.tag,message:'A published release contains the fix, but its tag does not identify a comparable version. No upgrade is established.'};
       const installed=published.find((r)=>String(r.tag).replace(/^v/,'')===String(affected).replace(/^v/,''));
-      if (installed && containing.some((r)=>r.tag===installed.tag)) return {status:'recurrence',issue:issue.url,fix:pr.url,release:fixed.url,fixedVersion:fixed.tag.replace(/^v/,''),message:'The installed release already contains the fix. Investigate a possible recurrence; upgrading is not an established remedy.'};
-      if (version(affected) && compare(version(affected),version(fixed.tag))<0) return {status:'fixed_in_release',issue:issue.url,fix:pr.url,release:fixed.url,prerelease:!!fixed.prerelease,fixedVersion:fixed.tag.replace(/^v/,''),upgrade:`Upgrade bug-scan to ${fixed.tag.replace(/^v/,'')} or a later release that contains the fix, using your host plugin/extension update command. For a standalone clone: git fetch --tags origin, git checkout ${fixed.tag}, then node bin/bug-scan.js install. Preserve local edits before switching.${fixed.prerelease?' This is a prerelease; verify that your host can install this exact version.':''}`,message:'A published release contains the fix. Use the installation-specific instructions in report-issue; no upgrade was installed.'};
-      return {...unknown,issue:issue.url,fix:pr.url,release:fixed.url,fixedVersion:fixed.tag.replace(/^v/,''),message:'A published release contains the fix, but containment in the installed build is unknown. Investigate recurrence before recommending an upgrade.'};
+      if (installed && containing.some((r)=>r.tag===installed.tag)) return {status:'recurrence',issue:issue.url,fix:pr.url,release:first.url,fixedVersion:first.tag.replace(/^v/,''),message:'The installed release already contains the fix. Investigate a possible recurrence; upgrading is not an established remedy.'};
+      const fixed=version(affected) && containing.find((r)=>version(r.tag) && compare(version(affected),version(r.tag))<0);
+      if (fixed) return {status:'fixed_in_release',issue:issue.url,fix:pr.url,release:fixed.url,prerelease:!!fixed.prerelease,fixedVersion:fixed.tag.replace(/^v/,''),upgrade:`Upgrade bug-scan to ${fixed.tag.replace(/^v/,'')} or a later release that contains the fix, using your host plugin/extension update command. For a standalone clone: git fetch --tags origin, git checkout ${fixed.tag}, then node bin/bug-scan.js install. Preserve local edits before switching.${fixed.prerelease?' This is a prerelease; verify that your host can install this exact version.':''}`,message:'A published release contains the fix. Use the installation-specific instructions in report-issue; no upgrade was installed.'};
+      return {...unknown,issue:issue.url,fix:pr.url,release:first.url,fixedVersion:first.tag.replace(/^v/,''),message:'A published release contains the fix, but containment in the installed build is unknown. Investigate recurrence before recommending an upgrade.'};
     } catch { return unknown; }
   }
   async function resolve(id,{match,searchId,fix=null,authorized=false,rationale}={}) {
@@ -181,8 +182,8 @@ function create({db, installedVersion, provider = github(), identity = processId
             }
           } else return {...found,status:'needs_assessment'};
         }
-        db().prepare("UPDATE diagnostic_reports SET issue_json=?,state='linked',updated=? WHERE cause=?").run(JSON.stringify(issue),stamp(),r.cause);
       }
+      db().prepare("UPDATE diagnostic_reports SET issue_json=?,state='linked',updated=? WHERE cause=?").run(JSON.stringify(issue),stamp(),r.cause);
       const affected=inspect(id).events.at(-1).version;
       if (fix) db().prepare('UPDATE diagnostic_reports SET fix_ref=? WHERE cause=?').run(String(fix),r.cause);
       const outcome=await releases(issue,fix || r.fix_ref || (issue.kind==='pull'?issue.url:null),affected);

@@ -932,10 +932,10 @@ function scanByRef(ref, { open = false, done = false } = {}) {
   const order = done ? "ORDER BY (status='done') DESC, id DESC" : 'ORDER BY id DESC';
   if (/^\d+$/.test(s)) return getScan(s);
   let r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND status!='deleted' AND label=?${st} ${order} LIMIT 1`).get(s);
-  if (!r && !/[@#]/.test(s)) r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND profile_name=?${st} ${order} LIMIT 1`).get(s);
+  if (!r && !/[@#]/.test(s)) r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND status!='deleted' AND profile_name=?${st} ${order} LIMIT 1`).get(s);
   if (!r) {
     const p = findProfile(s);
-    if (p) r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND profile_id=?${st} ${order} LIMIT 1`).get(p.id);
+    if (p) r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND status!='deleted' AND profile_id=?${st} ${order} LIMIT 1`).get(p.id);
   }
   if (!r) die(`no ${open ? 'open ' : ''}scan matches '${s}' (scan id, label or profile)`);
   return r;
@@ -1533,24 +1533,25 @@ function cmdStart(a) {
 
 function cmdRestart(a) {
   rejectSpecFlags(a.f, 'restart');
-  const d = db();
-  const latestOf = (name) => d.prepare("SELECT * FROM scans WHERE kind='scan' AND profile_name=? AND status!='deleted' ORDER BY (status IN ('active','stopped')) DESC, id DESC LIMIT 1").get(name);
-  let pairs;
-  if (a.f.all) {
-    const names = [...new Set(openScans().map((s) => s.profile_name))];
-    if (!names.length) die('no open scans to restart');
-    pairs = names.map((n) => ({ prev: latestOf(n), prof: runnableProfile(n) }));
-  } else if (a.f.profile) {
-    pairs = listFlag(a.f.profile).map((ref) => { const prof = runnableProfile(ref); return { prev: latestOf(prof.name), prof }; });
-  } else {
-    const prev = pickScan(a.f) || latestScan(false);
-    if (!prev) die('no scan to restart — `start --profile <name>`');
-    pairs = [{ prev, prof: runnableProfile(prev.profile_name) }];
-  }
-  const commit = git(['rev-parse', 'HEAD']).trim();
-  const items = pairs.map(({ prev, prof }) => ({ prof, commit, opts: optsFromProfile(prof, a.f, prev ? JSON.parse(prev.options_json) : {}) }));
-  const names = new Set(pairs.map(({ prof }) => prof.name));
-  createBatch(items, a.f, openScans().filter((s) => names.has(s.profile_name)).map((s) => s.id));
+  tx((d) => {
+    const latestOf = (name) => d.prepare("SELECT * FROM scans WHERE kind='scan' AND profile_name=? AND status!='deleted' ORDER BY (status IN ('active','stopped')) DESC, id DESC LIMIT 1").get(name);
+    let pairs;
+    if (a.f.all) {
+      const names = [...new Set(openScans().map((s) => s.profile_name))];
+      if (!names.length) die('no open scans to restart');
+      pairs = names.map((n) => ({ prev: latestOf(n), prof: runnableProfile(n) }));
+    } else if (a.f.profile) {
+      pairs = listFlag(a.f.profile).map((ref) => { const prof = runnableProfile(ref); return { prev: latestOf(prof.name), prof }; });
+    } else {
+      const prev = pickScan(a.f) || latestScan(false);
+      if (!prev) die('no scan to restart — `start --profile <name>`');
+      pairs = [{ prev, prof: runnableProfile(prev.profile_name) }];
+    }
+    const commit = git(['rev-parse', 'HEAD']).trim();
+    const items = pairs.map(({ prev, prof }) => ({ prof, commit, opts: optsFromProfile(prof, a.f, prev ? JSON.parse(prev.options_json) : {}) }));
+    const names = new Set(pairs.map(({ prof }) => prof.name));
+    createBatch(items, a.f, openScans().filter((s) => names.has(s.profile_name)).map((s) => s.id));
+  });
 }
 
 /** Put a repeated scan's own chunks back in the queue (it is never repacked: chunks stay as copied). */
@@ -1586,11 +1587,12 @@ function cmdContinue(a) {
     }
     scan.options_json = current.options_json;
     const why = limitReason(current);
-    // A live runner or a stopped scan can still have in-flight claims.
+    // External reviewers can hold claims without reserving a runner PID.
     const pidRun = /^pid:/.test(current.workflow_task || '');
-    const mayBeRunning = !a.f.reclaim && (pidRun ? pidAlive(current.workflow_task) : current.status === 'stopped');
-    const keepClaimedSince = mayBeRunning ? new Date(Date.now() - CLAIM_LIVE_MS).toISOString() : null;
-    if (!why && isPerf(current) && !mayBeRunning) perf.recover(current.id);
+    const keepClaims = !a.f.reclaim && (!pidRun || pidAlive(current.workflow_task));
+    const keepClaimedSince = keepClaims ? new Date(Date.now() - CLAIM_LIVE_MS).toISOString() : null;
+    // Failed performance assessments still need recovery on a standalone continue.
+    if (!why && isPerf(current) && (!keepClaims || (!pidRun && current.status === 'active'))) perf.recover(current.id);
     setScanStatus(current.id, why ? 'stopped' : 'active');
     if (why) cfgSet(`stop_reason:${current.id}`, why);
     else d.prepare('DELETE FROM config WHERE key=?').run(`stop_reason:${current.id}`);
@@ -1700,8 +1702,8 @@ function cmdRepeat(a) {
         JSON.stringify(runRecord(prof, { repeatOf: src.id })), src.plan_json, src.dirset_hash, now(), now());
       const id = Number(r.lastInsertRowid);
       const chunks = d.prepare("SELECT * FROM chunks WHERE scan_id=? AND state!='void' ORDER BY ord, id").all(src.id);
-      // A resumed scan can leave completed files in a void chunk alongside a retried sibling.
-      const reviewedWhole = new Set(d.prepare("SELECT path FROM files WHERE scan_id=? AND state='reviewed' AND slices_json IS NULL").all(src.id).map((r) => r.path));
+      // A void chunk may be the last copy of a reviewed sibling or a file interrupted by stop --now.
+      const replayWhole = new Set(d.prepare("SELECT path FROM files WHERE scan_id=? AND state IN ('reviewed','pending') AND slices_json IS NULL").all(src.id).map((r) => r.path));
       const covered = new Set(chunks.flatMap((c) => JSON.parse(c.items_json).map((it) => JSON.stringify([it.path, it.slice]))));
       const sliced = new Map(d.prepare('SELECT path,slices_json FROM files WHERE scan_id=? AND slices_json IS NOT NULL').all(src.id)
         .map((f) => [f.path, JSON.parse(f.slices_json)]));
@@ -1709,7 +1711,7 @@ function cmdRepeat(a) {
         const items = JSON.parse(c.items_json).filter((it) => {
           const key = JSON.stringify([it.path, it.slice]);
           if (covered.has(key) || covered.has(JSON.stringify([it.path, undefined]))) return false;
-          if (it.slice === undefined ? !reviewedWhole.has(it.path) : !Number.isInteger(it.slice) || !sliced.get(it.path)?.[it.slice]) return false;
+          if (it.slice === undefined ? !replayWhole.has(it.path) : !Number.isInteger(it.slice) || !sliced.get(it.path)?.[it.slice]) return false;
           covered.add(key); return true;
         });
         if (items.length) chunks.push({ ...c, items_json: JSON.stringify(items), bytes: items.reduce((n, it) => n + Number(it.bytes || 0), 0) });
@@ -4513,7 +4515,7 @@ function cmdScans(a) {
     const trial = d.prepare('SELECT benchmark_id FROM perf_trials WHERE scan_id=?').get(s.id);
     if (trial) die(`scan ${s.id} is a trial of performance benchmark ${trial.benchmark_id}; retain it for reproducible reports`);
     if (s.kind !== 'scan') die(`scan ${s.id} is a calibration round`);
-    const { keep, drop } = tx(() => {
+    const { keep, drop, chunks } = tx(() => {
       const current = getScan(s.id);
       if (d.prepare('SELECT 1 FROM stage_jobs WHERE scan_id=? LIMIT 1').get(s.id)) throw new Error('scan has persisted stage jobs; retain it to preserve selected work and historical results');
       if (current.status === 'active' || pidAlive(current.workflow_task)) throw new Error(`scan ${s.id} is ${current.status}${pidAlive(current.workflow_task) ? ' with a running runner' : ''} — \`stop --scan ${s.id} --now\` first`);
@@ -4543,16 +4545,20 @@ function cmdScans(a) {
       else del('DELETE FROM seen WHERE scan_id=?', s.id);
       for (const table of ['perf_details', 'perf_alternatives']) del(`DELETE FROM ${table} WHERE scan_id=? AND finding_id NOT IN (SELECT finding_id FROM seen WHERE scan_id=?)`, s.id, s.id);
       del('UPDATE findings SET gone_scan=NULL WHERE gone_scan=?', s.id);
+      const chunks = d.prepare('SELECT id FROM chunks WHERE scan_id=?').all(s.id);
       for (const t of ['files', 'chunks', 'reviewed']) del(`DELETE FROM ${t} WHERE scan_id=?`, s.id);
       del('DELETE FROM config WHERE key=?', `stop_reason:${s.id}`);
       // a scan whose triaged findings stay is kept as a 'deleted' stub so those findings still point to it
       if (keep.length) del("UPDATE scans SET status='deleted', label=NULL, updated=? WHERE id=?", now(), s.id);
       else { del('DELETE FROM perf_scans WHERE scan_id=?', s.id); del('DELETE FROM agent_runs WHERE scan_id=?', s.id); del('DELETE FROM scans WHERE id=?', s.id); }
-      return { keep, drop };
+      return { keep, drop, chunks };
     });
     if (a.f['dry-run']) {
       out(`would remove scan ${s.id}: ${drop.length} finding(s) only it reported${keep.length ? `; keep ${keep.length} triaged/filed: ${keep.slice(0, 20).map((f) => `#${f.id}`).join(' ')}` : ''}`);
       return;
+    }
+    for (const { id } of chunks) {
+      try { fs.rmSync(path.join(stateDir(), 'chunks', String(id)), { recursive: true, force: true }); } catch (e) { /* best effort */ }
     }
     try { fs.rmSync(path.join(stateDir(), 'scans', String(s.id)), { recursive: true, force: true }); } catch (e) { /* best effort */ }
     out(`scan ${s.id} removed: ${drop.length} finding(s) only it reported deleted${keep.length ? `; kept ${keep.length} triaged/filed finding(s) (scan kept as a deleted stub)` : ''}; its files will be reviewed again by the next scan of ${s.profile_name}`);
