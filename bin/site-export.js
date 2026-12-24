@@ -18,6 +18,8 @@ const { repositoryKey } = require('./lib/repository');
 const { anonymizeSiteData } = require('./lib/site-data');
 const { normalizeEnv, cacheRoots } = require('./lib/identity');
 normalizeEnv();
+// Both the sample probe and CLI reports read historic blobs from source checkouts.
+process.env.GIT_NO_LAZY_FETCH = '1';
 
 const ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(__dirname, 'bug-scan.js');
@@ -175,29 +177,38 @@ function exportStore(key, home) {
   const cfg = (CONFIG.stores || {})[key] || {};
   const { snapshot: st, include, aliases, scanIdentity, storeKey } = home;
   const repeated = new Map();
-  let db = new DatabaseSync(st.db, { readOnly: true });
+  const db = new DatabaseSync(st.db, { readOnly: true });
   const conf = Object.fromEntries(q(db, 'SELECT key, value FROM config').map((r) => [r.key, r.value]));
-  // local checkouts that ran against this store (from the spend cache keys), plus configured ones
-  const cands = new Set();
-  for (const r of q(db, "SELECT DISTINCT substr(scan_key,1,instr(scan_key,'|')-1) p FROM spend_files2 WHERE scan_key LIKE '/%'")) cands.add(r.p);
-  // Custom BUGSCAN_HOME directories can also have 12-hex names. Keep their recorded checkout;
-  // cli() tests the actual root-commit key before choosing the XDG layout.
-  const paths = [...cands].filter((p) => fs.existsSync(p) && git(p, ['rev-parse', '--show-toplevel']));
-  db.close();
-  if (!paths.length) paths.push(null);
+  // The CLI caches transcript owners even when invoked outside their checkout.
+  // Revisit newly discovered owners so the first export also prices their usage.
+  const paths = [], seenPaths = new Set();
+  const homes = new Set([path.join(st.home, key), ...JSON.parse(conf._upgrade_origins || '[]').map((o) => o.home)]);
+  function discoverCheckouts() {
+    for (const { scan_key } of q(db, "SELECT DISTINCT scan_key FROM spend_files2 WHERE scan_key LIKE '/%'")) {
+      const [p, owner] = scan_key.split('|');
+      if (owner && !homes.has(owner)) continue;
+      if (seenPaths.has(p)) continue;
+      seenPaths.add(p);
+      if (fs.existsSync(p) && git(p, ['rev-parse', '--show-toplevel'])) paths.push(p);
+    }
+  }
+  discoverCheckouts();
 
   // Refresh transcript caches from every checkout. Sum the shared cache afterwards so resumed
   // Workflow runs add up, while shared agent_runs costs are counted only once.
   const usd = new Map();
   let scanList = [];
-  for (const p of paths) {
+  function refresh(p) {
     const o = cli(st, p, key, ['scans', '--json', '--status', 'done', '--limit', '-1']);
     if (!o || !o.trim().startsWith('[')) throw new Error(`cannot enumerate scans in store ${key}`);
     scanList = JSON.parse(o);
   }
-  const cwd = paths[0];
-  db = new DatabaseSync(st.db, { readOnly: true });
-  for (const r of db.prepare("SELECT scan_id, SUM(usd) u, COUNT(*) n, COUNT(usd) priced FROM agent_runs WHERE kind IN ('plan','review') GROUP BY scan_id").all()) {
+  const first = paths[0] || null;
+  refresh(first);
+  discoverCheckouts();
+  for (const p of paths) if (p !== first) refresh(p);
+  const cwd = paths[0] || null;
+  for (const r of db.prepare("SELECT scan_id, SUM(usd) u, COUNT(*) n, COUNT(usd) priced FROM agent_runs WHERE kind IN ('plan','review','fix') GROUP BY scan_id").all()) {
     usd.set(r.scan_id, r.priced === r.n ? r.u : null);
   }
   // A transcript seen while pricing another scan is cached with a zero
@@ -256,11 +267,16 @@ function exportStore(key, home) {
   }
 
   function chunkTiming(scanId) {
-    // The union of claim-to-submit intervals excludes pauses and counts overlapping chunks once.
-    const iv = q(db, "SELECT claimed_at a, done_at b FROM chunks WHERE scan_id=? AND state='done' AND claimed_at IS NOT NULL AND done_at IS NOT NULL", scanId)
-      .map((x) => [Date.parse(x.a), Date.parse(x.b)]).filter(([a, b]) => b >= a).sort((x, y) => x[0] - y[0]);
+    // Releasing a failed attempt clears the chunk's claim time. Union the
+    // recorded attempts with completed chunks, keeping chunk-only agent fallback.
+    const iv = q(db, `SELECT claimed_at a, done_at b, 1 chunk FROM chunks WHERE scan_id=? AND state='done'
+      UNION ALL SELECT started, ended, 0 FROM agent_runs WHERE scan_id=? AND kind='review'`, scanId, scanId)
+      .map((x) => [Date.parse(x.a), Date.parse(x.b), x.chunk]).filter(([a, b]) => b >= a).sort((x, y) => x[0] - y[0]);
     let wall = 0, end = -Infinity, chunkMin = 0;
-    for (const [a, b] of iv) { chunkMin += (b - a) / 60000; if (b > end) { wall += b - Math.max(a, end); end = b; } }
+    for (const [a, b, chunk] of iv) {
+      if (chunk) chunkMin += (b - a) / 60000;
+      if (b > end) { wall += b - Math.max(a, end); end = b; }
+    }
     return { wallMinutes: wall ? round(wall / 60000, 1) : null, chunkMin };
   }
 
@@ -314,7 +330,7 @@ function exportStore(key, home) {
   for (const b of byRepo.values()) {
     if (b.scans.length < 2) continue;
     const c = comparison(b.scans.map((x) => x.id));
-    if (!c) continue; // Across-commit lineage comparisons have a different result shape.
+    if (!c?.basis.files) continue; // No shared files or a lineage comparison.
     for (const sc of b.scans) {
       const mine = (c.clusters || []).filter((k) => k.seenBy[sc.id]);
       const only = mine.filter((k) => Object.keys(k.seenBy).length === 1);
@@ -324,7 +340,7 @@ function exportStore(key, home) {
 
   const studies = (CONFIG.effortStudies || []).filter((x) => x.store === key && x.scans.every((id) => {
     const s = q(db, 'SELECT * FROM scans WHERE id=?', id)[0];
-    return !s || !specOf(s).performance;
+    return s?.status === 'done' && !specOf(s).performance;
   }));
   const studyIds = new Set(studies.flatMap((x) => x.scans));
 
@@ -391,7 +407,8 @@ function exportStore(key, home) {
       const bytes = reviewedBytes(x.id);
       const sc = all.find((y) => y.id === x.id) || { model: sp.model, effort: sp.effort, wallMinutes: chunkTiming(x.id).wallMinutes,
         usdPer100Kb: u == null || !bytes ? null : u / (bytes / 1024) * 100 };
-      const tok = q(db, `SELECT COUNT(*) agents, SUM(input_tokens) i, SUM(output_tokens) o, SUM(cache_read) cr, SUM(cache_write) cw, SUM(1 - ok) failed,
+      const tok = q(db, `SELECT COUNT(*) agents, SUM(input_tokens) i, SUM(output_tokens) o, SUM(cache_read) cr, SUM(cache_write) cw,
+        SUM(CASE WHEN submission_outcome IS NULL THEN 1 - ok ELSE submission_outcome != 'accepted' END) failed,
         SUM((julianday(ended) - julianday(started)) * 86400) secs FROM agent_runs WHERE scan_id=? AND kind='review'`, x.id)[0] || {};
       const mine = clusters.filter((k) => k.seenBy[x.id]);
       const severity = {};
@@ -406,7 +423,7 @@ function exportStore(key, home) {
       const realW = clusters.filter((k) => k.confirmed).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
       const gotW = mine.filter((k) => k.confirmed).reduce((s_, k) => s_ + (sevW[k.severity] || 1), 0);
       return {
-        id: x.id, model: sc.model || x.model, effort: sc.effort, kb: bytes / 1024, findings: x.findings, severity, confirmedSeverity, unique: x.unique, share: round(x.share),
+        id: x.id, store: repeated.get(x.id)?.store ?? storeKey, model: sc.model || x.model, effort: sc.effort, kb: bytes / 1024, findings: x.findings, severity, confirmedSeverity, unique: x.unique, share: round(x.share),
         confirmed: x.confirmed, falsePositive: x.falsePositive, untriaged: x.findings - x.confirmed - x.falsePositive,
         precision: round(x.precision), confirmedRecall: realW ? gotW / realW : null,
         highPlus: mine.filter((k) => k.severity === 'critical' || k.severity === 'high').length,
@@ -547,8 +564,15 @@ async function main() {
   // Synchronous SQLite/child calls can defer signal callbacks. Honor cancellation before
   // publishing the output, while the exit handler still owns all staged snapshots.
   await new Promise((resolve) => setImmediate(resolve));
-  fs.writeFileSync(OUT, JSON.stringify(data, null, 1) + '\n');
   fs.rmSync(TMP, { recursive: true, force: true });
+  const staging = fs.mkdtempSync(path.join(path.dirname(OUT), '.site-export-'));
+  try {
+    const file = path.join(staging, 'data.json');
+    fs.writeFileSync(file, JSON.stringify(data, null, 1) + '\n');
+    fs.renameSync(file, OUT);
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
   log(`wrote ${path.relative(process.cwd(), OUT)}: ${repos.length} repos, ${repos.reduce((s, r) => s + r.scans.length, 0)} scans, ${repos.reduce((s, r) => s + r.inits.length, 0)} inits, ${repos.reduce((s, r) => s + r.curves.length, 0)} curves`);
 }
 
