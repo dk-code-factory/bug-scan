@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Double-check a single bug-scan finding (or each of several, separately) against the upstream repository's default branch in a fresh agent with no inherited context — reproduce it if possible, search for existing GitHub issues/PRs, file an issue only if it is real and new, and record the outcome (confirmed + issue link, linked to an existing report, false_positive or wontfix with the reason) so it is never investigated again. Use for "verify finding 12", "is #8 real? file it if so", "double check the high findings and open issues".
+description: Double-check a single bug-scan finding (or each of several, separately) against the upstream repository's default branch in a fresh agent with no inherited context — reproduce it if possible, search for existing GitHub issues/PRs, file an issue only when the user authorizes publication and it is real and new, and record the outcome (confirmed + issue link, linked to an existing report, false_positive or wontfix with the reason) so it is never investigated again. Use for "verify finding 12", "is #8 real? file it if so", "double check the high findings and open issues".
 ---
 
 # bug-scan: verify
@@ -54,16 +54,17 @@ For each finding id the user gives (one agent per finding, never batched into on
 4. Prompt: `$CS verify-prompt <id> --repo <upstream> --base $BASE --worktree <that dir> > <scratchpad>/verify-<id>.md`.
 5. Start a fresh agent on the prompt file and nothing else — no summary of this conversation, so it starts with
    no inherited context. Several findings → one agent per finding, started together.
-   - Every host, including Claude Code: `$CS run-prompt <scratchpad>/verify-<id>.md --full`
-     (in the background if your shell tool allows it, one per finding). This preserves fresh context
-     and records verification usage under its own operation/stage. The CLI retains its operation
-     across an approval request or failed attempt. A completed new verification gets a fresh check.
-     Performance workers stay source-only. For a new confirmed report they submit a draft and the CLI
-     publishes it under `--full`. If filing is uncertain, check GitHub and link any existing issue
+   - For verification only, run `$CS run-prompt <scratchpad>/verify-<id>.md` without `--full`.
+     This requests read-only source inspection and records the verdict without publishing an issue.
+   - Add `--full` only when the user explicitly authorized public filing for that finding and repository.
+     Cost approval alone never authorizes publication. Before starting, tell the user that full bug
+     verification runs unattended with full access. Performance workers stay source-only and the CLI
+     publishes their drafts after successful duplicate checks. Choose a runner with GitHub search
+     access using `--runner`. If a filing is uncertain, check GitHub and link any existing issue
      before retrying. The CLI blocks a second automatic creation after an ambiguous write.
-     Use `--runner` to select another installed CLI. Tell the user before starting that bug verification
-     runs unattended with full access and performance verification authorizes the CLI to publish reports.
-     Handle the CLI's stage approval request before launching a worker.
+   - Use the same command on every host, including Claude Code. Run it in the background if available.
+     The CLI records usage and retains the operation across approval requests and failures. Handle
+     any stage cost approval before launch.
 6. When each agent finishes: relay its verdict and issue URL in one line; check `$CS show <id>` shows the triage
    state and link it was told to record (never reconstruct store updates from its report); then
    `git worktree remove --force <dir>` (and its `-target` build dir if one was created).

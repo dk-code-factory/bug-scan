@@ -444,6 +444,9 @@ function db() {
   }
   SUBMISSIONS.migrate(DB);
   DB.exec(`CREATE TABLE IF NOT EXISTS verification_outcomes(id INTEGER PRIMARY KEY,finding_id INTEGER NOT NULL,repository TEXT NOT NULL,commit_sha TEXT NOT NULL,payload_json TEXT NOT NULL,created TEXT NOT NULL);`);
+  DB.exec(`CREATE TABLE IF NOT EXISTS verification_publications(
+    operation TEXT NOT NULL,finding_id INTEGER NOT NULL,repository TEXT NOT NULL COLLATE NOCASE,
+    issue_json TEXT NOT NULL,PRIMARY KEY(operation,finding_id,repository))`);
   // Every statement is idempotent; repair initialization interrupted between any two tables.
   DB.exec(SCHEMA);
   const scanCols = DB.prepare('PRAGMA table_info(scans)').all().map((c) => c.name);
@@ -3358,14 +3361,23 @@ function quoteData(t) { return String(t || '(none)').replace(/```/g, "'''"); }
 // A source-only worker can propose a public report but cannot publish it.
 // Keep the accepted draft immutable. Reserve the write before contacting GitHub
 // so interrupted or ambiguous attempts cannot silently create a second issue.
-function publishVerification({findingId:id,repo},result) {
+function publishVerification({findingId:id,repo},result,operation) {
   if (result.verdict!=='confirmed' || result.issue) return result;
   if (STOPPING) throw Error('Verification stopped before issue creation');
   const {title,body,labels=[]}=result.draft;
-  const key=`verification_filing:${repo}:${id}`,tracker=`gh:${repo}`;
+  const canonicalRepo=repo.toLowerCase();
+  const key=`verification_filing:${canonicalRepo}:${id}`,tracker=`gh:${canonicalRepo}`;
+  // Unlinking or skipping a filing must never reauthorize the same operation.
+  function remember(issue) {
+    db().prepare('INSERT INTO verification_publications VALUES(?,?,?,?)').run(operation,id,canonicalRepo,JSON.stringify(issue));
+    return issue;
+  }
   const existing=tx(()=>{
-    const link=db().prepare("SELECT key,url,kind FROM filings WHERE finding_id=? AND tracker=? AND kind!='skipped' LIMIT 1").get(id,tracker);
-    if (link) return {number:Number(link.key),url:link.url,kind:link.kind};
+    const saved=db().prepare('SELECT issue_json FROM verification_publications WHERE operation=? AND finding_id=? AND repository=?').get(operation,id,canonicalRepo);
+    if (saved) return JSON.parse(saved.issue_json);
+    const link=db().prepare("SELECT key,url,kind FROM filings WHERE finding_id=? AND tracker=? COLLATE NOCASE AND kind!='skipped' LIMIT 1").get(id,tracker);
+    if (link) return remember({number:Number(link.key),url:link.url,kind:link.kind});
+    if (!duplicateSearchClear(result)) throw Error('Verification filing requires successful issue and PR searches');
     if (cfgGet(key)) throw Error(`Verification filing in progress or uncertain. Check ${repo} and link the existing issue to finding ${id} before retrying.`);
     cfgSet(key,now());
   });
@@ -3374,17 +3386,25 @@ function publishVerification({findingId:id,repo},result) {
   for (const label of labels) args.push('--label',label);
   const gh=spawnSync('gh',args,{encoding:'utf8',timeout:60000});
   const url=gh.stdout?.trim().split('\n').pop(),number=Number(url?.split('/').pop());
-  if (gh.status!==0 || !Number.isSafeInteger(number) || number<1 || url!==`https://github.com/${repo}/issues/${number}`) {
+  if (gh.status!==0 || !Number.isSafeInteger(number) || number<1 || url?.toLowerCase()!==`https://github.com/${canonicalRepo}/issues/${number}`) {
     // A failed exec cannot have contacted GitHub. Other errors may follow a successful write.
     if (gh.error?.code==='ENOENT' || gh.error?.code==='EACCES' || gh.error?.code==='E2BIG')
       db().prepare('DELETE FROM config WHERE key=?').run(key);
     throw Error(`Verification filing failed. Check ${repo} before retrying. ${gh.error?.message || gh.stderr || url || ''}`);
   }
+  const issue={number,url,kind:'filed'};
   tx(()=>{
+    remember(issue);
     linkFinding(db(),id,tracker,String(number),url,'filed');
     db().prepare('DELETE FROM config WHERE key=?').run(key);
   });
-  return {...result,issue:{number,url,kind:'filed'}};
+  return {...result,issue};
+}
+
+function duplicateSearchClear(result) {
+  const search=result.duplicate_search;
+  return search?.issues==='clear' && search.prs==='clear' && Array.isArray(search.queries) &&
+    new Set(search.queries.filter(q=>typeof q==='string').map(q=>q.trim().toLowerCase()).filter(Boolean)).size>=2;
 }
 
 function recordVerification(id,repo,base,result,operation,publish=false) {
@@ -3393,6 +3413,8 @@ function recordVerification(id,repo,base,result,operation,publish=false) {
     throw new SUBMISSIONS.SubmissionError('invalid_result','verification requires verdict confirmed|false_positive|wontfix and an evidence-backed note','result');
   const issue=result.issue;
   if (publish && result.verdict==='confirmed' && issue?.kind!=='linked_existing') {
+    if (!duplicateSearchClear(result))
+      throw new SUBMISSIONS.SubmissionError('incomplete_search','Filing requires successful issue and PR searches with at least two distinct queries. If search is unavailable, stop and report the failure.','duplicate_search');
     const draft=result.draft;
     const validText=value=>typeof value==='string' && value.trim() && !value.includes('\0');
     if (issue!==null || !validText(draft?.title) || !validText(draft.body) ||
@@ -3400,7 +3422,7 @@ function recordVerification(id,repo,base,result,operation,publish=false) {
       throw new SUBMISSIONS.SubmissionError('invalid_issue','Submit a linked_existing issue or issue:null and draft:{title,body,labels} after a successful duplicate search','issue');
   }
   if(issue!==null && issue!==undefined) {
-    if(result.verdict!=='confirmed' || !['filed','linked_existing'].includes(issue.kind) || !Number.isSafeInteger(issue.number) || issue.number<1 || !['issues','pull'].some((kind)=>issue.url===`https://github.com/${repo}/${kind}/${issue.number}`))
+    if(result.verdict!=='confirmed' || !['filed','linked_existing'].includes(issue.kind) || !Number.isSafeInteger(issue.number) || issue.number<1 || !['issues','pull'].some((kind)=>typeof issue.url==='string' && issue.url.toLowerCase()===`https://github.com/${repo.toLowerCase()}/${kind}/${issue.number}`))
       throw new SUBMISSIONS.SubmissionError('invalid_issue','issue must match the assigned repository, number, URL and filed|linked_existing kind','issue');
   }
   tx(()=>{
@@ -3411,7 +3433,7 @@ function recordVerification(id,repo,base,result,operation,publish=false) {
       WHERE s.operation=? AND s.stage='verification' AND r.task_id=? AND d.kind='verification' LIMIT 1`).get(operation,String(id));
     if(previous) {
       const binding=JSON.parse(previous.details_json);
-      if(previous.commit_sha!==base || binding.repo!==repo || SUBMISSIONS.canonical(JSON.parse(previous.payload_json))!==SUBMISSIONS.canonical(result))
+      if(previous.commit_sha!==base || binding.repo.toLowerCase()!==repo.toLowerCase() || SUBMISSIONS.canonical(JSON.parse(previous.payload_json))!==SUBMISSIONS.canonical(result))
         throw new SUBMISSIONS.SubmissionError('accepted_conflict','accepted verification outcomes cannot be replaced for this operation','result',false);
       return;
     }
@@ -3482,7 +3504,7 @@ ${performance ? '- Inspect source and history read-only; do not modify target fi
    error names). If search is rate-limited, list issues/PRs through \`gh issue list\`/\`gh pr list --state all\`
    and grep. Open plausible hits and judge whether they are the same bug.
 3. Only if REAL (or the real part) and NOT already reported, ${performance ?
-   'after a successful duplicate search submit issue:null and draft:{title:"...",body:"...",labels:[]} in the result. Never publish directly. The supervisor handles authorized filing. If search fails, stop and report the failure.' :
+   'after successfully searching both issues and PRs submit duplicate_search:{issues:"clear",prs:"clear",queries:["first query","second query"]} with the actual distinct queries, issue:null and draft:{title:"...",body:"...",labels:[]} in the result. Never publish directly. The supervisor handles authorized filing. If search fails, stop and report the failure.' :
    'create the issue: `gh issue create --repo '+repo+' --title "..." --body-file <file> --label <labels>`.'} Use \`bug\` and one matching
    area label if the repo has them (\`gh label list --repo ${repo}\`). Body: what goes wrong, triggering path/input,
    impact, ${performance ? 'source evidence and workload assumptions (no executed reproduction),' : 'minimal reproduction (test + output) if you made one,'} one-paragraph fix direction. Reference code with raw
@@ -6715,7 +6737,7 @@ async function atRunCmd(a) {
 async function cmdRunPrompt(a) {
   const file = a.pos[0];
   if (!file) die('usage: run-prompt <file> [--runner r] [--model m] [--effort e] [--full]');
-  const prompt = fs.readFileSync(file, 'utf8');
+  let prompt = fs.readFileSync(file, 'utf8');
   const ctx = runnerFor(a.f, {});
   const effErr = RN.effortError(ctx.runner, a.f.effort, ctx.model);
   if (effErr) die(effErr);
@@ -6738,25 +6760,36 @@ async function cmdRunPrompt(a) {
       ORDER BY r.created DESC LIMIT 1`).get(ctx.costOperation,String(bound.findingId));
     if(previous) {
       const accepted=JSON.parse(previous.details_json);
-      if(previous.commit_sha!==bound.base || accepted.repo!==bound.repo)
+      if(previous.commit_sha!==bound.base || accepted.repo.toLowerCase()!==bound.repo.toLowerCase())
         die('verification binding differs from accepted operation');
       const result=JSON.parse(previous.result_json);
       if (publish && !accepted.publish && result.verdict==='confirmed' && !result.issue)
         die('Previous verification was not prepared for publication. Start a new verification operation.');
-      const output=publish ? publishVerification(bound,result) : result;
+      const output=publish ? publishVerification(bound,result,ctx.costOperation) : result;
       if(!a.f.operation) db().prepare('DELETE FROM config WHERE key=?').run(verificationKey);
       out(JSON.stringify(output)); return;
+    }
+    if (!a.f.full) {
+      prompt+='\nVerification only. This overrides instructions to create or draft issues or run tests. Inspect source read-only. Never publish anything. For a new confirmed report submit issue:null.';
+    } else if (publish && ['opencode','cursor'].includes(ctx.runner)) {
+      prompt+='\nShell search is unavailable. Do not submit a new report without checking existing issues and pull requests. If you cannot search, stop and report the failure.';
     }
     if(typeof bound.worktree==='string' && bound.worktree) ctx.sourceDirectories=[path.resolve(bound.worktree)];
     submission={commit:bound.base,descriptor:{kind:'verification',details:{...bound,publish}},tasks:[{
       id:bound.findingId,
       schema:{type:'object',required:['verdict','note','issue'],properties:{
         verdict:{enum:['confirmed','false_positive','wontfix']},note:{type:'string'},issue:{type:['object','null']},
-        ...(performance ? {draft:{type:'object',required:['title','body'],properties:{
+        ...(performance ? {duplicate_search:{type:'object',properties:{
+          issues:{enum:['clear','failed']},prs:{enum:['clear','failed']},queries:{type:'array',items:{type:'string'}}
+        }},draft:{type:'object',required:['title','body'],properties:{
           title:{type:'string'},body:{type:'string'},labels:{type:'array',items:{type:'string'}}
         }}} : {})
       }},
-      submit:payload=>recordVerification(bound.findingId,bound.repo,bound.base,payload,ctx.costOperation,publish)
+      submit:payload=>{
+        if (publish && ['opencode','cursor'].includes(ctx.runner) && payload?.verdict==='confirmed' && !payload.issue)
+          throw new SUBMISSIONS.SubmissionError('search_unavailable','Filing held. Retry with a runner that can search GitHub.','duplicate_search',false);
+        return recordVerification(bound.findingId,bound.repo,bound.base,payload,ctx.costOperation,publish);
+      }
     }]};
   }
   costs.ensure(ctx.costOperation, 'verification', { flag:a.f['threshold-usd'], desc: { operation:ctx.costOperation, stage:'verification', units:1, workload:'one isolated verification', model:ctx.model, runner:ctx.runner, effort:ctx.effort, protocol:COST.verificationProtocol(!!submission) } });
@@ -6764,7 +6797,7 @@ async function cmdRunPrompt(a) {
   if (!r.ok) die(`${ctx.runner} agent failed: ${r.error}`);
   const details=submission?.descriptor.details;
   const result=submission && r.submitted[0].result;
-  const output=details?.publish ? publishVerification(details,result) : result;
+  const output=details?.publish ? publishVerification(details,result,ctx.costOperation) : result;
   if (!a.f.operation) db().prepare('DELETE FROM config WHERE key=?').run(verificationKey);
   out(submission ? JSON.stringify(output) : r.text);
 }

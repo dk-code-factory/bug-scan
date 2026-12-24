@@ -1962,10 +1962,10 @@ test('performance verification publishes only authorized drafts and never repeat
   fs.writeFileSync(gh,`#!${process.execPath}
     require('node:fs').appendFileSync(${JSON.stringify(log)},JSON.stringify(process.argv.slice(2))+'\\n');
     if(process.env.FAKE_UNCERTAIN) process.exit(1);
-    console.log('https://github.com/acme/toy/issues/13');
+    console.log('https://github.com/Acme/Toy/issues/13');
   `,{mode:0o755});
-  const args=(id,operation)=>{
-    const prompt=f.run(['verify-prompt',id,'--repo','acme/toy','--base',base,'--worktree',f.repo]);
+  const args=(id,operation,repo='acme/toy')=>{
+    const prompt=f.run(['verify-prompt',id,'--repo',repo,'--base',base,'--worktree',f.repo]);
     assert.doesNotMatch(prompt,/gh issue create/);
     assert.match(prompt,/Never publish directly/);
     const file=path.join(f.dir,'verify-'+id+'.md');fs.writeFileSync(file,prompt);
@@ -1973,18 +1973,40 @@ test('performance verification publishes only authorized drafts and never repeat
   };
   const draft={title:'Slow copies',body:'Check `copy` $(ignored)',labels:['bug']};
   const confirmed={verdict:'confirmed',note:'Pinned source checked',issue:null};
-  const env={PATH:f.dir+path.delimiter+process.env.PATH,FAKE_VERIFICATION:JSON.stringify({...confirmed,draft})};
+  const duplicate_search={issues:'clear',prs:'clear',queries:['cost function','copy latency']};
+  const env={PATH:f.dir+path.delimiter+process.env.PATH,FAKE_VERIFICATION:JSON.stringify({...confirmed,draft,duplicate_search})};
   f.run(args(ids[0],'private'),null,env);
   const publish=[...args(ids[0],'publish'),'--full'];
-  assert.notEqual(f.cmd(publish,null,{...env,FAKE_VERIFICATION:JSON.stringify(confirmed)}).status,0);
+  for (const invalid of [confirmed,{...confirmed,draft},{...confirmed,draft,duplicate_search:{...duplicate_search,prs:'failed'}}])
+    assert.notEqual(f.cmd(publish,null,{...env,FAKE_VERIFICATION:JSON.stringify(invalid)}).status,0);
   assert.equal(fs.existsSync(log),false);
   for(let retry=0;retry<2;retry++) assert.equal(JSON.parse(f.run(publish,null,env)).issue.number,13);
   assert.deepEqual(JSON.parse(fs.readFileSync(log,'utf8')),['issue','create','--repo','acme/toy','--title',draft.title,'--body',draft.body,'--label','bug']);
   assert.equal(f.sql('SELECT count(*) n FROM filings')[0].n,1);
+  f.run(['unlink',ids[0]]);
+  assert.equal(JSON.parse(f.run([...args(ids[0],'publish','ACME/Toy'),'--full'],null,env)).issue.url,'https://github.com/Acme/Toy/issues/13');
+  f.run(['link',ids[0],'gh:Acme/Toy','13','--kind','skipped']);
+  assert.equal(JSON.parse(f.run(publish,null,env)).issue.kind,'filed');
+  f.run(['link',ids[2],'gh:Acme/Toy','32','--kind','linked_existing','--url','https://github.com/Acme/Toy/issues/32']);
+  assert.equal(JSON.parse(f.run([...args(ids[2],'known'),'--full'],null,env)).issue.number,32);
   const ambiguous=[...args(ids[1],'ambiguous'),'--full'];
   assert.notEqual(f.cmd(ambiguous,null,{...env,FAKE_UNCERTAIN:'1'}).status,0);
-  assert.match(f.cmd(ambiguous,null,env).stderr,/in progress or uncertain/);
+  assert.match(f.cmd([...args(ids[1],'ambiguous','Acme/Toy'),'--full'],null,env).stderr,/in progress or uncertain/);
   assert.equal(fs.readFileSync(log,'utf8').trim().split('\n').length,2);
+});
+
+test('performance verification holds filing when a shell-disabled runner cannot search',t=>{
+  const {f,ids}=candidates(t,'perf','opencode'),base=f.git('rev-parse','HEAD');
+  const prompt=f.run(['verify-prompt',ids[0],'--repo','acme/toy','--base',base,'--worktree',f.repo]);
+  const file=path.join(f.dir,'verify.md'),log=path.join(f.dir,'called');
+  fs.writeFileSync(file,prompt);
+  fs.writeFileSync(path.join(f.dir,'gh'),`#!/bin/sh\ntouch "${log}"\nexit 1\n`,{mode:0o755});
+  const payload={verdict:'confirmed',note:'Pinned source checked',issue:null,draft:{title:'Slow copy',body:'Source'},
+    duplicate_search:{issues:'clear',prs:'clear',queries:['cost','copy']}};
+  const env={PATH:f.dir+path.delimiter+process.env.PATH,FAKE_VERIFICATION:JSON.stringify(payload)};
+  assert.notEqual(f.cmd(['run-prompt',file,'--full'],null,env).status,0);
+  assert.equal(fs.existsSync(log),false);
+  assert.equal(f.sql("SELECT count(*) n FROM submission_tasks WHERE last_error_json LIKE '%search_unavailable%'")[0].n,1);
 });
 
 test('same severity needs no rewrite unless the checklist changed the first submission',()=>{
