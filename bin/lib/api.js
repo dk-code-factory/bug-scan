@@ -11,6 +11,8 @@ function create(h) {
     const s = h.scanByRef(f.scan); if (!s || s.status === 'deleted') fail('not_found',`unknown scan ${f.scan}`); return s;
   };
   function scanStatus(scan) {
+    const approvals=db().prepare("SELECT operation,stage FROM cost_stages WHERE operation=? AND status='pending' ORDER BY created")
+      .all(`scan-${scan.id}`).map(r=>({command:'cost',args:['approve',r.operation,r.stage]}));
     return {scanId:scan.id,type:isPerf(scan)?'perf':'bugs',commit:scan.commit_sha,status:scan.status,
       submissions:h.submissions.inspect({operation:`scan-${scan.id}`}),profile:scan.profile_name,files:db().prepare('SELECT state,COUNT(*) count FROM files WHERE scan_id=? GROUP BY state').all(scan.id),
       ...(isPerf(scan) ? {performance:h.perf.areas(scan)} : {
@@ -19,7 +21,7 @@ function create(h) {
           WHERE x.scan_id=? AND f.triage='duplicate' ORDER BY x.finding_id`).all(scan.id),
       }),
       findings:db().prepare('SELECT COUNT(*) count FROM seen WHERE scan_id=?').get(scan.id).count,jobs:stages.list(scan),
-      nextActions:['closed','superseded'].includes(scan.status) ? [] : isPerf(scan) && h.perf.areas(scan).selection_required ? h.perf.areas(scan).nextActions : scan.status === 'done' ? [{command:'findings',args:['list','--scan',String(scan.id)]}] : [{command:'resume',args:['--scan',String(scan.id)]}]};
+      nextActions:['closed','superseded'].includes(scan.status) ? [] : isPerf(scan) && h.perf.areas(scan).selection_required ? h.perf.areas(scan).nextActions : scan.status === 'done' ? [{command:'findings',args:['list','--scan',String(scan.id)]}] : [...approvals,{command:'resume',args:['--scan',String(scan.id)]}]};
   }
   async function scan(a) {
     h.rejectSpecFlags(a.f,'scan');

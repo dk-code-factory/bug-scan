@@ -234,7 +234,13 @@ function create(h) {
     if (h.jobDescriptor) for (const j of d.prepare("SELECT * FROM stage_jobs WHERE status='completed'").all()) {
       for (const stage of ['triage','review','alternatives']) {
         const rows=h.jobRows ? h.jobRows(j.id,stage) : d.prepare('SELECT * FROM agent_runs WHERE cost_operation=? AND cost_stage=?').all(`job-${j.id}`,stage);
-        if (rows.length) entries.push({desc:descriptor(`job-${j.id}`,stage,true),rows});
+        if (!rows.length) continue;
+        const desc=descriptor(`job-${j.id}`,stage,true);
+        if (stage==='alternatives') {
+          const saved=d.prepare('SELECT estimate_json FROM cost_stages WHERE operation=? AND stage=?').get(desc.operation,stage);
+          if (saved) desc.admissionUnits=JSON.parse(saved.estimate_json).units;
+        }
+        entries.push({desc,rows});
       }
     }
     for (const r of d.prepare("SELECT * FROM triage_runs WHERE status='done'").all()) {
@@ -280,17 +286,21 @@ function create(h) {
   }
   function ensure(operation, stage, { flag, start = true, desc } = {}) {
     if (flag !== undefined) config(operation,flag);
-    const admitted=db().prepare("SELECT estimate_json FROM cost_stages WHERE operation=? AND stage=? AND status='started'").get(operation,stage);
-    if (admitted) return JSON.parse(admitted.estimate_json);
+    const row=db().prepare('SELECT status,estimate_json FROM cost_stages WHERE operation=? AND stage=?').get(operation,stage);
+    const saved=row && JSON.parse(row.estimate_json);
+    if (row?.status==='started') return saved;
     const conf = config(operation);
-    // Do not recompute forecasts after admission or on retries/resume.
-    let row=db().prepare('SELECT * FROM cost_stages WHERE operation=? AND stage=?').get(operation,stage);
     if (!row && conf.thresholdUsd !== null) emit(`Estimating cost for ${operation} / ${stage}`);
-    const e = row ? JSON.parse(row.estimate_json) : forecast(desc || descriptor(operation,stage));
+    const current=desc || descriptor(operation,stage);
+    const e = saved && C.sameWorkload(saved,current) ? saved : forecast(current);
     if (e.operation !== operation || e.stage !== stage) throw Error(`cost stage for ${operation} is ${e.stage}, not ${stage}`);
-    const allowed = tx((d) => C.admit(d,e,conf,emit,start));
+    const {allowed,estimate} = tx((d) => {
+      const allowed=C.admit(d,e,conf,emit,start);
+      const estimate=d.prepare('SELECT estimate_json FROM cost_stages WHERE operation=? AND stage=?').get(operation,stage);
+      return {allowed,estimate};
+    });
     if (!allowed) throw new C.ApprovalRequired(operation,stage);
-    return JSON.parse(db().prepare('SELECT estimate_json FROM cost_stages WHERE operation=? AND stage=?').get(operation,stage).estimate_json);
+    return JSON.parse(estimate.estimate_json);
   }
   return { config, loc, scanLoc, parent, descriptor, forecast, harvest, ensure, observations };
 }

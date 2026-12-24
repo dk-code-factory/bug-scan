@@ -474,3 +474,51 @@ test('assessment ignores unavailable historical source while requiring its curre
     assert.throws(()=>context.descriptor('scan-1','assessment'),{code:'COST_BLOB_UNAVAILABLE'});
   } finally { d.close(); }
 });
+
+test('preflight follows workload and model changes until the stage starts',()=>{
+  const {d,c}=contextFixture();
+  try {
+    const check=(spec,opts={})=>c.ensure(desc.operation,desc.stage,{desc:spec,...opts});
+    const small=check(desc,{flag:'off',start:false});
+    const large={...desc,units:desc.units*10};
+    assert.throws(()=>check(large,{flag:String(small.usd*2)}),{code:'COST_APPROVAL'});
+    const saved=()=>d.prepare('SELECT * FROM cost_stages').get();
+    assert.equal(JSON.parse(saved().estimate_json).units,large.units);
+    d.exec("UPDATE cost_stages SET status='approved',approved='now'");
+    const other={...large,model:'another'};
+    assert.throws(()=>check(other),{code:'COST_APPROVAL'});
+    assert.equal(saved().approved,null);
+    assert.equal(JSON.parse(saved().estimate_json).model,other.model);
+    const started=check(other,{flag:'off'});
+    assert.deepEqual(check(desc,{flag:'0'}),started);
+  } finally { d.close(); }
+});
+
+test('enabling a numeric threshold after an off preflight publishes the saved estimate once',()=>{
+  const d=database(), notices=[], e=C.estimate(desc,[],[],price);
+  try {
+    const emit=s=>notices.push(s);
+    C.admit(d,e,{thresholdUsd:null},emit,false);
+    for (let i=0;i<2;i++) assert.ok(C.admit(d,e,{thresholdUsd:e.usd},emit));
+    assert.equal(notices.length,1);
+    assert.equal(JSON.parse(d.prepare('SELECT threshold_json FROM cost_stages').get().threshold_json).thresholdUsd,e.usd);
+  } finally { d.close(); }
+});
+
+test('alternatives replay uses admission units while subsequent estimates learn from actual units',()=>{
+  const spec={...desc,operation:'job-1',mode:'perf',stage:'alternatives',units:1};
+  const unit=C.estimate(spec,[],[],price);
+  const {d,c,h}=contextFixture();
+  d.exec("CREATE TABLE stage_jobs(id INTEGER,status TEXT); INSERT INTO stage_jobs VALUES(1,'completed')");
+  h.jobDescriptor=()=>spec;
+  h.jobRows=(id,stage)=>stage===spec.stage?[{input_tokens:10,output_tokens:20,usd:8,started:'2026-01',ended:'2026-01'}]:[];
+  C.admit(d,C.estimate({...spec,units:2},[],[],price),{thresholdUsd:null},()=>{});
+  c.harvest();
+  const [row]=c.observations();
+  d.close();
+  assert.equal(row.units,1);
+  assert.equal(JSON.parse(row.payload_json).admissionUnits,2);
+  const result=C.replay([row,{...row,operation:'job-2',started:'2026-02',ended:'2026-02',payload_json:null}],price,unit.usd*1.5);
+  assert.equal(result.rows[0].approval,true);
+  assert.equal(result.rows[1].forecast,8);
+});
