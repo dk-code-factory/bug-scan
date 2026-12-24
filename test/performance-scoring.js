@@ -135,11 +135,11 @@ test('explicit source-operation models yield estimated scores without runtime me
   assert.throws(()=>evaluate(a),/assessed alternative missing requires a calculated score/);
 });
 test('deployed browser source can be scored under docs while documentation and test scopes are rejected',()=>{
-  for (const path of ['docs/app.js','docs/runtime.mjs','docs/view.ts','src/api/docs.go','src/api/docs.py']) {
+  for (const path of ['src/docs/render.go','docs/Search.vue','docs/app.js','docs/runtime.mjs','docs/view.ts','src/api/docs.go','src/api/docs.py']) {
     const a=assessment();for (const f of a.current.scope.functions) f.path=path;
     assert.ok(Number.isFinite(evaluate(a).score));
   }
-  for (const path of ['docs/README.md','src/docs.adoc','docs.markdown','docs.mdx','docs/app.test.js','docs/examples/app.js','fixtures/app.js','src/__tests__/parser.js','src/test_parser.py']) {
+  for (const path of ['docs/README.md','docs/guide.unknown','src/docs.adoc','docs.markdown','docs.mdx','docs/app.test.js','docs/examples/app.js','fixtures/app.js','src/__tests__/parser.js','src/test_parser.py']) {
     const a=assessment();a.current.scope.functions[0].path=path;
     assert.throws(()=>evaluate(a),/non-production/);
   }
@@ -191,4 +191,13 @@ test('historical overlap pairs remain separate findings with their shared proven
   assert.deepEqual(sorted.map((r)=>r.id),[101,117,192,213]);
   const exported=JSON.parse(V.list(sorted,'json'));
   for (const pair of pairs) assert.deepEqual(exported.find((r)=>r.id===pair[0]).overlap,exported.find((r)=>r.id===pair[1]).overlap);
+});
+
+test('area IDs win over colliding names and lists tolerate spaces',()=>{
+  const rows=[
+    {id:1,area_ids:['query'],components:['driver']},
+    {id:2,area_ids:['proxy-query'],areas:[{name:'query'}],components:['proxy']},
+  ];
+  assert.deepEqual(V.select(rows,{area:'query'}),[rows[0]]);
+  assert.deepEqual(V.select(rows,{area:'query, proxy-query',component:'driver, proxy'}),rows);
 });

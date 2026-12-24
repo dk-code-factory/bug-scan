@@ -2636,6 +2636,32 @@ test('initial cancellation does not adopt an unrelated reused child PID (#83)', 
   }
 });
 
+test('stopped init rounds count toward the replacement limit', t=>{
+  const f=fixture(t);
+  f.run(['init','start','--models','opus','--efforts','low','--sizes','8']);
+  for(let n=0;n<2;n++){
+    f.exec("UPDATE scans SET status='stopped' WHERE status='active'");
+    assert.match(f.run(['init','next',1]),n===0 ? /^NEXT /m : /^DONE/m);
+  }
+  assert.equal(f.sql('SELECT COUNT(*) n FROM scans')[0].n,2);
+  assert.equal(f.sql('SELECT status FROM calibrations')[0].status,'failed');
+});
+
+test('simultaneous standalone calibration decisions create only one next round',async t=>{
+  const f=fixture(t,{'src/a.js':'// fixture\n'.repeat(6000)});
+  f.run(['calibrate','start','--model','opus','--medium','8']);
+  f.drain(1);
+  const next=()=>new Promise((resolve,reject)=>{
+    const child=spawn(process.execPath,[CLI,'calibrate','next','1'],{cwd:f.repo,env:f.env});
+    let err='';child.stderr.on('data',data=>{err+=data;});
+    child.on('error',reject);
+    child.on('exit',code=>code===0 ? resolve() : reject(Error(err)));
+  });
+  await Promise.all([next(),next()]);
+  assert.equal(f.sql("SELECT COUNT(*) n FROM scans WHERE status='active'")[0].n,1);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM scans')[0].n,2);
+});
+
 test('standalone calibration preserves live claims across decision calls (#93)', (t) => {
   const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(6000) });
   f.run(['calibrate', 'start', '--model', 'opus', '--medium', '8']);

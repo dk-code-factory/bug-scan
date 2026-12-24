@@ -2112,6 +2112,7 @@ test('benchmark measurement counts distinguish unresolved retention from a losin
       '$.preferred',null) WHERE scan_id=${lost.scan_id}`);
   const report=JSON.parse(f.run(['perf','benchmark','report','--json']));
   const quality=trial=>report.trials.find(r=>r.scan===trial.scan_id).alternative_quality;
+  assert.equal(report.trials.find(r=>r.scan===unresolved.scan_id).assessed_findings,0);
   assert.equal(quality(unresolved).preferred,1);
   assert.equal(quality(unresolved).measurement_recommended,1);
   assert.equal(quality(lost).preferred,0);
@@ -2130,4 +2131,83 @@ test('follow-up review cannot replace a completed benchmark assessment or change
   const after=report();
   assert.equal(after.complete,true);
   assert.deepEqual(after.trials[0],trial);
+});
+
+test('an excluded target cannot schedule a perspective on another target in its file',()=>{
+  const items=[{path:'src/a.js'}], components=P.STRATEGIES.map(strategy=>({strategy}));
+  const targets=components.map((origin,i)=>({...items[0],selected:i===0,origins:[origin]}));
+  assert.deepEqual(P.reviewComponents(components,{targets},items),[components[0]]);
+});
+
+test('prepared repeats keep the original area selection and chunks',t=>{
+  const f=fixture(t); f.profile(); const id=f.start(), p=plan();
+  p.targets.push({id:'bg',path:'src/b.js',function:'background',start:1,end:1,hotness:'daily',confidence:.5});
+  p.paths.push({id:'bg',operation:'refresh',frequency:'daily',kind:'background',nodes:['bg'],edges:[]});
+  p.areas.push({id:'bg',name:'Refresh',description:'Refresh context',component:'proxy',paths:['bg'],related_paths:[]});
+  f.apply(id,p); f.run(['run',id]);
+  const replay=Number(f.run(['repeat',id]).match(/^scan (\d+)/m)[1]);
+  const chunks=()=>f.sql('SELECT id,state,items_json FROM chunks WHERE scan_id=?',replay);
+  const before=chunks();
+  const result=f.cmd(['resume','--scan',replay,'--hot-paths','request','--json']);
+  assert.match(JSON.parse(result.stdout).error.message,/frozen/);
+  assert.deepEqual(chunks(),before);
+  assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=?',replay)[0].plan_json,f.sql('SELECT plan_json FROM scans WHERE id=?',id)[0].plan_json);
+});
+
+test('ordinary performance scans skip prepared benchmark trials',t=>{
+  const f=fixture(t);f.profile();const trial=f.start();f.trial(trial);
+  const ordinary=f.start();
+  assert.notEqual(ordinary,trial);
+  assert.equal(f.start(),ordinary);
+});
+
+test('a late assessment cannot reopen pending legacy work after stop',t=>{
+  const f=fixture(t);f.profile();const id=f.start();f.apply(id);
+  f.submit(id,f.claim(id),[candidate,{...candidate,category:'allocation',title:'Repeated allocation per item'}]);
+  const claim=()=>f.run(['perf','assessment-claim',id,'--owner','external']).trim();
+  const finding=Number(claim().match(/ASSESSMENT (\d+)/)[1]);
+  f.run(['stop','--scan',id]);
+  f.run(['perf','assessment-submit',id,finding,'--owner','external'],assessment());
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?',id)[0].status,'stopped');
+  assert.equal(claim(),'NONE');
+  f.run(['continue','--scan',id]);
+  assert.match(claim(),/^ASSESSMENT/);
+});
+
+test('archived trial assessments stay complete through an inconclusive follow-up',t=>{
+  const f=fixture(t);f.profile();const id=f.start();f.trial(id);f.apply(id);
+  f.submit(id,f.claim(id),[candidate,{...candidate,category:'allocation',title:'Repeated allocation per item'}]);
+  const claim=()=>Number(f.run(['perf','assessment-claim',id,'--owner','external']).match(/ASSESSMENT (\d+)/)[1]);
+  const submit=finding=>f.run(['perf','assessment-submit',id,finding,'--owner','external'],assessment());
+  const first=claim();submit(first);
+  f.run(['advance','--scan',id,'--ids',first,'--to','review','--json'],null,{FAKE_PERF_INCONCLUSIVE:'1'});
+  assert.deepEqual(JSON.parse(f.run(['perf','findings','--scan',id,'--confirmation','inconclusive','--json'])).map(r=>r.id),[first]);
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?',id)[0].status,'active');
+  submit(claim());
+  assert.equal(f.sql('SELECT status FROM scans WHERE id=?',id)[0].status,'done');
+});
+
+test('queued ensemble passes lose admission when the chunk is reclaimed',async t=>{
+  const f=fixture(t), x=ensembleFixture(f), id=f.start('ensemble');
+  f.run(['run',id,'--discovery-only'],null,x.env);
+  const chunk=f.claim(id), d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  t.after(()=>d.close());
+  const scan=d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+  const items=JSON.parse(d.prepare('SELECT items_json FROM chunks WHERE id=?').get(chunk).items_json);
+  const checks=[];
+  let unblock;
+  const gate=new Promise(resolve=>{unblock=resolve;});
+  const p=P.create({db:()=>d,stateDir:()=>f.dir,specHash:()=> 'fixture',recoverSubmission:()=>null,
+    scanSpec:()=>JSON.parse(d.prepare('SELECT spec_json FROM review_profiles WHERE id=?').get(scan.profile_id).spec_json),
+    lsTree:()=>items,catBlob:()=>source,
+    agentCall:async({ctx,submission})=>{
+      const before=ctx.ownsWork?.();
+      await gate;
+      checks.push([before,ctx.ownsWork?.(),submission.tasks[0].owns()]);
+      return {ok:false,error:'lost ownership'};
+    }});
+  const running=p.reviewChunk(scan,chunk,{},p.reviewContext(scan,items),items.map(it=>it.path));
+  f.run(['continue','--scan',id,'--reclaim']);
+  unblock();await running;
+  assert.deepEqual(checks,Array(4).fill([true,false,false]));
 });

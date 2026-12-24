@@ -1,5 +1,6 @@
 'use strict';
 const TEST_PAT = require('./test-path');
+const CODE_EXT = require('./code-extensions');
 const DOC_EXT = require('./documentation-extensions');
 const {extname} = require('node:path/posix');
 
@@ -49,8 +50,7 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
     text(f.function,'complete function name');
     const ext = extname(f.path).toLowerCase();
     const documentation = /(^|\/)docs\//.test(f.path) || DOC_EXT.has(ext) || ext === '.mdx';
-    const executableDocumentation = /\.(?:[cm]?js|jsx|tsx?)$/.test(f.path);
-    if (TEST_PAT.test(f.path) || /(^|\/)(tests?|benches|examples|fixtures)(\/|\.)|(?:[._-](?:test|spec)\.)/.test(f.path) || documentation && !executableDocumentation) throw Error('LOC scope must exclude non-production content');
+    if (TEST_PAT.test(f.path) || /(^|\/)(tests?|benches|examples|fixtures)(\/|\.)|(?:[._-](?:test|spec)\.)/.test(f.path) || documentation && !CODE_EXT.has(ext)) throw Error('LOC scope must exclude non-production content');
     const lines = read(f.path);
     if (!Number.isInteger(f.start) || !Number.isInteger(f.end) || f.start < 1 || f.end < f.start || f.end > lines.length) throw Error('invalid LOC function range');
     const prior = ranges.get(f.path) || [];

@@ -127,14 +127,7 @@ const DISMISSED_PER_FILE = 8;
 
 // ------------------------------------------------------------ classification
 
-const CODE_EXT = new Set([
-  '.py', '.pyi', '.pyx', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.go', '.rs',
-  '.java', '.kt', '.kts', '.scala', '.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.hxx',
-  '.hh', '.ipp', '.inl', '.cs', '.rb', '.php', '.swift', '.m', '.mm', '.sh', '.bash', '.zsh',
-  '.pl', '.pm', '.lua', '.r', '.jl', '.ex', '.exs', '.erl', '.hrl', '.hs', '.ml', '.mli',
-  '.dart', '.vue', '.svelte', '.sql', '.zig', '.nim', '.groovy', '.clj', '.cljs', '.fs',
-  '.d', '.cu', '.cuh', '.asm', '.s', '.S',
-]);
+const CODE_EXT = require('./lib/code-extensions');
 const BUILD_NAMES = new Set(['makefile', 'dockerfile', 'cmakelists.txt', 'rakefile',
   'justfile', 'meson.build', 'build.gradle', 'configure.py', 'setup.py', 'build.rs']);
 const CONFIG_EXT = new Set(['.yml', '.yaml', '.toml', '.ini', '.cfg', '.conf', '.json',
@@ -2766,7 +2759,7 @@ function initEnsure(cal, sizeKb, sc, run) {
   for (const n of initNeeds(cal, sizeKb)) {
     const same = sc.rounds.filter((r) => sameRound(r, cal, n, sizeKb));
     if (same.some((r) => r.status === 'done' || r.status === 'active')) continue;
-    if (same.filter((r) => r.status === 'failed').length >= 2) return `batch ${n.batch.toUpperCase()} rounds at ${sizeKb}KB failed twice — reviewers did not run`;
+    if (same.filter((r) => ['failed','stopped'].includes(r.status)).length >= 2) return `batch ${n.batch.toUpperCase()} rounds at ${sizeKb}KB failed or stopped twice — reviewers did not run`;
     const r = initRound(cal, n.batch, sizeKb);
     sc.rounds.push({ id: r.scanId, cal, batch: n.batch, size: sizeKb, layout: n.layout || null, status: 'active', retried: false });
     run.push(r.scanId);
@@ -3300,40 +3293,55 @@ function cmdCalibrate(a) {
     return;
   }
   if (sub === 'next') {
-    if (cal.init_opts) die(`calibration ${cal.id} is a candidate of init ${cal.init_id} — \`init next ${cal.init_id}\``);
-    if (cal.status !== 'running') { out(`DONE chunk_kb=${cal.result_kb} (${cal.status})`); return; }
-    const last = d.prepare("SELECT * FROM scans WHERE kind='cal' AND cal_id=? ORDER BY id DESC LIMIT 1").get(cal.id);
-    if (last && last.status !== 'done') {
-      if (hasClaimedChunks(last.id)) { out(`WAIT calibration ${cal.id}: reviewers still hold chunks in scan ${last.id}`); return; }
-      // round did not finish (agents failed): retry the rest of it once, then give up on it
-      if (last.workflow_task !== 'retried') {
-        d.prepare("UPDATE scans SET workflow_task='retried', status='active' WHERE id=?").run(last.id);
-        const pk = tx(() => pack(getScan(last.id)));
-        if (pk.chunks) { out(`round ${JSON.parse(last.options_json).chunkKb}KB incomplete; retrying ${pk.chunks} chunk(s)`); out(calLine(cal, { scanId: last.id, workers: pk.chunks })); return; }
+    // A competing decision may create a fresh round while we wait for the write lock.
+    // Don't treat that round as an interrupted attempt and consume its retry.
+    const latest = d.prepare("SELECT * FROM scans WHERE kind='cal' AND cal_id=? ORDER BY id DESC LIMIT 1");
+    const expected = latest.get(cal.id);
+    return tx(() => {
+      const current = d.prepare('SELECT * FROM calibrations WHERE id=?').get(cal.id);
+      const last = latest.get(cal.id);
+      if (current.status === 'running' && (last?.id !== expected?.id || last?.workflow_task !== expected?.workflow_task)) {
+        out(`WAIT calibration ${cal.id}: another coordinator advanced the round`); return;
       }
-      setScanStatus(last.id, 'failed');
-    }
-    const dec = calNext(cal);
-    // a size whose rounds keep failing (reviewers never ran) cannot be measured: give up, keep defaults
-    const failedAt = dec.next ? d.prepare("SELECT COUNT(*) n FROM scans WHERE kind='cal' AND cal_id=? AND status='failed' AND json_extract(options_json,'$.chunkKb')=?").get(cal.id, dec.next).n : 0;
-    if (failedAt >= 2) {
-      const why = `rounds at ${dec.next}KB failed ${failedAt} times — reviewers did not run`;
-      d.prepare("UPDATE calibrations SET status='failed', decision=?, updated=? WHERE id=?").run(why, now(), cal.id);
-      out(`DONE chunk_kb=${cal.medium_kb} (calibration failed: ${why}; nothing saved)`);
-      return;
-    }
-    if (dec.next) {
-      const sc = calScores(cal).score;
-      out(`scores so far: ${[...sc.entries()].sort((x, y) => x[0] - y[0]).map(([k, v]) => `${k}KB=${v.toFixed(2)}`).join(' ')}; next ${dec.next}KB`);
-      out(calLine(cal, calRound(cal, dec.next)));
-      return;
-    }
-    d.prepare("UPDATE calibrations SET status='done', result_kb=?, decision=?, updated=? WHERE id=?").run(dec.done, dec.why, now(), cal.id);
-    cfgSet(`chunk_kb:${cal.model}`, dec.done);
-    out(`DONE chunk_kb=${dec.done} for model ${cal.model}: ${dec.why}`);
-    return;
+      return advanceCalibration(current, last);
+    });
   }
   die('usage: calibrate start --model m [--sample-kb 200] [--medium 40] [--profile p] | next [id] | status | set <model> <kb>');
+}
+
+function advanceCalibration(cal, last) {
+  const d = db();
+  if (cal.init_opts) die(`calibration ${cal.id} is a candidate of init ${cal.init_id} — \`init next ${cal.init_id}\``);
+  if (cal.status !== 'running') { out(`DONE chunk_kb=${cal.result_kb} (${cal.status})`); return; }
+  if (last && last.status !== 'done') {
+    if (hasClaimedChunks(last.id)) { out(`WAIT calibration ${cal.id}: reviewers still hold chunks in scan ${last.id}`); return; }
+    // round did not finish (agents failed): retry the rest of it once, then give up on it
+    if (last.workflow_task !== 'retried') {
+      d.prepare("UPDATE scans SET workflow_task='retried', status='active' WHERE id=?").run(last.id);
+      const pk = pack(getScan(last.id));
+      if (pk.chunks) { out(`round ${JSON.parse(last.options_json).chunkKb}KB incomplete; retrying ${pk.chunks} chunk(s)`); out(calLine(cal, { scanId: last.id, workers: pk.chunks })); return; }
+    }
+    setScanStatus(last.id, 'failed');
+  }
+  const dec = calNext(cal);
+  // a size whose rounds keep failing (reviewers never ran) cannot be measured: give up, keep defaults
+  const failedAt = dec.next ? d.prepare("SELECT COUNT(*) n FROM scans WHERE kind='cal' AND cal_id=? AND status='failed' AND json_extract(options_json,'$.chunkKb')=?").get(cal.id, dec.next).n : 0;
+  if (failedAt >= 2) {
+    const why = `rounds at ${dec.next}KB failed ${failedAt} times — reviewers did not run`;
+    d.prepare("UPDATE calibrations SET status='failed', decision=?, updated=? WHERE id=?").run(why, now(), cal.id);
+    out(`DONE chunk_kb=${cal.medium_kb} (calibration failed: ${why}; nothing saved)`);
+    return;
+  }
+  if (dec.next) {
+    const sc = calScores(cal).score;
+    out(`scores so far: ${[...sc.entries()].sort((x, y) => x[0] - y[0]).map(([k, v]) => `${k}KB=${v.toFixed(2)}`).join(' ')}; next ${dec.next}KB`);
+    out(calLine(cal, calRound(cal, dec.next)));
+    return;
+  }
+  d.prepare("UPDATE calibrations SET status='done', result_kb=?, decision=?, updated=? WHERE id=?").run(dec.done, dec.why, now(), cal.id);
+  cfgSet(`chunk_kb:${cal.model}`, dec.done);
+  out(`DONE chunk_kb=${dec.done} for model ${cal.model}: ${dec.why}`);
+  return;
 }
 
 // ------------------------------------------------------------------- verify
@@ -6848,7 +6856,7 @@ workers:   job batch|batch-status|plan|claim|submit|release job-N (structured na
            Full contract: skills/bugs/references/api.md
 Legacy compatibility commands follow:
 upgrade:   upgrade [--json]     (import all legacy code-scan cache data; source retained as backup)
-performance: perf scan [--profile p] [--detach] | perf findings [--confirmation pending,confirmed,rejected] [--recommendation assessed,retained,investigate,pending,rejected] [--min-loc N] [--max-loc N] [--sort loc] [--text s] [--scan s] [--format table|md|json|csv] [--out file] [--json]
+performance: perf scan [--profile p] [--detach] | perf findings [--confirmation pending,confirmed,rejected,inconclusive,all] [--recommendation assessed,retained,investigate,pending,rejected] [--min-loc N] [--max-loc N] [--sort loc] [--text s] [--scan s] [--format table|md|json|csv] [--out file] [--json]
            advanced filters: --impact high,medium,low --benefit-evidence static-work-reduction,modeled,measured,unknown
            perf show <id> [--scan s] [--json] | perf paths --scan s | perf benchmark start|continue|report [id]
            advanced profiles: profile register <name> --prompt performance --model m [--strategy entry-points|cost-centers|bidirectional|ensemble]
