@@ -540,7 +540,12 @@ function db() {
     DB.exec(`UPDATE submission_sessions SET scan_id=${recoveredScan} WHERE scan_id IS NULL AND ${recoveredScan} IS NOT NULL`);
   DIAGNOSTICS.migrate(DB);
   addCols('scans', [['profile_id', 'INTEGER'], ['label', 'TEXT'], ['run_json', 'TEXT']]);
-  addCols('findings', [['sync_triage', 'TEXT']]);
+  addCols('findings', [['sync_triage', 'TEXT'], ['manual_duplicate_of', 'INTEGER']]);
+  DB.exec(`CREATE TRIGGER IF NOT EXISTS findings_clear_duplicate AFTER UPDATE OF triage ON findings
+    WHEN NEW.triage!='duplicate' AND NEW.manual_duplicate_of IS NOT NULL
+    BEGIN
+      UPDATE findings SET manual_duplicate_of=NULL WHERE id=NEW.id;
+    END;`);
   addCols('findings', [['triage_reopen_version', 'INTEGER NOT NULL DEFAULT 0']]);
   DB.exec(`CREATE TRIGGER IF NOT EXISTS findings_triage_reopened AFTER UPDATE OF triage ON findings
     WHEN (NEW.triage='open' AND OLD.triage!='open')
@@ -2299,7 +2304,7 @@ function cmdSubmit(a) {
       const snippet = lineText(fr.blob_sha, f.line);
       let fp = sha1([...(performance ? ['performance'] : []), f.path, f.category, normTitle(f.discovery?.original_title ?? f.title), snippet, String(f.line)].join('\n'), 20);
       const decision=f.discovery?.duplicate_check;
-      const root=DUPLICATES.target(decision,roots);
+      const root=DUPLICATES.target(d,decision,roots);
       // Explicit decisions override both fingerprint collisions and fuzzy matches.
       // Never reclassify an existing report when recording a new duplicate.
       let ex;
@@ -2393,8 +2398,9 @@ function cmdSubmit(a) {
       d.prepare(`UPDATE findings SET gone_scan=? WHERE path=? AND gone_scan IS NULL AND blob_sha!=? AND last_scan<=?
         AND id NOT IN (SELECT finding_id FROM seen WHERE scan_id=?)
         AND id NOT IN (SELECT json_extract(o.payload_json,'$.discovery.duplicate_of')
-          FROM findings dup JOIN finding_observations o ON o.finding_id=dup.id
-          WHERE dup.path=? AND o.scan_id=? AND json_extract(o.payload_json,'$.discovery.duplicate_of') IS NOT NULL)
+          FROM findings dup JOIN seen x ON x.finding_id=dup.id JOIN finding_observations o USING(finding_id,scan_id)
+          JOIN scans later ON later.id=o.scan_id AND later.status!='deleted'
+          WHERE dup.path=? AND o.scan_id>=? AND json_extract(o.payload_json,'$.discovery.duplicate_of') IS NOT NULL)
         AND id IN (SELECT x.finding_id FROM seen x JOIN scans s ON s.id=x.scan_id WHERE s.profile_name=?)`).run(scanId, file, fr.blob_sha, scanId, scanId, file, scanId, scan.profile_name);
       d.prepare('INSERT OR REPLACE INTO reviewed VALUES(?,?,?,?,?)').run(fr.blob_sha, scan.profile_hash, file, scanId, now());
     }
@@ -4208,15 +4214,23 @@ function cmdSql(a) {
   emit(a.f.format === 'json' ? JSON.stringify(rows, null, 1) : text, a.f, rows.length, a.f.format === 'json' ? 1e9 : STDOUT_ROWS + 1);
 }
 
-const FINDING_FILTERS = ['severity', 'category', 'type', 'path', 'triage', 'confirmation', 'scan', 'profile', 'seen-by-all', 'not-seen-by', 'latest', 'text', 'unit', 'group', 'dupe-of', 'ids', 'reported', 'unreported', 'max-fix-loc', 'min-confidence'];
+const FINDING_FILTERS = ['severity', 'category', 'type', 'path', 'triage', 'confirmation', 'scan', 'profile', 'seen-by-all', 'not-seen-by', 'latest', 'text', 'unit', 'group', 'dupe-of', 'ids', 'reported', 'unreported', 'max-fix-loc', 'min-confidence', 'stale', 'no-stale', 'gone', 'primary-only'];
 function hasFindingFilter(f) { return FINDING_FILTERS.some((k) => f[k] !== undefined); }
 
 function selectIds(a) {
   const ids = a.pos.filter((x) => /^\d+(,\d+)*$/.test(x)).flatMap((x) => x.split(',').map(Number));
-  if (ids.length) return ids;
-  const hasFilter = hasFindingFilter(a.f);
-  if (!hasFilter) die('give finding ids or filter flags');
-  return loadFindings(a.f).map((r) => r.id);
+  if (!hasFindingFilter(a.f)) {
+    if (!ids.length) die('give finding ids or filter flags');
+    const exists = db().prepare('SELECT 1 FROM findings WHERE id=?');
+    const missing = ids.filter(id => !exists.get(id));
+    if (missing.length) die(`no finding ${missing.map(id => '#' + id).join(' ')}`);
+    return ids;
+  }
+  if (ids.length && a.f.ids !== undefined) die('give positional finding ids or --ids, not both');
+  const filters = ids.length ? { ...a.f, ids: ids.join(',') } : a.f;
+  const rows = loadFindings(filters);
+  STAGES.checkSelection(filters.ids, rows);
+  return rows.map((r) => r.id);
 }
 
 function cmdTriage(a) {
@@ -4233,9 +4247,9 @@ function cmdTriage(a) {
   }
   const note = [of !== null ? `duplicate of #${of}` : null, a.f.note].filter(Boolean).join(': ') || null;
   tx((d) => {
-    const st = d.prepare(`UPDATE findings SET triage=?, sync_triage=NULL, note=CASE WHEN ? IS NULL THEN note ELSE
+    const st = d.prepare(`UPDATE findings SET triage=?, sync_triage=NULL, manual_duplicate_of=COALESCE(?,manual_duplicate_of), note=CASE WHEN ? IS NULL THEN note ELSE
       COALESCE(note || char(10), '') || ? END, updated=? WHERE id=?`);
-    for (const id of ids) st.run(state, note, note, now(), id);
+    for (const id of ids) st.run(state, of, note, note, now(), id);
     if (of !== null) {
       const members = [of, ...ids];
       const siblings = d.prepare(`SELECT finding_id FROM dupe_groups WHERE group_id IN
@@ -4508,6 +4522,34 @@ function scanFileStats(id) {
     SUM(CASE WHEN state='reviewed' THEN bytes ELSE 0 END) rb FROM files WHERE scan_id=?`).get(id);
 }
 
+// Rebuild source fields while the surviving seen links and reports are available.
+// Other profiles contribute sightings, but only the owning lineage updates the source.
+function restoreSharedFindings(d, removed) {
+  const shared = d.prepare(`SELECT f.id, f.profile_name FROM findings f JOIN seen x ON x.finding_id=f.id
+    WHERE x.scan_id=? AND EXISTS (SELECT 1 FROM seen y WHERE y.finding_id=f.id AND y.scan_id!=?)`).all(removed.id, removed.id);
+  const history = d.prepare(`SELECT s.id, s.profile_name FROM seen x JOIN scans s ON s.id=x.scan_id
+    WHERE x.finding_id=? AND x.scan_id!=? ORDER BY s.id`);
+  const restore = d.prepare(`UPDATE findings SET first_scan=?, last_scan=?, profile_name=?, commit_sha=?, blob_sha=?,
+    line=?, end_line=?, snippet=?, unit=?, category=COALESCE(?,category), title=COALESCE(?,title), detail=?, evidence=?, confidence=?,
+    severity=CASE WHEN severity_locked THEN severity ELSE COALESCE(?,severity) END,
+    type=CASE WHEN type_locked THEN type ELSE ? END, updated=? WHERE id=?`);
+  for (const f of shared) {
+    const scans = history.all(f.id, removed.id);
+    const owner = scans.some(s => s.profile_name === f.profile_name) ? f.profile_name : scans[0].profile_name;
+    const lineage = scans.filter(s => s.profile_name === owner);
+    const original = stages.observe(getScan(lineage[0].id), f.id);
+    let latest = original;
+    for (const scan of lineage.slice(1)) {
+      const report = stages.observe(getScan(scan.id), f.id);
+      latest = { ...report, detail: report.detail ?? latest.detail, evidence: report.evidence ?? latest.evidence,
+        confidence: report.confidence ?? latest.confidence };
+    }
+    restore.run(scans[0].id, scans.at(-1).id, owner, latest.commit_sha, latest.blob_sha,
+      latest.line, latest.end_line, latest.snippet, original.unit, original.category, original.title,
+      latest.detail, latest.evidence, latest.confidence, latest.severity, latest.type, now(), f.id);
+  }
+}
+
 function cmdScans(a) {
   const sub = a.pos[0] && !/^\d+$/.test(a.pos[0]) ? a.pos[0] : 'list';
   const d = db();
@@ -4596,7 +4638,12 @@ function cmdScans(a) {
       if (donor) die(`scan ${s.id} supplies unchanged files to scan ${donor.scan_id} — remove the dependent scan first`);
       const only = d.prepare(`SELECT f.* FROM findings f WHERE f.id IN (SELECT finding_id FROM seen WHERE scan_id=?)
       AND NOT EXISTS (SELECT 1 FROM seen x WHERE x.finding_id=f.id AND x.scan_id!=?)`).all(s.id, s.id);
-      const worked = (f) => f.triage !== 'open' || f.confirmation || f.note || f.fix_loc !== null || f.type_locked || f.severity_locked || f.dupe_lock ||
+      // A discovery duplicate remains triaged even when its only scan becomes a deleted stub.
+      const referenced = new Set(d.prepare(`SELECT DISTINCT json_extract(o.payload_json,'$.discovery.duplicate_of') target
+        FROM findings dup JOIN seen x ON x.finding_id=dup.id JOIN finding_observations o USING(finding_id,scan_id)
+        WHERE dup.triage='duplicate' AND (x.scan_id!=? OR NOT EXISTS
+          (SELECT 1 FROM seen y WHERE y.finding_id=dup.id AND y.scan_id!=?))`).all(s.id, s.id).map(r => r.target));
+      const worked = (f) => referenced.has(f.id) || f.triage !== 'open' || f.confirmation || f.note || f.fix_loc !== null || f.type_locked || f.severity_locked || f.dupe_lock ||
         d.prepare('SELECT 1 FROM filings WHERE finding_id=?').get(f.id) || d.prepare('SELECT 1 FROM dupe_groups WHERE finding_id=? AND manual=1').get(f.id);
       const keep = only.filter(worked), drop = only.filter((f) => !worked(f));
       if (a.f['dry-run']) return { keep, drop };
@@ -4611,8 +4658,10 @@ function cmdScans(a) {
       // groups that lost members: re-pick the primary, drop the ones left with a single finding
       for (const g of groups) cleanupGroup(g);
       // findings other scans also reported keep their rows; this scan's own reports of them go
+      restoreSharedFindings(d, s);
       if (keep.length) del(`DELETE FROM seen WHERE scan_id=? AND finding_id NOT IN (${keep.map(() => '?').join(',')})`, s.id, ...keep.map((f) => f.id));
       else del('DELETE FROM seen WHERE scan_id=?', s.id);
+      del('DELETE FROM finding_observations WHERE scan_id=? AND finding_id NOT IN (SELECT finding_id FROM seen WHERE scan_id=?)', s.id, s.id);
       for (const table of ['perf_details', 'perf_alternatives']) del(`DELETE FROM ${table} WHERE scan_id=? AND finding_id NOT IN (SELECT finding_id FROM seen WHERE scan_id=?)`, s.id, s.id);
       del('UPDATE findings SET gone_scan=NULL WHERE gone_scan=?', s.id);
       const chunks = d.prepare('SELECT id FROM chunks WHERE scan_id=?').all(s.id);
@@ -5012,8 +5061,9 @@ function cmdDupes(a) {
 
 function setPrimary(gid) {
   const d = db();
-  const rows = d.prepare('SELECT f.id, f.severity, f.confidence FROM dupe_groups g JOIN findings f ON f.id=g.finding_id WHERE g.group_id=?').all(gid);
-  rows.sort((x, y) => SEV_RANK[y.severity] - SEV_RANK[x.severity] || (y.confidence || 0) - (x.confidence || 0) || x.id - y.id);
+  const rows = d.prepare('SELECT f.id, f.severity, f.confidence, f.triage FROM dupe_groups g JOIN findings f ON f.id=g.finding_id WHERE g.group_id=?').all(gid);
+  rows.sort((x, y) => Number(x.triage === 'duplicate') - Number(y.triage === 'duplicate')
+    || SEV_RANK[y.severity] - SEV_RANK[x.severity] || (y.confidence || 0) - (x.confidence || 0) || x.id - y.id);
   d.prepare('UPDATE dupe_groups SET is_primary=0 WHERE group_id=?').run(gid);
   if (rows.length) d.prepare('UPDATE dupe_groups SET is_primary=1 WHERE finding_id=?').run(rows[0].id);
 }

@@ -7,12 +7,18 @@ const instructions = [
   'or {"answer":"no"} if none match. Use the supplied ref exactly. Keep all candidates in order.',
 ].join(' ');
 
+// A split locks an ungrouped finding. A manual merge locks membership while
+// still allowing new reports to join the existing group.
+const canGroup = `(dupe_lock=0 OR EXISTS (
+  SELECT 1 FROM dupe_groups WHERE finding_id=findings.id AND manual=1
+))`;
+
 // Query under the submit transaction, including on retries. A concurrent reviewer
 // may have committed a matching file while this worker was considering its reply.
 function comparisons(db, rows, originals) {
   const byLine=new Map(), result=[];
   const lookup=db.prepare(`SELECT 'finding:'||id ref,title,detail,evidence FROM findings
-    WHERE path=? AND line=? AND gone_scan IS NULL AND triage IN ('open','confirmed')
+    WHERE path=? AND line=? AND ${canGroup} AND gone_scan IS NULL AND triage IN ('open','confirmed')
       AND COALESCE(type,'')!='performance' ORDER BY id`);
   for (const [index,row] of rows.entries()) {
     if (row.line==null) continue;
@@ -39,10 +45,12 @@ function validate(item, answer, reject) {
 
 // Earlier candidates have already resolved their own target. Reuse that root
 // instead of building chains of duplicate findings.
-function target(decision, roots) {
+function target(db, decision, roots) {
   if (decision?.answer!=='yes') return null;
   const [kind,id]=decision.of.split(':');
-  return kind==='finding' ? Number(id) : roots[Number(id)];
+  const root=kind==='finding' ? Number(id) : roots[Number(id)];
+  // An earlier candidate can resolve to a locked finding via fingerprint or fuzzy reuse.
+  return db.prepare(`SELECT 1 FROM findings WHERE id=? AND ${canGroup}`).get(root) ? root : null;
 }
 
 function reusable(db, id, root, scanId) {

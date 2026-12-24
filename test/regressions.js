@@ -3393,6 +3393,125 @@ for (const historical of [false,true]) test(`matched bug submissions preserve th
   assert.equal(saved.commit_sha,f.sql('SELECT commit_sha FROM scans WHERE id=?',scan)[0].commit_sha);
 });
 
+test('finding edits reject partial explicit selections before any writes', t => {
+  const f=fixture(t); f.profile(); const first=f.start(); f.drain(first,[bug]);
+  const next=f.start('p',['--force']); f.drain(next,[{...bug,category:'leak',title:'resource leak'}]);
+  const before=f.sql('SELECT * FROM findings ORDER BY id');
+  assert.equal(before.length,2);
+  for (const args of [['update','--triage','fixed'],['confirm','confirmed'],['retype','other']]) {
+    for (const selection of [['--scan',first,'--ids','1,2'],['--ids','1,999']]) {
+      const result=f.cmd(['findings',...args,...selection,'--json']);
+      assert.notEqual(result.status,0);
+      assert.equal(JSON.parse(result.stdout).error.code,'invalid_selection');
+    }
+  }
+  assert.notEqual(f.cmd(['triage','1,999','--set','fixed']).status,0);
+  assert.deepEqual(f.sql('SELECT * FROM findings ORDER BY id'),before);
+});
+
+test('forced retyping honors each standalone stale, gone and primary filter', t => {
+  const f=fixture(t); f.profile(); f.drain(f.start(),[bug,{...bug,title:'separate finding'}]);
+  f.run(['dupes','merge',1,2]);
+  f.exec("UPDATE findings SET blob_sha='changed' WHERE id=2");
+  for (const [flag,expected] of [['--stale',2],['--no-stale',1],['--primary-only',1],['--gone',2]]) {
+    f.exec("UPDATE findings SET type='other'");
+    if (flag==='--gone') f.exec('UPDATE findings SET gone_scan=1 WHERE id=2');
+    f.run(['findings','retype','--auto','--force',flag]);
+    assert.deepEqual(f.sql("SELECT id FROM findings WHERE type='logic'").map(r=>r.id),[expected],flag);
+  }
+});
+
+test('manual duplicate status preserves the selected target independently of primary ranking', t => {
+  const f=fixture(t); f.profile(); const scan=f.start();
+  f.drain(scan,[bug,{...bug,severity:'low',title:'target'},{...bug,severity:'medium',title:'sibling'}]);
+  f.run(['findings','update','--ids',1,'--triage','duplicate','--of',2]);
+  const primary=()=>f.sql('SELECT finding_id FROM dupe_groups WHERE is_primary=1')[0].finding_id;
+  assert.equal(primary(),2);
+  f.run(['dupes','merge',1,2,3]);
+  assert.equal(primary(),3);
+  f.run(['findings','update','--ids',1,'--triage','duplicate','--note','further evidence']);
+  assert.match(f.run(['findings','list','--scan',scan]),/duplicate of #2/);
+  assert.deepEqual(JSON.parse(f.run(['status','--scan',scan,'--json'])).duplicates,[{findingId:1,duplicate_of:2}]);
+  f.run(['triage',1,'--set','open']);
+  assert.equal(f.sql('SELECT manual_duplicate_of FROM findings WHERE id=1')[0].manual_duplicate_of,null);
+});
+
+test('removing a shared observation restores surviving source fields and keeps locks', t => {
+  const f=fixture(t); f.profile(); const first=f.start();
+  f.drain(first,[{...bug,detail:'original',evidence:'earlier',confidence:0.4}]);
+  const read=()=>f.sql('SELECT first_scan,last_scan,commit_sha,blob_sha,line,snippet,detail,evidence,confidence,severity FROM findings')[0];
+  const original=read();
+  f.write('src/a.js','// moved\nfunction a() { return 1; }\n'); f.commit();
+  const second=f.start(); f.drain(second,[{...bug,line:2,severity:'low',detail:'new',evidence:'later',confidence:0.9}]);
+  assert.equal(read().last_scan,second);
+  f.run(['retype',1,'--set','other','--note','keep this']);
+  f.run(['scans','rm',second]);
+  assert.deepEqual(read(),original);
+  const row=f.sql('SELECT type,note FROM findings')[0];
+  assert.equal(row.type,'other'); assert.match(row.note,/keep this/);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM finding_observations WHERE scan_id=?',second)[0].n,0);
+});
+
+test('removing the original profile transfers shared source fields to the surviving lineage', t => {
+  const f=fixture(t); f.profile(); f.profile('other'); const first=f.start(); f.drain(first,[bug]);
+  f.write('src/a.js','// moved\nfunction a() { return 1; }\n'); const commit=f.commit();
+  const second=f.start('other',['--force']); f.drain(second,[{...bug,line:2,detail:'survivor',severity:'low'}]);
+  f.run(['confirm',1,'--set','confirmed','--set-severity','medium']);
+  f.run(['scans','rm',first]);
+  const row=f.sql('SELECT * FROM findings')[0];
+  assert.equal(row.first_scan,second); assert.equal(row.last_scan,second);
+  assert.equal(row.profile_name,'other'); assert.equal(row.line,2);
+  assert.equal(row.commit_sha,commit); assert.equal(row.detail,'survivor');
+  assert.equal(row.severity,'medium'); assert.equal(row.confirmation,'confirmed');
+});
+
+test('late clean reviews and scan removal preserve a newer discovery duplicate target', t => {
+  const f=fixture(t); f.profile(); const first=f.start(); f.drain(first,[bug]);
+  f.write('src/a.js','function a() { return 1; }\n// modified\n'); f.commit();
+  const clean=f.start(), newer=Number(f.run(['repeat',clean]).match(/^scan (\d+)/m)[1]);
+  const chunk=Number(f.run(['claim',newer]).match(/^CHUNK (\d+)/)[1]);
+  const submit=['submit',newer,chunk,'--file','src/a.js','--reassess'];
+  const row={...bug,severity:'low',detail:'matched trigger',severity_justification:'Limited impact.'};
+  assert.equal(JSON.parse(f.run(submit,[row])).duplicate_checks[0].matches[0].ref,'finding:1');
+  f.run(submit,[{...row,duplicate_check:{answer:'yes',of:'finding:1',explanation:'same trigger'}}]);
+  f.drain(newer); f.drain(clean);
+  const visible=()=>f.sql("SELECT id FROM findings WHERE gone_scan IS NULL AND triage='open'").map(r=>r.id);
+  assert.deepEqual(visible(),[1]);
+  f.run(['scans','rm',first]);
+  assert.deepEqual(visible(),[1]);
+  assert.deepEqual(JSON.parse(f.run(['status','--scan',newer,'--json'])).duplicates,[{findingId:2,duplicate_of:1}]);
+});
+
+test('discovery still compares and links reports to a manually merged primary', t => {
+  const f=fixture(t,{'src/a.js':'function a() { return 1; }\nfunction b() { return 2; }\n'});
+  f.profile(); f.drain(f.start(),[bug,{...bug,line:2,title:'second report'}]);
+  f.run(['dupes','merge',1,2]);
+  const scan=f.start('p',['--force']), chunk=Number(f.run(['claim',scan]).match(/^CHUNK (\d+)/)[1]);
+  const args=['submit',scan,chunk,'--file','src/a.js','--reassess'];
+  const row={...bug,severity:'low',detail:'same line',severity_justification:'Limited impact.'};
+  const checks=JSON.parse(f.run(args,[row,row])).duplicate_checks;
+  assert.deepEqual(checks.map(c=>c.matches.map(m=>m.ref)),[['finding:1'],['finding:1','candidate:0']]);
+  f.run(args,[{...row,duplicate_check:{answer:'no'}},
+    {...row,duplicate_check:{answer:'yes',of:'finding:1',explanation:'same trigger'}}]);
+  assert.deepEqual(f.sql('SELECT finding_id FROM seen WHERE scan_id=? ORDER BY finding_id',scan).map(r=>r.finding_id),[3,4]);
+  const group=f.sql('SELECT * FROM dupe_groups ORDER BY finding_id');
+  assert.deepEqual(group.map(r=>r.finding_id),[1,2,4]);
+  assert.ok(group.every(r=>r.group_id===group[0].group_id));
+  assert.equal(group[0].is_primary,1);
+  assert.deepEqual(JSON.parse(f.run(['status','--scan',scan,'--json'])).duplicates,[{findingId:4,duplicate_of:1}]);
+});
+
+test('split findings stay excluded from direct and candidate discovery links', t => {
+  const f=fixture(t); f.profile(); f.drain(f.start(),[bug]); f.run(['dupes','split',1]);
+  const scan=f.start('p',['--force']), chunk=Number(f.run(['claim',scan]).match(/^CHUNK (\d+)/)[1]);
+  const args=['submit',scan,chunk,'--file','src/a.js','--reassess'];
+  const row={...bug,severity:'low',detail:'matched trigger',severity_justification:'Limited impact.'};
+  const checks=JSON.parse(f.run(args,[row,row])).duplicate_checks;
+  assert.deepEqual(checks.map(c=>c.matches.map(m=>m.ref)),[['candidate:0']]);
+  f.run(args,[row,{...row,duplicate_check:{answer:'yes',of:'candidate:0',explanation:'same trigger'}}]);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM dupe_groups WHERE finding_id=1')[0].n,0);
+});
+
 test('duplicate annotations join complete existing groups and retain sibling filing coverage', t => {
   const f=fixture(t); f.profile(); f.drain(f.start(),[bug,...['leak','integer','validation'].map(category=>({...bug,category,title:`separate ${category} finding`}))]);
   f.run(['dupes','merge',1,2]); f.run(['dupes','merge',3,4]); f.run(['link',2,'gh:acme/toy',99]);

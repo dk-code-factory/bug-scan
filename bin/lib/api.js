@@ -16,7 +16,7 @@ function create(h) {
     return {scanId:scan.id,type:isPerf(scan)?'perf':'bugs',commit:scan.commit_sha,status:scan.status,
       submissions:h.submissions.inspect({operation:`scan-${scan.id}`}),profile:scan.profile_name,files:db().prepare('SELECT state,COUNT(*) count FROM files WHERE scan_id=? GROUP BY state').all(scan.id),
       ...(isPerf(scan) ? {performance:h.perf.areas(scan)} : {
-        duplicates:db().prepare(`SELECT x.finding_id findingId,json_extract(o.payload_json,'$.discovery.duplicate_of') duplicate_of
+        duplicates:db().prepare(`SELECT x.finding_id findingId,COALESCE(f.manual_duplicate_of,json_extract(o.payload_json,'$.discovery.duplicate_of')) duplicate_of
           FROM seen x JOIN findings f ON f.id=x.finding_id LEFT JOIN finding_observations o USING(scan_id,finding_id)
           WHERE x.scan_id=? AND f.triage='duplicate' ORDER BY x.finding_id`).all(scan.id),
       }),
@@ -243,7 +243,8 @@ function create(h) {
   }
   function duplicateLabel(row) {
     if (row.triage!=='duplicate') return '';
-    return row.discovery?.duplicate_of ? 'duplicate of #'+row.discovery.duplicate_of : 'duplicate';
+    const target=row.manual_duplicate_of ?? row.discovery?.duplicate_of;
+    return target ? 'duplicate of #'+target : 'duplicate';
   }
   function print(result,f) {
     const format=f.format || (f.json?'json':null);

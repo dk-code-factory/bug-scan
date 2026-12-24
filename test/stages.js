@@ -654,6 +654,17 @@ for (const change of ['reported file','cited file','removed citation','renamed c
   });
 }
 
+test('fresh triage appends to earlier decisions and takes ownership from issue sync', t => {
+  const {f,id,ids:[finding]}=candidates(t,'bugs');
+  f.run(['findings','update','--ids',finding,'--triage','fixed','--note','Keep decision history']);
+  f.exec(`UPDATE findings SET sync_triage='gh:acme/toy#7' WHERE id=${finding}`);
+  finishTriage(f,id,finding,triageVerdict({verdict:'wontfix'}),'--rerun');
+  const row=f.sql('SELECT triage,note,sync_triage FROM findings WHERE id=?',finding)[0];
+  assert.equal(row.triage,'wontfix');
+  assert.equal(row.sync_triage,null);
+  assert.equal(row.note,'Keep decision history\nverified in pinned source');
+});
+
 test('bug triage skips explicit duplicates and reruns only explicitly selected IDs',t=>{
   const {f,id,ids}=candidates(t,'bugs'), [duplicate,finding]=ids;
   finishTriage(f,id,duplicate,triageVerdict());

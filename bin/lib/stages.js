@@ -788,7 +788,8 @@ function create(h) {
     const newer = db().prepare(`SELECT 1 FROM stage_tasks t JOIN stage_jobs j ON j.id=t.job_id
       WHERE t.finding_id=? AND t.stage='triage' AND t.id>? AND j.commit_sha=? LIMIT 1`).get(t.finding_id,t.id,j.commit_sha);
     if (newer) return;
-    db().prepare(`UPDATE findings SET triage=?,confirmation=?,severity=?,severity_locked=1,type=?,type_locked=1,fix_loc=?,note=?,updated=? WHERE id=?`)
+    db().prepare(`UPDATE findings SET triage=?,confirmation=?,severity=?,severity_locked=1,type=?,type_locked=1,fix_loc=?,
+      sync_triage=NULL,note=COALESCE(note || char(10),'') || ?,updated=? WHERE id=?`)
       .run(({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[result.verdict],
         result.verdict === 'real' ? 'confirmed' : result.verdict === 'unsure' ? null : 'not_confirmed',
         result.severity,result.type,result.fix_loc,result.note,now(),t.finding_id);
