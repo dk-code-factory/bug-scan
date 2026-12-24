@@ -3692,7 +3692,9 @@ test('Codex scan claims omit typeList while keeping performance type and triage 
       const c = await MCP.client(MCP.config('codex', process.argv.slice(2)));
       try {
         await c.request('tools/call', { name: 'submit_result', arguments: { result: {
-          verdict: 'real', severity: 'high', type: 'crash', fix_loc: 2, note: 'confirmed',
+          verdict: 'real', severity: 'low', severity_justification:'Only unsupported inputs fail.',
+          revised_title:'Mapping fails on invalid inputs', revised_detail:'Non-array inputs lack a map method.',
+          type: 'crash', fix_loc: 2, note: 'confirmed',
           evidence: [{ path: 'src/a.js', line: 1, quote: 'function request(items) { return items.map(cost); }' }],
           issue_search: {}, issues: [],
         } } });

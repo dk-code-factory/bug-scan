@@ -107,9 +107,15 @@ function create({db, tx, now = () => new Date().toISOString()}) {
         // Validators may normalize their input; idempotency hashes the original submission.
         const value=task.submit(structuredClone(payload));
         if (value && typeof value.then==='function') throw Error('submission handlers must be synchronous');
-        const row={id:crypto.randomUUID(),session_id:id,task_id:taskId,result_json:JSON.stringify(value ?? payload)};
-        db().prepare('INSERT INTO submission_receipts VALUES(?,?,?,?,?,?,?)').run(row.id,id,taskId,hash,JSON.stringify(payload),row.result_json,now());
-        result=receipt(row);
+        if (value?.status==='reassessment_required') {
+          const error={code:value.status,location:'result.reassessment',explanation:value.instructions,retryable:true,checklist:value.checklist,duplicate_checks:value.duplicate_checks,severity:value.severity};
+          db().prepare('UPDATE submission_tasks SET attempts=attempts-1,last_error_json=? WHERE session_id=? AND task_id=?').run(JSON.stringify(error),id,taskId);
+          result={...value,accepted:false,taskId};
+        } else {
+          const row={id:crypto.randomUUID(),session_id:id,task_id:taskId,result_json:JSON.stringify(value ?? payload)};
+          db().prepare('INSERT INTO submission_receipts VALUES(?,?,?,?,?,?,?)').run(row.id,id,taskId,hash,JSON.stringify(payload),row.result_json,now());
+          result=receipt(row);
+        }
         db().exec('RELEASE submission_result');
       } catch(e) {
         db().exec('ROLLBACK TO submission_result'); db().exec('RELEASE submission_result');
@@ -171,6 +177,8 @@ function create({db, tx, now = () => new Date().toISOString()}) {
       });
       const rejected=outcomes.find((outcome)=>!outcome.accepted);
       const retryable=st.state==='active' && st.tasks.some((t)=>!t.accepted && t.attempts<3 && t.error?.retryable!==false);
+      if (rejected && outcomes.every(o=>o.accepted || o.status==='reassessment_required'))
+        return {accepted:false,status:'reassessment_required',sessionId:id,outcomes,unresolved:st.unresolved};
       return {accepted:st.complete && !rejected,sessionId:id,outcomes,unresolved:st.unresolved,...(rejected && st.complete?{error:rejected.error}:st.complete?{}:{error:{code:'incomplete_submission',location:'result',explanation:'Correct rejected or missing tasks using these per-task outcomes.',retryable}})};
     } catch(e) {
       const result=rejection(e);

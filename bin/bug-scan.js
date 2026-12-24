@@ -30,6 +30,8 @@ const recovery = require('./lib/stage-recovery');
 const API = require('./lib/api');
 const SUBMISSIONS = require('./lib/submissions');
 const SCHEMAS = require('./lib/submission-schemas');
+const DISCOVERY = require('./lib/discovery-checklist');
+const DUPLICATES = require('./lib/discovery-duplicates');
 let SERVICE_ACTIVE = false;
 const DIAGNOSTICS = require('./lib/diagnostics');
 function packageVersion() {
@@ -325,7 +327,7 @@ function pathMatcher(spec) {
 const BOOL_FLAGS = new Set(['fallback', 'reclaim', 'close', 'no-dismissed', 'all-versions', 'retired', 'include-tests', 'force', 'no-plan', 'replan', 'now', 'all',
   'partial', 'latest', 'stale', 'no-stale', 'reported', 'unreported', 'primary-only', 'new',
   'ambiguous', 'dry-run', 'json', 'help', 'include-reported', 'include-stale', 'gone', 'include-gone', 'reset-scope', 'inline', 'rules', 'recheck',
-  'all-ready', 'rerun', 'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'full', 'uninstall', 'user', 'auto', 'list-other', 'matrix', 'allow-unsearched', 'no-preflight']);
+  'all-ready', 'rerun', 'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'full', 'uninstall', 'user', 'auto', 'list-other', 'matrix', 'allow-unsearched', 'reassess', 'no-preflight']);
 const MULTI_FLAGS = new Set(['include', 'exclude', 'only', 'force-path', 'path', 'severity',
   'category', 'triage', 'confirmation', 'sort', 'label', 'jira']);
 
@@ -534,6 +536,7 @@ function db() {
   };
   PERF.migrate(DB);
   STAGES.migrate(DB);
+  DISCOVERY.migrate(DB);
   const recoveredScan=`COALESCE(
     (SELECT scan_id FROM agent_runs WHERE submission_session_id=submission_sessions.id AND scan_id IS NOT NULL LIMIT 1),
     (SELECT scan_id FROM stage_jobs WHERE submission_sessions.operation='job-' || stage_jobs.id AND submission_sessions.stage IN ('triage','review','alternatives')))`;
@@ -2037,6 +2040,9 @@ function renderClaim(a, { scan, c, items }, codex) {
 
 /** Code (inline or as files to read) and the submit/reply instructions of a claimed chunk. */
 function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emitL, codex = false, performance = isPerf(scan) }) {
+  const reassess = !performance && scan.kind==='scan';
+  if (reassess) emitL(DISCOVERY.instructions);
+  const justification = reassess ? '"severity_justification":"...",' : '';
   const typeField = codex ? (performance ? '"type":"performance",' : '') : '"type":"<type>",';
   const typeAndCategory = codex
     ? 'category: your own short free-form tag (e.g. "nil-deref", "fd-leak").'
@@ -2049,9 +2055,9 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
         emitL(`Reply with exactly one JSON object, nothing before or after it, every key present:\n${keys}`);
       } else {
         emitL('== SUBMIT (once, after reviewing everything) ==');
-        emitL(`${cliPrefix()} submit ${scanId} ${c.id}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''} <<'EOF'\n${keys}\nEOF`);
+        emitL(`${cliPrefix()} submit ${scanId} ${c.id}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''}${reassess?' --reassess':''} <<'EOF'\n${keys}\nEOF`);
       }
-      emitL(`Each key maps to that file's confirmed findings: [] if none, else objects {"line":N,"end_line":N,"severity":"critical|high|medium|low",${typeField}"category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0}.`);
+      emitL(`Each key maps to that file's confirmed findings: [] if none, else objects {"line":N,"end_line":N,"severity":"critical|high|medium|low",${justification}${typeField}"category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0}.`);
       emitL(typeAndCategory);
     };
     const texts = items.map((it) => {
@@ -2091,7 +2097,7 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
     emitL(`- ${it.path}${rng}\n    read: ${how}`);
   }
   emitL('== SUBMIT (once per file/slice above, as soon as you finish it) ==');
-  emitL(`${cliPrefix()} submit ${scanId} ${c.id}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''} --file <path> [--slice <k>] <<'EOF'\n[ {"path":"...","line":N,"end_line":N,"severity":"critical|high|medium|low",${typeField}"category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0} ]\nEOF`);
+  emitL(`${cliPrefix()} submit ${scanId} ${c.id}${a.f.owner ? ` --owner ${shq(String(a.f.owner))}` : ''}${reassess?' --reassess':''} --file <path> [--slice <k>] <<'EOF'\n[ {"path":"...","line":N,"end_line":N,"severity":"critical|high|medium|low",${justification}${typeField}"category":"...","title":"...","detail":"...","evidence":"...","confidence":0.0-1.0} ]\nEOF`);
   emitL('Submit [] for a file with no confirmed issues.');
   emitL(typeAndCategory);
 }
@@ -2196,7 +2202,7 @@ function cmdSubmit(a) {
     tx(() => {
       for (const [k, v] of Object.entries(arr)) {
         const it = itemsByKey.get(k) || itemsByKey.get(k.replace(/^\.\//, ''));
-        cmdSubmit({ pos: [String(scanId), String(chunkId)], f: { file: it.path, slice: it.slice, owner: a.f.owner }, arr: v });
+        cmdSubmit({ pos: [String(scanId), String(chunkId)], f: { file: it.path, slice: it.slice, owner: a.f.owner, reassess:a.f.reassess }, arr: v });
       }
     });
     if (missing.length) out(`note: not submitted yet: ${missing.join(', ')}`);
@@ -2261,11 +2267,17 @@ function cmdSubmit(a) {
       throw new Error(`chunk ${chunkId} is no longer owned by this reviewer`);
     }
     if (!unresolvedChunkItems(scanId, [item], d).length) throw new Error(`${file} already submitted in chunk ${chunkId}`);
+    if (!performance && scan.kind==='scan') {
+      const key=item.slice===undefined ? file : file+'#'+item.slice;
+      const pending=DISCOVERY.review(d,chunk,key,clean,arr,a.f.reassess,die);
+      if (pending) return pending;
+    }
     const blobQ = d.prepare('SELECT blob_sha, unit FROM files WHERE scan_id=? AND path=?');
     // what this scan itself reported; the findings row is the merged record across scans
     const seenIns = d.prepare(`INSERT INTO seen(finding_id,scan_id,profile_id,severity,type,category,line,end_line,title,confidence)
       VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(finding_id,scan_id) DO NOTHING`);
-    const submittedCandidates = new Map();
+    const submittedCandidates = new Map(), roots=[], duplicates=[];
+    const lookup=d.prepare('SELECT id, triage, note, profile_name, last_scan, gone_scan FROM findings WHERE fingerprint=?');
     let added = 0, updated = 0;
     for (const f of clean) {
       if (scan.kind === 'cal') {
@@ -2279,9 +2291,28 @@ function cmdSubmit(a) {
       const fr = blobQ.get(scanId, f.path);
       if (!fr) throw new Error(`finding path ${f.path} is not a tracked file at the scanned commit`);
       const snippet = lineText(fr.blob_sha, f.line);
-      const fp = sha1([...(performance ? ['performance'] : []), f.path, f.category, normTitle(f.title), snippet, String(f.line)].join('\n'), 20);
-      const ex = d.prepare('SELECT id, triage, note, profile_name, last_scan, gone_scan FROM findings WHERE fingerprint=?').get(fp) ||
-        similarFinding(d, f, snippet, scanId);
+      let fp = sha1([...(performance ? ['performance'] : []), f.path, f.category, normTitle(f.discovery?.original_title ?? f.title), snippet, String(f.line)].join('\n'), 20);
+      const decision=f.discovery?.duplicate_check;
+      const root=DUPLICATES.target(decision,roots);
+      // Explicit decisions override both fingerprint collisions and fuzzy matches.
+      // Never reclassify an existing report when recording a new duplicate.
+      let ex;
+      if (decision) {
+        const base=root ? sha1(JSON.stringify(['duplicate',root]),20) : fp;
+        // A later scan may confirm the same duplicate with different wording.
+        // Reuse only that duplicate, never the primary or a manually split row.
+        for (let suffix=0; ; suffix++) {
+          fp=suffix ? sha1(JSON.stringify([base,suffix]),20) : base;
+          const match=lookup.get(fp);
+          if (!match) break;
+          if (root && match.triage==='duplicate' && DUPLICATES.reusable(d,match.id,root,scanId)) {
+            ex=match;
+            break;
+          }
+        }
+      } else {
+        ex=lookup.get(fp) || similarFinding(d, f, snippet, scanId);
+      }
       let findingId = ex?.id;
       if (ex && Math.max(ex.last_scan || 0, ex.gone_scan || 0) > scanId) {
         // Keep the historical observation without changing a newer scan's merged record.
@@ -2314,6 +2345,12 @@ function cmdSubmit(a) {
         seenIns.run(r.lastInsertRowid, scanId, scan.profile_id, f.severity, f.type, f.category, f.line, f.end_line, f.title, f.confidence);
         findingId = Number(r.lastInsertRowid);
         added++;
+      }
+      roots.push(root ?? findingId);
+      if (root) {
+        if (!ex) DUPLICATES.link(d,findingId,root,decision.explanation);
+        f.discovery.duplicate_of=root;
+        duplicates.push({findingId,duplicate_of:root});
       }
       if (!performance) {
         // Persist the submitted report before the merged finding can replace its source fields.
@@ -2349,7 +2386,10 @@ function cmdSubmit(a) {
       // only those found by this profile's lineage: another review profile looks for other things
       d.prepare(`UPDATE findings SET gone_scan=? WHERE path=? AND gone_scan IS NULL AND blob_sha!=? AND last_scan<=?
         AND id NOT IN (SELECT finding_id FROM seen WHERE scan_id=?)
-        AND id IN (SELECT x.finding_id FROM seen x JOIN scans s ON s.id=x.scan_id WHERE s.profile_name=?)`).run(scanId, file, fr.blob_sha, scanId, scanId, scan.profile_name);
+        AND id NOT IN (SELECT json_extract(o.payload_json,'$.discovery.duplicate_of')
+          FROM findings dup JOIN finding_observations o ON o.finding_id=dup.id
+          WHERE dup.path=? AND o.scan_id=? AND json_extract(o.payload_json,'$.discovery.duplicate_of') IS NOT NULL)
+        AND id IN (SELECT x.finding_id FROM seen x JOIN scans s ON s.id=x.scan_id WHERE s.profile_name=?)`).run(scanId, file, fr.blob_sha, scanId, scanId, file, scanId, scan.profile_name);
       d.prepare('INSERT OR REPLACE INTO reviewed VALUES(?,?,?,?,?)').run(fr.blob_sha, scan.profile_hash, file, scanId, now());
     }
     // chunk done when each of its items is covered
@@ -2363,9 +2403,15 @@ function cmdSubmit(a) {
     const cur = d.prepare('SELECT status FROM scans WHERE id=?').get(scanId).status;
     if (performance) perf.finalize(scanId);
     else if (!open && (cur === 'active' || cur === 'stopped')) setScanStatus(scanId, 'done');
-    return { added, updated, state, left: left.length };
+    return { added, updated, state, left: left.length, duplicates };
   });
+  if (res.status==='reassessment_required') {
+    out(JSON.stringify(res));
+    return res;
+  }
+  for (const dup of res.duplicates) out(`#${dup.findingId} duplicate of #${dup.duplicate_of}`);
   out(`ok: ${file} ${res.state}; findings +${res.added} new, ${res.updated} known; ${res.left} item(s) left in chunk`);
+  if (res.duplicates.length) return {duplicates:res.duplicates};
 }
 
 // --------------------------------------------------------------- calibration
@@ -3787,14 +3833,15 @@ function scanSummary(s) {
   const b = (k) => (fc[k] ? fc[k].b || 0 : 0);
   const total = n('pending') + n('in_progress') + n('partial') + n('reviewed');
   const cc = Object.fromEntries(d.prepare('SELECT state, COUNT(*) n FROM chunks WHERE scan_id=? GROUP BY state').all(s.id).map((r) => [r.state, r.n]));
-  const sev = d.prepare(`SELECT f.severity, COUNT(*) n FROM findings f JOIN seen x ON x.finding_id=f.id WHERE x.scan_id=? GROUP BY f.severity`).all(s.id);
+  const sev = d.prepare(`SELECT f.severity, COUNT(*) n, SUM(f.triage='duplicate') duplicates FROM findings f JOIN seen x ON x.finding_id=f.id WHERE x.scan_id=? GROUP BY f.severity`).all(s.id);
+  const duplicates=sev.reduce((n,r)=>n+r.duplicates,0);
   const sevStr = SEVERITIES.map((k) => { const r = sev.find((x) => x.severity === k); return r ? `${k} ${r.n}` : null; }).filter(Boolean).join(', ') || 'none';
   const lines = [
     `scan ${s.id}${s.label ? ` (${s.label})` : ''} @ ${s.commit_sha.slice(0, 12)} [${s.status}] profile=${scanProfileRef(s)} started ${s.created.slice(0, 16).replace('T', ' ')}`,
     `files: ${n('reviewed')}/${total} reviewed (${kb(b('reviewed'))}/${kb(b('reviewed') + b('pending') + b('in_progress') + b('partial'))}), ` +
       `${n('in_progress')} in progress, ${n('partial')} partial, ${n('pending')} pending; ${n('unchanged')} unchanged skipped, ${n('excluded')} non-code`,
     `chunks: ${cc.done || 0} done, ${cc.claimed || 0} claimed, ${cc.pending || 0} pending; planned: ${s.plan_json ? 'yes' : 'no'}`,
-    `findings this scan: ${sevStr}`,
+    `findings this scan: ${sevStr}${duplicates ? ` (including ${duplicates} duplicate(s))` : ''}`,
   ];
   if (isPerf(s)) lines.push(...perf.summary(s));
   return lines;
@@ -4020,7 +4067,7 @@ function publicRow(r) {
 }
 
 function cmdQuery(a) {
-  const rows = loadFindings(a.f);
+  const rows = loadFindings(a.f, {project:r=>stages.displayFinding(r)});
   const fmt = a.f.format || 'table';
   let shown = rows;
   if (a.f.limit) shown = rows.slice(0, Number(a.f.limit));
@@ -4034,6 +4081,7 @@ function cmdShow(a) {
   const id = Number(a.pos[0]);
   const r = db().prepare('SELECT * FROM findings WHERE id=?').get(id);
   if (!r) die(`no finding ${id}`);
+  stages.displayFinding(r);
   out(`#${r.id} [${r.severity}] ${r.title}`);
   out(`${loc(r)}  type=${r.type || 'other'}${r.type_locked ? ' (set by triage)' : ''} category=${r.category} triage=${r.triage} confirmation=${r.confirmation || 'unchecked'} confidence=${r.confidence ?? '-'} unit=${r.unit || '-'}${r.fix_loc !== null && r.fix_loc !== undefined ? ` fix_loc=${r.fix_loc}` : ''}` +
     (r.gone_scan ? `  GONE (not reported when the changed file was re-reviewed in scan ${r.gone_scan})` : ''));
@@ -4803,7 +4851,8 @@ function cmdDupes(a) {
   // cluster
   const win = Number(a.f['line-window'] || 10);
   const sim = Number(a.f['title-sim'] || 0.6);
-  const rows = loadFindings(a.f, { defaultTriage: ['open', 'confirmed'] }).filter((r) => !r.dupe_lock);
+  const verified=new Set(d.prepare("SELECT group_id FROM dupe_groups WHERE reason='discovery duplicate'").all().map(r=>r.group_id));
+  const rows = loadFindings(a.f, { defaultTriage: ['open', 'confirmed'] }).filter((r) => !r.dupe_lock && !verified.has(r.dupe_group));
   const parent = new Map(rows.map((r) => [r.id, r.id]));
   const reason = new Map();
   const find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
@@ -5249,7 +5298,8 @@ function cmdRender(a) {
   const max = Number(a.f.max || cfgGet('max_per_run', '20'));
   const f = { ...a.f, unreported: true, triage: tri, severity: a.f.severity || [`${minSev}+`] };
   delete f.out;
-  let rows = loadFindings(f);
+  const scan = f.scan && listFlag(f.scan).length===1 ? scanByRef(f.scan) : null;
+  let rows = loadFindings(f,{project:r=>stages.displayFinding(r,scan?.id)});
   const hb = headBlobs();
   const stale = rows.filter((r) => hb.get(r.path) !== r.blob_sha);
   if (!a.f['include-stale']) rows = rows.filter((r) => hb.get(r.path) === r.blob_sha);
@@ -6106,7 +6156,8 @@ function submitCommand(args, payload) {
     const a=parseArgs(args.slice(1),args[0]); a.arr=payload;
     const result=COMMANDS[args[0]](a);
     if(result?.then) throw Error('submission command must be synchronous');
-    return {output:CAPTURE.join('\n'),payload};
+    if (result?.status==='reassessment_required') return result;
+    return {output:CAPTURE.join('\n'),payload,...(result?.duplicates?{duplicates:result.duplicates}:{})};
   } finally { CAPTURE=saved; SERVICE_ACTIVE=active; }
 }
 const CODEX_DAYBREAK_RE = /flagged for possible cybersecurity[\s-]risk|apply for daybreak access|\bcybersecurity[\s-]risk\b[\s\S]{0,300}\bdaybreak\b|\bdaybreak\b[\s\S]{0,300}\bcybersecurity[\s-]risk\b|cybersecurity[\s-]risk\s+(?:classifier|filter|policy|refusal|block)|request(?:\s+was)?\s+(?:blocked|flagged|rejected)\s+(?:for|due to)\s+(?:possible\s+)?cybersecurity[\s-]risk/i;
@@ -6130,8 +6181,10 @@ async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, produce = nul
   if(submitArgs[0]==='submit') {
     format='map';
     const chunk=db().prepare('SELECT items_json FROM chunks WHERE id=?').get(Number(unit));
-    tasks=unresolvedChunkItems(ctx.scanId,JSON.parse(chunk.items_json)).map((it)=>({id:it.path+(it.slice!==undefined?'#'+it.slice:''),schema:{type:'array',items:{type:'object'}},
-      submit:(payload)=>submitCommand([...submitArgs,'--file',it.path,...(it.slice!==undefined?['--slice',String(it.slice)]:[])],payload)}));
+    const scan=getScan(ctx.scanId);
+    const bugs=!isPerf(scan) && scan.kind==='scan';
+    tasks=unresolvedChunkItems(ctx.scanId,JSON.parse(chunk.items_json)).map((it)=>({id:it.path+(it.slice!==undefined?'#'+it.slice:''),schema:bugs ? SCHEMAS.discoveryBugs : {type:'array',items:{type:'object'}},
+      submit:(payload)=>submitCommand([...submitArgs,...(bugs?['--reassess']:[]),'--file',it.path,...(it.slice!==undefined?['--slice',String(it.slice)]:[])],payload)}));
   } else {
     format='id-array';
     const ids=JSON.parse(db().prepare('SELECT ids_json FROM triage_groups WHERE run_id=? AND gid=?').get(ctx.triageRunId,Number(unit)).ids_json)
@@ -6671,7 +6724,7 @@ function runnerLines(scan) {
   const s = db().prepare(`SELECT COUNT(*) n, SUM(ok) ok, SUM(usd) usd, SUM(usd IS NULL) nousd, MAX(usd_estimated) est FROM agent_runs WHERE scan_id=?`).get(scan.id);
   if (s.n) lines.push(`agents: ${s.n} started, ${s.ok || 0} ok, ${s.n - (s.ok || 0)} failed; $${(s.usd || 0).toFixed(2)}${s.est ? ' (estimated from list prices)' : ''}${s.nousd ? `, ${s.nousd} without usage data` : ''}`);
   const sessions=db().prepare("SELECT COUNT(*) sessions,SUM(state='revoked') revoked FROM submission_sessions WHERE operation=?").get(`scan-${scan.id}`);
-  const attempts=db().prepare("SELECT COUNT(*) attempts,SUM(json_extract(a.outcome_json,'$.accepted')=0) rejected FROM submission_attempts a JOIN submission_sessions s ON s.id=a.session_id WHERE s.operation=?").get(`scan-${scan.id}`);
+  const attempts=db().prepare("SELECT COUNT(*) attempts,SUM(json_extract(a.outcome_json,'$.accepted')=0) rejected FROM submission_attempts a JOIN submission_sessions s ON s.id=a.session_id WHERE s.operation=? AND json_extract(a.outcome_json,'$.status') IS NOT 'reassessment_required'").get(`scan-${scan.id}`);
   if(sessions.sessions) lines.push(`submissions: ${sessions.sessions} sessions, ${attempts.attempts} attempts, ${attempts.rejected || 0} rejected, ${sessions.revoked || 0} revoked`);
   return lines;
 }

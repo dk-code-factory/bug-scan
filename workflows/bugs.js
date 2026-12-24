@@ -10,7 +10,7 @@ const prefix=`${args.storePath ? `BUGSCAN_HOME=${word(args.storePath)} ` : ''}no
 phase('Selected stages')
 await parallel(args.work.map((work)=>async()=>{
   try {
-    await agent(`${work.prompt}\nSubmit through this validated CLI command with --file <result-file>:\n${prefix} ${work.submitArgs.map(word).join(' ')}\nRead the receipt. Correct rejected or missing tasks in this session, at most three submissions per unresolved task. Retain accepted siblings. Do not claim additional work or publish issues. Final prose has no effect on completion.`,
+    await agent(`${work.prompt}\nSubmit through this validated CLI command with --file <result-file>:\n${prefix} ${work.submitArgs.map(word).join(' ')}\nRead the receipt. On reassessment_required, answer each returned checklist and resubmit unresolved results. Checklist requests do not count toward the attempt limit. Correct rejected or missing tasks in this session, at most three submissions per unresolved task. Retain accepted siblings. Do not claim additional work or publish issues. Final prose has no effect on completion.`,
       {label:`${work.stage} ${args.operation}`,...(work.model?{model:work.model}:{}),...(work.effort?{effort:work.effort}:{})})
   } catch(e) {log(`worker ended: ${String(e?.message || e)}`)}
 }))
