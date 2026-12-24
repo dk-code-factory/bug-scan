@@ -127,26 +127,31 @@ function notice(e, config) {
     `best $${e.usd.toFixed(4)}, range $${e.range[0].toFixed(4)}–$${e.range[1].toFixed(4)}; ${e.basis}; ` +
     `threshold ${config.thresholdUsd === null ? 'off' : '$' + config.thresholdUsd} (${config.source})`;
 }
-// Caller holds BEGIN IMMEDIATE. The first caller publishes the notice; all others reuse it.
+function sameWorkload(a,b) {
+  return signature(a)===signature(b) && a.units===b.units &&
+    JSON.stringify(a.candidates)===JSON.stringify(b.candidates);
+}
+// Caller holds BEGIN IMMEDIATE. Recheck the saved workload before honoring approval.
 function admit(d, e, config, emit, start = true) {
-  let row = d.prepare('SELECT * FROM cost_stages WHERE operation=? AND stage=?').get(e.operation, e.stage);
-  if (row) e = JSON.parse(row.estimate_json);
-  if (!row) {
-    const status = config.thresholdUsd !== null && e.usd > config.thresholdUsd ? 'pending' : 'approved';
-    d.prepare('INSERT INTO cost_stages(operation,stage,status,estimate_json,threshold_json,created) VALUES(?,?,?,?,?,?)')
-      .run(e.operation, e.stage, status, JSON.stringify(e), JSON.stringify(config), new Date().toISOString());
-    row = { status };
-    if (config.thresholdUsd !== null) emit(notice(e, config) + (status === 'pending' ? `\nAPPROVAL run cost approve ${e.operation} ${e.stage}, then resume the original command` : ''));
+  const row = d.prepare('SELECT * FROM cost_stages WHERE operation=? AND stage=?').get(e.operation, e.stage);
+  if (row?.status==='started') return true;
+  const saved=row && JSON.parse(row.estimate_json);
+  const reuse=saved && sameWorkload(saved,e);
+  if (reuse) e=saved;
+  const approved=reuse && row.approved || null;
+  const pending=!approved && config.thresholdUsd!==null && e.usd>config.thresholdUsd;
+  const status=pending?'pending':'approved';
+  const threshold=JSON.stringify(config);
+  if (!reuse) {
+    d.prepare('INSERT OR REPLACE INTO cost_stages(operation,stage,status,estimate_json,threshold_json,created) VALUES(?,?,?,?,?,?)')
+      .run(e.operation,e.stage,status,JSON.stringify(e),threshold,new Date().toISOString());
+  } else if (row.status!==status || row.threshold_json!==threshold) {
+    d.prepare('UPDATE cost_stages SET status=?,threshold_json=? WHERE operation=? AND stage=?').run(status,threshold,e.operation,e.stage);
   }
-  if (row.status === 'approved' && !row.approved && config.thresholdUsd !== null && e.usd > config.thresholdUsd) {
-    d.prepare("UPDATE cost_stages SET status='pending',threshold_json=? WHERE operation=? AND stage=?").run(JSON.stringify(config),e.operation,e.stage);
-    emit(notice(e,config) + `\nAPPROVAL run cost approve ${e.operation} ${e.stage}, then resume the original command`);
-    return false;
+  if (config.thresholdUsd!==null && (!reuse || JSON.parse(row.threshold_json).thresholdUsd===null || pending && row.status!=='pending')) {
+    emit(notice(e,config) + (pending ? `\nAPPROVAL run cost approve ${e.operation} ${e.stage}, then resume the original command` : ''));
   }
-  if (row.status === 'pending') {
-    if (config.thresholdUsd !== null && e.usd > config.thresholdUsd) return false;
-    d.prepare("UPDATE cost_stages SET status='approved',threshold_json=? WHERE operation=? AND stage=?").run(JSON.stringify(config),e.operation,e.stage);
-  }
+  if (pending) return false;
   if (start) d.prepare("UPDATE cost_stages SET status='started',started=COALESCE(started,?) WHERE operation=? AND stage=?")
     .run(new Date().toISOString(), e.operation, e.stage);
   return true;
@@ -167,6 +172,7 @@ function replay(observations, price, limit = DEFAULT_THRESHOLD, options = {}) {
     }
     const local=eligible.filter((h) => h.repo === o.repo), shared=eligible.filter((h) => h.repo !== o.repo);
     const payload=o.payload_json ? JSON.parse(o.payload_json) : null;
+    if (s.stage==='alternatives' && payload?.admissionUnits!=null) units=payload.admissionUnits;
     const component=(c) => {
       let count=c.units;
       if (c.scopeLoc !== undefined) {
@@ -187,4 +193,4 @@ function replay(observations, price, limit = DEFAULT_THRESHOLD, options = {}) {
   }
   return result;
 }
-module.exports = { verificationProtocol, EMPIRICAL, DEFAULT_THRESHOLD, threshold, userFile, readUser, writeUser, effective, migrate, signature, estimate, summarizeAttempts, admit, notice, ApprovalRequired, replay };
+module.exports = { verificationProtocol, EMPIRICAL, DEFAULT_THRESHOLD, threshold, userFile, readUser, writeUser, effective, migrate, signature, sameWorkload, estimate, summarizeAttempts, admit, notice, ApprovalRequired, replay };

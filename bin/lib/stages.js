@@ -288,7 +288,7 @@ function create(h) {
       const size=(r) => sizes.get(r.id);
       selected.sort((a,b) => size(a)===null?size(b)===null?a.id-b.id:1:size(b)===null?-1:(size(a)-size(b))*(locSort.endsWith(':desc')?-1:1));
     }
-    return isPerf(scan) && (f.area || f.component || f['scoring-type'] || f['group-by'] || h.listFlag(f.sort)?.some((s)=>s.startsWith('score'))) ? VIEW.select(selected.map((r)=>h.perfView(scan,r)),f) : selected;
+    return isPerf(scan) && (f.area || f.component || f['scoring-type'] || f['group-by'] || scoreSort) ? VIEW.select(selected.map((r)=>h.perfView(scan,r)),f) : selected;
   }
   function selection(scan, f, triageConfig) {
     const selectors = ['ids','severity','category','path','text','triage','confirmation','ready-for','reported','unreported','type','min-confidence','recommendation','min-loc','max-loc','benefit-evidence','area','component','scoring-type'];
@@ -355,9 +355,12 @@ function create(h) {
   function triageAnnotations(row) {
     return JSON.stringify([row.triage,row.confirmation,row.severity,row.severity_locked,row.type,row.type_locked,row.fix_loc,row.note,row.sync_triage]);
   }
+  function matchingTask(scanId,p,cfg) {
+    return db().prepare(`SELECT * FROM stage_tasks WHERE scan_id=? AND finding_id=? AND stage=? AND parent_id=? AND config_hash=?
+      AND state IN ('queued','running','completed','failed') ORDER BY id DESC LIMIT 1`).get(scanId,p.findingId,p.stage,p.parentId || 0,hash(cfg));
+  }
   function attach(j, p, cfg, rerun = false) {
-    let t = p.source ? task(p.source.taskId) : p.stage !== 'triage' && !rerun && db().prepare(`SELECT * FROM stage_tasks WHERE scan_id=? AND finding_id=? AND stage=? AND parent_id=? AND config_hash=?
-      AND state IN ('queued','running','completed','failed') ORDER BY id DESC LIMIT 1`).get(j.scan_id,p.findingId,p.stage,p.parentId || 0,hash(cfg));
+    let t = p.source ? task(p.source.taskId) : p.stage !== 'triage' && !rerun && matchingTask(j.scan_id,p,cfg);
     if (!t) {
       const id = db().prepare(`INSERT INTO stage_tasks(job_id,scan_id,finding_id,stage,parent_id,config_hash,config_json,state,created,updated)
         VALUES(?,?,?,?,?,?,?,'queued',?,?)`).run(j.id,j.scan_id,p.findingId,p.stage,p.parentId || 0,hash(cfg),JSON.stringify(cfg),now(),now()).lastInsertRowid;
@@ -392,6 +395,16 @@ function create(h) {
     };
     if (f['dry-run']) {
       const {plan,configs,concurrency} = resolve();
+      if (type==='perf' && !f.rerun) for (const p of plan) {
+        if (!p.stage) continue;
+        const match=matchingTask(scan.id,p,configs[p.stage]);
+        if (!match) continue;
+        p.remaining=p.remaining.filter(stage=>stage!==p.stage);
+        if (p.remaining.includes('alternatives') && match.state==='completed') {
+          const confirmed=JSON.parse(task(match.id).payload_json).confirmation==='confirmed';
+          if (!confirmed || matchingTask(scan.id,{...p,stage:'alternatives',parentId:match.id},configs.alternatives)) p.remaining=[];
+        }
+      }
       return {scanId:scan.id,type,commit:scan.commit_sha,selection:plan,estimates:estimates(scan,plan,configs),execution:{concurrency}};
     }
     const groupSize = Number(f['group-size'] || 5);
@@ -446,10 +459,10 @@ function create(h) {
     const j=job(ref);
     const workers=db().prepare(`SELECT * FROM agent_runs WHERE cost_operation=? ${stage?'AND cost_stage=?':''}`).all(`job-${j.id}`,...(stage?[stage]:[]));
     const native=h.nativeRows?h.nativeRows(j,stage):[];
-    const covered=new Set(workers.flatMap((r) => String(r.unit || '').split(',').map(Number)));
-    const missing=db().prepare(`SELECT t.* FROM stage_tasks t JOIN stage_results r ON r.task_id=t.id WHERE t.job_id=? ${stage?'AND t.stage=?':''}`).all(j.id,...(stage?[stage]:[])).filter((t) => !covered.has(t.finding_id) && !native.some((r) => r.taskIds?.includes(t.id)));
+    const covered=new Set(workers.flatMap((r) => String(r.unit || '').split(',').map(id=>`${r.cost_stage}:${Number(id)}`)));
+    const missing=db().prepare(`SELECT t.* FROM stage_tasks t JOIN stage_results r ON r.task_id=t.id WHERE t.job_id=? ${stage?'AND t.stage=?':''}`).all(j.id,...(stage?[stage]:[])).filter((t) => !covered.has(`${t.stage}:${t.finding_id}`) && !native.some((r) => r.taskIds?.includes(t.id)));
     const rows=[...workers,...native,...missing.map((t) => ({input_tokens:null,output_tokens:null,usd:null,started:t.created,ended:t.updated}))];
-    return {rows,knownUsd:rows.reduce((sum,r) => sum+(r.usd || 0),0),unpricedCalls:rows.filter((r) => r.usd===null).length};
+    return {rows,knownUsd:rows.reduce((sum,r) => sum+(r.usd || 0),0),unpricedCalls:rows.filter((r) => r.usd===null || r.workflow && r.input_tokens===null).length};
   }
   function budget(j,flag) {
     if (flag!==undefined) {
@@ -479,8 +492,9 @@ function create(h) {
   function admit(j, stage) {
     // A shared task is admitted under its owning job, never the waiting job's larger selection.
     const e = descriptor(j.id,stage), config = h.costConfig(`job-${j.id}`);
-    const saved = db().prepare('SELECT estimate_json FROM cost_stages WHERE operation=? AND stage=?').get(e.operation,stage);
-    const forecast = saved ? JSON.parse(saved.estimate_json) : h.forecast(e);
+    const row = db().prepare('SELECT status,estimate_json FROM cost_stages WHERE operation=? AND stage=?').get(e.operation,stage);
+    const saved = row && JSON.parse(row.estimate_json);
+    const forecast = saved && (row.status==='started' || C.sameWorkload(saved,e)) ? saved : h.forecast(e);
     const allowed = tx((d) => C.admit(d,forecast,config,h.notice,true));
     if (!allowed) fail('approval_required',`approve job-${j.id} ${stage}, then resume`,{jobId:`job-${j.id}`,stage,nextActions:[{command:'cost',args:['approve',`job-${j.id}`,stage]},{command:'resume',args:['--job',`job-${j.id}`]}]});
     const spent = usage(j.id).knownUsd;
@@ -597,23 +611,26 @@ function create(h) {
     }
     return a;
   }
+  function admittedStage(j,stage) {
+    const candidates = db().prepare(`SELECT DISTINCT stage FROM stage_tasks WHERE job_id=? AND state='queued' ${stage ? 'AND stage=?' : ''} ORDER BY id`).all(j.id,...(stage ? [stage] : []));
+    let blocked;
+    for (const c of candidates) {
+      try { admit(j,c.stage); return c.stage; }
+      catch(e) { if (e.code !== 'approval_required') throw e; blocked=e; }
+    }
+    if (blocked) {
+      db().prepare("UPDATE stage_jobs SET status='awaiting_approval' WHERE id=? AND status!='stopped'").run(j.id);
+      throw blocked;
+    }
+    return null;
+  }
   function claim(ref, owner, stage) {
     if (!owner || typeof owner !== 'string') fail('owner_required','--owner required');
     const j = job(ref);
     if (!['prepared','queued','running','awaiting_approval'].includes(j.status)) return null;
     tx(() => expand(j));
-    const candidates = db().prepare(`SELECT DISTINCT stage FROM stage_tasks WHERE job_id=? AND state='queued' ${stage ? 'AND stage=?' : ''} ORDER BY id`).all(j.id,...(stage ? [stage] : []));
-    if (!candidates.length) return null;
-    let selected, blocked;
-    for (const c of candidates) {
-      try { admit(j,c.stage); selected=c.stage; break; }
-      catch(e) { if (e.code !== 'approval_required') throw e; blocked=e; }
-    }
-    if (!selected) {
-      db().prepare("UPDATE stage_jobs SET status='awaiting_approval' WHERE id=? AND status!='stopped'").run(j.id);
-      throw blocked;
-    }
-    stage=selected;
+    stage=admittedStage(j,stage);
+    if (!stage) return null;
     return tx(() => {
       const current = job(ref);
       if (!['prepared','queued','running','awaiting_approval'].includes(current.status)) return null;
@@ -848,9 +865,7 @@ function create(h) {
       return status(j.id);
     }
     if (f.detach) {
-      // Check the first stage before launching a detached runner; approval is not implied by launch.
-      const t = items(j).find((t) => t.state === 'queued' && t.job_id === j.id);
-      if (t) admit(j,t.stage);
+      admittedStage(j);
       tx(() => {
         j=job(ref); if (h.pidAlive(j.runner_task)) fail('already_running',`job-${j.id} already has a runner`);
         if (!f.reclaim && nativeClaims(j)) fail('already_running','native workers still own tasks; stop them before resume --reclaim');
@@ -860,13 +875,20 @@ function create(h) {
       });
       return status(ref);
     }
-    tx(() => {
+    const started=tx(() => {
       j = job(ref);
+      // A stop may have acknowledged this detached reservation before the child started.
+      if (j.runner_task===h.runnerTask() && j.status==='stopped') {
+        db().prepare('UPDATE stage_jobs SET runner_task=NULL WHERE id=?').run(j.id);
+        return false;
+      }
       if (h.pidAlive(j.runner_task) && j.runner_task !== h.runnerTask()) fail('already_running',`job-${j.id} already has a runner`);
       if (!f.reclaim && nativeClaims(j)) fail('already_running','native workers still own tasks; stop them before resume --reclaim');
       db().prepare("UPDATE stage_tasks SET state='queued',owner=NULL WHERE job_id=? AND state IN ('failed','running')").run(j.id);
       db().prepare("UPDATE stage_jobs SET status='running',runner_task=?,error=NULL,updated=? WHERE id=?").run(h.runnerTask(),now(),j.id);
+      return true;
     });
+    if (!started) return status(ref);
     h.onStopSignals();
     const failures = recovery.failureWindow();
     const stopping = () => failures.tripped || h.stopping() || job(ref).status === 'stopped';

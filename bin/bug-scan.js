@@ -3588,23 +3588,28 @@ function scanSpendUsd(scan) {
 function workflowCostRows(scan) {
   transcriptSpendUsd(scan);
   const keys=transcriptKeys(scan);
-  const files=db().prepare('SELECT path,scan_key FROM spend_files2 WHERE scan_key LIKE ?').all(`%|${scan.id}`)
+  // Retain the stage separately from the incremental spend cache so cleanup
+  // cannot move plan spend to review or make a partial sample look complete.
+  db().exec('CREATE TABLE IF NOT EXISTS workflow_stages(path TEXT PRIMARY KEY,scan_key TEXT,kind TEXT)');
+  const files=db().prepare(`SELECT f.path,f.scan_key,f.usd,w.kind FROM spend_files2 f
+    LEFT JOIN workflow_stages w USING(path,scan_key) WHERE f.scan_key LIKE ?`).all(`%|${scan.id}`)
     .filter((r) => keys.has(r.scan_key));
-  return COST_WORKFLOW.rows(files.map((r) => ({...r,created:scan.updated})),messageUsd,
+  const workflow=COST_WORKFLOW.rows(files.map((r) => ({...r,created:scan.updated})),messageUsd,
     (model) => PRICES.some(([prefix]) => String(model || '').startsWith(prefix)) ? 'list' : 'fallback');
+  const parsed=new Map(workflow.map((r) => [r.path,r]));
+  const remember=db().prepare('INSERT OR REPLACE INTO workflow_stages(path,scan_key,kind) VALUES(?,?,?)');
+  for (const f of files) {
+    const row=parsed.get(f.path), extra=f.usd-(row?.usd ?? 0);
+    if (row && row.kind!==f.kind) remember.run(f.path,f.scan_key,row.kind);
+    if (!row || extra > 1e-8) workflow.push({kind:row?.kind || f.kind || 'review',input_tokens:null,output_tokens:null,
+      usd:Math.max(0,extra),usd_source:'legacy',started:scan.updated,ended:scan.updated});
+  }
+  return workflow;
 }
 
 function scanAttemptRows(scan) {
   const workflow=workflowCostRows(scan).map((r) => ({...r,scan_id:scan.id,
     ...(r.input_tokens === null ? {usd:null,known_usd:r.usd} : {})}));
-  // Cached transcript costs can outlive their files. Retain those dollars without
-  // inventing token counts or successful outcomes for the unavailable transcript.
-  const keys=transcriptKeys(scan), parsed=new Map(workflow.map((r) => [r.path,r]));
-  for (const f of db().prepare('SELECT path,scan_key,usd FROM spend_files2 WHERE scan_key LIKE ?').all(`%|${scan.id}`)) {
-    if (!keys.has(f.scan_key)) continue;
-    const row=parsed.get(f.path), extra=f.usd-(row?.usd ?? row?.known_usd ?? 0);
-    if (!row || extra > 1e-8) workflow.push({scan_id:scan.id,usd:null,known_usd:Math.max(0,extra),usd_source:'legacy'});
-  }
   const rows=[...db().prepare('SELECT * FROM agent_runs WHERE scan_id=? ORDER BY id').all(scan.id),...workflow];
   if (!rows.length && scan.status === 'done') rows.push({scan_id:scan.id,usd:null});
   return rows;

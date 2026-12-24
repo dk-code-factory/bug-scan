@@ -1128,6 +1128,9 @@ test('native cost attribution matches repo/store ownership and leaves missing us
   fs.writeFileSync(path.join(dir,'agent-owned.jsonl'),entries.map(e=>JSON.stringify(e)).join('\n'));
   const usage=api(f,['status','--job',j.jobId]).jobs[0].spend;
   assert.ok(usage.knownUsd>0);assert.equal(usage.unpricedCalls,0);
+  entries.push({type:'assistant',message:{id:'missing',model:'claude-opus-5-5'}});
+  fs.writeFileSync(path.join(dir,'agent-owned.jsonl'),entries.map(e=>JSON.stringify(e)).join('\n'));
+  assert.deepEqual(api(f,['status','--job',j.jobId]).jobs[0].spend,{knownUsd:usage.knownUsd,unpricedCalls:1});
   entries[0].message.content=prompt.replace(f.env.BUGSCAN_HOME,path.join(f.dir,'another-store'));
   fs.writeFileSync(path.join(dir,'agent-owned.jsonl'),entries.map(e=>JSON.stringify(e)).join('\n'));
   const unrelated=api(f,['status','--job',j.jobId]).jobs[0].spend;
@@ -2073,4 +2076,84 @@ test('headless discovery reports the matching stored finding in the receipt with
   assert.deepEqual(again.map(r=>r.id),[dup.id]);
   assert.equal(f.sql('SELECT gone_scan FROM findings WHERE id=?',original.id)[0].gone_scan,null);
   assert.equal(f.sql("SELECT count(*) n FROM agent_runs WHERE kind='review'")[0].n,3);
+});
+
+test('performance previews exclude matching queued and completed work unless rerun', t=>{
+  const {f,id}=ready(t);
+  const args=['advance','--scan',id,'--all-ready','--to','review'];
+  const job=api(f,[...args,'--prepare']).jobs[0];
+  const preview=(...flags)=>api(f,['advance','--scan',id,'--ids',job.selection[0].findingId,'--to','review','--dry-run',...flags]);
+  assert.deepEqual(preview().estimates,[]);
+  api(f,['resume','--job',job.jobId]);
+  assert.deepEqual(preview().estimates,[]);
+  assert.equal(preview('--rerun').estimates[0].units,1);
+});
+
+test('limited advance uses the default score order of the findings list',t=>{
+  const {f,id,ids}=candidates(t);
+  api(f,['advance','--scan',id,'--ids',ids.join(','),'--to','end']);
+  f.exec("UPDATE perf_scores SET payload_json=json_set(payload_json,'$.score',finding_id)");
+  const flags=['--scan',id,'--recommendation','assessed','--limit','1'];
+  const top=api(f,['findings','list',...flags]).results[0].id;
+  assert.equal(top,ids.at(-1));
+  assert.equal(api(f,['advance',...flags,'--rerun','--dry-run']).selection[0].findingId,top);
+});
+
+test('pending discovery provides approval before resume in scan and status',t=>{
+  const f=fixture(t);f.profile();
+  const r=f.cmd(['scan','--type','perf','--profile','perf','--approval-threshold-usd','0','--json']);
+  assert.equal(r.status,2);
+  const scan=JSON.parse(r.stdout);
+  for (const result of [scan,api(f,['status','--scan',scan.scanId])]) {
+    assert.deepEqual(result.nextActions[0],{command:'cost',args:['approve',`scan-${scan.scanId}`,'discovery']});
+    assert.equal(result.nextActions[1].command,'resume');
+  }
+});
+
+test('detached resume can run approved alternatives behind a pending review',async t=>{
+  const {f,job}=mixedNativeJob(t);
+  f.exec("DELETE FROM cost_stages WHERE operation='"+job.jobId+"'");
+  const args=['resume','--job',job.jobId];
+  assert.equal(api(f,[...args,'--approval-threshold-usd','0']).jobs[0].status,'awaiting_approval');
+  api(f,['cost','approve',job.jobId,'alternatives']);
+  api(f,[...args,'--detach']);
+  await waitFor(()=>f.sql("SELECT status,runner_task FROM stage_jobs")[0].runner_task===null,'detached child still running');
+  assert.equal(f.sql("SELECT state FROM stage_tasks WHERE stage='alternatives'")[0].state,'completed');
+  assert.equal(f.sql("SELECT count(*) n FROM stage_tasks WHERE stage='review' AND state='queued'")[0].n,1);
+  const status=api(f,['status','--job',job.jobId]).jobs[0];
+  assert.equal(status.spend.unpricedCalls,1);
+  assert.ok(status.spend.knownUsd>0);
+});
+
+test('detached child honors a stop acknowledged before runner startup',async t=>{
+  const {f,id}=ready(t);
+  const job=api(f,['advance','--scan',id,'--all-ready','--prepare']).jobs[0];
+  f.exec("UPDATE stage_jobs SET runner_task='child',status='queued'");
+  const d=new DatabaseSync(path.join(f.env.BUGSCAN_HOME,'codescan.db'));
+  try {
+    const stages=require('../bin/lib/stages').create({db:()=>d,tx:fn=>fn(d),runnerTask:()=> 'child',now:()=>new Date().toISOString(),
+      submissions:{inspect:()=>[]},pidAlive:()=>true,onStopSignals:()=>assert.fail('child started')});
+    stages.stop(job.jobId);
+    assert.equal((await stages.run(job.jobId)).status,'stopped');
+    assert.equal(d.prepare('SELECT runner_task FROM stage_jobs').get().runner_task,null);
+  } finally { d.close(); }
+  assert.equal(api(f,['resume','--job',job.jobId]).jobs[0].status,'completed');
+});
+
+test('reharvesting after workflow cleanup preserves cached spend and excludes incomplete history',t=>{
+  const {f,id}=ready(t);
+  const dir=path.join(f.env.CLAUDE_CONFIG_DIR,'projects','p','s','subagents','workflows','w');
+  fs.mkdirSync(dir,{recursive:true});
+  const file=path.join(dir,'agent-review.jsonl');
+  const prompt=`Run BUGSCAN_HOME='${f.env.BUGSCAN_HOME}' node '${CLI}' -C '${f.repo}' claim --inline ${id}`;
+  const entries=[{type:'user',message:{content:prompt}},{type:'assistant',timestamp:new Date().toISOString(),
+    message:{id:'m',model:'claude-opus-5-5',usage:{input_tokens:100,output_tokens:60000}}}];
+  fs.writeFileSync(file,entries.map(e=>JSON.stringify(e)).join('\n')+'\n');
+  const harvest=()=>{
+    f.run(['cost','replay','--json']);
+    return f.sql("SELECT usd,missing FROM cost_observations WHERE operation=? AND stage='review'",`scan-${id}`)[0];
+  };
+  const before=harvest();assert.ok(before.usd>=1.2);assert.equal(before.missing,0);
+  fs.unlinkSync(file);
+  const after=harvest();assert.equal(after.usd,before.usd);assert.equal(after.missing,1);
 });
