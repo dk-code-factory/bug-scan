@@ -3383,6 +3383,24 @@ test('late clean reviews and scan removal preserve a newer discovery duplicate t
   assert.deepEqual(JSON.parse(f.run(['status','--scan',newer,'--json'])).duplicates,[{findingId:2,duplicate_of:1}]);
 });
 
+test('discovery still compares and links reports to a manually merged primary', t => {
+  const f=fixture(t); f.profile(); f.drain(f.start(),[bug,{...bug,line:2,title:'second report'}]);
+  f.run(['dupes','merge',1,2]);
+  const scan=f.start('p',['--force']), chunk=Number(f.run(['claim',scan]).match(/^CHUNK (\d+)/)[1]);
+  const args=['submit',scan,chunk,'--file','src/a.js','--reassess'];
+  const row={...bug,severity:'low',detail:'same line',severity_justification:'Limited impact.'};
+  const checks=JSON.parse(f.run(args,[row,row])).duplicate_checks;
+  assert.deepEqual(checks.map(c=>c.matches.map(m=>m.ref)),[['finding:1'],['finding:1','candidate:0']]);
+  f.run(args,[{...row,duplicate_check:{answer:'no'}},
+    {...row,duplicate_check:{answer:'yes',of:'finding:1',explanation:'same trigger'}}]);
+  assert.deepEqual(f.sql('SELECT finding_id FROM seen WHERE scan_id=? ORDER BY finding_id',scan).map(r=>r.finding_id),[3,4]);
+  const group=f.sql('SELECT * FROM dupe_groups ORDER BY finding_id');
+  assert.deepEqual(group.map(r=>r.finding_id),[1,2,4]);
+  assert.ok(group.every(r=>r.group_id===group[0].group_id));
+  assert.equal(group[0].is_primary,1);
+  assert.deepEqual(JSON.parse(f.run(['status','--scan',scan,'--json'])).duplicates,[{findingId:4,duplicate_of:1}]);
+});
+
 test('split findings stay excluded from direct and candidate discovery links', t => {
   const f=fixture(t); f.profile(); f.drain(f.start(),[bug]); f.run(['dupes','split',1]);
   const scan=f.start('p',['--force']), chunk=Number(f.run(['claim',scan]).match(/^CHUNK (\d+)/)[1]);
