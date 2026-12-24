@@ -3384,7 +3384,8 @@ test('late clean reviews and scan removal preserve a newer discovery duplicate t
 });
 
 test('discovery still compares and links reports to a manually merged primary', t => {
-  const f=fixture(t); f.profile(); f.drain(f.start(),[bug,{...bug,line:2,title:'second report'}]);
+  const f=fixture(t,{'src/a.js':'function a() { return 1; }\nfunction b() { return 2; }\n'});
+  f.profile(); f.drain(f.start(),[bug,{...bug,line:2,title:'second report'}]);
   f.run(['dupes','merge',1,2]);
   const scan=f.start('p',['--force']), chunk=Number(f.run(['claim',scan]).match(/^CHUNK (\d+)/)[1]);
   const args=['submit',scan,chunk,'--file','src/a.js','--reassess'];
