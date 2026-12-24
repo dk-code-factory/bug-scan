@@ -410,10 +410,11 @@
     const title = rs.map((x) => `${esc(family(x.model))}${effTag(x)}`).join(' + ');
     // Registration reuses an older version of an identical profile, while
     // start by name picks the latest version. Keep setups in distinct profiles.
+    const chunkKb = 40;
     const encode = (s) => s.replace(/[^a-z0-9.-]/gi, (c) => '_' + c.charCodeAt(0).toString(16));
     const counts = new Map();
     const runs = rs.map((x) => {
-      const name = `study-${encode(x.model)}__${encode(x.effort || 'default')}`;
+      const name = `study-${encode(x.model)}__${encode(x.effort || 'default')}__${chunkKb}kb`;
       const n = (counts.get(name) || 0) + 1;
       counts.set(name, n);
       return [n === 1 ? name : `${name}__${n}`, x.model, x.effort];
@@ -435,7 +436,7 @@
         <dt>Recall</dt><dd>severity-weighted share of the ${study.e.confirmedIssues} confirmed issues all runs found together</dd>
         <dt>Per 100KB</dt><dd>API list price of every token every agent used (code, preamble, coordination; cached input at the cache-read rate), same basis for Codex and Claude</dd>
         <dt>Per confirmed bug</dt><dd>price ÷ confirmed findings (checked by ${triager})</dd>
-        <dt>Wall clock</dt><dd>time covered by completed chunks from claim to submission, excluding gaps and counting overlapping intervals once. Average busy reviewers = agent-minutes ÷ wall clock</dd>
+        <dt>Wall clock</dt><dd>time covered by completed chunks from claim to submission and by recorded reviewer attempts, including failed attempts, excluding gaps and counting overlapping intervals once. Average busy reviewers = agent-minutes ÷ wall clock</dd>
         <dt>Agent-minutes</dt><dd>agent time summed across parallel reviewers</dd>
         <dt>Precision</dt><dd>confirmed ÷ (confirmed + false positives)</dd>
       </dl></details>`;
@@ -444,7 +445,7 @@
       ? `<p class="warn">These figures were measured on ${esc(langOf(study.r))} code; there is no matching measurement on ${L === 'other' ? 'other languages' : esc(L)}.</p>` : '';
     const note = L !== 'any' && !ev.compared ? `No two models were compared on ${esc(L)} yet, so this is the general recommendation. Run <code>/bug-scan:benchmark</code> to compare models on your own repository.` : '';
     const redacted = rs.some((x) => /^opencode:/i.test(x.model));
-    const cmds = redacted ? null : runs.map(([n, m, e]) => `bug-scan.js profile register ${n} --prompt default --model ${m}${e ? ` --effort ${e}` : ''} --chunk-kb 40`).join('\n') +
+    const cmds = redacted ? null : runs.map(([n, m, e]) => `bug-scan.js profile register ${n} --prompt default --model ${m}${e ? ` --effort ${e}` : ''} --chunk-kb ${chunkKb}`).join('\n') +
       `\nbug-scan.js start --profile ${runs.map(([n]) => n).join(',')}\n# Run each RUN line printed by start to launch the reviewers for every profile.`;
     $('pick-out').innerHTML = `<div class="setup">
       <h3>${title}${L === 'any' ? '' : ev.compared ? '<span class="badge strong">models compared on this language</span>' : '<span class="badge">general recommendation</span>'}</h3>
@@ -452,7 +453,7 @@
       <div class="facts"><div><b>${f.recall}</b>recall</div><div><b>${f.price}</b>per 100KB of code</div><div><b>${f.perBug}</b>per confirmed bug</div>${wall != null ? `<div><b>${wall} min</b>wall clock for the whole scan${busy}</div>` : ''}<div><b>${f.time}</b>agent-minutes per 100KB (summed over reviewers)</div><div><b>${f.precision}</b>precision</div></div>
       ${src}
       <details class="config-details"><summary>Use this configuration</summary>
-      ${redacted ? '<p>The published data omits OpenCode provider names. Select the full provider/model identifier from your local OpenCode configuration.</p>' : `<p>These profiles set 40KB chunks explicitly, overriding saved calibrations.</p>
+      ${redacted ? '<p>The published data omits OpenCode provider names. Select the full provider/model identifier from your local OpenCode configuration.</p>' : `<p>These profiles set ${chunkKb}KB chunks explicitly, overriding saved calibrations.</p>
       <p class="muted" style="margin:4px 0">Commands: run in the repository you scan; <code>bug-scan.js</code> is <code>node &lt;bug-scan dir&gt;/bin/bug-scan.js</code> (the plugin's or your clone's). Or ask <code>/bug-scan:bugs</code> in Claude Code to run this setup for you.</p>
       <pre><code>${esc(cmds)}</code></pre>`}</details>
       ${details}</div>`;

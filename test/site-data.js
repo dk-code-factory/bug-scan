@@ -27,6 +27,16 @@ test('header-dominant C/C++ scans pass the publication language boundary', () =>
   assert.equal(data.repos[0].lang, 'c/c++');
 });
 
+test('known source extensions without a language alias retain their labels', () => {
+  const raw = source();
+  for (const lang of ['vue', 'svelte', 'dart', 'hs', 'clj', 'exs', 'asm']) {
+    raw.repos[0].lang = lang;
+    const data = anonymizeSiteData(raw);
+    assert.equal(data.repos[0].lang, lang);
+    validateSiteData(data);
+  }
+});
+
 test('publication reconstructs every object and strips public and private source metadata', () => {
   const original = source(), saved = structuredClone(original), data = anonymizeSiteData(original);
   validateSiteData(data);
@@ -332,7 +342,10 @@ test('picker selects measured goals, scopes combinations and leaves unknown dura
   const claude = await picker(data, 'most', true, 'Go');
   assert.equal(claude.match(/profile register/g).length, 4);
   assert.doesNotMatch(claude, /--model codex:/);
-  assert.equal(claude.match(/profile register [^\n]* --chunk-kb 40/g).length, 4);
+  const names = [...claude.matchAll(/profile register (\S+__40kb) [^\n]* --chunk-kb 40/g)].map((m) => m[1]);
+  assert.equal(names.length, 4);
+  assert.equal(claude.match(/start --profile ([^\n]+)/)[1], names.join(','));
+  assert.match(claude, /including failed attempts/);
   assert.match(claude, /known-bug benchmark/);
   data.bench = null;
   for (const r of data.repos.filter((r) => r.lang === 'go')) r.inits = r.compares = [];

@@ -36,6 +36,9 @@ const scanMetrics = 'chunkKb files kb findings triaged precision usd usdPer100Kb
 const languages = new Set([
   'python', 'cython', 'js', 'ts', 'go', 'rust', 'java', 'kotlin', 'scala', 'c', 'c/c++', 'c++', 'c#',
   'ruby', 'php', 'swift', 'objc', 'shell', 'lua', 'sql', 'zig', 'cuda', 'ts+rust', 'f90', 'script', 'other',
+  // CODE_EXT entries without a LANG mapping retain the lower-case suffix.
+  'pl', 'pm', 'r', 'jl', 'ex', 'exs', 'erl', 'hrl', 'hs', 'ml', 'mli', 'dart', 'vue', 'svelte',
+  'nim', 'groovy', 'clj', 'cljs', 'fs', 'd', 'asm', 's',
 ]);
 
 function projectLabel(index) {
