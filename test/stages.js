@@ -2246,3 +2246,89 @@ test('reharvesting after workflow cleanup preserves cached spend and excludes in
   fs.unlinkSync(file);
   const after=harvest();assert.equal(after.usd,before.usd);assert.equal(after.missing,1);
 });
+
+test('operating memo generates once, updates safely and freezes reviewer and triage context',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const memo=(...args)=>api(f,['memo',...args]);
+  assert.equal(memo('show').status,'missing');
+  assert.equal(memo('ensure','--dry-run').status,'preview');
+  const generated=memo('ensure','--scan',id);
+  assert.equal(generated.memo.version,1);
+  assert.equal(memo('ensure').status,'cached');
+  assert.equal(f.sql("select count(*) n from agent_runs where kind='verification'")[0].n,1);
+  const job=api(f,triageJobs(f,id,ids[0],'--prepare')).jobs[0];
+  const scan=api(f,['scan','--profile','chosen','--prepare','--force']).scanId;
+  const file=path.join(f.dir,'memo.md');
+  fs.writeFileSync(file,'Operator override '+ 'x'.repeat(3300));
+  const update=['memo','update','--file',file,'--if-version','1','--json'];
+  assert.equal(JSON.parse(f.run(update)).memo.reviewers,false);
+  assert.notEqual(f.cmd(update).status,0);
+  assert.equal(memo('show').memo.version,2);
+  assert.match(f.run(['claim',scan,'--inline','--reply','--owner','worker']),/One scheduled worker/);
+  const task=api(f,['job','claim',job.jobId,'--owner','worker']).task;
+  assert.match(task.prompt,/One scheduled worker/);
+  const next=api(f,triageJobs(f,id,ids[1],'--prepare')).jobs[0];
+  assert.match(api(f,['job','claim',next.jobId,'--owner','worker']).task.prompt,/Operator override/);
+  assert.equal(memo('redo','--profile','chosen').memo.version,3);
+});
+
+test('operating memo retains approval identity and keeps the previous revision on failed redo',t=>{
+  const f=fixture(t);
+  const args=['memo','ensure','--model','codex:m1','--threshold-usd','0'];
+  const blocked=f.cmd([...args,'--json']);
+  assert.equal(blocked.status,2,blocked.stdout);
+  const {error}=JSON.parse(blocked.stdout);
+  assert.equal(error.code,'approval_required');
+  f.run(['cost','approve',error.details.operation,'verification']);
+  assert.equal(api(f,args).status,'generated');
+  const failed=f.cmd(['memo','redo','--model','codex:m1','--json'],null,{FAKE_FAIL:'synthetic failure'});
+  assert.notEqual(failed.status,0);
+  assert.equal(api(f,['memory','show']).memo.version,1);
+  assert.equal(api(f,['memo','redo','--model','codex:m1']).memo.version,2);
+});
+
+test('operating memo invalidates triage reuse and appears once per worker group',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  finishTriage(f,id,ids[0],triageVerdict());
+  const preview=()=>api(f,triageJobs(f,id,ids[0],'--dry-run')).selection[0].action;
+  assert.equal(preview(),'reuse');
+  api(f,['memo','ensure','--scan',id]);
+  assert.equal(preview(),'run');
+  const job=api(f,triageJobs(f,id,ids,'--prepare')).jobs[0];
+  const group=api(f,['job','claim',job.jobId,'--owner','worker','--group']).task;
+  assert.equal(group.tasks.length,3);
+  assert.equal(group.prompt.split('One scheduled worker').length,2);
+  const repeat=api(f,['repeat','--scan',id,'--prepare']).scanId;
+  assert.doesNotMatch(f.run(['claim',repeat,'--inline','--reply','--owner','worker']),/One scheduled worker/);
+});
+
+test('operating memo ignores concurrent duplicate initialization',async()=>{
+  const state=new Map();
+  let count=0;
+  const mem=require('../bin/lib/memo').create({
+    tx:fn=>fn(),cfgGet:k=>state.get(k)??null,cfgSet:(k,v)=>state.set(k,v),
+    out:JSON.parse,now:()=>1,runnerTask:()=>123,pidAlive:()=>true,
+    commit:()=> 'revision',defaultProfileRef:()=>null,
+    generate:async()=>{count++;return {text:'running',questions:[]};}
+  });
+  const ensure=()=>mem.command({pos:['ensure'],f:{}});
+  const [one,two]=await Promise.all([ensure(),ensure()]);
+  assert.equal(one.status,'generated');
+  assert.equal(two.status,'busy');
+  assert.equal(count,1);
+  assert.equal((await ensure()).status,'cached');
+});
+
+test('operating memo excludes long context from review and preserves the last valid version',t=>{
+  const f=fixture(t);
+  f.run(['profile','register','bug','--type','bugs','--stage','scan','--prompt','default','--model','codex:m1','--no-plan']);
+  const file=path.join(f.dir,'memo.md');
+  fs.writeFileSync(file,'Scheduling details '+ 'x'.repeat(3200));
+  const update=['memo','update','--file',file,'--if-version'];
+  assert.equal(api(f,[...update,0]).memo.reviewers,false);
+  fs.writeFileSync(file,'x'.repeat(6401));
+  assert.notEqual(f.cmd([...update,1,'--json']).status,0);
+  assert.equal(api(f,['memo','show']).memo.version,1);
+  const scan=api(f,['scan','--profile','bug','--prepare']).scanId;
+  assert.doesNotMatch(f.run(['claim',scan,'--inline','--reply','--owner','worker']),/Scheduling details/);
+});

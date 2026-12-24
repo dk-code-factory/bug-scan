@@ -1419,6 +1419,10 @@ function hasPromotableExcluded(scanId, opts, profileHash) {
 function createScan(f, opts, prof, { commit, label = null, planFrom = null, planJson = null, planJsonFrom = 'the repeated scan', runExtra = {} } = {}) {
   if (planFrom) runExtra = { ...runExtra, planFrom };
   const performance = PERF.isPerformance(prof.spec);
+  if (!performance && !opts.repeatOf) {
+    const memo = operatingMemo.read();
+    if (memo?.reviewers) opts.operatingMemo = memo;
+  }
   if (performance && planFrom) throw new Error('performance discovery cannot adopt a bug planner');
   const prev = planFrom || planJson || performance ? null : planSource(f);
   if (planFrom) opts.planFrom = planFrom;
@@ -1778,6 +1782,7 @@ function cmdRepeat(a) {
   // Replays copy unchanged files too, so their inherited findings need the source reuse policy.
   opts.incrementalFrom = so.incrementalFrom || 'same-profile';
   opts.repeatOf = src.id;
+  if (so.operatingMemo) opts.operatingMemo = so.operatingMemo;
   const commit = !a.f.commit || a.f.commit === 'same' ? src.commit_sha : git(['rev-parse', a.f.commit]).trim();
   const label = (listFlag(a.f.label) || [])[0] || null;
   const srcRun = src.run_json ? JSON.parse(src.run_json) : null;
@@ -2103,6 +2108,8 @@ function renderClaim(a, { scan, c, items }, codex) {
   emitL(`CHUNK ${c.id} (scan ${scanId}, unit ${c.unit}, ${kb(c.bytes)}) commit ${scan.commit_sha}`);
   emitL('== REVIEW PROFILE ==');
   emitL(scanPromptText(scan) || '(default)');
+  const memo = so.operatingMemo;
+  if (!performance && memo) emitL(MEMO.render(memo));
   const callPaths = performance ? perf.reviewContext(scan, items) : null;
   if (callPaths) emitL(callPaths);
   if (unit && unit.hint) { emitL('== SUBSYSTEM FOCUS =='); emitL(unit.hint); }
@@ -7294,6 +7301,7 @@ runner:    run [scan] [--concurrency N] [--detach]     (runner, model and CLI ar
            --discovery-only persists performance discovery and leaves review pending
            runners  (installed agent CLIs, detected host, what a new scan would use) | run-prompt <file> [--runner r] [--model m] [--effort e] [--full]
            auto-triage run [run] | calibrate run [id] | init run [id]   (same flags; agents are headless CLI processes)
+memo:      memo show|ensure|redo [--commit REV] [--profile REF] | memo update --if-version N --file PATH --json
 install:   install [--user|--project|--dir d] [--uninstall]   (render skills into ~/.agents/skills for non-Claude hosts)
 planner:   plan-context <scan> [--reply] | apply-plan <scan> --file plan.json | apply-plan <scan> --fallback
 workers:   claim <scan> [--owner token] | release <scan> --owner token | submit <scan> <chunk> --file <path> [--slice k] < findings.json
@@ -7462,7 +7470,7 @@ function nativeStageRows(j,stage) {
 const submissions = SUBMISSIONS.create({db,tx,now});
 process.once('exit',()=>submissions.close());
 
-const stages = STAGES.create({db,tx,getScan,scanSpec,isPerf,now,listFlag,loadFindings,runnableProfile,parseConcurrency,
+const stages = STAGES.create({memo:()=>operatingMemo.read(),db,tx,getScan,scanSpec,isPerf,now,listFlag,loadFindings,runnableProfile,parseConcurrency,
   diagnostic:recordDiagnostic,
   forecast:(d) => costs.forecast(d),costConfig:(op,flag) => costs.config(op,flag),notice:(s) => process.stderr.write(s+'\n'),
   lsTree,catBlob,normTitle,repoRoot,stateDir,agentCall,submissions,perfContext:(s,items) => perf.reviewContext(s,items),perfView:(s,r)=>perf.findingView(r,perf.details(r.id,s.id)),
@@ -7474,7 +7482,35 @@ const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runn
   runScan:async(s,f) => { if (s.status === 'active') return cmdRun({pos:[String(s.id)],f:{detach:!!f.detach,concurrency:f.concurrency,'threshold-usd':f['approval-threshold-usd'] ?? f['threshold-usd']},detachArgs:['run',String(s.id),...(f.concurrency !== undefined ? ['--concurrency',String(f.concurrency)] : [])]}); },
   legacy:async(command,a) => { const saved=CAPTURE; CAPTURE=[]; try { await COMMANDS[command](a); return CAPTURE.join('\n'); } finally { CAPTURE=saved; } }});
 
+const MEMO = require('./lib/memo');
+const operatingMemo = MEMO.create({
+  tx, cfgGet, cfgSet, now, out:text=>process.stdout.write(text+"\n"), runnerTask, pidAlive, scanByRef, defaultProfileRef, runnableProfile,
+  commit:ref => git(['rev-parse','--verify','--end-of-options',ref+'^{commit}']).trim(),
+  async generate(f, spec, commit, prior) {
+    const ctx = runnerFor({...f,model:f.model || spec.model},spec);
+    ctx.effort = f.effort || spec.effort;
+    ctx.sourceOnly = true;
+    const pendingKey = 'memo:approval:'+specHash({commit,model:ctx.model,runner:ctx.runner,effort:ctx.effort,prior:prior?.version});
+    ctx.costOperation = cfgGet(pendingKey) || 'verification-'+crypto.randomUUID();
+    cfgSet(pendingKey,ctx.costOperation);
+    ctx.costStage = 'verification';
+    onStopSignals();
+    costs.ensure(ctx.costOperation,'verification',{flag:f['threshold-usd'],desc:{
+      operation:ctx.costOperation,stage:'verification',units:1,workload:'one repository context agent',
+      model:ctx.model,runner:ctx.runner,effort:ctx.effort,protocol:'operating-memo-v1'
+    }});
+    db().prepare('DELETE FROM config WHERE key=?').run(pendingKey);
+    const prompt = 'Repository operating memo at '+commit+'\n'+readPrompt('memo.md')+
+      (prior ? '\nPrior context for rechecking: '+JSON.stringify(prior) : '');
+    const r = await agentCall({ctx,prompt,kind:'verification'});
+    if (!r.ok) throw Error(r.error);
+    return RN.extractJson(r.text);
+  }
+});
+
 const COMMANDS = {
+  memo:operatingMemo.command,
+  memory:operatingMemo.command,
   submission:(a)=>{
     if(!['status','export'].includes(a.pos[0])) die('submission status|export [--session ID|--operation OP] [--out FILE]');
     const result=submissions.inspect({session:a.f.session,operation:a.f.operation},a.pos[0]==='export');
@@ -7521,7 +7557,7 @@ function main() {
   if (!cmd || cmd === 'help' || cmd === '--help') { out(HELP); return; }
   if (cmd === 'star-prompt') return cmdStarPrompt(argv.slice(1));
   const canonical = ['scan','advance','resume','findings','config','job','benchmark','report','verify','doctor','uninstall'];
-  API_ACTIVE = canonical.includes(cmd);
+  API_ACTIVE = canonical.includes(cmd) || cmd === 'memo' || cmd === 'memory';
   const parsed = parseArgs(argv.slice(1),cmd);
   invocation={phase:cmd+(parsed.pos[0]?`:${parsed.pos[0]}`:''),scanId:parsed.f.scan?Number(parsed.f.scan):null,jobId:parsed.f.job || (cmd==='job'?parsed.pos[1]:null)};
   if (parsed.f.help) { API_ACTIVE=false;out(HELP);return; }

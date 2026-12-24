@@ -27,6 +27,7 @@ if (prompt.startsWith(`Read-only ${runner} worker permissions:\n`)) {
 }
 
 function answer() {
+  if (prompt.startsWith('Repository operating memo at ')) return JSON.stringify({text:'One scheduled worker',questions:['Any overrides?']});
   const performance = require('./performance')(prompt);
   if (performance !== null) return performance;
   if (/^PING/.test(prompt)) return 'PONG';

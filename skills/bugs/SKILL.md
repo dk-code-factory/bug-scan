@@ -26,6 +26,8 @@ Choose the operation from the user's request before running a command. Starting 
 | Inspect progress or stop work | Follow the status skill; use `status` or `stop` with the saved scan/job target |
 | Mark findings or change their classification | Follow the findings skill for manual annotations |
 
+Before the first requested bug scan or new triage in this repository, follow the **Generate once** procedure in `${CLAUDE_PLUGIN_ROOT}/skills/memory/SKILL.md`. Run `memo ensure --json` before each new scan or triage job. Forward the selected profile and commit for a new scan, or use `--scan N` for triage. Forward any explicit cost threshold. Only the first cache miss launches one context agent. Resolve its material questions and save answers before preparing workers. Do not generate for inspection, estimates, dry runs, preparation only, resume, or exact repeat. Prepared work keeps its original context. Use the memory skill for explicit show, edit or redo requests.
+
 For a new scan, add the user's profile, scope selection through a profile, concurrency, commit or detach options. Without a saved profile the CLI can use the host's available model; model benchmarking and chunk calibration are optional, separately requested work. Do not start or restart scanning for a continuation or triage request. If the saved scan is ambiguous, inspect stored scans and ask which one; do not invent a selection.
 
 The bug pipeline is `scan → triage`. A normal scan stops after detection. To triage selected findings use `advance --scan N --ids 12,15 --json`, filters, or `--all-ready` when the user explicitly selects all ready findings. `--to end` also finishes bug triage in one request. `--dry-run` previews destinations and cost without creating a job.
