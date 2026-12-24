@@ -20,7 +20,7 @@ const DIRECTIONS = {
 };
 function reviewComponents(components, plan, items) {
   const paths = new Set(items.map((it) => it.path));
-  return components.filter((c) => plan.targets.some((t) => paths.has(t.path)
+  return components.filter((c) => plan.targets.some((t) => t.selected !== false && paths.has(t.path)
     && t.origins?.some((o) => o.strategy === c.strategy && o.selected !== false)));
 }
 function ensembleReview() {
@@ -547,6 +547,7 @@ function create(h) {
   }
   function saveDiscovery(scan, plan) {
     const old=state(scan.id);
+    if (JSON.parse(scan.options_json).replay) throw Error('cannot replace discovery for a replay');
     if (old?.candidate_started || h.hasClaimedChunks(scan.id) || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw Error('cannot replace discovery after review begins (including reused reviews)');
     const eligible = new Set(db().prepare("SELECT path FROM files WHERE scan_id=? AND (state!='excluded' OR reason='performance: not selected')").all(scan.id).map((f)=>f.path));
     validateDiscovery(plan,readAt(scan),eligible);
@@ -583,6 +584,7 @@ function create(h) {
     const ids=selectionIds(catalog,selection);
     if (!ids) throw Error('select catalog IDs with --hot-paths ID,ID|all');
     if (JSON.stringify(ids)===s.selected_json && s.discovery_state==='done') return;
+    if (JSON.parse(scan.options_json).replay) throw Error('area selection is frozen for a replay; start a new run');
     if (s.candidate_started || h.hasClaimedChunks(scan.id) || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw Error('area selection is frozen after candidate detection begins; start a new run');
     const chosen=catalog.filter((a)=>ids.includes(a.id));
     const pathIds=new Set(chosen.flatMap((a)=>[...a.paths,...a.related_paths.map((r)=>r.path_id)]));
@@ -654,6 +656,9 @@ function create(h) {
         .run(o.finding_id, scan.id, candidate ? JSON.stringify(candidate.provisional ?? []) : previous?.provisional_json || '[]', candidate ? JSON.stringify(candidate) : previous?.candidate_json ?? null, now());
     }
   }
+  // Follow-up reviews replace the live row but preserve completed trial work in the archive.
+  const unarchived = `NOT EXISTS (SELECT 1 FROM perf_trial_assessments t
+    WHERE t.scan_id=perf_details.scan_id AND t.finding_id=perf_details.finding_id)`;
   function finalize(id) {
     // A pending file cannot complete the scan. Avoid a write reservation on idle
     // lanes; the transaction below still rechecks every condition before done.
@@ -661,10 +666,11 @@ function create(h) {
     return tx(() => {
       if (state(id)?.discovery_state !== 'done') return false;
       const combined = db().prepare('SELECT 1 FROM perf_trials WHERE scan_id=?').get(id);
-      const unfinished = db().prepare("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND state!='done'").get(id).n;
-      const pending = combined ? unfinished : 0;
+      const unfinished = db().prepare(`SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND state!='done' AND ${unarchived}`).get(id).n;
+      const status = getScan(id).status;
+      const pending = combined || status === 'stopped' ? unfinished : 0;
       const review = db().prepare("SELECT COUNT(*) n FROM files WHERE scan_id=? AND state IN ('pending','partial','in_progress')").get(id).n;
-      if (!review && !pending && ['active', 'stopped'].includes(getScan(id).status)) { setScanStatus(id, 'done'); return true; }
+      if (!review && !pending && ['active', 'stopped'].includes(status)) { setScanStatus(id, 'done'); return true; }
       return false;
     });
   }
@@ -691,13 +697,13 @@ function create(h) {
     if (state(id)?.discovery_state === 'running') db().prepare("UPDATE perf_scans SET discovery_state='pending' WHERE scan_id=?").run(id);
   }
   function claimAssessment(id, owner) {
-    if (!db().prepare("SELECT 1 FROM perf_details WHERE scan_id=? AND state='pending' LIMIT 1").get(id)) return null;
+    if (!db().prepare(`SELECT 1 FROM perf_details WHERE scan_id=? AND state='pending' AND ${unarchived} LIMIT 1`).get(id)) return null;
     return tx((d) => {
       const scan = getScan(id);
       if (!['active','done'].includes(scan.status) || state(id)?.discovery_state !== 'done' || h.stopping()) return null;
       const why = h.limitReason(scan);
       if (why) { setScanStatus(id, 'stopped'); h.cfgSet(`stop_reason:${id}`, why); return null; }
-      const r = d.prepare("SELECT * FROM perf_details WHERE scan_id=? AND state='pending' ORDER BY finding_id LIMIT 1").get(id);
+      const r = d.prepare(`SELECT * FROM perf_details WHERE scan_id=? AND state='pending' AND ${unarchived} ORDER BY finding_id LIMIT 1`).get(id);
       if (!r) return null;
       d.prepare("UPDATE perf_details SET state='confirming',owner=?,updated=? WHERE finding_id=? AND scan_id=?").run(owner, now(), r.finding_id, id);
       return r;
@@ -931,9 +937,10 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
         fs.writeFileSync(file,JSON.stringify({key,strategy:pass.strategy,result:recovered,recovered_receipt:true,saved:now(),...(pass.units?{validated_coverage:pass.coverage}:{})}),{mode:0o600});
         return reply;
       }
-      const r=await agentCall({ctx,prompt:pass.prompt,kind:'review',unit:`${chunkId}:${pass.strategy}`,
+      const ownsWork=()=>(!ctx.ownsWork || ctx.ownsWork()) && !!db().prepare("SELECT 1 FROM chunks WHERE id=? AND scan_id=? AND state='claimed' AND owner=?").get(chunkId,scan.id,chunk.owner);
+      const r=await agentCall({ctx:{...ctx,ownsWork},prompt:pass.prompt,kind:'review',unit:`${chunkId}:${pass.strategy}`,
         submission:{owner:chunk.owner,cacheKey:recoveryKey,tasks:[{id:`${chunkId}:${pass.strategy}`,schema:pass.units ? {type:'object',required:['findings','coverage'],properties:{findings:SCHEMAS.findings(keys),coverage:{type:'array'}}} : SCHEMAS.findings(keys),
-          owns:()=>!!db().prepare("SELECT 1 FROM chunks WHERE id=? AND scan_id=? AND state='claimed' AND owner=?").get(chunkId,scan.id,chunk.owner),submit:(payload)=>{parse(payload);return payload;}}]}});
+          owns:ownsWork,submit:(payload)=>{parse(payload);return payload;}}]}});
       if(!r.ok) throw Object.assign(Error(r.error || 'component submission failed'),{exhausted:r.submission?.tasks.some((t)=>!t.accepted && t.attempts>=3),text:r.text,stderrTail:r.stderrTail});
       const payload=r.submitted[0].result, reply=parse(payload);
       fs.mkdirSync(directory,{recursive:true});
@@ -1005,7 +1012,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const assessmentLanes = Array.from({ length: assessmentAllowed ? Math.max(1, lanes) : 0 }, async (_, lane) => {
       let n = 0;
       while (!h.stopping() && assessmentAllowed) {
-        if (!assessmentAdmitted && db().prepare("SELECT 1 FROM perf_details WHERE scan_id=? AND state!='done' LIMIT 1").get(scan.id)) {
+        if (!assessmentAdmitted && db().prepare(`SELECT 1 FROM perf_details WHERE scan_id=? AND state!='done' AND ${unarchived} LIMIT 1`).get(scan.id)) {
           try { h.costStage?.(getScan(scan.id), 'assessment'); assessmentAdmitted = true; }
           catch (e) {
             if (e.code !== 'COST_APPROVAL') throw e;
@@ -1055,7 +1062,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       'remaining time/cost: unknown (no calibrated performance workload basis)', ...(s.error ? [`discovery error: ${s.error}`] : [])];
   }
   function findings(a) {
-    for (const [key, values] of [['impact', ['high','medium','low']], ['confirmation', ['pending','confirmed','rejected','all']], ['benefit-evidence', ['static-work-reduction','modeled','measured','unknown']], ['recommendation', ['assessed','retained','investigate','pending','rejected']]]) {
+    for (const [key, values] of [['impact', ['high','medium','low']], ['confirmation', ['pending','confirmed','rejected','inconclusive','all']], ['benefit-evidence', ['static-work-reduction','modeled','measured','unknown']], ['recommendation', ['assessed','retained','investigate','pending','rejected']]]) {
       if (a.f[key] && h.listFlag(a.f[key]).some((x) => !values.includes(x))) throw new Error(`invalid ${key}: ${a.f[key]}`);
     }
     for (const key of ['min-loc','max-loc']) if (a.f[key] !== undefined && (!Number.isInteger(Number(a.f[key])) || Number(a.f[key]) < 0)) throw new Error(`${key} must be a nonnegative integer`);
@@ -1203,7 +1210,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     if (!p) return;
     const commit = git(['rev-parse', 'HEAD']).trim();
     const selection = tx(() => {
-      const latest = db().prepare(`SELECT * FROM scans WHERE kind='scan' AND commit_sha=? AND profile_hash=? AND status IN ('active','stopped') ORDER BY id DESC LIMIT 1`).get(commit, p.hash);
+      const latest = db().prepare(`SELECT * FROM scans WHERE kind='scan' AND commit_sha=? AND profile_hash=? AND status IN ('active','stopped')
+        AND NOT EXISTS (SELECT 1 FROM perf_trials WHERE scan_id=scans.id) ORDER BY id DESC LIMIT 1`).get(commit, p.hash);
       return latest ? { scan: latest, resume: true } : h.createScan(a.f, h.optsFromProfile(p, a.f), p, { commit, label: h.listFlag(a.f.label)?.[0] || null });
     });
     let s = selection.scan;
@@ -1466,7 +1474,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       const assessedFindings = new Set();
       results.forEach((r, i) => {
         const a = assessments[i];
-        if (a?.confirmation === 'confirmed') {
+        if (a?.confirmation === 'confirmed' && a.retained_current == null) {
           const preferred = a.alternatives.find((x) => x.id === a.preferred && x.status === 'assessed' && !x.questions.length);
           if (preferred) assessedFindings.add(canonical(r.finding_id));
         }

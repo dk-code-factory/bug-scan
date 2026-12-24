@@ -95,14 +95,14 @@ module.exports = { stageAssessment, recommendation, list, observation, select };
 
 // Both public command families use these projection filters, ordering and table columns.
 function select(rows, f = {}) {
-  const values=(v)=>v == null ? [] : [].concat(v).flatMap((x)=>String(x).split(','));
+  const values=(v)=>v == null ? [] : [].concat(v).flatMap((x)=>String(x).split(',')).map((x)=>x.trim());
   const types=values(f['scoring-type']);
   if (types.some((t)=>!['Hot','Warm','Cold'].includes(t))) throw Error('scoring-type must be Hot|Warm|Cold');
   if (f['group-by'] && f['group-by']!=='component') throw Error('group-by must be component');
   const sorts=values(f.sort), scoreSort=!sorts.length || sorts.length===1 && /^score(?::(?:asc|desc))?$/.test(sorts[0]);
   if (sorts.some((s)=>s.startsWith('score')) && !scoreSort) throw Error('sort must be score:asc|desc');
   let data=rows.filter((r)=>(!types.length || types.includes(r.scoring_type))
-    && (!f.area || values(f.area).some((a)=>r.area_ids?.includes(a) || r.areas?.some((x)=>x.name===a)))
+    && (!f.area || values(f.area).some((a)=>r.area_ids?.includes(a)))
     && (!f.component || values(f.component).some((c)=>r.components?.includes(c))));
   if (scoreSort) data.sort((x,z)=>x.score==null ? z.score==null ? x.id-z.id : 1 : z.score==null ? -1
     : (x.score-z.score)*(sorts[0]==='score:asc'?1:-1) || x.id-z.id);
