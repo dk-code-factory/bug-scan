@@ -1430,7 +1430,7 @@ test('bug-scan retains costs from legacy transcript command prefixes', (t) => {
   assert.equal(JSON.parse(f.run(['scans', '--json']))[0].usd, 1.2);
 });
 
-for (const link of [false, true]) test(`site export counts scans once across repeated imports (database link=${link})`, (t) => {
+for (const [link, oldReceipt] of [[false, false], [true, false], [false, true], [true, true]]) test(`site export counts scans once across repeated imports (database link=${link}, old receipt=${oldReceipt})`, (t) => {
   const f = fixture(t, { 'src/a.js': '// fixture\n'.repeat(600) });
   f.profile(); f.drain(f.start());
   const cache = path.join(f.dir, 'cache'), config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
@@ -1441,9 +1441,18 @@ for (const link of [false, true]) test(`site export counts scans once across rep
     if (!link) fs.copyFileSync(path.join(f.store, 'codescan.db'), path.join(legacy, 'codescan.db'));
     return JSON.parse(f.run(['upgrade', '--json'], undefined, { XDG_CACHE_HOME: cache })).imported[0];
   };
-  assert.equal(upgrade().archived, false);
+  const first = upgrade();
+  assert.equal(first.archived, false);
+  if (oldReceipt) {
+    // 2.9.0 saved only source and stamp for a store whose directory was not a link.
+    const db = new DatabaseSync(path.join(first.destination, 'codescan.db'));
+    try {
+      db.exec("UPDATE config SET value=json_remove(value,'$.linkedHome','$.linkedDatabase') WHERE key='_upgrade_import'");
+    } finally { db.close(); }
+  }
   f.drain(f.start('p', ['--force']));
   assert.ok(upgrade().archived);
+  fs.renameSync(legacy, path.join(f.dir, 'offline'));
   fs.writeFileSync(config, JSON.stringify({ minScanKb: 1 }));
   const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--config', config, '--out', out],
     { cwd: f.repo, env: { ...f.env, XDG_CACHE_HOME: cache, BUGSCAN_STORES: '' }, encoding: 'utf8', timeout: 15000 });
