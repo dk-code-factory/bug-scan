@@ -39,7 +39,7 @@ function migrate(d) {
 }
 function create({db, tx, now = () => new Date().toISOString()}) {
   const handlers = new Map();
-  let server, directory, endpoint;
+  let server, directory, endpoint, startup;
   function open(binding, tasks, progress, format='entries') {
     if (!tasks.length || new Set(tasks.map((t) => String(t.id))).size !== tasks.length) throw Error('submission requires unique tasks');
     const id=crypto.randomUUID(), token=crypto.randomBytes(32).toString('hex');
@@ -197,8 +197,11 @@ function create({db, tx, now = () => new Date().toISOString()}) {
       return result;
     }
   }
-  async function listen() {
-    if (server) return endpoint;
+  function listen() {
+    // Concurrent lanes must wait for permissions to be installed before use.
+    return startup ??= startBroker().catch(error=>{ close(); throw error; });
+  }
+  async function startBroker() {
     directory=fs.mkdtempSync(path.join(os.tmpdir(),'bug-scan-submit-')); fs.chmodSync(directory,0o700);
     endpoint=path.join(directory,'broker.sock');
     server=net.createServer((socket)=> {
@@ -238,7 +241,12 @@ function create({db, tx, now = () => new Date().toISOString()}) {
   }
   function revoke(operation) { db().prepare("UPDATE submission_sessions SET state='revoked' WHERE state='active' AND operation=?").run(operation); }
   function revokeScan(scanId) { db().prepare("UPDATE submission_sessions SET state='revoked' WHERE state='active' AND scan_id=?").run(scanId); }
-  function close() { if(server) server.close(); if(directory) fs.rmSync(directory,{recursive:true,force:true}); }
+  function close() {
+    const socketServer=server,dir=directory;
+    startup=server=directory=endpoint=undefined;
+    if(socketServer) socketServer.close();
+    if(dir) fs.rmSync(dir,{recursive:true,force:true});
+  }
   return {open,restore,inspect,recover,request,status,listen,finish,revoke,revokeScan,close};
 }
 module.exports={VERSION,MAX_BYTES,SubmissionError,canonical,readResult,migrate,create};

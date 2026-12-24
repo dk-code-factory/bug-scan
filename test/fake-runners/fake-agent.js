@@ -30,7 +30,7 @@ function answer() {
   const performance = require('./performance')(prompt);
   if (performance !== null) return performance;
   if (/^PING/.test(prompt)) return 'PONG';
-  if (/^BUGSCAN_VERIFICATION /.test(prompt)) return JSON.stringify({verdict:'false_positive',note:'Pinned source checked',issue:null});
+  if (/^BUGSCAN_VERIFICATION /.test(prompt)) return process.env.FAKE_VERIFICATION || JSON.stringify({verdict:'false_positive',note:'Pinned source checked',issue:null});
   if (prompt.includes('DIRECTORY DIGEST')) return 'Here is the plan:\n```json\n{"units": [{"name": "net", "globs": ["src/net/"], "priority": 10, "hint": "buffers"}]}\n```';
   const objKeys = prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m);
   if (objKeys) {

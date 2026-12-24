@@ -51,6 +51,8 @@ chmod +x "$W/bin/gh"
 cd "$W/repo" && git init -q -b main && git remote add origin https://github.com/acme/toy.git
 mkdir -p src/net src/store vendor tests docs tools/gen
 printf 'void f(char*b){ free(b); b[0]=1; }\n' > src/net/buf.c
+# Provide real pinned lines for the range and dismissed-finding fixtures.
+for k in $(seq 2 12); do echo "// fixture $k" >> src/net/buf.c; done
 printf 'struct buf;\n' > src/net/buf.h
 printf 'def q(c,n):\n    return c.execute("select %%s" %% n)\n' > src/store/db.py
 printf 'package s\nfunc G(m map[string]*int,k string) int { return *m[k] }\n' > src/store/kv.go

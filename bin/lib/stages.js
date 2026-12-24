@@ -734,7 +734,7 @@ function create(h) {
       }
       const batchId=crypto.randomUUID();
       db().prepare('INSERT INTO native_batches(id,job_id,version,work_json,created) VALUES(?,?,2,?,?)').run(batchId,j.id,JSON.stringify(work),now());
-      return {batchVersion:2,batchId,operation:`job-${j.id}`,cliPath:path.resolve(__dirname,'../bug-scan.js'),repoPath:h.repoRoot(),storePath:h.stateDir(),work,...status(ref)};
+      return {batchVersion:2,batchId,operation:`job-${j.id}`,cliPath:path.resolve(__dirname,'../bug-scan.js'),repoPath:h.repoRoot(),storePath:path.resolve(h.stateDir()),work,...status(ref)};
     } catch(e) {
       tx(()=>{for(const owner of owners) release(ref,owner);});
       throw e;

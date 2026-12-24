@@ -57,9 +57,13 @@ For each finding id the user gives (one agent per finding, never batched into on
    - Every host, including Claude Code: `$CS run-prompt <scratchpad>/verify-<id>.md --full`
      (in the background if your shell tool allows it, one per finding). This preserves fresh context
      and records verification usage under its own operation/stage. The CLI retains its operation
-     across an approval request or failed attempt; a completed new verification gets a fresh check.
-     Use `--runner` to select another installed CLI. Tell the user it runs unattended with full
-     access before starting. Handle the CLI's stage approval request before launching a worker.
+     across an approval request or failed attempt. A completed new verification gets a fresh check.
+     Performance workers stay source-only. For a new confirmed report they submit a draft and the CLI
+     publishes it under `--full`. If filing is uncertain, check GitHub and link any existing issue
+     before retrying. The CLI blocks a second automatic creation after an ambiguous write.
+     Use `--runner` to select another installed CLI. Tell the user before starting that bug verification
+     runs unattended with full access and performance verification authorizes the CLI to publish reports.
+     Handle the CLI's stage approval request before launching a worker.
 6. When each agent finishes: relay its verdict and issue URL in one line; check `$CS show <id>` shows the triage
    state and link it was told to record (never reconstruct store updates from its report); then
    `git worktree remove --force <dir>` (and its `-target` build dir if one was created).

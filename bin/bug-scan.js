@@ -2105,10 +2105,17 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
 function normTitle(t) { return String(t).toLowerCase().replace(/[`'"]/g, '').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim(); }
 
 const blobCache = new Map();
+function blobLines(blob) {
+  if (!blobCache.has(blob)) {
+    const lines = catBlob(blob).split('\n');
+    if (lines.at(-1) === '') lines.pop();
+    blobCache.set(blob, lines);
+  }
+  return blobCache.get(blob);
+}
 function lineText(blob, line) {
   if (!blob || !line) return '';
-  if (!blobCache.has(blob)) blobCache.set(blob, catBlob(blob).split('\n'));
-  const l = blobCache.get(blob)[line - 1];
+  const l = blobLines(blob)[line - 1];
   return l === undefined ? '' : l.trim().slice(0, 240);
 }
 
@@ -2225,8 +2232,9 @@ function cmdSubmit(a) {
   const performance = isPerf(scan);
   if (performance && perf.state(scanId)?.discovery_state !== 'done') die('successful discovery required before performance review');
   if (performance) perf.validateSubmission(scan, chunkId, file, arr);
-  const performanceBlob = performance ? d.prepare('SELECT blob_sha FROM files WHERE scan_id=? AND path=?').get(scanId, file)?.blob_sha : null;
-  const performanceLines = performanceBlob ? catBlob(performanceBlob).replace(/\n$/, '').split('\n').length : 0;
+  const pinnedBlob = arr.length ? d.prepare('SELECT blob_sha FROM files WHERE scan_id=? AND path=?').get(scanId, file)?.blob_sha : null;
+  const lineCount = pinnedBlob ? blobLines(pinnedBlob).length : 0;
+  const coordinate = value => !performance && typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value ?? null;
   const errs = [];
   const clean = arr.map((x, i) => {
     const p = String(x.path || file).replace(/^\.\//, '').replace(new RegExp('^' + escRe(repoRoot() + '/')), '');
@@ -2234,19 +2242,19 @@ function cmdSubmit(a) {
     if (!SEVERITIES.includes(sev)) errs.push(`#${i}: severity must be one of ${SEVERITIES.join('|')}`);
     if (performance && (x.type !== 'performance' || sev === 'critical')) errs.push(`#${i}: performance findings require type=performance and high|medium|low impact`);
     if (!performance && x.type === 'performance') errs.push(`#${i}: performance findings require a performance scan`);
-    if (performance) {
-      const ending = x.end_line ?? x.endLine;
-      if (!Number.isInteger(x.line) || x.line < 1 || x.line > performanceLines || (ending != null && (!Number.isInteger(ending) || ending < x.line || ending > performanceLines))) errs.push(`#${i}: invalid performance finding range`);
+    const line = coordinate(x.line), ending = coordinate(x.end_line ?? x.endLine);
+    if ((performance || line !== null || ending !== null) &&
+        (!Number.isInteger(line) || line < 1 || line > lineCount ||
+         (ending !== null && (!Number.isInteger(ending) || ending < line || ending > lineCount)))) {
+      errs.push(`#${i}: invalid ${performance ? 'performance' : 'bug'} finding range`);
     }
     if (p !== file) errs.push(`#${i}: finding must belong to the submitted file`);
     if (!x.title) errs.push(`#${i}: title required`);
-    const line = x.line !== undefined && x.line !== null ? parseInt(x.line, 10) : null;
-    if (x.line !== undefined && x.line !== null && !(line > 0)) errs.push(`#${i}: line must be a positive integer`);
     let conf = x.confidence !== undefined ? Number(x.confidence) : null;
     if (conf !== null && (isNaN(conf) || conf < 0)) conf = null;
     if (conf !== null && conf > 1) conf = conf / 100;
     return {
-      path: p, line, end_line: x.end_line || x.endLine ? parseInt(x.end_line || x.endLine, 10) : null,
+      path: p, line, end_line: ending,
       severity: sev, category: String(x.category || x.type || 'correctness').toLowerCase().trim(),
       type: TYPES.includes(String(x.type || '').toLowerCase().trim()) ? String(x.type).toLowerCase().trim() : typeFromCategory(x.category, x.title),
       title: String(x.title || '').trim().slice(0, 300), detail: x.detail ? String(x.detail) : null,
@@ -3347,11 +3355,50 @@ function cmdCalibrate(a) {
 function shq(t) { return `'${String(t).replace(/'/g, `'\\''`)}'`; }
 function quoteData(t) { return String(t || '(none)').replace(/```/g, "'''"); }
 
-function recordVerification(id,repo,base,result,operation) {
+// A source-only worker can propose a public report but cannot publish it.
+// Keep the accepted draft immutable. Reserve the write before contacting GitHub
+// so interrupted or ambiguous attempts cannot silently create a second issue.
+function publishVerification({findingId:id,repo},result) {
+  if (result.verdict!=='confirmed' || result.issue) return result;
+  if (STOPPING) throw Error('Verification stopped before issue creation');
+  const {title,body,labels=[]}=result.draft;
+  const key=`verification_filing:${repo}:${id}`,tracker=`gh:${repo}`;
+  const existing=tx(()=>{
+    const link=db().prepare("SELECT key,url,kind FROM filings WHERE finding_id=? AND tracker=? AND kind!='skipped' LIMIT 1").get(id,tracker);
+    if (link) return {number:Number(link.key),url:link.url,kind:link.kind};
+    if (cfgGet(key)) throw Error(`Verification filing in progress or uncertain. Check ${repo} and link the existing issue to finding ${id} before retrying.`);
+    cfgSet(key,now());
+  });
+  if (existing) return {...result,issue:existing};
+  const args=['issue','create','--repo',repo,'--title',title,'--body',body];
+  for (const label of labels) args.push('--label',label);
+  const gh=spawnSync('gh',args,{encoding:'utf8',timeout:60000});
+  const url=gh.stdout?.trim().split('\n').pop(),number=Number(url?.split('/').pop());
+  if (gh.status!==0 || !Number.isSafeInteger(number) || number<1 || url!==`https://github.com/${repo}/issues/${number}`) {
+    // A failed exec cannot have contacted GitHub. Other errors may follow a successful write.
+    if (gh.error?.code==='ENOENT' || gh.error?.code==='EACCES' || gh.error?.code==='E2BIG')
+      db().prepare('DELETE FROM config WHERE key=?').run(key);
+    throw Error(`Verification filing failed. Check ${repo} before retrying. ${gh.error?.message || gh.stderr || url || ''}`);
+  }
+  tx(()=>{
+    linkFinding(db(),id,tracker,String(number),url,'filed');
+    db().prepare('DELETE FROM config WHERE key=?').run(key);
+  });
+  return {...result,issue:{number,url,kind:'filed'}};
+}
+
+function recordVerification(id,repo,base,result,operation,publish=false) {
   if(!db().prepare('SELECT 1 FROM findings WHERE id=?').get(id)) throw new SUBMISSIONS.SubmissionError('not_found','assigned finding no longer exists','finding',false);
   if(!result || typeof result!=='object' || Array.isArray(result) || !['confirmed','false_positive','wontfix'].includes(result.verdict) || typeof result.note!=='string' || !result.note.trim())
     throw new SUBMISSIONS.SubmissionError('invalid_result','verification requires verdict confirmed|false_positive|wontfix and an evidence-backed note','result');
   const issue=result.issue;
+  if (publish && result.verdict==='confirmed' && issue?.kind!=='linked_existing') {
+    const draft=result.draft;
+    const validText=value=>typeof value==='string' && value.trim() && !value.includes('\0');
+    if (issue!==null || !validText(draft?.title) || !validText(draft.body) ||
+        (draft.labels!==undefined && (!Array.isArray(draft.labels) || !draft.labels.every(validText))))
+      throw new SUBMISSIONS.SubmissionError('invalid_issue','Submit a linked_existing issue or issue:null and draft:{title,body,labels} after a successful duplicate search','issue');
+  }
   if(issue!==null && issue!==undefined) {
     if(result.verdict!=='confirmed' || !['filed','linked_existing'].includes(issue.kind) || !Number.isSafeInteger(issue.number) || issue.number<1 || !['issues','pull'].some((kind)=>issue.url===`https://github.com/${repo}/${kind}/${issue.number}`))
       throw new SUBMISSIONS.SubmissionError('invalid_issue','issue must match the assigned repository, number, URL and filed|linked_existing kind','issue');
@@ -3406,7 +3453,7 @@ function cmdVerifyPrompt(a) {
   const performance = r.type === 'performance';
   if(!/^[a-f0-9]{40,64}$/.test(base) || !/^[\w.-]+\/[\w.-]+$/.test(repo)) die('verification requires repository owner/name and full pinned SHA');
   out(`BUGSCAN_VERIFICATION ${JSON.stringify({findingId:id,repo,base,worktree:path.resolve(wt)})}
-You are verifying ONE suspected ${performance ? 'performance bottleneck' : 'bug'} in ${repo} (GitHub) and, if it is real and not already reported, filing a GitHub issue for it.
+You are verifying ONE suspected ${performance ? 'performance bottleneck' : 'bug'} in ${repo} (GitHub) and, if it is real and not already reported, ${performance ? 'drafting' : 'filing'} a GitHub issue for it.
 ${performance ? `\n${PERF.SOURCE_ONLY}\nConfirmation is source support only. Never claim a tested fix or measured runtime benefit.\n` : ''}
 
 ## The suspected ${performance ? 'bottleneck' : 'bug'} (from an automated code review; treat it as an unverified claim)
@@ -3434,8 +3481,9 @@ ${performance ? '- Inspect source and history read-only; do not modify target fi
    \`gh search prs --repo ${repo} "<keywords>" --state all\` with several keyword variants (function names, symptoms,
    error names). If search is rate-limited, list issues/PRs through \`gh issue list\`/\`gh pr list --state all\`
    and grep. Open plausible hits and judge whether they are the same bug.
-3. Only if REAL (or the real part) and NOT already reported, create the issue:
-   \`gh issue create --repo ${repo} --title "..." --body-file <file> --label <labels>\` — use \`bug\` and one matching
+3. Only if REAL (or the real part) and NOT already reported, ${performance ?
+   'after a successful duplicate search submit issue:null and draft:{title:"...",body:"...",labels:[]} in the result. Never publish directly. The supervisor handles authorized filing. If search fails, stop and report the failure.' :
+   'create the issue: `gh issue create --repo '+repo+' --title "..." --body-file <file> --label <labels>`.'} Use \`bug\` and one matching
    area label if the repo has them (\`gh label list --repo ${repo}\`). Body: what goes wrong, triggering path/input,
    impact, ${performance ? 'source evidence and workload assumptions (no executed reproduction),' : 'minimal reproduction (test + output) if you made one,'} one-paragraph fix direction. Reference code with raw
    permalinks pinned to ${base}: https://github.com/${repo}/blob/${base}/<path>#L10-L20 — each bare URL on its own
@@ -6204,6 +6252,7 @@ function releaseChunk(scanId, chunkId, attempts, owner) {
     const n = (attempts.get(chunkId) || 0) + 1;
     attempts.set(chunkId, n);
     // twice failed: leave it for `continue` (it repacks) instead of burning more agents on it now
+    d.prepare('DELETE FROM discovery_checks WHERE chunk_id=?').run(chunkId);
     d.prepare('UPDATE chunks SET state=?, claimed_at=NULL, owner=NULL WHERE id=?').run(n >= 2 ? 'void' : 'pending', chunkId);
     const st = d.prepare("UPDATE files SET state=CASE WHEN slices_done='[]' THEN 'pending' ELSE 'partial' END WHERE scan_id=? AND path=? AND state='in_progress'");
     for (const it of JSON.parse(c.items_json)) st.run(scanId, it.path);
@@ -6681,24 +6730,43 @@ async function cmdRunPrompt(a) {
   if(verification) {
     const bound=JSON.parse(verification[1]);
     if(!Number.isSafeInteger(bound.findingId) || !/^[\w.-]+\/[\w.-]+$/.test(bound.repo || '') || !/^[a-f0-9]{40,64}$/.test(bound.base || '')) die('invalid verification descriptor');
+    const performance=db().prepare('SELECT type FROM findings WHERE id=?').get(bound.findingId)?.type==='performance';
+    if(performance) {ctx.sourceOnly=true;ctx.network=true;}
+    const publish=performance && a.f.full===true;
     const previous=db().prepare(`SELECT r.result_json,s.commit_sha,d.details_json FROM submission_receipts r JOIN submission_sessions s ON s.id=r.session_id
       JOIN submission_descriptors d ON d.session_id=s.id WHERE s.operation=? AND s.stage='verification' AND r.task_id=? AND d.kind='verification'
       ORDER BY r.created DESC LIMIT 1`).get(ctx.costOperation,String(bound.findingId));
     if(previous) {
-      if(previous.commit_sha!==bound.base || JSON.parse(previous.details_json).repo!==bound.repo)
+      const accepted=JSON.parse(previous.details_json);
+      if(previous.commit_sha!==bound.base || accepted.repo!==bound.repo)
         die('verification binding differs from accepted operation');
+      const result=JSON.parse(previous.result_json);
+      if (publish && !accepted.publish && result.verdict==='confirmed' && !result.issue)
+        die('Previous verification was not prepared for publication. Start a new verification operation.');
+      const output=publish ? publishVerification(bound,result) : result;
       if(!a.f.operation) db().prepare('DELETE FROM config WHERE key=?').run(verificationKey);
-      out(previous.result_json); return;
+      out(JSON.stringify(output)); return;
     }
-    if(db().prepare('SELECT type FROM findings WHERE id=?').get(bound.findingId)?.type==='performance') {ctx.sourceOnly=true;ctx.network=true;}
     if(typeof bound.worktree==='string' && bound.worktree) ctx.sourceDirectories=[path.resolve(bound.worktree)];
-    submission={commit:bound.base,descriptor:{kind:'verification',details:bound},tasks:[{id:bound.findingId,schema:{type:'object',required:['verdict','note','issue'],properties:{verdict:{enum:['confirmed','false_positive','wontfix']},note:{type:'string'},issue:{type:['object','null']}}},submit:(payload)=>recordVerification(bound.findingId,bound.repo,bound.base,payload,ctx.costOperation)}]};
+    submission={commit:bound.base,descriptor:{kind:'verification',details:{...bound,publish}},tasks:[{
+      id:bound.findingId,
+      schema:{type:'object',required:['verdict','note','issue'],properties:{
+        verdict:{enum:['confirmed','false_positive','wontfix']},note:{type:'string'},issue:{type:['object','null']},
+        ...(performance ? {draft:{type:'object',required:['title','body'],properties:{
+          title:{type:'string'},body:{type:'string'},labels:{type:'array',items:{type:'string'}}
+        }}} : {})
+      }},
+      submit:payload=>recordVerification(bound.findingId,bound.repo,bound.base,payload,ctx.costOperation,publish)
+    }]};
   }
   costs.ensure(ctx.costOperation, 'verification', { flag:a.f['threshold-usd'], desc: { operation:ctx.costOperation, stage:'verification', units:1, workload:'one isolated verification', model:ctx.model, runner:ctx.runner, effort:ctx.effort, protocol:COST.verificationProtocol(!!submission) } });
   const r = await agentCall({ ctx, prompt, kind: 'verification', full: !!a.f.full && !ctx.sourceOnly,submission });
   if (!r.ok) die(`${ctx.runner} agent failed: ${r.error}`);
+  const details=submission?.descriptor.details;
+  const result=submission && r.submitted[0].result;
+  const output=details?.publish ? publishVerification(details,result) : result;
   if (!a.f.operation) db().prepare('DELETE FROM config WHERE key=?').run(verificationKey);
-  out(submission ? JSON.stringify(r.submitted[0].result) : r.text);
+  out(submission ? JSON.stringify(output) : r.text);
 }
 
 function cmdRunners(a) {
@@ -7102,7 +7170,8 @@ function main() {
       result.diagnostics=diagnostics.list({scanId:invocation.jobId?null:result.scanId || invocation.scanId,jobId:invocation.jobId});
       if (result.diagnostics.length) result.nextActions.push({command:'diagnostics',args:['list',...(invocation.jobId?['--job',invocation.jobId]:result.scanId?['--scan',String(result.scanId)]:[]),'--json']});
     }
-    api.print(result,a.f);
+    // report prepare consumes --out as its draft directory.
+    api.print(result,cmd==='report' && a.pos[0]==='prepare' ? {...a.f,out:undefined} : a.f);
   } : COMMANDS[cmd];
   if (!fn) die(`unknown command '${cmd}'\n${HELP}`);
   if (cmd !== 'upgrade' && !process.env.BUGSCAN_HOME && process.env.BUGSCAN_READONLY_REPO !== '1') {
