@@ -12,7 +12,7 @@ const instructions = [
 function comparisons(db, rows, originals) {
   const byLine=new Map(), result=[];
   const lookup=db.prepare(`SELECT 'finding:'||id ref,title,detail,evidence FROM findings
-    WHERE path=? AND line=? AND gone_scan IS NULL AND triage IN ('open','confirmed')
+    WHERE path=? AND line=? AND dupe_lock=0 AND gone_scan IS NULL AND triage IN ('open','confirmed')
       AND COALESCE(type,'')!='performance' ORDER BY id`);
   for (const [index,row] of rows.entries()) {
     if (row.line==null) continue;
@@ -39,10 +39,12 @@ function validate(item, answer, reject) {
 
 // Earlier candidates have already resolved their own target. Reuse that root
 // instead of building chains of duplicate findings.
-function target(decision, roots) {
+function target(db, decision, roots) {
   if (decision?.answer!=='yes') return null;
   const [kind,id]=decision.of.split(':');
-  return kind==='finding' ? Number(id) : roots[Number(id)];
+  const root=kind==='finding' ? Number(id) : roots[Number(id)];
+  // An earlier candidate can resolve to a locked finding via fingerprint or fuzzy reuse.
+  return db.prepare('SELECT dupe_lock FROM findings WHERE id=?').get(root).dupe_lock ? null : root;
 }
 
 function reusable(db, id, root, scanId) {
