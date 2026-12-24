@@ -27,6 +27,16 @@ test('header-dominant C/C++ scans pass the publication language boundary', () =>
   assert.equal(data.repos[0].lang, 'c/c++');
 });
 
+test('known source extensions without a language alias retain their labels', () => {
+  const raw = source();
+  for (const lang of ['vue', 'svelte', 'dart', 'hs', 'clj', 'exs', 'asm']) {
+    raw.repos[0].lang = lang;
+    const data = anonymizeSiteData(raw);
+    assert.equal(data.repos[0].lang, lang);
+    validateSiteData(data);
+  }
+});
+
 test('publication reconstructs every object and strips public and private source metadata', () => {
   const original = source(), saved = structuredClone(original), data = anonymizeSiteData(original);
   validateSiteData(data);
@@ -104,7 +114,7 @@ function exportFixture(t, configData, populate) {
   assert.equal(init.status, 0, init.stderr);
   const db = new DatabaseSync(path.join(store, 'codescan.db'));
   try {
-    populate(db, dir);
+    populate(db, dir, env);
   } finally { db.close(); }
   const config = path.join(dir, 'config.json'), out = path.join(dir, 'data.json');
   fs.writeFileSync(config, JSON.stringify(configData));
@@ -263,8 +273,8 @@ test('full and study rows use scan-specific verdicts, costs and reviewed bytes a
   assert.equal(study.rows[1].usdPer100Kb, 10);
   assert.deepEqual(study.rows.map((x) => x.kb), [110, 90]);
   assert.deepEqual(study.rows.map((x) => x.agentMinutes), [11, 18]);
-  assert.deepEqual(study.rows.map((x) => x.wallMinutes), [11, 9]);
-  assert.match(await picker(data, 'quick'), /--model codex:b/);
+  assert.deepEqual(study.rows.map((x) => x.wallMinutes), [11, 18]);
+  assert.match(await picker(data, 'quick'), /--model codex:a/);
   assert.deepEqual(study.combos[0].runs.map((x) => x.rowIndex), [0, 1]);
   study.combos[0].recall = 1;
   study.rows.forEach((x) => { x.confirmedRecall = .5; });
@@ -277,7 +287,20 @@ test('full and study rows use scan-specific verdicts, costs and reviewed bytes a
 });
 
 test('headless samples preserve measured rates but require blobs for LOC', (t) => {
-  const data = exportFixture(t, { minInitIssues: 1 }, (db) => {
+  let gitLog;
+  const data = exportFixture(t, { minInitIssues: 1 }, (db, dir, env) => {
+    // Check both the direct sample probe and blob reads in the CLI report.
+    const preload = path.join(dir, 'observe-git.cjs');
+    fs.writeFileSync(preload, `const cp = require('node:child_process'), spawn = cp.spawnSync;
+      cp.spawnSync = (cmd, args, opts) => {
+        if (cmd === 'git' && args.includes('cat-file')) {
+          require('node:fs').appendFileSync(process.env.GIT_LOG, (opts.env || process.env).GIT_NO_LAZY_FETCH + '\\n');
+        }
+        return spawn(cmd, args, opts);
+      };`);
+    env.NODE_OPTIONS = '--require=' + preload;
+    env.GIT_LOG = path.join(dir, 'git.log');
+    gitLog = env.GIT_LOG;
     const sample = { a: [], b: [{ size: 1024, path: 'a.js', sha: 'f'.repeat(40) }] };
     db.prepare(`INSERT INTO calibrations(id,model,profile_name,commit_sha,sample_json,sample_bytes,medium_kb,status,result_kb,init_id,init_opts,created,updated)
       VALUES(1,'codex:a','default','rev',?,1024,40,'done',40,1,'{}','2026-12-02','2026-12-02')`).run(JSON.stringify(sample));
@@ -288,6 +311,7 @@ test('headless samples preserve measured rates but require blobs for LOC', (t) =
   });
   const [row] = data.repos[0].inits[0].rows;
   assert.deepEqual([row.usdPer100Kb, row.usdPer1kLoc, row.calibrationUsd], [0, null, 0]);
+  assert.match(fs.readFileSync(gitLog, 'utf8'), /^(1\n){2,}$/);
 });
 
 async function picker(data, goal, claudeOnly = false, language = 'any') {
@@ -318,7 +342,16 @@ test('picker selects measured goals, scopes combinations and leaves unknown dura
   const claude = await picker(data, 'most', true, 'Go');
   assert.equal(claude.match(/profile register/g).length, 4);
   assert.doesNotMatch(claude, /--model codex:/);
-  assert.match(claude, /known-bug Go benchmark.*0\.50.*0\.44.*255KB calibration sample.*0\.49.*0\.29/);
+  const names = [...claude.matchAll(/profile register (\S+__40kb) [^\n]* --chunk-kb 40/g)].map((m) => m[1]);
+  assert.equal(names.length, 4);
+  assert.equal(claude.match(/start --profile ([^\n]+)/)[1], names.join(','));
+  assert.match(claude, /including failed attempts/);
+  assert.match(claude, /known-bug benchmark/);
+  data.bench = null;
+  for (const r of data.repos.filter((r) => r.lang === 'go')) r.inits = r.compares = [];
+  const go = await picker(data, 'value', false, 'Go');
+  assert.match(go, /No two models were compared on Go/);
+  assert.doesNotMatch(go, /Codex found share/);
   const row = study.rows.find((r) => r.model.startsWith('codex:') && r.effort === 'high');
   Object.assign(row, { usdPer100Kb: 0, agentMinutes: null, wallMinutes: 20 });
   const cheap = await picker(data, 'cheap');
@@ -615,4 +648,157 @@ test('unavailable goals retain language evidence and show OpenCode variants as e
   assert.match(quick, /recall .*0\.63.*\$0\.49/);
   assert.match(quick, /calibration sample/);
   assert.doesNotMatch(quick, /price, timing and recall are unavailable/i);
+});
+
+test('tagged OpenCode models retain tags while private extensions and namespaces stay out', () => {
+  const raw = source(), r = raw.repos[0];
+  r.lang = 'clientname';
+  r.scans[0].model = 'opencode:clientname/ollama/qwen3:8b#high';
+  const data = anonymizeSiteData(raw);
+  validateSiteData(data);
+  assert.equal(data.repos[0].scans[0].model, 'opencode:qwen3:8b#high');
+  assert.equal(data.repos[0].lang, null);
+  assert.doesNotMatch(JSON.stringify(data), /clientname/);
+  data.repos[0].lang = 'clientname';
+  assert.throws(() => validateSiteData(data));
+  for (const model of ['codex:model:tag', 'opencode:qwen3:tag/path', 'opencode:qwen3:']) {
+    r.scans[0].model = model;
+    assert.throws(() => anonymizeSiteData(raw), /Invalid site model/);
+  }
+});
+
+test('study members can reference a preferred live scan alongside backup-only scans', () => {
+  const raw = source(), study = raw.repos[0].efforts[0];
+  study.rows.unshift({ id: 8, store: 'source-store-a', model: 'claude-opus-5-5' });
+  const data = anonymizeSiteData(raw);
+  validateSiteData(data);
+  assert.deepEqual(data.repos[0].efforts[0].rows.map((r) => r.id), [2, 3]);
+});
+
+test('study prices include historical repairs and timing covers overlapping failed attempts', (t) => {
+  const data = exportFixture(t, { effortStudies: [{ store: 'fixture', scans: [1, 2] }] }, (db) => {
+    db.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
+      VALUES (1,'rev','a','a','{"model":"codex:a"}','done','2026-12-02','2026-12-02'),
+             (2,'rev','b','b','{"model":"codex:b"}','done','2026-12-02','2026-12-02');
+      INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,state) VALUES
+        (1,'a.js','sha','100644',102400,'js','reviewed'),(2,'a.js','sha','100644',102400,'js','reviewed');
+      INSERT INTO chunks(scan_id,ord,items_json,bytes,state,claimed_at,done_at)
+        VALUES(1,1,'[]',102400,'done','2026-12-02T00:09:00Z','2026-12-02T00:11:00Z');
+      INSERT INTO agent_runs(scan_id,kind,runner,started,ended,ok,submission_outcome,usd) VALUES
+        (1,'review','codex','2026-12-02','2026-12-02T00:10:00Z',1,'incomplete',1),
+        (1,'review','codex','2026-12-02T00:10:00Z','2026-12-02T00:11:00Z',1,'accepted',2),
+        (1,'fix','codex','2026-12-02',NULL,1,NULL,3),
+        (2,'review','codex','2026-12-02',NULL,0,NULL,4),
+        (2,'fix','codex','2026-12-02',NULL,0,NULL,NULL);`);
+  });
+  const [repo] = data.repos;
+  const [a, b] = repo.efforts[0].rows;
+  assert.deepEqual([a.usd, a.wallMinutes, a.agents, a.failedAgents, b.usd, b.failedAgents], [6, 11, 2, 1, null, 1]);
+  assert.deepEqual(repo.scans.find((s) => s.id === a.id).usd, 6);
+  assert.equal(repo.scans.find((s) => s.id === b.id).usd, null);
+});
+
+test('missing and unfinished study members leave valid pairs available and disjoint uniqueness unknown', (t) => {
+  const data = exportFixture(t, { effortStudies: [[1, 3], [2, 99]].map((scans) => ({ store: 'fixture', scans })) }, (db) => {
+    for (let i = 1; i <= 4; i++) {
+      db.prepare(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
+        VALUES (?,'rev',?,?,?,?,'2026-12-02','2026-12-02')`).run(i, String(i), String(i), JSON.stringify({model: 'codex:m' + i}), i === 3 ? 'active' : 'done');
+      db.prepare("INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,state) VALUES(?,?,'sha','100644',102400,'js','reviewed')")
+        .run(i, i === 4 ? 'b.js' : 'a.js');
+    }
+  });
+  const [repo] = data.repos;
+  assert.equal(repo.efforts.length, 0);
+  assert.equal(repo.compares.length, 1);
+  assert.ok(repo.scans.every((s) => s.unique == null && s.uniqueConfirmed == null));
+});
+
+test('first export discovers a Workflow launcher owned by another checkout', (t) => {
+  const data = exportFixture(t, {}, (db, dir) => {
+    const checkout = path.join(dir, 'checkout');
+    assert.equal(spawnSync('git', ['init', '-q', checkout]).status, 0);
+    const workflows = path.join(dir, 'claude/projects/p/s/subagents/workflows/wf_x');
+    fs.mkdirSync(workflows, { recursive: true });
+    fs.writeFileSync(path.join(workflows, 'agent-launch.jsonl'), [
+      { type: 'user', message: { content: `BUGSCAN_HOME=${dir}/stores/fixture node x -C ${checkout} run 1` } },
+      { type: 'assistant', message: { id: 'launch', model: 'claude-opus-5-5', usage: { output_tokens: 60000 } } },
+    ].map(JSON.stringify).join('\n') + '\n');
+    db.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
+      VALUES(1,'rev','a','a','{"model":"codex:a"}','done','2025-01-01','2025-01-01');
+      INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,state) VALUES(1,'a.js','sha','100644',102400,'js','reviewed');
+      INSERT INTO agent_runs(scan_id,kind,runner,started,usd) VALUES(1,'review','codex','2025-01-01',2);`);
+  });
+  assert.equal(data.repos[0].scans[0].usd, 3.2);
+});
+
+test('sample counts include benchmark-only models, exclude failures and display pruned measurements', async () => {
+  const data = anonymizeSiteData(source());
+  data.bench.rows = [{ model: 'bench' }];
+  data.repos[0].inits[0].rows = [
+    { model: 'screened', status: 'pruned', chunkKb: 40, quality: .25, findings: 7 },
+    { model: 'broken', status: 'failed' }, { model: 'broken2', status: 'failed' },
+  ];
+  const out = await renderSite(data, ['headline', 'method-scope', 'method-permodel', 'init-body']);
+  assert.match(out.headline.innerHTML, /models compared<\/div><div class="v">3/);
+  assert.match(out['method-permodel'].textContent, /screened and bench/);
+  assert.match(out['init-body'].innerHTML, /\(pruned\).*40KB.*0\.25.*<td>7<\/td>/);
+});
+
+test('unrecorded triage models keep batch sizes, efforts and judge counts separate', async () => {
+  const data = anonymizeSiteData(source());
+  data.repos[0].triage = [[null, 3, 'low'], [null, 5, 'low'], [null, 3, 'high'], ['codex:gpt-6.1-sol', 3], ['claude-opus-5-5', 5]]
+    .map(([model, groupSize, effort]) => ({ model, groupSize, effort, findings: 1, usd: 1, verdicts: {}, severityChanged: 0 }));
+  const out = await renderSite(data, ['triage-table', 'prov-sum', 'prov-table', 'prov-prec-note']);
+  assert.equal(out['triage-table'].innerHTML.match(/model not recorded/g).length, 3);
+  assert.match(out['prov-prec-note'].innerHTML, /model not recorded \(3\).*Codex.*\(1\).*Opus.*\(1\)/);
+});
+
+test('provider comparison skips unrelated studies and excludes other max-effort partners', async () => {
+  const data = anonymizeSiteData(source()), r = data.repos[0];
+  const ids = ['prov-sum', 'prov-effort', 'prov-effort-sec', 'prov-effort-desc', 'prov-table'];
+  assert.equal((await renderSite(data, ids))['prov-effort-sec'].hidden, true);
+  const rows = [{model:'codex:gpt-6.1-sol', effort:'xhigh'}, {model:'claude-fable-5-2', effort:'max'}, {model:'claude-opus-5-5', effort:'max'}];
+  r.efforts.push({ rows, combos: [{ runs: rows.slice(0, 2), recall: .8 }] });
+  const html = (await renderSite(data, ids))['prov-effort'].innerHTML;
+  assert.match(html, /Codex.*Opus/);
+  assert.doesNotMatch(html, /Fable|merged/);
+});
+
+test('unknown recall cannot win, tie or establish dominance', async () => {
+  const data = structuredClone(require('../docs/data.json'));
+  const study = data.repos.flatMap((r) => r.efforts)[0];
+  for (const row of study.rows) row.confirmedRecall = null;
+  for (const c of study.combos) c.recall = null;
+  const out = await renderSite(data, ['effort-body']);
+  const html = out['effort-body'].children[0].children.at(-1).innerHTML;
+  assert.match(html, /whole scan/);
+  assert.doesNotMatch(html, /single run|within noise|no more recall/);
+});
+
+test('configuration explorer orders minimal before low and ultra', async () => {
+  const [repo] = anonymizeSiteData(source()).repos;
+  repo.scans.forEach((s, i) => { s.effort = ['low', null, 'ultra', 'minimal'][i]; });
+  const ids = 'table repo lang model effort view x y chart-repo chart cap note'.split(' ').map((x) => 'ex-' + x);
+  const defaults = Object.fromEntries(ids.map((id) => [id, { value: 'any' }]));
+  defaults['ex-view'].value = 'findings';
+  const out = await renderSite({ repos: [repo] }, ids, defaults);
+  assert.match(out['ex-table'].innerHTML, />minimal<.*>low<.*>ultra<.*>default</);
+});
+
+test('partial output writes preserve the previous snapshot and clean up temporary files', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'site-write-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, 'data.json'), preload = path.join(dir, 'fail-write.cjs');
+  fs.writeFileSync(out, 'previous snapshot');
+  fs.writeFileSync(preload, `const fs = require('node:fs'), write = fs.writeFileSync;
+    fs.writeFileSync = (file, data) => {
+      write(file, data.slice(0, 5));
+      throw new Error('simulated short write');
+    };`);
+  const result = spawnSync(process.execPath, ['--require', preload, path.resolve(__dirname, '../bin/site-export.js'), '--home', dir, '--out', out],
+    { encoding: 'utf8' });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /simulated short write/);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'previous snapshot');
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['data.json', 'fail-write.cjs']);
 });

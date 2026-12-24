@@ -17,10 +17,10 @@ const model = (value) => {
   if (value == null) return null;
   // Model routing can contain provider namespaces. Keep the runner and model,
   // while excluding any intermediate account or local model directory names.
-  const match = /^(?:(claude|codex|gemini|agy|copilot|cursor|opencode):)?([a-z0-9./_-]+)(#[a-z0-9._-]+)?$/i.exec(value);
+  const match = /^(?:(claude|codex|gemini|agy|copilot|cursor|opencode):)?([a-z0-9./_-]+)((?::[a-z0-9][a-z0-9._-]*)?(?:#[a-z0-9._-]+)?)$/i.exec(value);
   assert.ok(match && (!match[3] || match[1]?.toLowerCase() === 'opencode'), 'Invalid site model');
   const id = match[2].split('/').pop() + (match[3] || '');
-  return text((match[1] ? `${match[1]}:` : '') + id, /^(?:[a-z]+:)?[a-z0-9][a-z0-9._-]*(?:#[a-z0-9._-]+)?$/i, 'model');
+  return text((match[1] ? `${match[1]}:` : '') + id, /^(?:[a-z]+:)?[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?(?:#[a-z0-9._-]+)?$/i, 'model');
 };
 const effort = (value) => text(value, /^(minimal|low|medium|high|xhigh|max|ultra)$/, 'effort');
 const status = (value) => text(value, /^(done|failed|abandoned|running|pending|pruned)$/, 'status');
@@ -30,6 +30,16 @@ const counts = (r, keys) => fields(r || {}, keys);
 const severity = (r) => counts(r, 'critical high medium low');
 const rowMetrics = 'findings unique share confirmed falsePositive untriaged precision confirmedRecall highPlus usd usdPer100Kb usdPerConfirmed agents failedAgents outputTokens inputTokens agentMinutes wallMinutes';
 const scanMetrics = 'chunkKb files kb findings triaged precision usd usdPer100Kb hours confirmed falsePositive untriaged usdPerConfirmed agentMinutes agentMinPer100Kb wallMinutes unique uniqueConfirmed uniqueAgainst uniqueBasisKb';
+
+// Explicit includes may assign an arbitrary filename extension to files.lang.
+// Only publish known language labels, including supported mixed-language projects.
+const languages = new Set([
+  'python', 'cython', 'js', 'ts', 'go', 'rust', 'java', 'kotlin', 'scala', 'c', 'c/c++', 'c++', 'c#',
+  'ruby', 'php', 'swift', 'objc', 'shell', 'lua', 'sql', 'zig', 'cuda', 'ts+rust', 'f90', 'script', 'other',
+  // CODE_EXT entries without a LANG mapping retain the lower-case suffix.
+  'pl', 'pm', 'r', 'jl', 'ex', 'exs', 'erl', 'hrl', 'hs', 'ml', 'mli', 'dart', 'vue', 'svelte',
+  'nim', 'groovy', 'clj', 'cljs', 'fs', 'd', 'asm', 's',
+]);
 
 function projectLabel(index) {
   let suffix = '';
@@ -78,7 +88,7 @@ function anonymizeSiteData(source) {
     };
     return {
       name: projectLabel(index),
-      lang: text(r.lang, /^(?:[a-z+#][a-z0-9+#]*|c\/c\+\+)$/, 'language'),
+      lang: languages.has(r.lang) ? r.lang : null,
       scans: scans.map((s) => ({ id: scanIds.get(key(s.store, s.id)), ...setup(s),
         runner: text(s.runner, /^(claude|codex|gemini|agy|copilot|cursor|opencode)$/, 'runner'),
         revision: revision(s), ...fields(s, scanMetrics), severity: severity(s.severity),
@@ -109,7 +119,7 @@ function anonymizeSiteData(source) {
         return { ...fields(e, 'basisKb basisFiles issues confirmedIssues'),
           triageModel: model(e.triageModel ?? (judge ? `codex:${judge[1].replace('Codex ', '')}` : null)),
           triageEffort: effort(e.triageEffort ?? judge?.[2]), ...fields({ handConfirmed: e.handConfirmed ?? Number(judge?.[3] || 0) }, 'handConfirmed'),
-          rows: e.rows.map((x) => ({ id: scanId(x.id, e.store), ...setup(x), ...fields(x, 'kb ' + rowMetrics),
+          rows: e.rows.map((x) => ({ id: scanId(x.id, x.store ?? e.store), ...setup(x), ...fields(x, 'kb ' + rowMetrics),
             severity: severity(x.severity), confirmedSeverity: severity(x.confirmedSeverity) })),
           combos: (e.combos || []).map((c) => ({ runs: c.runs.map(member), ...fields(c, 'recall usd') })) };
       }),
