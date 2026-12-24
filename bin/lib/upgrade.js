@@ -120,8 +120,8 @@ function snapshot(source, dest, logicalSource, stamp, legacyRoot, linkedHome) {
           defaultKey: path.dirname(home) === legacyRoot && /^[0-9a-f]{12}$/.test(path.basename(home)) ? path.basename(home) : null });
         const put = copy.prepare('INSERT OR REPLACE INTO config(key,value) VALUES(?,?)');
         put.run('_upgrade_origins', JSON.stringify(origins));
-        const linkedDatabase = linkedHome && fs.realpathSync(file);
-        put.run('_upgrade_import', JSON.stringify({ source: logicalSource, stamp, linkedHome, linkedDatabase }));
+        const linkedDatabase = fs.realpathSync(file);
+        put.run('_upgrade_import', JSON.stringify({ source: logicalSource, stamp, linkedHome: path.dirname(linkedDatabase), linkedDatabase }));
       }
     } finally { copy.close(); }
     fs.chmodSync(target, stat.mode & 0o777);
@@ -206,7 +206,14 @@ function importCache({ automatic = false, env = process.env } = {}) {
     const saved = readJson(journal);
     if (saved && (saved.version !== 1 || !Array.isArray(saved.entries))) throw new Error(`invalid upgrade journal: ${journal}`);
     if (automatic && saved?.complete) return result;
-    const entries = new Map((saved?.entries || []).map((entry) => [entry.name, entry]));
+    // A restored backup may match an older snapshot of this same store.
+    const entries = new Map(), latest = new Map();
+    const receiptKey = (name, stamp) => JSON.stringify([name, stamp]);
+    const record = (entry) => {
+      entries.set(receiptKey(entry.name, entry.stamp), entry);
+      latest.set(entry.name, entry);
+    };
+    for (const entry of saved?.entries || []) record(entry);
     let stage = saved?.stage || null, pending = saved?.pending || null;
     const save = (complete) => writeJson(journal, { version: 1, complete, stage, pending, entries: [...entries.values()] });
     // Only remove the exact staging directory recorded by this import, never a name-prefix match.
@@ -219,7 +226,7 @@ function importCache({ automatic = false, env = process.env } = {}) {
         !['', '.', '..'].includes(pending.dest)) {
       const { name, stamp, dest, digest, targetStamp } = pending;
       const target = path.join(destination, dest);
-      if (exists(target) && signature(target) === targetStamp) entries.set(name, { name, stamp, dest, digest });
+      if (exists(target) && signature(target) === targetStamp) record({ name, stamp, dest, digest });
     }
     pending = null; stage = null; save(false);
     for (const name of fs.readdirSync(source).sort()) {
@@ -236,7 +243,7 @@ function importCache({ automatic = false, env = process.env } = {}) {
           throw new Error(`legacy store and destination cache roots overlap: ${from}`);
         }
       });
-      const stamp = signature(content), prior = entries.get(name);
+      const stamp = signature(content), prior = entries.get(receiptKey(name, stamp)) || latest.get(name);
       const intact = typeof prior?.dest === 'string' && path.basename(prior.dest) === prior.dest &&
         hasStores(content, path.join(destination, prior.dest));
       if (intact && prior.stamp === stamp) {
@@ -250,14 +257,14 @@ function importCache({ automatic = false, env = process.env } = {}) {
         return false;
       };
       if (exists(path.join(destination, dest)) && !ownImport(dest)) dest = archiveName(name, stamp);
-      // A previous archive may still contain other stores. Preserve it and
-      // derive a distinct bounded name for a replacement snapshot.
-      if (!intact && prior?.stamp === stamp && dest !== name && exists(path.join(destination, dest))) {
-        dest = archiveName(name, crypto.createHash('sha256').update(JSON.stringify([stamp, prior.dest])).digest('hex'));
+      // An interrupted publication can leave an edited archive without a
+      // matching receipt. Never overwrite it or assume we own its contents.
+      for (let n = 1; dest !== name && exists(path.join(destination, dest)) && !ownImport(dest); n++) {
+        dest = archiveName(name, crypto.createHash('sha256').update(JSON.stringify([stamp, n])).digest('hex'));
       }
       const target = path.join(destination, dest);
       if (ownImport(dest)) {
-        entries.set(name, { name, stamp, dest }); save(false); result.skipped++; continue;
+        record({ name, stamp, dest }); save(false); result.skipped++; continue;
       }
       const stageDir = fs.mkdtempSync(path.join(destination, STAGE)), staged = path.join(stageDir, 'entry');
       try {
@@ -267,14 +274,14 @@ function importCache({ automatic = false, env = process.env } = {}) {
         const linkedHome = content !== from ? content : undefined;
         const digest = snapshot(content, staged, from, stamp, source, linkedHome);
         if (intact && prior.digest === digest) {
-          entries.set(name, { ...prior, stamp }); result.skipped++; continue;
+          record({ ...prior, stamp }); result.skipped++; continue;
         }
         if (exists(target)) throw new Error(`upgrade destination already exists: ${target}`);
         pending = { name, stamp, dest, digest, targetStamp: signature(staged) }; save(false);
         // Directory publication is atomic; files use a no-replace link so a new destination is preserved.
         if (fs.lstatSync(staged).isDirectory()) fs.renameSync(staged, target);
         else fs.linkSync(staged, target);
-        entries.set(name, { name, stamp, dest, digest }); pending = null; save(false);
+        record({ name, stamp, dest, digest }); pending = null; save(false);
         result.imported.push({ name, destination: target, archived: dest !== name });
       } finally { removeStage(stageDir); stage = null; save(false); }
     }

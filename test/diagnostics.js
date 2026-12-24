@@ -49,6 +49,15 @@ test('published release ancestry establishes fixed version and upgrade for older
   assert.deepEqual(comparisons.map((r)=>r[0]),['abc','abc','abc']);
   assert.match(r.release,/v2\.7\.4$/);
 });
+test('refreshing a linked issue updates the report and selects a newer fixed branch',async t=>{
+  const f=fixture(t,{releases:async()=>['v2.8.1','v2.7.6','v2.8.0'].map(release),contains:async(sha,tag)=>tag!=='v2.8.0'},'2.8.0');
+  await search(f);await resolve(f);
+  assert.equal(f.service.list()[0].issue.state,'OPEN');
+  const result=await resolve(f,{fix:102});
+  assert.deepEqual(f.service.list()[0].issue,existing);
+  assert.equal(result.status,'fixed_in_release');
+  assert.equal(result.fixedVersion,'2.8.1');
+});
 test('already-fixed installed release is a recurrence, not an upgrade recommendation',async t=>{
   const f=fixture(t,{search:async()=>[existing],releases:async()=>[release('v2.7.4'),release('v2.7.5')],contains:async()=>true},'2.7.5');await search(f);
   const r=await resolve(f,{match:existing.url,fix:102});assert.equal(r.status,'recurrence');assert.equal(r.upgrade,undefined);
