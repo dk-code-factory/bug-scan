@@ -113,8 +113,11 @@ function create({db, installedVersion, provider = github(), identity = processId
   async function releases(issue,fix,affected) {
     const unknown={status:'release_status_unknown',issue:issue.url,message:'Release status unknown; no upgrade is established.'};
     if (!fix) return {...unknown,status:issue.state==='OPEN'?'known_open_problem':unknown.status};
+    let pr;
     try {
-      const pr=await provider.pull(fix);
+      const candidate=await provider.pull(fix);
+      if (!candidate || typeof candidate.url!=='string' || !/^https:\/\/github\.com\/dk-code-factory\/bug-scan\/pull\/[1-9]\d*$/.test(candidate.url)) return unknown;
+      pr=candidate;
       if (!pr.mergedAt || !pr.mergeCommit) return {status:'known_open_problem',issue:issue.url,fix:pr.url,message:'Known problem; the selected fix is not merged.'};
       const published=(await provider.releases()).filter((r)=>!r.draft && r.publishedAt);
       published.sort((a,b)=>{
@@ -131,7 +134,7 @@ function create({db, installedVersion, provider = github(), identity = processId
       const fixed=version(affected) && containing.find((r)=>version(r.tag) && compare(version(affected),version(r.tag))<0);
       if (fixed) return {status:'fixed_in_release',issue:issue.url,fix:pr.url,release:fixed.url,prerelease:!!fixed.prerelease,fixedVersion:fixed.tag.replace(/^v/,''),upgrade:`Upgrade bug-scan to ${fixed.tag.replace(/^v/,'')} or a later release that contains the fix, using your host plugin/extension update command. For a standalone clone: git fetch --tags origin, git checkout ${fixed.tag}, then node bin/bug-scan.js install. Preserve local edits before switching.${fixed.prerelease?' This is a prerelease; verify that your host can install this exact version.':''}`,message:'A published release contains the fix. Use the installation-specific instructions in report-issue; no upgrade was installed.'};
       return {...unknown,issue:issue.url,fix:pr.url,release:first.url,fixedVersion:first.tag.replace(/^v/,''),message:'A published release contains the fix, but containment in the installed build is unknown. Investigate recurrence before recommending an upgrade.'};
-    } catch { return unknown; }
+    } catch { return pr ? {...unknown,fix:pr.url} : unknown; }
   }
   async function resolve(id,{match,searchId,fix=null,authorized=false,rationale}={}) {
     let r=report(id);
@@ -161,7 +164,13 @@ function create({db, installedVersion, provider = github(), identity = processId
         if (found.status!=='searched') return found;
         const exact=found.candidates.filter((c)=>(c.body || '').includes(marker(r.cause)));
         if (exact.length===1) issue=exact[0];
-        else if (exact.length>1) return {status:'needs_assessment',message:'Multiple signature matches need supervisor reconciliation.',candidates:exact};
+        else if (exact.length>1) {
+          if (!r.search_json || searchId!==found.searchId || typeof rationale!=='string' || !rationale.trim() || !match || match==='none') {
+            return {...found,status:'needs_assessment',message:'Multiple signature matches need supervisor reconciliation.',candidates:exact};
+          }
+          issue=found.candidates.find((c)=>c.url===match); if (!issue) fail('selected match is not in the current search results');
+          db().prepare('UPDATE diagnostic_reports SET decision_json=? WHERE cause=?').run(JSON.stringify({searchId,match,rationale,fix}),r.cause);
+        }
         else if (['creating','uncertain'].includes(r.state)) return {status:'uncertain',message:'A previous create may have succeeded. No matching issue is visible; retain the draft and do not retry creation.',draft:r.draft};
         else {
           if (!r.search_json || searchId!==found.searchId || typeof rationale!=='string' || !rationale.trim()) {
@@ -185,8 +194,8 @@ function create({db, installedVersion, provider = github(), identity = processId
       }
       db().prepare("UPDATE diagnostic_reports SET issue_json=?,state='linked',updated=? WHERE cause=?").run(JSON.stringify(issue),stamp(),r.cause);
       const affected=inspect(id).events.at(-1).version;
-      if (fix) db().prepare('UPDATE diagnostic_reports SET fix_ref=? WHERE cause=?').run(String(fix),r.cause);
       const outcome=await releases(issue,fix || r.fix_ref || (issue.kind==='pull'?issue.url:null),affected);
+      if (fix && outcome.fix) db().prepare('UPDATE diagnostic_reports SET fix_ref=? WHERE cause=?').run(String(fix),r.cause);
       db().prepare('UPDATE diagnostic_cases SET outcome_json=?,updated=? WHERE signature=?').run(JSON.stringify(outcome),stamp(),id);
       return outcome;
     } finally { db().prepare('UPDATE diagnostic_reports SET owner=NULL WHERE cause=? AND owner=?').run(r.cause,owner); }
