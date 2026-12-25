@@ -48,7 +48,10 @@ function projectLabel(index) {
 }
 
 function anonymizeSiteData(source) {
-  const names = new Map((source.repos || []).map((r, i) => [r.repo || r.name, projectLabel(i)]));
+  const names = new Map((source.repos || []).flatMap((r, i) => {
+    const key = r.repo || r.name;
+    return key ? [[key, projectLabel(i)]] : [];
+  }));
   const repos = (source.repos || []).map((r, index) => {
     const revisions = new Map();
     const scans = r.scans || [];
@@ -126,7 +129,7 @@ function anonymizeSiteData(source) {
     };
   });
   const b = source.bench;
-  const bench = b ? { repo: names.get(b.repo) || null, ...fields(b, 'sampleKb lines knownBugs distinctIssues'),
+  const bench = b ? { repo: (b.repo && names.get(b.repo)) || null, ...fields(b, 'sampleKb lines knownBugs distinctIssues'),
     rows: b.rows.map((r) => ({ model: model(r.model), ...fields(r, 'chunkKb bugsFound quality usdPer100Kb usdPer1kLoc calibrationUsd') })) } : null;
   return { schemaVersion: 2, generated: text(source.generated, /^\d{4}-\d{2}-\d{2}$/, 'snapshot date'), bench, repos };
 }

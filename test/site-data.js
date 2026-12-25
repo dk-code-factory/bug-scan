@@ -788,17 +788,36 @@ test('configuration explorer orders minimal before low and ultra', async () => {
 test('partial output writes preserve the previous snapshot and clean up temporary files', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'site-write-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const out = path.join(dir, 'data.json'), preload = path.join(dir, 'fail-write.cjs');
+  const root = path.resolve(__dirname, '..');
+  const storesDir = path.join(dir, 'stores');
+  const store = path.join(storesDir, 'fixture');
+  const env = { ...process.env, BUGSCAN_HOME: store, BUGSCAN_READONLY_REPO: '1',
+    TMPDIR: dir, TMP: dir, TEMP: dir,
+    XDG_CONFIG_HOME: path.join(dir, 'config'), CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
+  const init = spawnSync(process.execPath, [path.join(root, 'bin/bug-scan.js'), 'scans', '--json'],
+    { cwd: root, env, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
+  assert.equal(init.status, 0, init.stderr);
+  const db = new DatabaseSync(path.join(store, 'codescan.db'));
+  try {
+    db.exec(`INSERT INTO scans(id,commit_sha,profile_name,profile_hash,options_json,status,created,updated)
+      VALUES (1,'rev','a','a','{"model":"codex:a"}','done','2026-12-02','2026-12-02');
+      INSERT INTO files(scan_id,path,blob_sha,mode,bytes,lang,state) VALUES (1,'a.js','sha','100644',110000,'js','reviewed');`);
+  } finally { db.close(); }
+  const outDir = path.join(dir, 'out');
+  fs.mkdirSync(outDir, { recursive: true });
+  const out = path.join(outDir, 'data.json'), preload = path.join(dir, 'fail-write.cjs');
+  const config = path.join(dir, 'config.json');
+  fs.writeFileSync(config, '{}');
   fs.writeFileSync(out, 'previous snapshot');
   fs.writeFileSync(preload, `const fs = require('node:fs'), write = fs.writeFileSync;
     fs.writeFileSync = (file, data) => {
       write(file, data.slice(0, 5));
       throw new Error('simulated short write');
     };`);
-  const result = spawnSync(process.execPath, ['--require', preload, path.resolve(__dirname, '../bin/site-export.js'), '--home', dir, '--out', out],
-    { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['--require', preload, path.join(root, 'bin/site-export.js'), '--home', storesDir, '--config', config, '--out', out],
+    { cwd: root, env, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /simulated short write/);
   assert.equal(fs.readFileSync(out, 'utf8'), 'previous snapshot');
-  assert.deepEqual(fs.readdirSync(dir).sort(), ['data.json', 'fail-write.cjs']);
+  assert.deepEqual(fs.readdirSync(outDir).sort(), ['data.json']);
 });
