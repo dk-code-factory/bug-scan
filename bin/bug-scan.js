@@ -32,6 +32,7 @@ const SUBMISSIONS = require('./lib/submissions');
 const SCHEMAS = require('./lib/submission-schemas');
 const DISCOVERY = require('./lib/discovery-checklist');
 const DUPLICATES = require('./lib/discovery-duplicates');
+const MEMO = require('./lib/memo');
 let SERVICE_ACTIVE = false;
 const DIAGNOSTICS = require('./lib/diagnostics');
 function packageVersion() {
@@ -1419,6 +1420,10 @@ function hasPromotableExcluded(scanId, opts, profileHash) {
 function createScan(f, opts, prof, { commit, label = null, planFrom = null, planJson = null, planJsonFrom = 'the repeated scan', runExtra = {} } = {}) {
   if (planFrom) runExtra = { ...runExtra, planFrom };
   const performance = PERF.isPerformance(prof.spec);
+  if (!performance && !opts.repeatOf) {
+    const memo = operatingMemo.read();
+    if (memo?.reviewers) opts.operatingMemo = memo;
+  }
   if (performance && planFrom) throw new Error('performance discovery cannot adopt a bug planner');
   const prev = planFrom || planJson || performance ? null : planSource(f);
   if (planFrom) opts.planFrom = planFrom;
@@ -1778,6 +1783,7 @@ function cmdRepeat(a) {
   // Replays copy unchanged files too, so their inherited findings need the source reuse policy.
   opts.incrementalFrom = so.incrementalFrom || 'same-profile';
   opts.repeatOf = src.id;
+  if (so.operatingMemo) opts.operatingMemo = so.operatingMemo;
   const commit = !a.f.commit || a.f.commit === 'same' ? src.commit_sha : git(['rev-parse', a.f.commit]).trim();
   const label = (listFlag(a.f.label) || [])[0] || null;
   const srcRun = src.run_json ? JSON.parse(src.run_json) : null;
@@ -2103,6 +2109,8 @@ function renderClaim(a, { scan, c, items }, codex) {
   emitL(`CHUNK ${c.id} (scan ${scanId}, unit ${c.unit}, ${kb(c.bytes)}) commit ${scan.commit_sha}`);
   emitL('== REVIEW PROFILE ==');
   emitL(scanPromptText(scan) || '(default)');
+  const memo = so.operatingMemo;
+  if (!performance && memo) emitL(MEMO.render(memo));
   const callPaths = performance ? perf.reviewContext(scan, items) : null;
   if (callPaths) emitL(callPaths);
   if (unit && unit.hint) { emitL('== SUBSYSTEM FOCUS =='); emitL(unit.hint); }
@@ -6619,6 +6627,7 @@ function onStopSignals() {
       db().prepare("DELETE FROM config WHERE key LIKE 'init_runner:%' AND value=?").run(task);
       db().prepare("DELETE FROM config WHERE key LIKE 'calibration_runner:%' AND value=?").run(task);
       db().prepare("DELETE FROM config WHERE key LIKE 'perf_benchmark_runner:%' AND value=?").run(task);
+      db().prepare('DELETE FROM config WHERE key=? AND value=?').run(MEMO.LOCK, task);
     } catch (e) { /* best effort during synchronous signal shutdown */ }
   });
   const h = (sig) => {
@@ -7269,6 +7278,7 @@ config:    config show [--json]; config set|unset cost.approval-threshold-usd [N
 profiles:  profile register NAME --type bugs|perf --stage scan|triage|review|alternatives --prompt P --model M
            --validation-concurrency N (1-32, default ${STAGES.DEFAULT_VALIDATION_CONCURRENCY}) sets the follow-up worker limit for advance
 benchmark: benchmark models start|status|resume|report|pick; calibrate start|status|resume|report|set
+memo:      memo show | create-if-missing|regenerate [--profile REF] [--commit REV|--scan N] | edit --if-version N --file PATH [--commit REV] [--json]
 workers:   job batch|batch-status|plan|claim|submit|release job-N (structured native Workflow API; --owner on claim/submit)
            Full contract: skills/bugs/references/api.md
 Legacy compatibility commands follow:
@@ -7462,7 +7472,7 @@ function nativeStageRows(j,stage) {
 const submissions = SUBMISSIONS.create({db,tx,now});
 process.once('exit',()=>submissions.close());
 
-const stages = STAGES.create({db,tx,getScan,scanSpec,isPerf,now,listFlag,loadFindings,runnableProfile,parseConcurrency,
+const stages = STAGES.create({memo:()=>operatingMemo.read(),db,tx,getScan,scanSpec,isPerf,now,listFlag,loadFindings,runnableProfile,parseConcurrency,
   diagnostic:recordDiagnostic,
   forecast:(d) => costs.forecast(d),costConfig:(op,flag) => costs.config(op,flag),notice:(s) => process.stderr.write(s+'\n'),
   lsTree,catBlob,normTitle,repoRoot,stateDir,agentCall,submissions,perfContext:(s,items) => perf.reviewContext(s,items),perfView:(s,r)=>perf.findingView(r,perf.details(r.id,s.id)),
@@ -7474,7 +7484,55 @@ const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runn
   runScan:async(s,f) => { if (s.status === 'active') return cmdRun({pos:[String(s.id)],f:{detach:!!f.detach,concurrency:f.concurrency,'threshold-usd':f['approval-threshold-usd'] ?? f['threshold-usd']},detachArgs:['run',String(s.id),...(f.concurrency !== undefined ? ['--concurrency',String(f.concurrency)] : [])]}); },
   legacy:async(command,a) => { const saved=CAPTURE; CAPTURE=[]; try { await COMMANDS[command](a); return CAPTURE.join('\n'); } finally { CAPTURE=saved; } }});
 
+const operatingMemo = MEMO.create({
+  tx, cfgGet, cfgSet,
+  cfgDel: (k, v) => db().prepare('DELETE FROM config WHERE key=? AND value=?').run(k, v),
+  now, out:text=>process.stdout.write(text+"\n"), runnerTask, pidAlive,
+  scanByRef: (ref) => {
+    const s = scanByRef(ref);
+    if (!s || s.status === 'deleted' || s.kind !== 'scan') STAGES.fail('not_found', `unknown scan ${ref}`);
+    return s;
+  },
+  defaultProfileRef,
+  profileSpec: (ref) => getProfile(ref).spec,
+  scanSpec,
+  commit:ref => git(['rev-parse','--verify','--end-of-options',ref+'^{commit}']).trim(),
+  async generate(f, spec, commit, prior) {
+    const ctx = runnerFor(f, spec);
+    const sameSpec = spec && ctx.runner === spec.runner && (!f.model || ctx.model === spec.model);
+    ctx.effort = f.effort !== undefined ? f.effort : sameSpec ? spec.effort : undefined;
+    const effortErr = RN.effortError(ctx.runner, ctx.effort, ctx.model);
+    if (effortErr) STAGES.fail('invalid_request', effortErr);
+    if (f['threshold-usd'] !== undefined) {
+      try { COST.threshold(f['threshold-usd'], true); }
+      catch (e) { STAGES.fail('invalid_request', e.message); }
+    }
+    if (spec && ctx.runner === spec.runner && Array.isArray(spec.runnerArgs)) ctx.extra = spec.runnerArgs;
+    ctx.sourceOnly = true;
+    // Only advertise an external pinned-source mirror to runners that can read external directories without a submission workspace.
+    const mirror = ['opencode', 'agy'].includes(ctx.runner) ? path.resolve(perf.sourceDirectory({ commit_sha: commit })) : null;
+    if (mirror) ctx.sourceDirectories = [mirror];
+    const pendingKey = 'memo:approval:'+specHash({commit,model:ctx.model,runner:ctx.runner,effort:ctx.effort,prior:prior?.version});
+    ctx.costOperation = cfgGet(pendingKey) || 'verification-'+crypto.randomUUID();
+    cfgSet(pendingKey,ctx.costOperation);
+    ctx.costStage = 'verification';
+    onStopSignals();
+    costs.ensure(ctx.costOperation,'verification',{flag:f['threshold-usd'],desc:{
+      operation:ctx.costOperation,stage:'verification',units:1,workload:'one repository context agent',
+      model:ctx.model,runner:ctx.runner,effort:ctx.effort,protocol:MEMO.PROTOCOL
+    }});
+    db().prepare('DELETE FROM config WHERE key=?').run(pendingKey);
+    const prompt = 'Repository operating memo at '+commit+'\n'+readPrompt('memo.md')+
+      (mirror ? `\nPinned-source mirror: ${mirror}. Use native read/glob/grep tools there; no shell or Git execution is needed. Never read target source from another checkout revision.` : '')+
+      (prior ? '\nPrior context for rechecking: '+JSON.stringify(prior) : '');
+    const r = await agentCall({ctx,prompt,kind:'verification'});
+    if (!r.ok) throw Error(r.error || 'memo agent failed without output');
+    return RN.extractJson(r.text);
+  }
+});
+
 const COMMANDS = {
+  memo:operatingMemo.command,
   submission:(a)=>{
     if(!['status','export'].includes(a.pos[0])) die('submission status|export [--session ID|--operation OP] [--out FILE]');
     const result=submissions.inspect({session:a.f.session,operation:a.f.operation},a.pos[0]==='export');
@@ -7521,7 +7579,7 @@ function main() {
   if (!cmd || cmd === 'help' || cmd === '--help') { out(HELP); return; }
   if (cmd === 'star-prompt') return cmdStarPrompt(argv.slice(1));
   const canonical = ['scan','advance','resume','findings','config','job','benchmark','report','verify','doctor','uninstall'];
-  API_ACTIVE = canonical.includes(cmd);
+  API_ACTIVE = canonical.includes(cmd) || cmd === 'memo';
   const parsed = parseArgs(argv.slice(1),cmd);
   invocation={phase:cmd+(parsed.pos[0]?`:${parsed.pos[0]}`:''),scanId:parsed.f.scan?Number(parsed.f.scan):null,jobId:parsed.f.job || (cmd==='job'?parsed.pos[1]:null)};
   if (parsed.f.help) { API_ACTIVE=false;out(HELP);return; }

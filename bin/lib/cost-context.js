@@ -4,6 +4,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const C = require('./cost');
 const COST_WORKFLOW = require('./cost-workflow');
+const MEMO = require('./memo');
 const { reviewComponents } = require('./performance');
 const SHW_RE = String.raw`(?:'(?:[^']|'\\{1,2}'')*'|\S+)`;
 const NATIVE_SUBMIT_RE = new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) 'auto-triage' 'validated-submit' (${SHW_RE}) '--owner' (${SHW_RE})`);
@@ -354,7 +355,7 @@ function create(h) {
       const complete=sessions.length ? sessions.some((s) => s.receipt) : rows.at(-1)?.ok;
       if (rows.length && complete) {
         const desc = JSON.parse(stage.estimate_json);
-        desc.protocol = C.verificationProtocol(sessions.length > 0);
+        if (desc.protocol !== MEMO.PROTOCOL) desc.protocol = C.verificationProtocol(sessions.length > 0);
         entries.push({desc,rows});
       }
       else if (sessions.length && !complete) d.prepare("DELETE FROM cost_observations WHERE operation=? AND stage='verification'").run(stage.operation);

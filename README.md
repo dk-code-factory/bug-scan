@@ -334,6 +334,8 @@ projects are anonymous. `npm run site:check` checks the public data schema and f
   disposition, confirmation and type. Manual annotations do not replace independent analysis.
 - `/bug-scan:config` — inspect or change user/repository settings and stage-cost approval thresholds.
 - `/bug-scan:cost` — preview selected-stage costs and approve an exact pending stage when requested.
+- `/bug-scan:memo` — show, edit or regenerate the shared repository operating memo (deployment, usage,
+  recovery and severity context).
 - `/bug-scan:calibrate` — optionally calibrate review chunk size when explicitly requested.
 - `/bug-scan:dupes` — duplicate groups and matching against existing GitHub/Jira issues.
 - `/bug-scan:verify` — double-check one finding (or each of several) in a fresh agent against the upstream
@@ -701,3 +703,9 @@ Both findings command families share these default columns: **Score, Score state
 The best correctness-assessed fix may have a negative score. Current code always has a baseline of zero. Modeled scores and estimated LOC are labeled estimated. Missing inputs or unresolved correctness leave fix scores unavailable. Explicitly retaining current code records whether the fix lost or remains unresolved and why; it never turns an unavailable fix into zero. Scores are saved with scan, commit, review, alternatives and policy identities; browsing never performs analysis or writes scores. Historical missing fields display as unavailable. Enrich existing findings with explicit `advance --scan N --ids ... --to review --rerun`, then alternatives (or `--to end --rerun`), using saved discovery and pinned source without restarting scanning.
 
 Worker results now use validated MCP submissions and atomic receipts. Native Workflows use separately versioned prepared batches (version 2); refresh saved launch arguments. See [submission transport and recovery](documentation/submissions.md).
+
+### Repository operating memo
+
+The bugs skill calls `memo create-if-missing` before new work. The first call launches one read-only agent for the shared repository store. Subsequent calls reuse its Markdown across branches, profiles, hosts and linked worktrees. The memo skill handles operator answers. For direct CLI automation, call `memo create-if-missing` explicitly before scan or advance. The CLI consumes saved context automatically. Performance scans are unaffected.
+
+Use `$bug-scan-memo show`, `$bug-scan-memo edit …` or `$bug-scan-memo regenerate`. Native plugin hosts expose the memo skill under the bug-scan namespace. See [the CLI contract](skills/bugs/references/api.md#repository-memo).
