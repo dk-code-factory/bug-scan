@@ -63,8 +63,10 @@ function probe(config) {
   return new Promise((resolve,reject)=>{
     const child=spawn(config.server.command,config.server.args,{stdio:['pipe','pipe','pipe']});
     let data='',error='',done=false;
-    const finish=(e)=>{if(done)return;done=true;clearTimeout(timer);child.stdin.end();if(e)child.kill('SIGKILL');e?reject(e):resolve();};
+    const finish=(e)=>{if(done)return;done=true;clearTimeout(timer);try{child.stdin?.end();}catch{}if(e)child.kill('SIGKILL');e?reject(e):resolve();};
     const timer=setTimeout(()=>finish(Error('required submission MCP initialization timed out')),10000);
+    child.stdin?.on('error',(e)=>{if(!done && e.code!=='EPIPE')finish(e);});
+    child.stdout?.on('error',()=>{});child.stderr?.on('error',()=>{});
     child.on('error',(e)=>finish(e));child.on('exit',()=>{if(!done)finish(Error(`required submission MCP initialization failed: ${error.slice(-500)}`));});
     child.stderr.on('data',(b)=>{error=(error+b).slice(-1000);});
     child.stdout.on('data',(b)=>{data+=b;let at;while((at=data.indexOf('\n'))>=0){const line=data.slice(0,at);data=data.slice(at+1);let r;try{r=JSON.parse(line);}catch{finish(Error('invalid MCP startup response'));return;}

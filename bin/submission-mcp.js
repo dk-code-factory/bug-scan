@@ -18,8 +18,28 @@ function broker(method,args) {
     socket.on('end',()=>{try{resolve(JSON.parse(data));}catch{reject(Error('invalid submission broker response'));}});
   });
 }
+function fitRawResult(line,parseError) {
+  const base=Buffer.byteLength(JSON.stringify({...credentials,method:'submit_result',args:{rawResult:'',parseError}})+'\n');
+  const budget=MAX_BYTES-base;
+  if(budget<=0)return '';
+  let bytes=0,i=0;
+  while(i<line.length) {
+    const c=line.charCodeAt(i);
+    let step=1,add;
+    if(c===0x22 || c===0x5c || c===0x08 || c===0x09 || c===0x0a || c===0x0c || c===0x0d) add=2;
+    else if(c<0x20) add=6;
+    else if(c<0x80) add=1;
+    else if(c<0x800) add=2;
+    else if((c&0xFC00)===0xD800 && i+1<line.length && (line.charCodeAt(i+1)&0xFC00)===0xDC00) { step=2; add=4; }
+    else if((c&0xF800)===0xD800) add=6;
+    else add=3;
+    if(bytes+add>budget) break;
+    bytes+=add; i+=step;
+  }
+  return i===line.length ? line : line.slice(0,i);
+}
 async function dispatch(r) {
-  if (!r || r.jsonrpc!=='2.0' || typeof r.method!=='string') return {error:{code:-32600,message:'Invalid Request'}};
+  if (!r || typeof r!=='object' || Array.isArray(r) || r.jsonrpc!=='2.0' || typeof r.method!=='string') return {error:{code:-32600,message:'Invalid Request'}};
   if(r.method==='initialize') {
     const info=await broker('describe',{}); if(!info.tools) throw Error(info.error?.explanation || 'submission session unavailable');
     return {result:{protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'bug-scan-submission',version:'1.0.0'}}};
@@ -38,7 +58,25 @@ const lines=readline.createInterface({input:process.stdin,crlfDelay:Infinity});
 // Serialize mutations in input order, including concurrent tool calls.
 let pending=Promise.resolve();
 lines.on('line',(line)=>{pending=pending.then(async()=>{
-  let r;try{if(Buffer.byteLength(line)>MAX_BYTES)throw Error();r=JSON.parse(line);}catch{try{await broker('submit_result',{malformedRequest:line.slice(0,MAX_BYTES)});}catch{}process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Parse error'}})+'\n');return;}
+  let r;
+  try {
+    if(Buffer.byteLength(line)>MAX_BYTES)throw Error(`request exceeds ${MAX_BYTES} bytes`);
+    r=JSON.parse(line);
+  } catch(e) {
+    const parseError=e?.message || 'malformed JSON';
+    try{await broker('submit_result',{rawResult:fitRawResult(line,parseError),parseError});}catch{}
+    process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Parse error'}})+'\n');
+    return;
+  }
+  if(!r || typeof r!=='object' || Array.isArray(r)) {
+    process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:null,error:{code:-32600,message:'Invalid Request'}})+'\n');
+    return;
+  }
+  if(r.jsonrpc!=='2.0' || typeof r.method!=='string') {
+    const id=typeof r.id==='string' || typeof r.id==='number' ? r.id : null;
+    process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,error:{code:-32600,message:'Invalid Request'}})+'\n');
+    return;
+  }
   if(r.id===undefined)return;
   try {process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,...await dispatch(r)})+'\n');}
   catch(e){process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,error:{code:-32603,message:`required submission MCP unavailable: ${e.message}`}})+'\n');}
