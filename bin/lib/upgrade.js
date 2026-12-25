@@ -25,10 +25,110 @@ function writeJson(file, value) {
   try { fs.renameSync(tmp, file); } finally { fs.rmSync(tmp, { force: true }); }
 }
 
+const PROBE_IGNORE = new Set(['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM']);
+
+function isFileFollowingLinks(file) {
+  try { return fs.statSync(file).isFile(); }
+  catch (e) { if (PROBE_IGNORE.has(e.code)) return false; throw e; }
+}
+
+function isSqliteFile(file) {
+  let stat;
+  try { stat = fs.statSync(file); }
+  catch (e) { if (PROBE_IGNORE.has(e.code)) return false; throw e; }
+  if (!stat.isFile()) return false;
+  let fd;
+  try { fd = fs.openSync(file, 'r'); }
+  catch (e) { if (PROBE_IGNORE.has(e.code)) return false; throw e; }
+  const header = Buffer.alloc(16);
+  try {
+    return fs.readSync(fd, header, 0, 16, 0) === 16 && header.toString() === 'SQLite format 3\0';
+  } finally { fs.closeSync(fd); }
+}
+
+function containsStore(dir, visited = new Set(), isRoot = true) {
+  let real;
+  try { real = fs.realpathSync(dir); }
+  catch (e) { if (PROBE_IGNORE.has(e.code)) return false; throw e; }
+  if (visited.has(real)) return false;
+  visited.add(real);
+  const direct = path.join(dir, 'codescan.db');
+  if (isRoot ? isFileFollowingLinks(direct) : isSqliteFile(direct)) return true;
+  let entries;
+  try { entries = fs.readdirSync(dir); }
+  catch (e) { if (PROBE_IGNORE.has(e.code)) return false; throw e; }
+  for (const name of entries.sort()) {
+    if (name === 'codescan.db') continue;
+    const child = path.join(dir, name);
+    let stat;
+    try { stat = fs.statSync(child); }
+    catch (e) { if (PROBE_IGNORE.has(e.code)) continue; throw e; }
+    if (stat.isDirectory() && containsStore(child, visited, false)) return true;
+  }
+  return false;
+}
+
+function isStoreDirLink(file) {
+  let stat;
+  try { stat = fs.statSync(file); }
+  catch (e) { if (PROBE_IGNORE.has(e.code)) return false; throw e; }
+  return stat.isDirectory() && containsStore(file);
+}
+
+function linkTargetInfo(sourceReal, entryName, file, relative, rawTarget) {
+  if (path.isAbsolute(rawTarget)) return null;
+  const linkDirInRoot = path.dirname(relative ? path.join(entryName, relative) : entryName);
+  const expectedDirReal = path.resolve(sourceReal, linkDirInRoot);
+  let actualDirReal;
+  try { actualDirReal = fs.realpathSync(path.dirname(file)); }
+  catch (e) { if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(e.code)) return null; throw e; }
+  if (actualDirReal !== expectedDirReal) return null;
+  const resolved = path.resolve(actualDirReal, rawTarget);
+  const relToRoot = path.relative(sourceReal, resolved);
+  if (!relToRoot || relToRoot === '..' || relToRoot.startsWith(`..${path.sep}`) || path.isAbsolute(relToRoot)) return null;
+  const [entry, ...rest] = relToRoot.split(path.sep);
+  return { entry, rest, linkDirInRoot };
+}
+
+function makeLinkRewriter(entryName, sourceReal, entryDest) {
+  return (file, relative, rawTarget) => {
+    const info = linkTargetInfo(sourceReal, entryName, file, relative, rawTarget);
+    if (!info || info.entry === entryName) return rawTarget;
+    const mapped = entryDest.get(info.entry);
+    if (!mapped || mapped === info.entry) return rawTarget;
+    let rewritten = path.relative(info.linkDirInRoot, path.join(mapped, ...info.rest));
+    if (rawTarget.endsWith(path.sep) && !rewritten.endsWith(path.sep)) rewritten += path.sep;
+    return rewritten;
+  };
+}
+
+function collectLinkDeps(sourceReal, entryName, rootFile, entrySet) {
+  const deps = new Set();
+  const scan = (file, relative) => {
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink()) {
+      const info = linkTargetInfo(sourceReal, entryName, file, relative, fs.readlinkSync(file));
+      if (info && info.entry !== entryName && entrySet.has(info.entry)) deps.add(info.entry);
+      return;
+    }
+    if (stat.isDirectory()) {
+      for (const child of fs.readdirSync(file).sort()) scan(path.join(file, child), path.join(relative, child));
+    }
+  };
+  scan(rootFile, '');
+  return [...deps].sort();
+}
+
 function walk(file, visit, relative = '', ancestors = new Set()) {
   let stat = fs.lstatSync(file);
-  if (stat.isSymbolicLink() && fs.existsSync(file) && (path.basename(file) === 'codescan.db' || fs.existsSync(path.join(file, 'codescan.db')))) {
-    stat = fs.statSync(file);
+  if (stat.isSymbolicLink()) {
+    let targetStat = null;
+    try { targetStat = fs.statSync(file); }
+    catch (e) { if (!PROBE_IGNORE.has(e.code)) throw e; }
+    if (targetStat && ((path.basename(file) === 'codescan.db' && targetStat.isFile()) ||
+        (targetStat.isDirectory() && containsStore(file)))) {
+      stat = targetStat;
+    }
   }
   visit(file, relative, stat);
   if (stat.isDirectory()) {
@@ -61,39 +161,54 @@ function databases(source) {
   return files;
 }
 
-function signature(source) {
+function signature(source, rewriteLink = (_file, _relative, target) => target) {
   const hash = crypto.createHash('sha256'), dbs = databases(source);
   walk(source, (file, relative, stat) => {
     if (file.endsWith('-shm') && dbs.has(file.slice(0, -4))) return;
     if (file.endsWith('-wal') && stat.isFile() && stat.size === 0 && dbs.has(file.slice(0, -4))) return;
     hash.update(JSON.stringify([relative, stat.mode, stat.isDirectory() ? null : stat.size,
-      stat.isDirectory() ? null : stat.mtimeMs, stat.isSymbolicLink() ? fs.readlinkSync(file) : null]));
+      stat.isDirectory() ? null : stat.mtimeMs, stat.isSymbolicLink() ? rewriteLink(file, relative, fs.readlinkSync(file)) : null]));
     if (stat.isFile()) hashFile(file, hash);
     if (dbs.has(file)) {
       const real = fs.realpathSync(file);
-      for (const suffix of ['-wal', '-journal']) if (exists(real + suffix)) {
-        const sidecar = fs.statSync(real + suffix);
+      for (const suffix of ['-wal', '-journal']) {
+        const sidecarPath = real + suffix;
+        if (!exists(sidecarPath)) continue;
+        const linkStat = fs.lstatSync(sidecarPath);
+        let sidecar;
+        if (linkStat.isSymbolicLink()) {
+          try { sidecar = fs.statSync(sidecarPath); }
+          catch (e) { if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(e.code)) continue; throw e; }
+        } else {
+          if (!linkStat.isFile()) continue;
+          sidecar = fs.statSync(sidecarPath);
+        }
+        if (!sidecar.isFile()) continue;
         if (suffix === '-wal' && sidecar.size === 0) continue;
         hash.update(JSON.stringify([suffix, sidecar.size, sidecar.mtimeMs]));
-        hashFile(real + suffix, hash);
+        hashFile(sidecarPath, hash);
       }
     }
   });
   return hash.digest('hex');
 }
 
-function snapshot(source, dest, logicalSource, stamp, legacyRoot, linkedHome) {
+function snapshot(source, dest, logicalSource, stamp, legacyRoot, linkedHome, rewriteLink = (_file, _relative, target) => target) {
   const dbs = databases(source);
   // Compare committed images before adding import metadata. A WAL checkpoint
   // rewrites the main file without changing the snapshot that SQLite exports.
   const digest = crypto.createHash('sha256');
   const dirs = [];
   walk(source, (file, relative, stat) => {
-    if (dbs.has(file) || (stat.isFile() && SIDECAR.test(path.basename(file)) && dbs.has(file.replace(/-(?:wal|shm|journal)$/, '')))) return;
+    if (dbs.has(file) || (!stat.isDirectory() && SIDECAR.test(path.basename(file)) && dbs.has(file.replace(/-(?:wal|shm|journal)$/, '')))) return;
     const target = path.join(dest, relative);
-    digest.update(JSON.stringify([relative, stat.mode, stat.isSymbolicLink() ? fs.readlinkSync(file) : null]));
+    const linkTarget = stat.isSymbolicLink() ? rewriteLink(file, relative, fs.readlinkSync(file)) : null;
+    digest.update(JSON.stringify([relative, stat.mode, linkTarget]));
     if (stat.isDirectory()) { fs.mkdirSync(target, { recursive: true }); dirs.push({ target, stat }); }
-    else {
+    else if (stat.isSymbolicLink()) {
+      fs.symlinkSync(linkTarget, target);
+      try { fs.lutimesSync(target, stat.atime, stat.mtime); } catch { /* ignore unsupported platforms */ }
+    } else {
       fs.cpSync(file, target, { preserveTimestamps: true, verbatimSymlinks: true });
       if (stat.isFile()) digest.update(hashFile(target).digest());
     }
@@ -124,7 +239,7 @@ function snapshot(source, dest, logicalSource, stamp, legacyRoot, linkedHome) {
         put.run('_upgrade_import', JSON.stringify({ source: logicalSource, stamp, linkedHome: path.dirname(linkedDatabase), linkedDatabase }));
       }
     } finally { copy.close(); }
-    fs.chmodSync(target, stat.mode & 0o777);
+    fs.chmodSync(target, (stat.mode & 0o777) | 0o600);
   });
   for (const { target, stat } of dirs.reverse()) {
     fs.chmodSync(target, (stat.mode & 0o777) | 0o700); fs.utimesSync(target, stat.atime, stat.mtime);
@@ -146,10 +261,10 @@ function hasStores(source, dest) {
   return true;
 }
 
-function sameFile(source, dest) {
+function sameFile(source, dest, rewriteLink = (_file, _relative, target) => target) {
   if (!exists(dest)) return false;
   const a = fs.lstatSync(source), b = fs.lstatSync(dest);
-  if (a.isSymbolicLink() && b.isSymbolicLink()) return fs.readlinkSync(source) === fs.readlinkSync(dest);
+  if (a.isSymbolicLink() && b.isSymbolicLink()) return rewriteLink(source, '', fs.readlinkSync(source)) === fs.readlinkSync(dest);
   return a.isFile() && b.isFile() && a.size === b.size && hashFile(source).digest('hex') === hashFile(dest).digest('hex');
 }
 
@@ -229,11 +344,31 @@ function importCache({ automatic = false, env = process.env } = {}) {
       if (exists(target) && signature(target) === targetStamp) record({ name, stamp, dest, digest });
     }
     pending = null; stage = null; save(false);
+    const hasRootDb = isFileFollowingLinks(path.join(source, 'codescan.db'));
+    const entryDest = new Map();
+    const candidates = [];
     for (const name of fs.readdirSync(source).sort()) {
-      if (SIDECAR.test(name) && !fs.lstatSync(path.join(source, name)).isDirectory() &&
-          exists(path.join(source, 'codescan.db')) && fs.lstatSync(path.join(source, 'codescan.db')).isFile()) continue;
       const from = path.join(source, name);
-      const content = fs.lstatSync(from).isSymbolicLink() && fs.existsSync(path.join(from, 'codescan.db'))
+      if (SIDECAR.test(name) && !fs.lstatSync(from).isDirectory() && hasRootDb) continue;
+      candidates.push(name);
+    }
+    // Order entries target-first across both directories and top-level symlinks
+    // so cross-entry relative links can rewrite archived destination names.
+    const entrySet = new Set(candidates);
+    const deps = new Map(candidates.map((name) => [name, collectLinkDeps(sourceReal, name, path.join(source, name), entrySet)]));
+    const ordered = [], placed = new Set(), visiting = new Set();
+    const place = (name) => {
+      if (placed.has(name) || visiting.has(name)) return;
+      visiting.add(name);
+      for (const dep of deps.get(name)) place(dep);
+      visiting.delete(name);
+      placed.add(name);
+      ordered.push(name);
+    };
+    for (const name of candidates) place(name);
+    for (const name of ordered) {
+      const from = path.join(source, name);
+      const content = fs.lstatSync(from).isSymbolicLink() && isStoreDirLink(from)
         ? fs.realpathSync(from) : from;
       // Followed store links can leave the legacy root, including links nested inside a group.
       walk(content, (file, relative, stat) => {
@@ -243,17 +378,19 @@ function importCache({ automatic = false, env = process.env } = {}) {
           throw new Error(`legacy store and destination cache roots overlap: ${from}`);
         }
       });
-      const stamp = signature(content), prior = entries.get(receiptKey(name, stamp)) || latest.get(name);
+      const rewriteLink = makeLinkRewriter(name, sourceReal, entryDest);
+      const stamp = signature(content, rewriteLink), prior = entries.get(receiptKey(name, stamp)) || latest.get(name);
       const intact = typeof prior?.dest === 'string' && path.basename(prior.dest) === prior.dest &&
         hasStores(content, path.join(destination, prior.dest));
       if (intact && prior.stamp === stamp) {
+        entryDest.set(name, prior.dest);
         result.skipped++; continue;
       }
       let dest = name;
       const ownImport = (entry) => {
         const dir = path.join(destination, entry);
         if (!exists(dir)) return false;
-        if (!fs.lstatSync(dir).isDirectory()) return name === 'codescan.db' ? databaseImport(dir, from, stamp) : sameFile(content, dir);
+        if (!fs.lstatSync(dir).isDirectory()) return name === 'codescan.db' ? databaseImport(dir, from, stamp) : sameFile(content, dir, rewriteLink);
         return false;
       };
       if (exists(path.join(destination, dest)) && !ownImport(dest)) dest = archiveName(name, stamp);
@@ -264,6 +401,7 @@ function importCache({ automatic = false, env = process.env } = {}) {
       }
       const target = path.join(destination, dest);
       if (ownImport(dest)) {
+        entryDest.set(name, dest);
         record({ name, stamp, dest }); save(false); result.skipped++; continue;
       }
       const stageDir = fs.mkdtempSync(path.join(destination, STAGE)), staged = path.join(stageDir, 'entry');
@@ -272,8 +410,9 @@ function importCache({ automatic = false, env = process.env } = {}) {
         // Another key may point to this same external store. Record the
         // origin even when the destination name itself has no conflict.
         const linkedHome = content !== from ? content : undefined;
-        const digest = snapshot(content, staged, from, stamp, source, linkedHome);
+        const digest = snapshot(content, staged, from, stamp, source, linkedHome, rewriteLink);
         if (intact && prior.digest === digest) {
+          entryDest.set(name, prior.dest);
           record({ ...prior, stamp }); result.skipped++; continue;
         }
         if (exists(target)) throw new Error(`upgrade destination already exists: ${target}`);
@@ -281,6 +420,7 @@ function importCache({ automatic = false, env = process.env } = {}) {
         // Directory publication is atomic; files use a no-replace link so a new destination is preserved.
         if (fs.lstatSync(staged).isDirectory()) fs.renameSync(staged, target);
         else fs.linkSync(staged, target);
+        entryDest.set(name, dest);
         record({ name, stamp, dest, digest }); pending = null; save(false);
         result.imported.push({ name, destination: target, archived: dest !== name });
       } finally { removeStage(stageDir); stage = null; save(false); }
