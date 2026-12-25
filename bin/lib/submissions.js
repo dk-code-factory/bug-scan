@@ -97,6 +97,10 @@ function create({db, tx, now = () => new Date().toISOString()}) {
       }
       const state=db().prepare('SELECT * FROM submission_tasks WHERE session_id=? AND task_id=?').get(id,taskId);
       if (state.attempts>=3) return rejection(new SubmissionError('attempts_exhausted','three submission attempts exhausted; resume the unfinished task',taskId,false),taskId);
+      const lastError=state.last_error_json ? JSON.parse(state.last_error_json) : null;
+      // Preserve cross-session idempotent retries after accepted_conflict (matching same-session receipt lookup above),
+      // while keeping all other terminal non-retryable failures (e.g. search_unavailable, not_found, ownership_lost) closed.
+      if (lastError?.retryable===false && lastError.code!=='accepted_conflict') return {accepted:false,taskId,error:lastError};
       db().prepare('UPDATE submission_tasks SET attempts=attempts+1 WHERE session_id=? AND task_id=?').run(id,taskId);
       // Keep the attempt and rejection diagnostics, while rolling back all handler
       // writes if validation or receipt persistence fails.
@@ -205,13 +209,16 @@ function create({db, tx, now = () => new Date().toISOString()}) {
     directory=fs.mkdtempSync(path.join(os.tmpdir(),'bug-scan-submit-')); fs.chmodSync(directory,0o700);
     endpoint=path.join(directory,'broker.sock');
     server=net.createServer((socket)=> {
-      let input=''; socket.setEncoding('utf8'); socket.setTimeout(30000,()=>socket.destroy());
+      let input='', handled=false; socket.setEncoding('utf8'); socket.setTimeout(30000,()=>socket.destroy());
       socket.on('error',()=>{});
       socket.on('data',(chunk)=> {
+        if (handled) return;
         input+=chunk;
-        if (Buffer.byteLength(input)>MAX_BYTES) {socket.destroy();return;}
+        if (Buffer.byteLength(input)>MAX_BYTES) {handled=true;input='';socket.destroy();return;}
         const at=input.indexOf('\n'); if(at<0) return;
-        try { const r=JSON.parse(input.slice(0,at)); socket.end(JSON.stringify(request(r.sessionId,r.token,r.method,r.args))+'\n'); }
+        handled=true;
+        const line=input.slice(0,at); input='';
+        try { const r=JSON.parse(line); socket.end(JSON.stringify(request(r.sessionId,r.token,r.method,r.args))+'\n'); }
         catch { socket.end(JSON.stringify(rejection(new SubmissionError('invalid_request','malformed broker request')))+'\n'); }
       });
     });

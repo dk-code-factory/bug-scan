@@ -820,9 +820,18 @@ test('ordinary model benchmark publication excludes static performance scans', (
   const f = fixture(t); f.profile(); const id = f.start(); f.run(['run', id]);
   const config = path.join(f.dir, 'export.json'), dest = path.join(f.dir, 'site.json');
   fs.writeFileSync(config, JSON.stringify({ minScanKb: 0.001, stores: { store: { repo: 'fixture' } }, effortStudies: [{ store: 'store', scans: [id] }] }));
+  const empty = spawnSync(process.execPath, [path.resolve(__dirname, '../bin/site-export.js'), '--home', f.dir, '--config', config, '--out', dest], { cwd: f.repo, env: f.env, encoding: 'utf8' });
+  assert.notEqual(empty.status, 0);
+  assert.match(empty.stderr, /Site data has no projects/);
+  assert.equal(fs.existsSync(dest), false);
+  f.run(['profile', 'register', 'bug', '--prompt', 'default', '--model', 'codex:m1', '--no-plan']);
+  f.run(['scan', '--profile', 'bug', '--json']);
   const result = spawnSync(process.execPath, [path.resolve(__dirname, '../bin/site-export.js'), '--home', f.dir, '--config', config, '--out', dest], { cwd: f.repo, env: f.env, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(JSON.parse(fs.readFileSync(dest, 'utf8')).repos.length, 0);
+  const data = JSON.parse(fs.readFileSync(dest, 'utf8'));
+  assert.equal(data.repos.length, 1);
+  assert.equal(data.repos[0].scans.length, 1);
+  assert.equal((data.repos[0].efforts || []).length, 0);
 });
 
 test('concurrent perf scan selection creates only one matching open scan', async (t) => {

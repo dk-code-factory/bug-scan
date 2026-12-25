@@ -111,15 +111,17 @@ function create(h) {
   // Keep each bug view's object identity through filtering, sorting and API
   // rendering so the displayed verdict matches the severity used for selection.
   const projectedTriage=new WeakMap();
+  const TRIAGE_STATE = { real:'confirmed', false_positive:'false_positive', wontfix:'wontfix', unsure:'open' };
   function observationView(scan, row) {
     const observation=observe(scan,row.id);
     const sourceFields=['commit_sha','path','line','end_line','title','detail','evidence','snippet','blob_sha','category','confidence','unit','profile_id','profile_name','scanId','historyIncomplete'];
     const view={...observation,...row,...Object.fromEntries(sourceFields.filter((key) => Object.hasOwn(observation,key)).map((key) => [key,observation[key]]))};
-    // Project the same severity used by filters before sorting and limiting the result.
+    // Project the same severity and triage used by filters before sorting and limiting the result.
     if (!isPerf(scan)) {
       const triage=scanTriage(scan,row.id);
       projectedTriage.set(view,triage);
       view.severity=triage.result?.severity || observation.severity;
+      if (row.triage !== 'duplicate' && triage.result?.verdict) view.triage = TRIAGE_STATE[triage.result.verdict] || row.triage;
       applyWording(view,triage.result);
     }
     return view;
@@ -133,7 +135,7 @@ function create(h) {
     return row;
   }
   function displayFinding(row, scanId=row.last_scan) {
-    if (row.type==='performance' || !scanId) return row;
+    if (!scanId || db().prepare('SELECT 1 FROM perf_scans WHERE scan_id=?').get(scanId)) return row;
     const candidate=savedObservation(scanId,row.id);
     if (candidate?.discovery && candidate.severity===row.severity) {
       row.title=candidate.title;
@@ -266,6 +268,7 @@ function create(h) {
     });
   }
   function load(scan,f,triageConfig) {
+    if (!isPerf(scan) && ['area','component','scoring-type'].some((k) => f[k] !== undefined)) fail('invalid_filter','--area, --component and --scoring-type are only valid for performance scans');
     if (f.recommendation && h.listFlag(f.recommendation).some((v)=>!['assessed','retained','investigate','pending'].includes(v))) fail('invalid_filter','--recommendation must be assessed|retained|investigate|pending');
     if (f['ready-for'] && !(isPerf(scan)?['review','alternatives']:['triage']).includes(f['ready-for'])) fail('invalid_filter','--ready-for must name a stage in this scan type');
     if (f['benefit-evidence'] && h.listFlag(f['benefit-evidence']).some((v)=>!['static-work-reduction','modeled','measured','unknown'].includes(v))) fail('invalid_filter','invalid benefit evidence');
@@ -356,8 +359,9 @@ function create(h) {
     return JSON.stringify([row.triage,row.confirmation,row.severity,row.severity_locked,row.type,row.type_locked,row.fix_loc,row.note,row.sync_triage]);
   }
   function matchingTask(scanId,p,cfg) {
-    return db().prepare(`SELECT * FROM stage_tasks WHERE scan_id=? AND finding_id=? AND stage=? AND parent_id=? AND config_hash=?
-      AND state IN ('queued','running','completed','failed') ORDER BY id DESC LIMIT 1`).get(scanId,p.findingId,p.stage,p.parentId || 0,hash(cfg));
+    const newest = db().prepare(`SELECT * FROM stage_tasks WHERE scan_id=? AND finding_id=? AND stage=? AND parent_id=?
+      ORDER BY id DESC LIMIT 1`).get(scanId,p.findingId,p.stage,p.parentId || 0);
+    return newest && newest.config_hash === hash(cfg) && ['queued','running','completed','failed'].includes(newest.state) ? newest : null;
   }
   function attach(j, p, cfg, rerun = false) {
     let t = p.source ? task(p.source.taskId) : p.stage !== 'triage' && !rerun && matchingTask(j.scan_id,p,cfg);
@@ -398,11 +402,12 @@ function create(h) {
       if (type==='perf' && !f.rerun) for (const p of plan) {
         if (!p.stage) continue;
         const match=matchingTask(scan.id,p,configs[p.stage]);
-        if (!match) continue;
+        if (!match || match.state==='failed') continue;
         p.remaining=p.remaining.filter(stage=>stage!==p.stage);
         if (p.remaining.includes('alternatives') && match.state==='completed') {
           const confirmed=JSON.parse(task(match.id).payload_json).confirmation==='confirmed';
-          if (!confirmed || matchingTask(scan.id,{...p,stage:'alternatives',parentId:match.id},configs.alternatives)) p.remaining=[];
+          const alt=confirmed && matchingTask(scan.id,{...p,stage:'alternatives',parentId:match.id},configs.alternatives);
+          if (!confirmed || (alt && alt.state!=='failed')) p.remaining=[];
         }
       }
       return {scanId:scan.id,type,commit:scan.commit_sha,selection:plan,estimates:estimates(scan,plan,configs),execution:{concurrency}};
@@ -593,7 +598,7 @@ function create(h) {
         } catch (e) { fail('invalid_result',e.message); }
       }
     } else {
-      if (!['real','false_positive','wontfix','unsure'].includes(a.verdict) || !a.note?.trim()) fail('invalid_result','triage requires verdict and note');
+      if (!['real','false_positive','wontfix','unsure'].includes(a.verdict) || typeof a.note !== 'string' || !a.note.trim()) fail('invalid_result','triage requires verdict and note');
       if (!h.severities.includes(a.severity) || !h.types.includes(a.type) || a.type === 'performance') fail('invalid_result','triage requires valid bug severity/type');
       if (a.fix_loc !== null && (!Number.isInteger(a.fix_loc) || a.fix_loc < 0)) fail('invalid_result','fix_loc must be nonnegative integer or null');
       evidence(a.verdict === 'real');
@@ -603,7 +608,7 @@ function create(h) {
       }
       if (!Array.isArray(a.issues)) fail('invalid_result','issues must be an array');
       for (const issue of a.issues) {
-        if (!JSON.parse(t.config_json).trackers.includes(issue.tracker) || a.issue_search?.[issue.tracker]?.status!=='done' || typeof issue.key!=='string' || !issue.key.trim() || typeof issue.url!=='string') fail('invalid_result','issue links must belong to a configured tracker');
+        if (!issue || typeof issue !== 'object' || Array.isArray(issue) || !JSON.parse(t.config_json).trackers.includes(issue.tracker) || a.issue_search?.[issue.tracker]?.status!=='done' || typeof issue.key!=='string' || !issue.key.trim() || typeof issue.url!=='string') fail('invalid_result','issue links must belong to a configured tracker');
         let url; try { url=new URL(issue.url); } catch { fail('invalid_result','invalid issue URL'); }
         if (url.protocol!=='https:') fail('invalid_result','issue URL must use HTTPS');
         if (issue.tracker.startsWith('gh:') && (url.hostname!=='github.com' || ![`${issue.tracker.slice(3)}/issues/${issue.key}`,`${issue.tracker.slice(3)}/pull/${issue.key}`].includes(url.pathname.slice(1)))) fail('invalid_result','GitHub issue URL does not match tracker/key');
@@ -644,9 +649,20 @@ function create(h) {
   }
   function claimGroup(ref, owner, stage) {
     const first=claim(ref,owner,stage); if (!first) return [];
-    const j=job(ref), tasks=[first];
-    if (first.stage==='triage') for (let i=1;i<j.config.groupSize;i++) {
-      const next=claim(ref,owner,'triage'); if (!next) break; tasks.push(next);
+    const tasks=[first];
+    try {
+      const j=job(ref);
+      if (first.stage==='triage') for (let i=1;i<j.config.groupSize;i++) {
+        const next=claim(ref,owner,'triage'); if (!next) break; tasks.push(next);
+      }
+    } catch (e) {
+      try {
+        tx(() => {
+          const put=db().prepare("UPDATE stage_tasks SET state='queued',owner=NULL,updated=? WHERE id=? AND job_id=? AND owner=? AND state='running'");
+          for (const t of tasks) put.run(now(),t.id,first.job_id,owner);
+        });
+      } catch {}
+      throw e;
     }
     return tasks;
   }
@@ -852,28 +868,45 @@ function create(h) {
   }
   async function run(ref, f = {}) {
     let j = job(ref);
-    budget(j,f['max-usd']);
-    if (f['approval-threshold-usd']!==undefined || f['threshold-usd']!==undefined) h.costConfig(`job-${j.id}`,f['approval-threshold-usd'] ?? f['threshold-usd']);
+    const maxUsdFlag = f['max-usd'];
+    if (maxUsdFlag !== undefined && maxUsdFlag !== 'off') {
+      const cap = Number(maxUsdFlag);
+      if (!Number.isFinite(cap) || cap <= 0) fail('invalid_configuration','--max-usd must be positive or off');
+    }
+    const thresholdFlag = f['approval-threshold-usd'] ?? f['threshold-usd'];
+    if (thresholdFlag !== undefined) {
+      try { C.threshold(thresholdFlag,true); } catch (e) { fail('invalid_configuration',e.message); }
+    }
+    const applyOverrides = (current) => {
+      if (maxUsdFlag !== undefined) budget(current,maxUsdFlag);
+      if (thresholdFlag !== undefined) h.costConfig(`job-${current.id}`,thresholdFlag);
+    };
     const saved = status(ref);
     if (saved.status==='completed' || (j.type==='bugs' && !items(j).some((t) => t.job_id===j.id && t.state!=='completed'))) return saved;
     if (f.prepare) {
       tx(() => {
+        j = job(ref);
         if (h.pidAlive(j.runner_task)) fail('already_running',`job-${j.id} has a runner`);
         if (db().prepare("SELECT 1 FROM stage_tasks WHERE job_id=? AND state='running'").get(j.id) && !f.reclaim) fail('already_running','stop workers then use --reclaim');
+        applyOverrides(j);
         db().prepare("UPDATE stage_tasks SET state='queued',owner=NULL WHERE job_id=? AND state IN ('failed','running')").run(j.id);
         db().prepare("UPDATE stage_jobs SET status='prepared',runner_task=NULL WHERE id=?").run(j.id);
       });
       return status(j.id);
     }
     if (f.detach) {
-      admittedStage(j);
+      let approvalError;
       tx(() => {
         j=job(ref); if (h.pidAlive(j.runner_task)) fail('already_running',`job-${j.id} already has a runner`);
         if (!f.reclaim && nativeClaims(j)) fail('already_running','native workers still own tasks; stop them before resume --reclaim');
+        applyOverrides(j);
+        try { admittedStage(j); }
+        catch (e) { if (e.code === 'approval_required') { approvalError = e; return; } throw e; }
         db().prepare("UPDATE stage_tasks SET state='queued',owner=NULL WHERE job_id=? AND state='running'").run(j.id);
         const pid = h.detachSelf(path.join(h.stateDir(),'jobs',`job-${j.id}.log`),['resume','--job',`job-${j.id}`,'--json',...(f.reclaim ? ['--reclaim'] : [])]);
         db().prepare("UPDATE stage_jobs SET status='queued',runner_task=?,updated=? WHERE id=?").run(h.runnerTask(pid),now(),j.id);
       });
+      if (approvalError) throw approvalError;
       return status(ref);
     }
     const started=tx(() => {
@@ -885,6 +918,7 @@ function create(h) {
       }
       if (h.pidAlive(j.runner_task) && j.runner_task !== h.runnerTask()) fail('already_running',`job-${j.id} already has a runner`);
       if (!f.reclaim && nativeClaims(j)) fail('already_running','native workers still own tasks; stop them before resume --reclaim');
+      applyOverrides(j);
       db().prepare("UPDATE stage_tasks SET state='queued',owner=NULL WHERE job_id=? AND state IN ('failed','running')").run(j.id);
       db().prepare("UPDATE stage_jobs SET status='running',runner_task=?,error=NULL,updated=? WHERE id=?").run(h.runnerTask(),now(),j.id);
       return true;

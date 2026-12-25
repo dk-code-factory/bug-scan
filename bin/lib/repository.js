@@ -43,8 +43,33 @@ function repositoryKey(cwd, remember = true) {
     if (roots.length) {
       // Remote-tracking refs can include unrelated projects fetched for a
       // later merge. Only existing local branches can block this first pin.
-      const localRoots = git(['rev-list', '--max-parents=0', '--branches', 'HEAD']);
-      if (localRoots?.split('\n').sort().join('\n') !== roots.join('\n')) return key;
+      const local = git(['rev-list', '--max-parents=0', '--branches', 'HEAD']);
+      if (local === null) return key;
+      const localRoots = local.split('\n').filter(Boolean).sort();
+      if (localRoots.join('\n') !== roots.join('\n')) {
+        const shallow = new Set();
+        try {
+          for (const line of fs.readFileSync(path.resolve(cwd, common, 'shallow'), 'utf8').split(/\r?\n/)) {
+            const sha = line.trim();
+            if (sha) shallow.add(sha);
+          }
+        } catch (e) { if (!['ENOENT', 'EACCES', 'EPERM'].includes(e.code)) throw e; }
+        const commitParents = (sha) => {
+          const raw = git(['cat-file', 'commit', sha]);
+          if (!raw) return [];
+          const header = raw.split(/\r?\n\r?\n/, 1)[0];
+          return [...header.matchAll(/^parent ([0-9a-f]{40,64})$/gm)].map((m) => m[1]);
+        };
+        const headRoots = new Set(roots);
+        const extra = localRoots.filter((sha) => !headRoots.has(sha));
+        const headParents = new Set(roots.flatMap((sha) => shallow.has(sha) ? commitParents(sha) : []));
+        // Multiple shallow tips can belong to the same history beyond the
+        // shallow boundary; pin only when HEAD is truncated and every differing
+        // local root is either HEAD's hidden parent or itself a truncated shallow tip.
+        if (!headParents.size || !extra.every((sha) => headParents.has(sha) || (shallow.has(sha) && commitParents(sha).length > 0))) {
+          return key;
+        }
+      }
     }
     // Publish complete contents at once, without overwriting another process's winning key.
     const tmp = `${marker}.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;

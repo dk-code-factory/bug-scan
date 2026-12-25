@@ -16,7 +16,8 @@ function diagnostics(r, ctx, started) {
   return {
     runner:ctx.runner, model:ctx.model, durationMs:r.ms ?? Date.now()-Date.parse(started),
     mcp:r.submissionProbe || {status:'unknown'},
-    stdout:streamSummary(r.text), stderr:streamSummary(r.stderrTail),
+    stdout:r.streams?.stdout ? {bytes:r.streams.stdout.bytes, signals:[...r.streams.stdout.signals]} : streamSummary(r.text),
+    stderr:r.streams?.stderr ? {bytes:r.streams.stderr.bytes, signals:[...r.streams.stderr.signals]} : streamSummary(r.stderrTail),
   };
 }
 
@@ -27,7 +28,7 @@ function retryDelay(result, attempt) {
   // allowance or resubmit a rejected payload in a new worker.
   if (!missing.length || missing.some(t => t.attempts || t.error)) return null;
   if (result.submissionProbe?.status === 'failed') return 0;
-  if (RATE_LIMIT.test(result.error) || RATE_LIMIT.test(result.stderrTail)) return 1000 * 2 ** (attempt-1);
+  if (RATE_LIMIT.test(result.error) || RATE_LIMIT.test(result.stderrTail) || result.streams?.stderr?.signals?.includes('rate_limit')) return 1000 * 2 ** (attempt-1);
   return result.processOk ? 0 : null;
 }
 

@@ -29,12 +29,25 @@ function recommendation(p) {
   if (p.confirmation === 'confirmed' && alt) return { status: 'assessed', action: alt.change, alternative_id: alt.id };
   return { status: 'investigate', action: a.measurement || 'further source investigation required', alternative_id: null };
 }
+function stageFailure(r) {
+  const review = r.stages?.review;
+  if (review?.status === 'failed' && !review.result) return { stage: 'review', error: review.error || null };
+  const alt = r.stages?.alternatives;
+  if (review?.status === 'completed' && review.result?.confirmation === 'confirmed' && alt?.status === 'failed' && !alt.result) {
+    return { stage: 'alternatives', error: alt.error || null };
+  }
+  return null;
+}
 function status(r) {
+  const failure = stageFailure(r);
+  if (failure?.stage === 'review') return 'Review failed; confirmation pending';
   if (r.recommendation.status === 'pending') return r.performance?.state === 'failed' ? 'Assessment failed; confirmation pending' : 'Assessment pending';
   if (r.confirmation === 'rejected') return 'Rejected';
   if (r.confirmation === 'inconclusive') return 'Inconclusive; further investigation needed';
   if (r.recommendation.status === 'retained') return 'Source-confirmed; current implementation retained';
-  return r.recommendation.status === 'assessed' ? 'Source-confirmed; proposal assessed (not runtime-tested)' : 'Source-confirmed; further investigation needed';
+  if (r.recommendation.status === 'assessed') return 'Source-confirmed; proposal assessed (not runtime-tested)';
+  if (failure?.stage === 'alternatives' || (r.performance?.state === 'reviewed' && r.performance?.error)) return 'Source-confirmed; alternatives assessment failed';
+  return 'Source-confirmed; further investigation needed';
 }
 function action(r) {
   return `${r.recommendation.status === 'assessed' ? 'Recommended proposal' : 'Next action'}: ${inline(r.recommendation.action)} · ${locRange(r.estimated_loc)}`;
@@ -63,6 +76,8 @@ function list(rows, format) {
 }
 function observation(r, label) {
   const p = r.performance, a = p.assessment;
+  const failure = stageFailure(r);
+  const altFailed = failure?.stage === 'alternatives' || (!failure && p.state === 'reviewed' && Boolean(p.error));
   const lines = [`${label}: scan ${r.scan_id}, commit ${r.commit_sha}`, `Location: ${location(r)}`, describe(r), status(r)];
   if (r.trigger) lines.push(`Area: ${r.areas.map((a)=>a.name).join('; ')}; scoring type: ${r.scoring_type}`, `Trigger: ${r.trigger}; ${r.hot_path_relationship}`);
   lines.push(`Existing code baseline: 0; best evaluated fix score: ${r.score ?? 'unavailable'} (${r.score_status})`);
@@ -72,7 +87,7 @@ function observation(r, label) {
     if (r.confirmation !== 'rejected') lines.push(`Evidence: ${a.rationale}`);
     for (const e of a.evidence) lines.push(`  ${location(e)}: ${e.quote}`);
     if (r.confirmation === 'confirmed') {
-      lines.push(action(r));
+      if (!altFailed) lines.push(action(r));
       if (a.preferred && a.selection_rationale) lines.push(`Selection rationale: ${a.selection_rationale}`);
     }
     for (const alt of p.alternatives) {
@@ -87,7 +102,8 @@ function observation(r, label) {
       if (b.artifact) lines.push(`Existing measurement artifact: ${location(b.artifact)}: ${b.artifact.quote}`);
     }
   }
-  if (p.error) lines.push(`Assessment failure: ${p.error}`);
+  if (failure) lines.push(`${failure.stage === 'review' ? 'Review' : 'Alternatives'} failure: ${failure.error || 'stage failed'}`);
+  else if (p.error) lines.push(`${p.state === 'reviewed' ? 'Alternatives' : 'Assessment'} failure: ${p.error}`);
   if (!a && p.provisional.length) lines.push(`Provisional suggestions (unassessed): ${p.provisional.map(inline).join('; ')}`);
   return lines.join('\n');
 }
@@ -109,6 +125,17 @@ function select(rows, f = {}) {
   if (f['group-by']==='component') data.sort((x,z)=>(x.components?.join(', ') || 'unavailable').localeCompare(z.components?.join(', ') || 'unavailable'));
   return data;
 }
+function locCell(r) {
+  const loc = r.production_loc;
+  if (!loc) return 'unavailable';
+  const currentBasis = r.performance?.assessment?.current?.basis || null;
+  const fixBasis = loc.basis || null;
+  if (currentBasis && fixBasis && currentBasis !== fixBasis) {
+    return `${loc.current ?? '?'} (${currentBasis})→${loc.proposed ?? '?'} (${fixBasis})`;
+  }
+  const basis = fixBasis || currentBasis;
+  return basis ? `${loc.current ?? '?'}→${loc.proposed ?? '?'} (${basis})` : `${loc.current ?? '?'}→${loc.proposed ?? '?'}`;
+}
 const columns=['Score','Score state','Finding','Hot-path type','Area','Trigger relative to hot path','Total production LOC current→fix','Changed LOC'];
 function cells(r) {
   const loc=r.production_loc;
@@ -119,5 +146,5 @@ function cells(r) {
     r.score_status || 'unavailable',`#${r.id} ${inline(r.title)} [${r.confirmation || 'pending'}; ${r.recommendation?.status || 'pending'}; ${location(r)}]${r.impact_description ? ' '+inline(r.impact_description) : ''}`,r.scoring_type || 'unavailable',
     r.areas?.map((a)=>`${a.component}: ${a.name}`).join('; ') || 'unavailable',
     r.trigger ? `${r.trigger}; ${r.hot_path_relationship}` : 'unavailable',
-    loc ? `${loc.current ?? '?'}→${loc.proposed ?? '?'} (${loc.basis})` : 'unavailable',loc?.changed ?? 'unavailable'];
+    locCell(r),loc?.changed ?? 'unavailable'];
 }

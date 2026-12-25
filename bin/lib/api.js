@@ -10,9 +10,16 @@ function create(h) {
     if (!f.scan) fail('scan_required','--scan is required');
     const s = h.scanByRef(f.scan); if (!s || s.status === 'deleted') fail('not_found',`unknown scan ${f.scan}`); return s;
   };
+  const scanLabel = (f) => {
+    const labels = h.listFlag(f.label) || [];
+    if (labels.some((l) => /^\d+$/.test(l))) fail('invalid_label','--label: a label cannot be a number (numbers are scan ids)');
+    return labels[0] || null;
+  };
   function scanStatus(scan) {
     const approvals=db().prepare("SELECT operation,stage FROM cost_stages WHERE operation=? AND status='pending' ORDER BY created")
       .all(`scan-${scan.id}`).map(r=>({command:'cost',args:['approve',r.operation,r.stage]}));
+    const jobs=stages.list(scan);
+    const jobApprovals=jobs.flatMap((j) => j.nextActions.filter((a) => a.command==='cost'));
     return {scanId:scan.id,type:isPerf(scan)?'perf':'bugs',commit:scan.commit_sha,status:scan.status,
       submissions:h.submissions.inspect({operation:`scan-${scan.id}`}),profile:scan.profile_name,files:db().prepare('SELECT state,COUNT(*) count FROM files WHERE scan_id=? GROUP BY state').all(scan.id),
       ...(isPerf(scan) ? {performance:h.perf.areas(scan)} : {
@@ -20,13 +27,14 @@ function create(h) {
           FROM seen x JOIN findings f ON f.id=x.finding_id LEFT JOIN finding_observations o USING(scan_id,finding_id)
           WHERE x.scan_id=? AND f.triage='duplicate' ORDER BY x.finding_id`).all(scan.id),
       }),
-      findings:db().prepare('SELECT COUNT(*) count FROM seen WHERE scan_id=?').get(scan.id).count,jobs:stages.list(scan),
-      nextActions:['closed','superseded'].includes(scan.status) ? [] : isPerf(scan) && h.perf.areas(scan).selection_required ? h.perf.areas(scan).nextActions : scan.status === 'done' ? [{command:'findings',args:['list','--scan',String(scan.id)]}] : [...approvals,{command:'resume',args:['--scan',String(scan.id)]}]};
+      findings:db().prepare('SELECT COUNT(*) count FROM seen WHERE scan_id=?').get(scan.id).count,jobs,
+      nextActions:['closed','superseded'].includes(scan.status) ? [] : isPerf(scan) && h.perf.areas(scan).selection_required ? h.perf.areas(scan).nextActions : scan.status === 'done' ? [...jobApprovals,...(jobApprovals.length ? [{command:'resume',args:['--scan',String(scan.id)]}] : []),{command:'findings',args:['list','--scan',String(scan.id)]}] : [...approvals,...jobApprovals,{command:'resume',args:['--scan',String(scan.id)]}]};
   }
   async function scan(a) {
     h.rejectSpecFlags(a.f,'scan');
     const type = a.f.type || 'bugs';
     if (!['bugs','perf'].includes(type)) fail('invalid_type','--type must be bugs or perf');
+    const label = scanLabel(a.f);
     let p,template;
     if (a.f.profile) p=h.runnableProfile(a.f.profile);
     else {
@@ -61,13 +69,14 @@ function create(h) {
     h.tx(() => {
       const existing=db().prepare("SELECT * FROM scans WHERE kind='scan' AND profile_hash=? AND status IN ('active','stopped') ORDER BY id DESC LIMIT 1").get(p.hash);
       if (existing) fail('already_exists',`scan ${existing.id} already exists at ${existing.commit_sha}`,{scanId:existing.id,nextActions:[{command:'resume',args:['--scan',String(existing.id)]},{command:'restart',args:['--scan',String(existing.id)]}]});
-      created=h.createScan(a.f,opts,p,{commit,label:h.listFlag(a.f.label)?.[0] || null});
+      created=h.createScan(a.f,opts,p,{commit,label});
     });
     const s=created.scan;
     if (!a.f.prepare && s.status==='active') { try { await h.runScan(s,a.f); } catch(e) { e.details={scanId:s.id,nextActions:[{command:'resume',args:['--scan',String(s.id)]}]}; throw e; } }
     return scanStatus(getScan(s.id));
   }
   async function copyScan(command,a) {
+    const label = scanLabel(a.f);
     const source=scanOf(a.f), p=h.runnableProfile(`#${source.profile_id}`);
     const commit=command==='repeat'?source.commit_sha:h.git(['rev-parse','--verify',`${a.f.commit || 'HEAD'}^{commit}`]).trim();
     if (a.f['dry-run']) return {scanId:source.id,type:isPerf(source)?'perf':'bugs',commit,status:'preview'};
@@ -79,7 +88,7 @@ function create(h) {
       const other=db().prepare("SELECT id FROM scans WHERE kind='scan' AND profile_hash=? AND id!=? AND status IN ('active','stopped') LIMIT 1").get(p.hash,source.id);
       if (other) fail('already_exists',`scan ${other.id} already exists for this profile`);
       const opts=h.optsFromProfile(p,a.f,JSON.parse(current.options_json));
-      const replacement=h.createScan(a.f,opts,p,{commit,label:h.listFlag(a.f.label)?.[0] || null});
+      const replacement=h.createScan(a.f,opts,p,{commit,label});
       db().prepare("UPDATE scans SET status='superseded',updated=? WHERE id=? AND status IN ('active','stopped')").run(h.now(),source.id);
       return replacement;
     });
@@ -103,11 +112,29 @@ function create(h) {
     if (command==='stop') {
       await h.legacy('stop',{...a,pos:[]});
     } else if (command==='resume') {
+      let launched=false;
       if (s.status!=='done' && !h.pidAlive(s.workflow_task)) {
         await h.legacy('continue',{pos:[],f:{...a.f,scan:String(s.id)}});
-        if (!a.f.prepare) await h.runScan(getScan(s.id),a.f);
+        if (!a.f.prepare) { await h.runScan(getScan(s.id),a.f); launched=true; }
       }
-      for (const j of stages.list(s)) if (j.status!=='completed' && j.status!=='running') await stages.run(j.jobId,a.f);
+      const blocked=[];
+      for (const j of stages.list(s)) if (j.status!=='completed' && j.status!=='running') {
+        try {
+          const res=await stages.run(j.jobId,a.f);
+          if (!a.f.detach || ['queued','running','completed'].includes(res.status)) launched=true;
+        } catch (e) {
+          if (e.code !== 'approval_required') throw e;
+          blocked.push(e);
+        }
+      }
+      if (blocked.length && !launched) {
+        const actions=blocked.flatMap((e) => (e.details?.nextActions || []).filter((n) => n.command==='cost'));
+        fail('approval_required',blocked.map((e) => e.message).join('; '),{
+          scanId:s.id,
+          blocked:blocked.map((e) => ({jobId:e.details?.jobId,stage:e.details?.stage})),
+          nextActions:[...actions,{command:'resume',args:['--scan',String(s.id)]}]
+        });
+      }
     }
     return scanStatus(getScan(s.id));
   }
@@ -134,12 +161,13 @@ function create(h) {
     if (a.f.limit !== undefined) {
       const limit=Number(a.f.limit); if (!Number.isInteger(limit)||limit<1) fail('invalid_selection','--limit must be positive'); rows=rows.slice(0,limit);
     }
-    const manual=db().prepare('SELECT confirmation FROM findings WHERE id=?');
+    const manual=db().prepare('SELECT triage,confirmation FROM findings WHERE id=?');
     const results=rows.map((r) => {
+      const m=manual.get(r.id);
       const state=stages.state(s,r.id,{...flags,profile:triageReady?profile:undefined},config,r);
       const verdict=({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[state.triage?.result?.verdict];
-      return {...stages.observe(s,r.id),...r,triage:r.triage==='duplicate'?r.triage:verdict || r.triage,
-        annotations:{triage:r.triage,confirmation:manual.get(r.id).confirmation,type:r.type},reported_as:r.reported_as,stages:state,
+      return {...stages.observe(s,r.id),...r,triage:m.triage==='duplicate'?m.triage:verdict || m.triage,
+        annotations:{triage:m.triage,confirmation:m.confirmation,type:r.type},reported_as:r.reported_as,stages:state,
         ...(sub==='show'?{history:stages.history(s,r.id)}:{})};
     });
     return {scanId:s.id,type:isPerf(s)?'perf':'bugs',results,count:results.length};
@@ -256,7 +284,7 @@ function create(h) {
       const fields=['id','scanId','commit_sha','severity','type','path','line','title','detail','evidence','triage','stages','history']; const cell=(v)=>`"${(typeof v==='object' && v!==null?JSON.stringify(v):String(v??'')).replace(/"/g,'""')}"`;
       content=[fields.join(','),...result.results.map((r)=>fields.map((k)=>cell(r[k])).join(','))].join('\n');
     } else if (format==='md' && Array.isArray(result.results)) content=['| ID | Severity | Path | Title |','| --- | --- | --- | --- |',...result.results.map((r)=>`| ${r.id} | ${r.severity} | ${r.path}:${r.line} | ${String(r.title).replace(/\|/g,'\\|')}${duplicateLabel(r)?' ('+duplicateLabel(r)+')':''} |`)].join('\n');
-    else if (format==='json' || f.out) content=JSON.stringify(result,null,2);
+    else if (format==='json' || (!format && f.out)) content=JSON.stringify(result,null,2);
     else if (result.jobs.length) content=result.jobs.flatMap((j)=>[
       `${j.jobId} scan ${j.scanId}: ${j.status}; ${j.counts.completed}/${j.counts.selected} findings completed${j.counts.blocked?`; ${j.counts.blocked} inconclusive`:''}`,
       ...j.selection.filter((p) => p.source || p.action==='skip').map((p) => p.source

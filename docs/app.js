@@ -49,7 +49,11 @@
   const usd = (v) => (v === null || v === undefined ? '–' : '$' + v.toFixed(2));
   // The study basis is the overlap. Normalize costs and times by each run's
   // reviewed size, using a matching full scan for snapshots without row sizes.
-  const studySize = (repo, row) => row.kb ?? repo.scans.find((s) => s.id === row.id)?.kb;
+  const studySize = (repo, row) => {
+    if (row.kb != null) return row.kb;
+    const matches = (repo.scans || []).filter((s) => s.id === row.id);
+    return matches.length === 1 ? matches[0].kb ?? null : null;
+  };
   const sumKnown = (values) => values.every(Number.isFinite) ? values.reduce((a, b) => a + b, 0) : null;
   // Use original study order, never the sorted display rows. For old data
   // avoid inventing a choice when only some of the matching runs participated.
@@ -136,7 +140,11 @@
     if (parent) parent.appendChild(e);
     return e;
   };
-  const nice = (max) => { const p = Math.pow(10, Math.floor(Math.log10(max))); return [1, 2, 2.5, 5, 10].map((m) => m * p).find((v) => v >= max); };
+  const nice = (max) => {
+    if (!Number.isFinite(max) || max <= 0) return 1;
+    const p = Math.pow(10, Math.floor(Math.log10(max)));
+    return [1, 2, 2.5, 5, 10].map((m) => m * p).find((v) => v >= max) || 10 * p;
+  };
 
   for (const el of document.querySelectorAll('.generated')) el.textContent = data.generated;
 
@@ -147,24 +155,36 @@
   const confirmedAll = allScans.reduce((s, x) => s + x.confirmed, 0), fpAll = allScans.reduce((s, x) => s + x.falsePositive, 0);
   const perM = new Map();
   for (const x of allScans) { const m = modelInfo(x.model).name; perM.set(m, (perM.get(m) || 0) + 1); }
-  const sampleRows = [...data.repos.flatMap((r) => r.inits.flatMap((i) => i.rows)), ...(data.bench?.rows || [])];
-  const sampled = [...new Set(sampleRows.filter((x) => x.status !== 'failed').map((x) => modelInfo(x.model).name))]
+  const studyRows = data.repos.flatMap((r) => (r.efforts || []).flatMap((e) => e.rows));
+  const studyOnly = [...new Set(studyRows.filter((x) => x.model).map((x) => modelInfo(x.model).name))]
     .filter((m) => !perM.has(m));
+  const studyOnlySet = new Set(studyOnly);
+  const sampleRows = [...data.repos.flatMap((r) => r.inits.flatMap((i) => i.rows)), ...(data.bench?.rows || [])];
+  const sampled = [...new Set(sampleRows.filter((x) => x.status !== 'failed' && x.model).map((x) => modelInfo(x.model).name))]
+    .filter((m) => !perM.has(m) && !studyOnlySet.has(m));
+  const headlineExtra = [
+    studyOnly.length ? `${studyOnly.length} in effort studies only` : '',
+    sampled.length ? `${sampled.length} on calibration or benchmark samples only` : '',
+  ].filter(Boolean);
   if ($('headline')) $('headline').innerHTML = [
     ['repositories', data.repos.length, 'anonymous codebases'],
     ['full scans', allScans.length, allScans.length ? `${kb(Math.min(...allScans.map((x) => x.kb)))}–${kb(Math.max(...allScans.map((x) => x.kb)))} of code per scan` : 'No full scans yet'],
     ['reported findings', totalFindings.toLocaleString(), 'Counted per scan. Agent triage is agreement, not a reproduced bug.'],
-    ['models compared', perM.size + sampled.length, `${perM.size} in full scans${sampled.length ? ` · ${sampled.length} on calibration or benchmark samples only` : ''}`],
+    ['models compared', perM.size + studyOnly.length + sampled.length, `${perM.size} in full scans${headlineExtra.length ? ` · ${headlineExtra.join(' · ')}` : ''}`],
   ].map(([k, v, p]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div><p>${p}</p></div>`).join('');
 
   // ---------- scatter: quality vs price
   function scatter(host, pts, { xLabel, yLabel, yMax = 1 }) {
+    const valid = pts.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+    if (!valid.length) { host.innerHTML = '<p class="muted">No plottable data.</p>'; return; }
     const W = 640, H = 300, L = 58, R = 120, T = 12, B = 36;
     const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${yLabel} vs ${xLabel}` });
-    const xMax = nice(Math.max(...pts.map((p) => p.x)) * 1.1);
-    const X = (v) => L + (v / xMax) * (W - L - R), Y = (v) => T + (1 - v / yMax) * (H - T - B);
+    const maxX = Math.max(...valid.map((p) => p.x));
+    const xMax = nice(maxX > 0 ? maxX * 1.1 : 1);
+    const yTop = Number.isFinite(yMax) && yMax > 0 ? yMax : 1;
+    const X = (v) => L + (v / xMax) * (W - L - R), Y = (v) => T + (1 - v / yTop) * (H - T - B);
     for (let i = 0; i <= 4; i++) {
-      const v = (yMax * i) / 4;
+      const v = (yTop * i) / 4;
       svgEl('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), class: 'grid' }, svg);
       svgEl('text', { x: L - 6, y: Y(v) + 4, 'text-anchor': 'end' }, svg).textContent = v.toFixed(2);
       const xv = (xMax * i) / 4;
@@ -173,7 +193,7 @@
     svgEl('line', { x1: L, x2: W - R, y1: Y(0), y2: Y(0), class: 'axis' }, svg);
     svgEl('text', { x: (L + W - R) / 2, y: H - 4, 'text-anchor': 'middle' }, svg).textContent = xLabel;
     svgEl('text', { x: 14, y: (T + H - B) / 2, 'text-anchor': 'middle', transform: `rotate(-90 14 ${(T + H - B) / 2})` }, svg).textContent = yLabel;
-    for (const p of pts) {
+    for (const p of valid) {
       svgEl('circle', { cx: X(p.x), cy: Y(p.y), r: 6, fill: modelInfo(p.model).color, stroke: 'var(--surface-1)', 'stroke-width': 2 }, svg);
       svgEl('text', { x: X(p.x) + 10, y: Y(p.y) + 4, class: 'lbl' }, svg).textContent = p.label || modelInfo(p.model).name;
       const hit = svgEl('circle', { cx: X(p.x), cy: Y(p.y), r: 14, class: 'hit' }, svg);
@@ -185,14 +205,23 @@
   // ---------- benchmark
   const b = data.bench;
   if (b && $('bench-chart')) {
-    const br = data.repos.find((r) => r.name === b.repo) || { name: b.repo };
-    $('bench-desc').innerHTML = `${repoTitle(br)}${repoSrc(br)}: ${b.sampleKb}KB / ${b.lines.toLocaleString()} lines of Go with ${b.knownBugs} verified bugs
-      and ${b.distinctIssues} distinct issues found across all models. Each model at the chunk size its own calibration chose.`;
-    scatter($('bench-chart'), b.rows.map((r) => ({ x: r.usdPer100Kb, y: r.quality, model: r.model,
-      tip: `<b>${esc(modelInfo(r.model).name)}</b><br>quality ${f2(r.quality)} · ${r.bugsFound}/${b.knownBugs} known bugs<br>${usd(r.usdPer100Kb)}/100KB at ${r.chunkKb}KB chunks` })),
+    const br = (b.repo && data.repos.find((r) => r.name === b.repo)) || { name: b.repo || 'Anonymous sample' };
+    const sizeParts = [
+      b.sampleKb != null ? `${b.sampleKb}KB` : null,
+      b.lines != null ? `${b.lines.toLocaleString()} lines` : null,
+    ].filter(Boolean).join(' / ');
+    const issueParts = [
+      b.knownBugs != null ? `${b.knownBugs} verified bugs` : null,
+      b.distinctIssues != null ? `${b.distinctIssues} distinct issues found across all models` : null,
+    ].filter(Boolean).join(' and ');
+    if ($('bench-desc')) $('bench-desc').innerHTML = `${repoTitle(br)}${repoSrc(br)}${sizeParts ? `: ${sizeParts} of Go` : ''}${issueParts ? ` with ${issueParts}` : ''}. Each model at the chunk size its own calibration chose.`;
+    const bugsFmt = (r) => (r.bugsFound != null && b.knownBugs != null ? `${r.bugsFound}/${b.knownBugs}` : r.bugsFound != null ? String(r.bugsFound) : '–');
+    const chunkFmt = (r) => (r.chunkKb != null ? `${r.chunkKb}KB` : '–');
+    scatter($('bench-chart'), b.rows.filter((r) => Number.isFinite(r.usdPer100Kb) && Number.isFinite(r.quality)).map((r) => ({ x: r.usdPer100Kb, y: r.quality, model: r.model,
+      tip: `<b>${esc(modelInfo(r.model).name)}</b><br>quality ${f2(r.quality)} · ${bugsFmt(r)} known bugs<br>${usd(r.usdPer100Kb)}/100KB at ${chunkFmt(r)} chunks` })),
     { xLabel: '$ per 100KB reviewed', yLabel: 'quality' });
-    $('bench-table').innerHTML = `<tr><th>model</th><th>chunk</th><th>known bugs</th><th>quality</th><th>$/100KB</th><th>$/1k lines</th><th>calibration $</th></tr>` +
-      b.rows.map((r) => `<tr><td>${sw(r.model)}</td><td>${r.chunkKb}KB</td><td>${r.bugsFound}/${b.knownBugs}</td><td>${f2(r.quality)}</td><td>${usd(r.usdPer100Kb)}</td><td>${usd(r.usdPer1kLoc)}</td><td>${usd(r.calibrationUsd)}</td></tr>`).join('');
+    if ($('bench-table')) $('bench-table').innerHTML = `<tr><th>model</th><th>chunk</th><th>known bugs</th><th>quality</th><th>$/100KB</th><th>$/1k lines</th><th>calibration $</th></tr>` +
+      b.rows.map((r) => `<tr><td>${sw(r.model)}</td><td>${chunkFmt(r)}</td><td>${bugsFmt(r)}</td><td>${f2(r.quality)}</td><td>${usd(r.usdPer100Kb)}</td><td>${usd(r.usdPer1kLoc)}</td><td>${usd(r.calibrationUsd)}</td></tr>`).join('');
   }
 
   // ---------- head-to-head (provider page): severity each reviewer gave on the compared files
@@ -245,7 +274,16 @@
       box.appendChild(vals);
       $('cal-charts').appendChild(box);
     }
-    $('cal-legend').innerHTML = MODELS.filter(([k]) => [...seen].some((m) => m.includes(k))).map(([k]) => `<span>${sw(k)}</span>`).join('') +
+    const legendModels = new Map();
+    for (const m of seen) {
+      const name = modelInfo(m).name;
+      if (!legendModels.has(name)) legendModels.set(name, m);
+    }
+    const orderedLegend = [
+      ...MODELS.filter(([, name]) => legendModels.has(name)).map(([, name]) => legendModels.get(name)),
+      ...[...legendModels.entries()].filter(([name]) => !MODELS.some(([, n]) => n === name)).map(([, m]) => m),
+    ];
+    if ($('cal-legend')) $('cal-legend').innerHTML = orderedLegend.map((m) => `<span>${sw(m)}</span>`).join('') +
       '<span class="muted">filled dot = size calibration chose</span>';
   })();
 
@@ -275,7 +313,7 @@
     const rows = [...groups.values()].sort((a, b) => (a.model ? 0 : 1) - (b.model ? 0 : 1) || b.findings - a.findings);
     const share = (n, of, pct = true) => (pct && of ? `${n} <span class="muted">${Math.round((100 * n) / of)}%</span>` : `${n}`);
     $('triage-table').innerHTML = `<tr><th class="l">triage model, effort</th><th>per agent</th><th>verdicts</th><th>real</th><th>false pos.</th><th>unsure</th><th>sev. changed</th><th>$/finding</th></tr>` +
-      rows.map((g) => `<tr${g.model ? '' : ' class="muted"'}><td class="l">${g.model ? esc(modelInfo(g.model).name) : 'model not recorded'} <span class="muted">${esc(g.eff || '')}${g.dflt ? ' (default)' : ''}</span></td><td data-l="per agent">${g.groupSize}</td><td data-l="verdicts">${g.findings}</td><td data-l="real">${share((g.v.real || 0) + (g.v.wontfix || 0), g.findings, !!g.model)}</td><td data-l="false pos.">${g.v.false_positive || 0}</td><td data-l="unsure">${g.v.unsure || 0}</td><td data-l="sev. changed">${share(g.sev, g.findings, !!g.model)}</td><td data-l="$/finding">${g.priced ? '$' + (g.usd / g.priced).toFixed(3) : '–'}</td></tr>`).join('');
+      rows.map((g) => `<tr${g.model ? '' : ' class="muted"'}><td class="l">${g.model ? esc(modelInfo(g.model).name) : 'model not recorded'} <span class="muted">${esc(g.eff || '')}${g.dflt ? ' (default)' : ''}</span></td><td data-l="per agent">${g.groupSize ?? '–'}</td><td data-l="verdicts">${g.findings}</td><td data-l="real">${share((g.v.real || 0) + (g.v.wontfix || 0), g.findings, !!g.model)}</td><td data-l="false pos.">${g.v.false_positive || 0}</td><td data-l="unsure">${g.v.unsure || 0}</td><td data-l="sev. changed">${share(g.sev, g.findings, !!g.model)}</td><td data-l="$/finding">${g.priced ? '$' + (g.usd / g.priced).toFixed(3) : '–'}</td></tr>`).join('');
     const all = rows.reduce((a, g) => ({ n: a.n + g.findings, real: a.real + (g.v.real || 0) + (g.v.wontfix || 0), fp: a.fp + (g.v.false_positive || 0), usd: a.usd + g.usd, priced: a.priced + g.priced }), { n: 0, real: 0, fp: 0, usd: 0, priced: 0 });
     if ($('triage-summary')) $('triage-summary').innerHTML = all.n ? `Agents recorded ${all.n.toLocaleString()} verdicts (including rechecks) and classified ${all.fp} as false positives (${Math.round((100 * all.real) / all.n)}% judged real). <b>Triage rarely rejects anything, so this ${Math.round((100 * all.real) / all.n)}% and the precision on other pages are upper bounds, not measured false-positive rates.</b> Severity changed on ${Math.round((100 * rows.reduce((n, g) => n + g.sev, 0)) / all.n)}%. Triage cost about ${all.priced ? '$' + (all.usd / all.priced).toFixed(3) : '–'} per finding where cost was recorded. Verdicts are an agent's judgement after reading the code, not reproduced bugs.` : `No findings have completed triage yet. Recorded triage cost: $${all.usd.toFixed(2)}.`;
   }
@@ -292,7 +330,11 @@
     $('method-scope').textContent = `${data.repos.length} repositories (${langNames.join(', ')}), ${scans.length} full scans${sizeRange}, ${nF.toLocaleString()} findings, counted once per scan (a bug two scans both reported counts twice).`;
     const setT = (id, t) => { if ($(id)) $(id).textContent = t; };
     setT('method-verdicts', !nF ? 'No full-scan findings to assess.' : `${nT.toLocaleString()} of the ${nF.toLocaleString()} findings (${Math.round((100 * nT) / nF)}%) have a real or false-positive verdict, mostly from agent triage (below), some by hand. The rest are untriaged, unsure or duplicates (marked during triage as a repeat of another finding), and are left out of precision, confirmed counts and recall.`);
-    setT('method-permodel', `${[...perM].sort((a, b) => b[1] - a[1]).map(([m, n]) => `${n} ${m}`).join(', ')}${sampled.length ? `; ${sampled.join(' and ')} ran only on samples (Pick a model)` : ''}. ${scans.filter((x) => x.effort).length} of the ${scans.length} set an explicit effort level; the rest ran at the default.`);
+    const extraModels = [
+      studyOnly.length ? `${studyOnly.join(' and ')} ran only in effort studies` : '',
+      sampled.length ? `${sampled.join(' and ')} ran only on samples (Pick a model)` : '',
+    ].filter(Boolean);
+    setT('method-permodel', `${[...perM].sort((a, b) => b[1] - a[1]).map(([m, n]) => `${n} ${m}`).join(', ')}${extraModels.length ? `; ${extraModels.join('; ')}` : ''}. ${scans.filter((x) => x.effort).length} of the ${scans.length} set an explicit effort level; the rest ran at the default.`);
     const noP = scans.filter((x) => x.usd === null).length;
     if ($('method-noprice') && noP) $('method-noprice').textContent = `${noP} of ${scans.length} scans show no price because their transcripts are lost or incomplete.`;
   }
@@ -320,19 +362,30 @@
         items.push(`${where(r, span)}: share of issues found — ${sw(a.model)}${effTag(sa)} <b>${f2(a.share)}</b>${conf(a)}${at(sa)} vs ${sw(b.model)}${effTag(sb)} ${f2(b.share)}${conf(b)}${at(sb)}`);
       }
       for (const i of r.inits) {
-        const rows = i.rows.filter((x) => x.status === 'done').sort((x, y) => y.quality - x.quality);
+        const rows = i.rows.filter(hasCalibrationResult).sort((x, y) => (y.quality ?? -1) - (x.quality ?? -1));
         if (!rows.length) continue;
         compared ||= multipleModels(rows);
         const priced = rows.some((x) => x.usdPer100Kb != null);
         cals.push(`${where(r, `${kb(i.sampleKb)} calibration sample`)}: calibration score — ${rows.map((x) => `${sw(x.model)}${effTag(x)} ${f2(x.quality)}${x.usdPer100Kb != null ? ` <span class="muted">at ${usd(x.usdPer100Kb)}/100KB</span>` : ''}`).join(', ')} <span class="muted">(${rows.every((x) => !x.effort) ? 'default effort, level not recorded' : 'effort as listed'}${priced ? '; small sample, so prices are rough' : '; prices not recorded'})</span>`);
       }
       for (const e of r.efforts || []) {
-        const measuredRows = e.rows.filter((x) => Number.isFinite(x.confirmedRecall));
-        if (!measuredRows.length) continue;
-        compared ||= multipleModels(measuredRows);
-        const best = (m) => measuredRows.filter((x) => family(x.model) === m).sort((x, y) => y.confirmedRecall - x.confirmedRecall)[0];
-        const leaders = [...new Set(measuredRows.map((x) => family(x.model)))].map(best);
-        items.push(`${where(r, `effort study, ${e.rows.length} scans sharing ${kb(e.basisKb)}`)}: recall — ${leaders.map((x) => `best ${sw(x.model)} <code>${esc(x.effort || 'default')}</code> <b>${f2(x.confirmedRecall)}</b> at ${usd(x.usdPer100Kb)}/100KB`).join('; ')}`);
+        const studyRows_ = (e.rows || []).filter((x) => x.model);
+        if (!studyRows_.length) continue;
+        compared ||= multipleModels(studyRows_);
+        const measuredRows = studyRows_.filter((x) => Number.isFinite(x.confirmedRecall));
+        if (measuredRows.length) {
+          const best = (m) => measuredRows.filter((x) => family(x.model) === m).sort((x, y) => y.confirmedRecall - x.confirmedRecall)[0];
+          const leaders = [...new Set(measuredRows.map((x) => family(x.model)))].map(best);
+          items.push(`${where(r, `effort study, ${e.rows.length} scans sharing ${kb(e.basisKb)}`)}: recall — ${leaders.map((x) => `best ${sw(x.model)} <code>${esc(x.effort || 'default')}</code> <b>${f2(x.confirmedRecall)}</b> at ${usd(x.usdPer100Kb)}/100KB`).join('; ')}`);
+        } else {
+          const studyFams = [...new Set(studyRows_.map((x) => family(x.model)))];
+          const summary = studyFams.map((m) => {
+            const ms = studyRows_.filter((x) => family(x.model) === m);
+            const rPrice = range(ms.map((x) => x.usdPer100Kb), usd);
+            return `${sw(ms[0].model)}${rPrice !== '–' ? ` at ${rPrice}/100KB` : ''}`;
+          }).join('; ');
+          items.push(`${where(r, `effort study, ${e.rows.length} scans sharing ${kb(e.basisKb)}`)}: recall unavailable (no confirmed issues) — ${summary}`);
+        }
       }
       // scans with no head-to-head partner; precision only when at least a fifth of the findings were triaged
       const paired = (s) => r.compares.some((c) => c.scans.some((x) => x.id === s.id)) || (r.efforts || []).some((e) => e.rows.some((x) => x.id === s.id));
@@ -349,7 +402,14 @@
     return { items, cals, single, compared };
   }
   function chunkFor(L, model, short) {
-    const cs = reposOf(L).flatMap((r) => r.curves.filter((c) => family(c.model) === family(model) && c.resultKb).map((c) => (short ? `${c.resultKb}KB` : `${c.resultKb}KB on ${r.name}`)));
+    const target = family(model);
+    const cs = reposOf(L).flatMap((r) => {
+      const kbs = [
+        ...r.curves.filter((c) => family(c.model) === target && c.resultKb > 0).map((c) => c.resultKb),
+        ...r.inits.flatMap((i) => i.rows.filter((x) => x.status === 'done' && family(x.model) === target && x.chunkKb > 0).map((x) => x.chunkKb)),
+      ];
+      return kbs.map((kb_) => (short ? `${kb_}KB` : `${kb_}KB on ${r.name}`));
+    });
     return cs.length ? [...new Set(cs)].join(short ? ' / ' : ', ') : null;
   }
   const SHORT = { 'Codex gpt-6.1-sol': 'Codex', 'Opus 5.5': 'Opus', 'Fable 5.2': 'Fable', 'Sonnet 5.5': 'Sonnet', 'Haiku 5.5': 'Haiku' };
@@ -371,7 +431,8 @@
     // Break ties in older snapshots' cent-rounded rates using the best
     // available total and the denominator for the selected measure.
     const options = rows.map((x) => {
-      const per = goal === 'value' ? x.confirmed : goal === 'cheap' ? studySize(study.r, x) / 100 : null;
+      const size = goal === 'cheap' ? studySize(study.r, x) : null;
+      const per = goal === 'value' ? x.confirmed : size > 0 ? size / 100 : null;
       return { parts: [x], score: measure(x), usd: x.usd, unit: x.usd != null && per > 0 ? x.usd / per : null };
     });
     if (goal === 'most') for (const c of study.e.combos || []) {
@@ -380,7 +441,9 @@
     }
     const best = options.filter((o) => Number.isFinite(o.score)).sort((a, b) =>
       (goal === 'most' ? b.score - a.score : a.score - b.score)
-      || (a.unit ?? a.score) - (b.unit ?? b.score) || (a.usd ?? Infinity) - (b.usd ?? Infinity))[0];
+      || (a.unit == null ? 1 : 0) - (b.unit == null ? 1 : 0)
+      || (a.unit != null && b.unit != null ? a.unit - b.unit : 0)
+      || (a.usd ?? Infinity) - (b.usd ?? Infinity))[0];
     return best && { ...best, why };
   }
   function renderPick() {
@@ -545,12 +608,19 @@
       const cols = COLS.filter((c) => c[5].includes(view));
       const col = COLS.find((c) => c[0] === sortK);
       const flagSort = col && CONF_COLS.includes(col[0]);
+      const exactRate = (s) => (col?.[0] === 'usdConf' ? (s.usd != null && s.confirmed > 0 ? s.usd / s.confirmed : null)
+        : col?.[0] === 'usd100' ? (s.usd != null && s.kb > 0 ? s.usd / s.kb * 100 : null) : null);
       const list = filtered().slice().sort((a, b) => {
         if (!col) return asc ? natural(a, b) : natural(b, a);
         if (flagSort && shaky(a.s) !== shaky(b.s)) return shaky(a.s) ? 1 : -1;
         const x = col[3](a.s), y = col[3](b.s);
         if (x === null || x === undefined) return 1; if (y === null || y === undefined) return -1;
-        return asc ? x - y : y - x;
+        const primary = asc ? x - y : y - x;
+        if (primary) return primary;
+        const ea = exactRate(a.s), eb = exactRate(b.s);
+        if ((ea == null) !== (eb == null)) return ea == null ? 1 : -1;
+        if (ea != null && eb != null && ea !== eb) return asc ? ea - eb : eb - ea;
+        return 0;
       });
       // rows grouped by repository: numbers only compare within one
       const byRepo = new Map();
@@ -596,7 +666,7 @@
         <li><b>–</b> in price columns: no price was recorded for that scan. In <b>unique</b>: not computed, because the repository has only one scan or this scan was not compared with the others (<i>other commit</i>: it ran at a different commit).</li>
         <li><b>default</b> effort: Codex used its CLI default, <code>high</code>. Claude used Claude Code's default, which was not recorded, so it is not known which explicit level it matches.</li>
         <li><b>reviewer min</b> is agent time summed over reviewers running in parallel, not elapsed time; for elapsed time choose <i>Price and time</i> under Columns and read <b>wall clock</b>.</li>
-        <li><b>unique</b> grows with the number of other scans compared (given in the repository row); <b>≈</b> marks scans at different commits. Times are single runs and vary several-fold between repositories; price per 100KB also depends on chunk size (<b>chunk</b> column under <i>Price and time</i>). Compare all of these only within a repository.</li>
+        <li><b>unique</b> shrinks (or stays the same) as more other scans are compared (given in the repository row); <b>≈</b> marks scans at different commits. Times are single runs and vary several-fold between repositories; price per 100KB also depends on chunk size (<b>chunk</b> column under <i>Price and time</i>). Compare all of these only within a repository.</li>
         <li>Sonnet 5.5 and Haiku 5.5 never ran a full scan; they were tested only on calibration samples (see <a href="model.html">Pick a model</a>).</li></ul>`;
       // scatter
       const X = COLS.find((c) => c[0] === $('ex-x').value), Y = COLS.find((c) => c[0] === $('ex-y').value);
@@ -687,7 +757,11 @@
     langNames.map((L) => {
       const rs = reposOf(L), ev = evidence(L);
       const scans = rs.flatMap((r) => r.scans).filter(atRecommended);
-      const fams = [...new Set(rs.flatMap((r) => r.scans.map((s) => s.model)).concat(rs.flatMap((r) => r.inits.flatMap((i) => i.rows.filter((x) => x.status === 'done').map((x) => x.model)))).map(family))].map((f) => SHORT[f] || f);
+      const fams = [...new Set(rs.flatMap((r) => [
+        ...r.scans.map((s) => s.model),
+        ...(r.efforts || []).flatMap((e) => e.rows.map((x) => x.model)),
+        ...r.inits.flatMap((i) => i.rows.filter(hasCalibrationResult).map((x) => x.model)),
+      ]).filter(Boolean).map(family))].map((f) => SHORT[f] || f);
       const of = (f) => scans.filter((s) => family(s.model) === f);
       return `<tr><td class="l lang"><b>${esc(L)}</b><div class="muted">${rs.map((r) => { return repoLink(r); }).join('; ')}</div></td><td class="l" data-l="models run" style="white-space:normal">${fams.map(esc).join(', ')}</td>
         <td class="l" data-l="compared">${ev.compared ? 'yes' : '<span class="muted">no</span>'}</td><td data-l="Codex $/100KB">${priceRange(of('Codex gpt-6.1-sol'), 'high')}</td><td data-l="Opus $/100KB">${priceRange(of('Opus 5.5'), 'effort not recorded')}</td>
@@ -825,8 +899,11 @@
           const groups = [];
           for (const r of runs) { const g = groups.find((x) => x.model === r.model); if (g) g.efforts.push(r.effort); else groups.push({ model: r.model, efforts: [r.effort] }); }
           return groups.map((g) => {
-            const all = rows.filter((r) => r.model === g.model).length;
-            return sw(g.model) + ' ' + (g.efforts.length === all && all > 2 ? `<span class="muted">all ${all} levels</span>` : g.efforts.map((e) => `<span class="muted">${esc(e)}</span>`).join(' + '));
+            const modelLevels = new Set(rows.filter((r) => r.model === g.model).map((r) => r.effort));
+            const comboLevels = new Set(g.efforts);
+            const coversAll = modelLevels.size > 2 && g.efforts.length === comboLevels.size
+              && comboLevels.size === modelLevels.size && [...modelLevels].every((e) => comboLevels.has(e));
+            return sw(g.model) + ' ' + (coversAll ? `<span class="muted">all ${modelLevels.size} levels</span>` : g.efforts.map((e) => `<span class="muted">${esc(e)}</span>`).join(' + '));
           }).join(' + ');
         };
         t3.innerHTML = `<table><tr><th>runs</th><th>recall</th><th>$/100KB</th><th>whole scan</th></tr>` +
