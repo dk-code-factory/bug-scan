@@ -477,3 +477,336 @@ test('an unrelated remote-tracking root does not prevent pinning the current loc
   f.git('merge', '--allow-unrelated-histories', '-m', 'join', 'refs/remotes/origin/other');
   assert.equal(repositoryKey(f.cwd), key);
 });
+
+test('default store selection never writes to legacy store after a cache directory conflict (#388)', (t) => {
+  const f = checkout(t);
+  const { repositoryKey } = require('../bin/lib/repository');
+  const { storeDirectory } = require('../bin/lib/identity');
+  f.git('commit', '--allow-empty', '-m', 'first');
+  const key = repositoryKey(f.cwd, false);
+  const legacyDir = path.join(f.source, key);
+  const reg = spawnSync(process.execPath, [require.resolve('../bin/bug-scan.js'), 'profile', 'register', 'legacy-prof', '--prompt', 'default', '--model', 'opus'],
+    { cwd: f.cwd, env: { ...process.env, ...f.env, BUGSCAN_HOME: legacyDir }, encoding: 'utf8', timeout: 10000 });
+  assert.equal(reg.status, 0, reg.stderr);
+  const legacyDb = path.join(legacyDir, 'codescan.db'), legacyBefore = fs.readFileSync(legacyDb);
+  // Before conflict or upgrade, storeDirectory falls back to legacy store.
+  assert.equal(storeDirectory(key, f.env), legacyDir);
+  // Conflicting destination directory without codescan.db.
+  const currentDir = path.join(f.dest, key);
+  fs.mkdirSync(currentDir, { recursive: true });
+  fs.writeFileSync(path.join(currentDir, 'keep'), 'current');
+  assert.equal(storeDirectory(key, f.env), currentDir);
+  // Default CLI write runs automatic upgrade, archives legacy store, and writes only to bug-scan/<key>.
+  const created = f.cli('profile', 'register', 'fresh-prof', '--prompt', 'default', '--model', 'opus');
+  assert.equal(created.status, 0, created.stderr);
+  assert.deepEqual(fs.readFileSync(legacyDb), legacyBefore);
+  assert.equal(fs.readFileSync(path.join(currentDir, 'keep'), 'utf8'), 'current');
+  assert.ok(fs.existsSync(path.join(currentDir, 'codescan.db')));
+  const listed = f.cli('profile', 'list');
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.match(listed.stdout, /fresh-prof@1/);
+  assert.doesNotMatch(listed.stdout, /legacy-prof@1/);
+  const archiveName = fs.readdirSync(f.dest).find((n) => n.startsWith(`legacy-${key}-`));
+  assert.ok(archiveName, 'expected archived legacy store');
+  const archivedList = spawnSync(process.execPath, [require.resolve('../bin/bug-scan.js'), 'profile', 'list'],
+    { cwd: f.cwd, env: { ...process.env, ...f.env, BUGSCAN_HOME: path.join(f.dest, archiveName) }, encoding: 'utf8', timeout: 10000 });
+  assert.equal(archivedList.status, 0, archivedList.stderr);
+  assert.match(archivedList.stdout, /legacy-prof@1/);
+  // Even if bug-scan/<key> is later removed, completed upgrade prevents falling back to code-scan/<key>.
+  fs.rmSync(currentDir, { recursive: true, force: true });
+  assert.equal(storeDirectory(key, f.env), currentDir);
+});
+
+test('two shallow branch tips still pin the initial store key across unshallow (#389)', (t) => {
+  const f = checkout(t), { repositoryKey } = require('../bin/lib/repository');
+  const gitEnv = { ...process.env, ...f.env, BUGSCAN_HOME: '', BUGSCAN_READONLY_REPO: '',
+    GIT_AUTHOR_NAME: 'fixture', GIT_COMMITTER_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'test@example.org', GIT_COMMITTER_EMAIL: 'test@example.org' };
+  const gitAt = (cwd, ...args) => {
+    const r = spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8', timeout: 10000 });
+    assert.equal(r.status, 0, r.stderr); return r.stdout.trim();
+  };
+  const cliAt = (cwd, ...args) => spawnSync(process.execPath, [require.resolve('../bin/bug-scan.js'), ...args],
+    { cwd, env: gitEnv, encoding: 'utf8', timeout: 10000 });
+  // Build upstream with shared root and two branches at different tips.
+  gitAt(f.cwd, 'commit', '--allow-empty', '-m', 'root');
+  const mainBranch = gitAt(f.cwd, 'branch', '--show-current');
+  gitAt(f.cwd, 'commit', '--allow-empty', '-m', 'main-tip');
+  gitAt(f.cwd, 'checkout', '-q', '-b', 'feature', 'HEAD~1');
+  gitAt(f.cwd, 'commit', '--allow-empty', '-m', 'feature-tip');
+  gitAt(f.cwd, 'checkout', '-q', mainBranch);
+  // Clone depth 1 with both branches as local shallow tips.
+  const shallow = path.join(f.cache, 'shallow');
+  gitAt(f.cache, 'clone', '-q', '--depth', '1', '--no-single-branch', `file://${f.cwd}`, shallow);
+  gitAt(shallow, 'checkout', '-q', '-b', 'feature', 'origin/feature');
+  gitAt(shallow, 'checkout', '-q', mainBranch);
+  assert.equal(gitAt(shallow, 'rev-list', '--max-parents=0', '--branches', 'HEAD').split('\n').length, 2);
+  // Register a profile before unshallowing; key must be pinned and survive unshallow.
+  const reg = cliAt(shallow, 'profile', 'register', 'shallow-saved', '--prompt', 'default', '--model', 'opus');
+  assert.equal(reg.status, 0, reg.stderr);
+  const pinned = fs.readFileSync(path.join(shallow, '.git/bug-scan-store-key'), 'utf8').trim();
+  assert.match(pinned, /^[0-9a-f]{12}$/);
+  gitAt(shallow, 'fetch', '-q', '--unshallow');
+  assert.equal(repositoryKey(shallow, false), pinned);
+  const listed = cliAt(shallow, 'profile', 'list');
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.match(listed.stdout, /shallow-saved@1/);
+  // Genuine orphan histories remain unpinned even in a shallow clone.
+  gitAt(f.cwd, 'switch', '--orphan', 'docs');
+  gitAt(f.cwd, 'commit', '--allow-empty', '-m', 'orphan-root');
+  gitAt(f.cwd, 'switch', mainBranch);
+  const shallowOrphan = path.join(f.cache, 'shallow-orphan');
+  gitAt(f.cache, 'clone', '-q', '--depth', '1', '--no-single-branch', `file://${f.cwd}`, shallowOrphan);
+  gitAt(shallowOrphan, 'checkout', '-q', '-b', 'docs', 'origin/docs');
+  repositoryKey(shallowOrphan);
+  assert.equal(fs.existsSync(path.join(shallowOrphan, '.git/bug-scan-store-key')), false);
+  // Even from the truncated shallow main branch, a rootless orphan in .git/shallow blocks pinning.
+  gitAt(shallowOrphan, 'checkout', '-q', mainBranch);
+  repositoryKey(shallowOrphan);
+  assert.equal(fs.existsSync(path.join(shallowOrphan, '.git/bug-scan-store-key')), false);
+  // A local unshallow orphan branch also blocks pinning from the shallow main branch.
+  gitAt(shallowOrphan, 'switch', '--orphan', 'local-orphan');
+  gitAt(shallowOrphan, 'commit', '--allow-empty', '-m', 'local-orphan-commit');
+  gitAt(shallowOrphan, 'checkout', '-q', mainBranch);
+  repositoryKey(shallowOrphan);
+  assert.equal(fs.existsSync(path.join(shallowOrphan, '.git/bug-scan-store-key')), false);
+});
+
+for (const name of ['group', 'outer/group']) test(`upgrade snapshots symlinked group of nested stores independently (${name}) (#390)`, (t) => {
+  const f = fixture(t);
+  const extGroup = path.join(f.cache, 'ext-group');
+  f.store('a', extGroup, 'alpha');
+  f.store('b', extGroup, 'beta');
+  const alias = path.join(f.source, name);
+  fs.mkdirSync(path.dirname(alias), { recursive: true });
+  fs.symlinkSync(extGroup, alias);
+  const first = f.upgrade();
+  assert.equal(first.imported.length, 1);
+  const imported = path.join(f.dest, name);
+  assert.ok(fs.lstatSync(imported).isDirectory());
+  for (const [sub, expected] of [['a', 'alpha'], ['b', 'beta']]) {
+    assert.ok(fs.lstatSync(path.join(imported, sub, 'codescan.db')).isFile());
+    assert.deepEqual(f.rows(path.join(imported, sub)), [expected]);
+  }
+  // Mutating original nested DB does not affect snapshot and is detected on next upgrade.
+  const db = new DatabaseSync(path.join(extGroup, 'a/codescan.db'));
+  try { db.exec("INSERT INTO data VALUES('updated')"); } finally { db.close(); }
+  assert.deepEqual(f.rows(path.join(imported, 'a')), ['alpha']);
+  const second = f.upgrade();
+  assert.equal(second.imported.length, 1);
+  assert.ok(second.imported[0].archived);
+  const updatedBase = name === 'group' ? second.imported[0].destination : path.join(second.imported[0].destination, 'group');
+  assert.deepEqual(f.rows(path.join(updatedBase, 'a')), ['alpha', 'updated']);
+  // Removing the external original leaves imported snapshots readable.
+  fs.rmSync(extGroup, { recursive: true, force: true });
+  assert.deepEqual(f.rows(path.join(imported, 'a')), ['alpha']);
+  assert.deepEqual(f.rows(path.join(imported, 'b')), ['beta']);
+});
+
+test('upgrade rejects symlinked group of nested stores overlapping destination (#390)', (t) => {
+  const f = fixture(t);
+  f.store('nested', f.dest, 'current');
+  fs.symlinkSync(f.dest, path.join(f.source, 'group'));
+  assert.throws(() => f.upgrade(), /cache roots overlap/);
+});
+
+test('upgrade ignores unreadable subdirs inside unrelated directory symlinks (#390)', { skip: process.platform === 'win32' }, (t) => {
+  const f = fixture(t);
+  const misc = path.join(f.cache, 'misc'), secret = path.join(misc, 'secret');
+  fs.mkdirSync(secret, { recursive: true });
+  fs.writeFileSync(path.join(secret, 'data.txt'), 'private');
+  fs.symlinkSync(misc, path.join(f.source, 'misc-link'));
+  f.store('good');
+  fs.chmodSync(secret, 0o000);
+  const helper = path.join(f.cache, 'helper'); fs.mkdirSync(helper);
+  for (const name of ['upgrade.js', 'identity.js']) fs.copyFileSync(path.join(__dirname, '../bin/lib', name), path.join(helper, name));
+  const root = process.getuid() === 0;
+  if (root) fs.chmodSync(f.cache, 0o777);
+  try {
+    const result = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(path.join(helper, 'upgrade.js'))}).upgradeCache({env:${JSON.stringify(f.env)}})`],
+      { encoding: 'utf8', timeout: 15000, ...(root ? { uid: 65534, gid: 65534 } : {}) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(f.rows(path.join(f.dest, 'good')), ['saved']);
+    assert.ok(fs.lstatSync(path.join(f.dest, 'misc-link')).isSymbolicLink());
+    assert.equal(fs.readlinkSync(path.join(f.dest, 'misc-link')), misc);
+  } finally {
+    fs.chmodSync(secret, 0o755);
+  }
+});
+
+test('upgrade produces a writable database from a read-only backup as a non-root user (#391)', { skip: process.platform === 'win32' }, (t) => {
+  const f = fixture(t), old = f.store('ro-db'), oldDb = path.join(old, 'codescan.db'), target = path.join(f.dest, 'ro-db');
+  fs.chmodSync(oldDb, 0o444);
+  const helper = path.join(f.cache, 'helper'); fs.mkdirSync(helper);
+  for (const name of ['upgrade.js', 'identity.js']) fs.copyFileSync(path.join(__dirname, '../bin/lib', name), path.join(helper, name));
+  const root = process.getuid() === 0;
+  if (root) fs.chmodSync(f.cache, 0o777);
+  try {
+    const script = [
+      `const { upgradeCache } = require(${JSON.stringify(path.join(helper, 'upgrade.js'))});`,
+      `const { DatabaseSync } = require('node:sqlite');`,
+      `upgradeCache({ env: ${JSON.stringify(f.env)} });`,
+      `const db = new DatabaseSync(${JSON.stringify(path.join(target, 'codescan.db'))});`,
+      `try { db.exec("INSERT INTO data VALUES('writable')"); } finally { db.close(); }`,
+    ].join('\n');
+    const result = spawnSync(process.execPath, ['-e', script],
+      { encoding: 'utf8', timeout: 15000, ...(root ? { uid: 65534, gid: 65534 } : {}) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.statSync(path.join(target, 'codescan.db')).mode & 0o777, 0o644);
+    assert.equal(fs.statSync(oldDb).mode & 0o777, 0o444);
+    assert.deepEqual(f.rows(target), ['saved', 'writable']);
+  } finally {
+    fs.chmodSync(oldDb, 0o644);
+    if (fs.existsSync(path.join(target, 'codescan.db'))) fs.chmodSync(path.join(target, 'codescan.db'), 0o644);
+  }
+});
+
+test('upgrade rewrites relative log links when conflicting stores are archived (#392)', (t) => {
+  const f = fixture(t);
+  f.store('one', f.source, 'old-log');
+  f.store('one', f.dest, 'current-log');
+  fs.symlinkSync('one/logs/agent.txt', path.join(f.source, 'latest'));
+  fs.symlinkSync('latest', path.join(f.source, 'alias'));
+  fs.symlinkSync('../outside.txt', path.join(f.source, 'external-rel'));
+  const first = f.upgrade();
+  const archivedOne = first.imported.find((e) => e.name === 'one');
+  assert.ok(archivedOne.archived);
+  const expectedTarget = path.join(path.basename(archivedOne.destination), 'logs/agent.txt');
+  assert.equal(fs.readlinkSync(path.join(f.dest, 'latest')), expectedTarget);
+  assert.equal(fs.readFileSync(path.join(f.dest, 'latest'), 'utf8'), 'old-log');
+  assert.equal(fs.readlinkSync(path.join(f.dest, 'alias')), 'latest');
+  assert.equal(fs.readlinkSync(path.join(f.dest, 'external-rel')), '../outside.txt');
+  assert.equal(f.upgrade().imported.length, 0);
+  // Updating the legacy store archives a new snapshot and archives a matching updated link.
+  fs.writeFileSync(path.join(f.source, 'one/logs/agent.txt'), 'newer-log');
+  const second = f.upgrade();
+  const archivedOne2 = second.imported.find((e) => e.name === 'one');
+  const archivedLatest = second.imported.find((e) => e.name === 'latest');
+  const archivedAlias = second.imported.find((e) => e.name === 'alias');
+  assert.ok(archivedOne2?.archived);
+  assert.ok(archivedLatest?.archived);
+  assert.ok(archivedAlias?.archived);
+  assert.equal(fs.readlinkSync(archivedLatest.destination), path.join(path.basename(archivedOne2.destination), 'logs/agent.txt'));
+  assert.equal(fs.readFileSync(archivedLatest.destination, 'utf8'), 'newer-log');
+  assert.equal(fs.readlinkSync(archivedAlias.destination), path.basename(archivedLatest.destination));
+  // Previous destination link stays intact pointing to the first archived snapshot.
+  assert.equal(fs.readFileSync(path.join(f.dest, 'latest'), 'utf8'), 'old-log');
+  assert.equal(f.upgrade().imported.length, 0);
+});
+
+test('upgrade preserves existing destination latest link when both store and link conflict (#392)', (t) => {
+  const f = fixture(t);
+  f.store('one', f.source, 'old-log');
+  f.store('one', f.dest, 'current-log');
+  fs.symlinkSync('one/logs/agent.txt', path.join(f.source, 'latest'));
+  fs.symlinkSync('one/logs/agent.txt', path.join(f.dest, 'latest'));
+  const result = f.upgrade();
+  const archivedOne = result.imported.find((e) => e.name === 'one');
+  const archivedLatest = result.imported.find((e) => e.name === 'latest');
+  assert.ok(archivedOne.archived);
+  assert.ok(archivedLatest.archived);
+  assert.equal(fs.readlinkSync(path.join(f.dest, 'latest')), 'one/logs/agent.txt');
+  assert.equal(fs.readFileSync(path.join(f.dest, 'latest'), 'utf8'), 'current-log');
+  assert.equal(fs.readlinkSync(archivedLatest.destination), path.join(path.basename(archivedOne.destination), 'logs/agent.txt'));
+  assert.equal(fs.readFileSync(archivedLatest.destination, 'utf8'), 'old-log');
+  assert.equal(f.upgrade().imported.length, 0);
+});
+
+test('upgrade rewrites cross-entry nested directory symlinks and leaves external followed-link symlinks intact (#392)', (t) => {
+  const f = fixture(t);
+  // Directory alpha sorts before zeta; alpha/latest targets ../zeta/logs/agent.txt, and dir/ref targets archived top-level latest.
+  const alpha = f.store('alpha', f.source, 'alpha-val');
+  f.store('zeta', f.source, 'old-zeta');
+  f.store('zeta', f.dest, 'current-zeta');
+  fs.symlinkSync('../zeta/logs/agent.txt', path.join(alpha, 'latest'));
+  fs.symlinkSync('zeta/logs/agent.txt', path.join(f.source, 'latest'));
+  fs.symlinkSync('zeta/logs/agent.txt', path.join(f.dest, 'latest'));
+  const dir = f.store('dir', f.source, 'dir-val');
+  fs.symlinkSync('../latest', path.join(dir, 'ref'));
+  // Followed external group symlink contains a relative symlink ../zeta/readme.txt outside legacyRoot; must NOT be rewritten.
+  const extGroup = path.join(f.cache, 'ext-group');
+  f.store('sub', extGroup, 'sub-val');
+  fs.symlinkSync('../zeta/readme.txt', path.join(extGroup, 'note'));
+  fs.symlinkSync(extGroup, path.join(f.source, 'group'));
+  const result = f.upgrade();
+  const archivedZeta = result.imported.find((e) => e.name === 'zeta');
+  const archivedLatest = result.imported.find((e) => e.name === 'latest');
+  assert.ok(archivedZeta?.archived);
+  assert.ok(archivedLatest?.archived);
+  assert.equal(fs.readlinkSync(path.join(f.dest, 'alpha/latest')), path.join('..', path.basename(archivedZeta.destination), 'logs/agent.txt'));
+  assert.equal(fs.readFileSync(path.join(f.dest, 'alpha/latest'), 'utf8'), 'old-zeta');
+  assert.equal(fs.readlinkSync(path.join(f.dest, 'dir/ref')), path.join('..', path.basename(archivedLatest.destination)));
+  assert.equal(fs.readFileSync(path.join(f.dest, 'dir/ref'), 'utf8'), 'old-zeta');
+  assert.equal(fs.readlinkSync(path.join(f.dest, 'group/note')), '../zeta/readme.txt');
+  assert.equal(f.upgrade().imported.length, 0);
+});
+
+test('signature and upgrade tolerate dangling symlink and directory sidecar entries (#445)', (t) => {
+  const f = fixture(t);
+  const dangling = f.store('dangling');
+  fs.symlinkSync('missing-wal', path.join(dangling, 'codescan.db-wal'));
+  fs.symlinkSync('missing-journal', path.join(dangling, 'codescan.db-journal'));
+  const first = f.upgrade();
+  assert.equal(first.imported.length, 1);
+  assert.deepEqual(f.rows(path.join(f.dest, 'dangling')), ['saved']);
+  assert.equal(fs.lstatSync(path.join(f.dest, 'dangling/codescan.db-wal'), { throwIfNoEntry: false }), undefined);
+  assert.equal(fs.lstatSync(path.join(f.dest, 'dangling/codescan.db-journal'), { throwIfNoEntry: false }), undefined);
+  assert.equal(f.upgrade().imported.length, 0);
+  // Directories at -wal / -journal must not throw EISDIR in signature(); SQLite handles the DB open.
+  for (const suffix of ['-wal', '-journal']) {
+    const f2 = fixture(t), dirStore = f2.store('dir-sidecar');
+    fs.mkdirSync(path.join(dirStore, `codescan.db${suffix}`));
+    assert.throws(() => f2.upgrade(), (e) => e.code === 'ERR_SQLITE_ERROR');
+  }
+});
+
+test('snapshot does not copy symlinked sidecars into migrated store directories (#444)', (t) => {
+  const f = fixture(t), ext = f.store('ext-db', f.cache);
+  const db = new DatabaseSync(path.join(ext, 'codescan.db'));
+  try {
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO data VALUES('wal')");
+    // Store with symlinked codescan.db and live symlinked -wal, -shm, and -journal sidecars.
+    const linkedDb = path.join(f.source, 'linked-db-sidecars');
+    fs.mkdirSync(linkedDb);
+    fs.symlinkSync(path.join(ext, 'codescan.db'), path.join(linkedDb, 'codescan.db'));
+    fs.symlinkSync(path.join(ext, 'codescan.db-wal'), path.join(linkedDb, 'codescan.db-wal'));
+    fs.symlinkSync(path.join(ext, 'codescan.db-shm'), path.join(linkedDb, 'codescan.db-shm'));
+    fs.symlinkSync(path.join(ext, 'codescan.db-wal'), path.join(linkedDb, 'codescan.db-journal'));
+    // Regular store with dangling symlinked -wal, -shm, and -journal sidecars.
+    const regular = f.store('regular-dangling-sidecars');
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      fs.symlinkSync(`missing${suffix}`, path.join(regular, `codescan.db${suffix}`));
+    }
+    const result = f.upgrade();
+    assert.equal(result.imported.length, 2);
+    assert.deepEqual(f.rows(path.join(f.dest, 'linked-db-sidecars')), ['saved', 'wal']);
+    assert.deepEqual(f.rows(path.join(f.dest, 'regular-dangling-sidecars')), ['saved']);
+    for (const name of ['linked-db-sidecars', 'regular-dangling-sidecars']) {
+      for (const suffix of ['-wal', '-shm', '-journal']) {
+        assert.equal(fs.lstatSync(path.join(f.dest, name, `codescan.db${suffix}`), { throwIfNoEntry: false }), undefined);
+      }
+    }
+    assert.equal(f.upgrade().imported.length, 0);
+  } finally { db.close(); }
+});
+
+test('upgrade skips top-level sidecars when legacy root codescan.db is a symlink (#443)', (t) => {
+  const f = fixture(t), ext = f.store('external', f.cache);
+  const db = new DatabaseSync(path.join(ext, 'codescan.db'));
+  try {
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO data VALUES('wal')");
+    fs.symlinkSync(path.join(ext, 'codescan.db'), path.join(f.source, 'codescan.db'));
+    fs.writeFileSync(path.join(f.source, 'codescan.db-wal'), 'stray-wal');
+    fs.writeFileSync(path.join(f.source, 'codescan.db-shm'), 'stray-shm');
+    fs.symlinkSync(path.join(ext, 'codescan.db-wal'), path.join(f.source, 'codescan.db-journal'));
+    const result = f.upgrade();
+    assert.equal(result.imported.length, 1);
+    assert.equal(result.imported[0].name, 'codescan.db');
+    assert.deepEqual(f.rows(f.dest), ['saved', 'wal']);
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      assert.equal(fs.lstatSync(path.join(f.dest, `codescan.db${suffix}`), { throwIfNoEntry: false }), undefined);
+    }
+    const journal = JSON.parse(fs.readFileSync(path.join(f.dest, '.code-scan-upgrade.json'), 'utf8'));
+    assert.deepEqual(journal.entries.map((e) => e.name), ['codescan.db']);
+    assert.equal(f.upgrade().imported.length, 0);
+  } finally { db.close(); }
+});
