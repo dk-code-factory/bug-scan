@@ -97,9 +97,10 @@ function summarizeAttempts(rows) {
     successfulUsd:0,failedUsd:0,unclassifiedUsd:0,retryUsd:0,sources:{reported:0,list:0,fallback:0,legacy:0},sourceCounts:{reported:0,list:0,fallback:0,legacy:0}};
   const seen=new Set(), incomplete=new Set();
   for (const r of rows) {
-    const key=r.unit == null ? null : JSON.stringify([r.scan_id,r.unit]);
-    const retry=r.kind === 'fix' || key !== null && seen.has(key);
-    if (key !== null) seen.add(key);
+    const isFix=r.kind === 'fix' || r.kind === 'discovery-fix';
+    const key=r.unit == null ? null : JSON.stringify([r.scan_id ?? null,r.triage_run_id ?? null,r.cost_operation ?? null,r.cost_stage ?? null,r.kind ?? null,String(r.unit)]);
+    const retry=isFix || key !== null && seen.has(key);
+    if (key !== null && !isFix) seen.add(key);
     const category=r.ok === 1 ? 'successfulUsd' : r.ok === 0 ? 'failedUsd' : 'unclassifiedUsd';
     const counts={input:r.input_tokens,output:r.output_tokens,cacheRead:r.cache_read,cacheWrite:r.cache_write};
     if (TOKEN_KEYS.some((k) => counts[k] == null)) result.missingUsage++;
@@ -156,6 +157,34 @@ function admit(d, e, config, emit, start = true) {
     .run(new Date().toISOString(), e.operation, e.stage);
   return true;
 }
+function assessmentDensity(eligible, sig) {
+  const samples = [], seen = new Set();
+  for (const h of eligible) {
+    if (h.signature === sig) {
+      if (h.operation != null) seen.add(JSON.stringify([h.repo ?? null, h.operation]));
+      if (h.production_loc > 0 && Number.isFinite(h.units) && h.units >= 0) {
+        samples.push({ units: h.units, loc: h.production_loc });
+      }
+    }
+  }
+  for (const h of eligible) {
+    if (!h.payload_json) continue;
+    let payload;
+    try { payload = JSON.parse(h.payload_json); } catch { continue; }
+    if (!Array.isArray(payload?.candidates)) continue;
+    for (const cand of payload.candidates) {
+      if (cand?.stage !== 'assessment' || cand.units !== 0 || !(cand.productionLoc > 0)) continue;
+      if (signature(cand) !== sig) continue;
+      const key = cand.operation != null ? JSON.stringify([h.repo ?? null, cand.operation]) : null;
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      samples.push({ units: 0, loc: cand.productionLoc });
+    }
+  }
+  return samples.length
+    ? samples.reduce((n, x) => n + x.units, 0) / samples.reduce((n, x) => n + x.loc, 0)
+    : EMPIRICAL.assessmentCandidatesPerLoc;
+}
 function replay(observations, price, limit = DEFAULT_THRESHOLD, options = {}) {
   const earlier = [], result = { stages: 0, approvals: 0, missedExpensive: 0, promptsBelowThreshold: 0, calibrationStages:0, skippedMissing:0, rows: [] };
   for (const o of observations.slice().sort((a,b) => (a.started || a.ended).localeCompare(b.started || b.ended))) {
@@ -163,14 +192,13 @@ function replay(observations, price, limit = DEFAULT_THRESHOLD, options = {}) {
     if (options.startAfter && (o.started || o.ended) <= options.startAfter) { earlier.push(o); result.calibrationStages++; continue; }
     if (o.missing > 0 || !Number.isFinite(o.usd)) { result.skippedMissing++; earlier.push(o); continue; }
     const eligible=earlier.filter((h) => h.ended <= (o.started || o.ended));
+    const local=eligible.filter((h) => h.repo === o.repo), shared=eligible.filter((h) => h.repo !== o.repo);
     const s = JSON.parse(o.signature);
     let units=o.units;
     if (s.stage === 'assessment' && o.production_loc != null) {
-      const matching=eligible.filter((h) => h.signature === o.signature && h.production_loc > 0 && h.missing === 0);
-      const density=matching.length ? matching.reduce((n,h) => n+h.units,0)/matching.reduce((n,h) => n+h.production_loc,0) : EMPIRICAL.assessmentCandidatesPerLoc;
+      const density=assessmentDensity(local, o.signature);
       units=Math.max(o.units > 0 ? 1 : 0,o.production_loc*density);
     }
-    const local=eligible.filter((h) => h.repo === o.repo), shared=eligible.filter((h) => h.repo !== o.repo);
     const payload=o.payload_json ? JSON.parse(o.payload_json) : null;
     if (s.stage==='alternatives' && payload?.admissionUnits!=null) units=payload.admissionUnits;
     const component=(c) => {
@@ -178,8 +206,7 @@ function replay(observations, price, limit = DEFAULT_THRESHOLD, options = {}) {
       if (c.scopeLoc !== undefined) {
         count=c.scopeLoc*(c.passes ?? 1);
         if (c.stage === 'assessment') {
-          const histories=eligible.filter((h) => h.signature === signature(c) && h.production_loc > 0 && h.missing === 0);
-          const rate=histories.length ? histories.reduce((n,h) => n+h.units,0)/histories.reduce((n,h) => n+h.production_loc,0) : EMPIRICAL.assessmentCandidatesPerLoc;
+          const rate=assessmentDensity(local, signature(c));
           count=c.scopeLoc*rate;
         }
       }
