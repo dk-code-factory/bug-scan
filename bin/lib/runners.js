@@ -650,9 +650,12 @@ function codexRepoMount(origCwd, { writable = false } = {}) {
     }
     mounted = true;
   } catch (e) {
-    if (mounted) unmountDir(mountDir);
-    try { fs.rmdirSync(mountDir); } catch (e2) { /* best effort */ }
-    if (stageDir) { try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (e2) { /* best effort */ } }
+    let unmounted = !mounted;
+    if (mounted) unmounted = unmountDir(mountDir);
+    if (unmounted) {
+      try { fs.rmdirSync(mountDir); } catch (e2) { /* best effort */ }
+      if (stageDir) { try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (e2) { /* best effort */ } }
+    }
     throw e;
   }
 
@@ -664,21 +667,27 @@ function codexRepoMount(origCwd, { writable = false } = {}) {
   }
   const origPaths = [...variants].sort((a, b) => b.length - a.length);
 
-  let cleaned = false;
+  let unmounted = false, cleaned = false;
   const handle = {
     mountDir,
     origResolved: resolved,
     origPaths,
     unmount() {
-      if (cleaned) return;
-      cleaned = true;
-      codexMounts.delete(handle);
-      if (unmountDir(mountDir)) {
-        try { fs.rmdirSync(mountDir); } catch (e) { /* best effort */ }
+      if (cleaned) return true;
+      if (!unmounted) {
+        if (!unmountDir(mountDir)) return false;
+        unmounted = true;
       }
+      let allRemoved = true;
+      try { fs.rmdirSync(mountDir); } catch (e) { if (e.code !== 'ENOENT') allRemoved = false; }
       if (stageDir) {
-        try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
+        try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (e) { allRemoved = false; }
       }
+      if (allRemoved) {
+        cleaned = true;
+        codexMounts.delete(handle);
+      }
+      return allRemoved;
     },
   };
   codexMounts.add(handle);
@@ -715,14 +724,26 @@ function linuxProcessFields(pid) {
   return stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
 }
 
+function linuxBootIdentity() {
+  try {
+    const id = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    if (id) return id;
+  } catch (e) { /* procfs may hide /proc/sys */ }
+  try {
+    const m = fs.readFileSync('/proc/stat', 'utf8').match(/^btime\s+(\d+)\b/m);
+    if (m) return `btime:${m[1]}`;
+  } catch (e) { /* PID-only procfs may hide /proc/stat */ }
+  return 'proc';
+}
+
 /** Process birth identity, independent of a reusable numeric PID. */
 function processIdentity(pid) {
   if (!(Number(pid) > 0)) return null;
   try {
     if (process.platform === 'linux') {
       const fields = linuxProcessFields(pid);
-      if (fields[0] === 'Z') return null;
-      return `${fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()}:${fields[19]}`;
+      if (fields[0] === 'Z' || !fields[19]) return null;
+      return `${linuxBootIdentity()}:${fields[19]}`;
     }
     const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
     return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
@@ -747,7 +768,7 @@ function processRows() {
         if (!/^\d+$/.test(pid)) continue;
         try {
           const fields = linuxProcessFields(pid);
-          rows.push({ pid: Number(pid), parent: Number(fields[1]), group: Number(fields[2]), start: fields[19] });
+          rows.push({ pid: Number(pid), parent: Number(fields[1]), group: Number(fields[2]), start: fields[19], state: fields[0] });
         } catch (e) { /* exited or inaccessible */ }
       }
       if (rows.length) return rows;
@@ -788,12 +809,25 @@ function killTree(child, sig) {
   const rows = processRows();
   if (rows) {
     const current = new Map(rows.map((r) => [r.pid, r.start]));
-    if (!child.killCaptured && child.exitCode === null && child.signalCode === null &&
-        child.birthIdentity && processIdentity(child.pid) === child.birthIdentity && current.has(child.pid)) pids.set(child.pid, current.get(child.pid));
-    // An exited group leader can leave descendants holding its output pipes. The surviving
-    // process group retains its ID even though the leader no longer appears in ps.
-    if (!child.killCaptured && (child.exitCode !== null || child.signalCode !== null) && !current.has(child.pid)) {
-      for (const r of rows) if (r.group === child.pid) pids.set(r.pid, r.start);
+    const leader = rows.find((r) => r.pid === child.pid);
+    let captured = !!child.killCaptured;
+    if (!captured) {
+      const unreaped = child.exitCode === null && child.signalCode === null;
+      const identity = unreaped && child.birthIdentity ? processIdentity(child.pid) : null;
+      const aliveLeader = unreaped && !!child.birthIdentity && identity === child.birthIdentity && current.has(child.pid);
+      const exitedUnreaped = unreaped && !!leader && (
+        (leader.state === 'Z' && (!child.birthIdentity || child.birthIdentity.endsWith(`:${leader.start}`))) ||
+        (!!child.birthIdentity && identity === null && child.birthIdentity.endsWith(`:${leader.start}`))
+      );
+      if (aliveLeader) {
+        pids.set(child.pid, current.get(child.pid));
+        for (const r of rows) if (r.group === child.pid) pids.set(r.pid, r.start);
+        captured = true;
+      } else if (exitedUnreaped || (!unreaped && !current.has(child.pid))) {
+        // An exited or unreaped-zombie group leader can leave descendants holding its process group.
+        for (const r of rows) if (r.group === child.pid && r.pid !== child.pid) pids.set(r.pid, r.start);
+        captured = true;
+      }
     }
     // Detached descendants can also outlive their parent in a different process group.
     // Match the inherited output endpoints captured at spawn, even after reparenting.
@@ -810,7 +844,7 @@ function killTree(child, sig) {
     if (process.platform === 'darwin') {
       for (const pid of darwinOutputOwners(child)) if (current.has(pid)) pids.set(pid, current.get(pid));
     }
-    child.killCaptured = true;
+    if (captured) child.killCaptured = true;
     // An escalation can run after the CLI exits. Never signal an unrelated reused PID.
     for (const [pid, start] of pids) if (current.get(pid) !== start) pids.delete(pid);
     let changed;
@@ -819,14 +853,40 @@ function killTree(child, sig) {
       for (const r of rows) if (pids.has(r.parent) && !pids.has(r.pid)) { pids.set(r.pid, r.start); changed = true; }
     } while (changed);
   } else if (child.exitCode === null && child.signalCode === null && child.birthIdentity && processIdentity(child.pid) === child.birthIdentity) {
-    try { process.kill(-child.pid, sig); } catch (e) { try { child.kill(sig); } catch (e2) { /* gone */ } }
+    try { process.kill(-child.pid, sig); return 1; } catch (e) { try { child.kill(sig); return 1; } catch (e2) { /* gone */ } }
+    return 0;
   }
-  if (!rows) return; // No fresh identities to validate a previous termination attempt.
+  if (!rows) return 0; // No fresh identities to validate a previous termination attempt.
   for (const pid of [...pids.keys()].reverse()) {
     if (!(pid > 0)) continue;
     try { process.kill(-pid, sig); } catch (e) { /* not a group leader */ }
     try { process.kill(pid, sig); } catch (e) { /* gone */ }
   }
+  return pids.size;
+}
+
+const STREAM_SIGNALS = [
+  ['rate_limit', /rate[ _-]?limit|too many requests|HTTP 429/i],
+  ['submit_result', /submit_result/i],
+  ['permission_denied', /permission denied/i],
+];
+function streamMeter() {
+  let bytes = 0, tail = '';
+  const found = new Set();
+  return {
+    push(chunk) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      bytes += buf.length;
+      if (found.size < STREAM_SIGNALS.length) {
+        const text = tail + buf.toString('utf8');
+        for (const [name, re] of STREAM_SIGNALS) if (!found.has(name) && re.test(text)) found.add(name);
+        tail = text.slice(-64);
+      }
+    },
+    summary() {
+      return { bytes, signals: STREAM_SIGNALS.map(([name]) => name).filter((name) => found.has(name)) };
+    },
+  };
 }
 
 /**
@@ -841,75 +901,75 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
   let submissionConfig=null;
   try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission,{repository:cwd,sourceDirectories}); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
   catch(e) { if(submissionConfig){cleanupSubmission(submissionConfig);} return {ok:false,submissionProbe:{status:'failed'},error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
-  if (runner==='opencode' && sourceDirectories.length) {
-    prompt+='\nPinned-source directories supplied by the supervisor: '+JSON.stringify(sourceDirectories)+'. Use native read/glob/grep there. The repository checkout may have moved.';
-  }
-  if(submissionConfig?.cwd) {
-    prompt+=needsSourceMirror(runner) ? `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`
-      : `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
-    cwd=submissionConfig.cwd;
-  }
-  prompt = readOnlyPrompt(runner, prompt, full);
-  let codexMount = null;
-  if (runner === 'codex' && mountCodexRepo) {
-    try {
-      codexMount = codexRepoMount(cwd, { writable: !!full });
-    } catch (e) {
-      if(submissionConfig){cleanupSubmission(submissionConfig);}
-      return Promise.resolve({ ok: false, error: e.message, exit: null, ms: 0 });
-    }
-    cwd = codexMount.mountDir;
-    prompt = replacePathVariants(prompt, codexMount.origPaths, codexMount.mountDir);
-  }
-  let p = prompt, promptFile = null, ownDir = null;
-  if (!r.stdin && Buffer.byteLength(p) > ARG_PROMPT_MAX) {
-    // too long for one argv string: hand it over as a file the agent reads first
-    const base = path.resolve(tmpDir || os.tmpdir());
-    fs.mkdirSync(base, { recursive: true, mode: 0o700 });
-    const dir = ownDir = fs.mkdtempSync(path.join(base, 'bug-scan-prompt-'));
-    promptDirs.add(dir);
-    const f = path.join(dir, `prompt-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.md`);
-    fs.writeFileSync(f, prompt, { mode: 0o600 });
-    promptFile = f;
-    p = `Read the file ${f} completely (it is long; read all of it) and follow the instructions in it exactly. Your final reply is what that file asks for.`;
-  }
-  let scratch = null;
-  if (network && !full && r.networkScratchCwd) {
-    scratch = fs.mkdtempSync(path.join(runner === 'codex' ? codexTmpBase() : os.tmpdir(), 'bug-scan-net-'));
-    networkScratchDirs.add(scratch);
-    cwd = scratch;
-  }
+  let codexMount = null, promptFile = null, ownDir = null, scratch = null;
   const cleanup = () => {
-    if(submissionConfig) { cleanupSubmission(submissionConfig); }
+    if (submissionConfig) { cleanupSubmission(submissionConfig); }
     if (codexMount) { try { codexMount.unmount(); } catch (e) { /* best effort */ } }
-    if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true }); } catch (e) { /* already gone */ } networkScratchDirs.delete(scratch); }
+    if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true }); networkScratchDirs.delete(scratch); } catch (e) { /* retry at exit */ } }
     if (promptFile) { try { fs.unlinkSync(promptFile); } catch (e) { /* already gone */ } }
-    if (ownDir) { try { fs.rmSync(ownDir, { recursive: true, force: true }); } catch (e) { /* already gone */ } promptDirs.delete(ownDir); }
+    if (ownDir) { try { fs.rmSync(ownDir, { recursive: true, force: true }); promptDirs.delete(ownDir); } catch (e) { /* retry at exit */ } }
   };
-  const o = { prompt: p, model, effort, cwd, full, network, extra, submissionTools: submissionConfig?.tools };
-  let args = r.argv(o);
-  if (runner === 'codex' && !model) model = codexArgumentModel(extraArgs(runner, o));
-  if(submissionConfig) {
-    // Keep the positional prompt last for Codex and OpenCode.
-    const inject=[...submissionConfig.args];
-    if(runner==='claude' && !full) {
-      const existing=args.indexOf('--allowedTools'),added=inject.indexOf('--allowedTools');
-      if(existing>=0 && added>=0){args[existing+1]+=','+inject[added+1];inject.splice(added,2);}
+  let args, env;
+  try {
+    if (runner==='opencode' && sourceDirectories.length) {
+      prompt+='\nPinned-source directories supplied by the supervisor: '+JSON.stringify(sourceDirectories)+'. Use native read/glob/grep there. The repository checkout may have moved.';
     }
-    args.splice(runner==='codex' || runner==='opencode' ? args.length-1 : args.length,0,...inject);
-  }
-  let env = { ...process.env, ...(r.env ? r.env(o) : {}) };
-  if(submissionConfig) {
-    // OpenCode permissions must include both its established read tools and the new tools.
-    if(runner==='opencode') {
-      const base=JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}'), added=JSON.parse(submissionConfig.env.OPENCODE_CONFIG_CONTENT);
-      const permission={...base.agent?.['bug-scan-review']?.permission,...added.agent['bug-scan-review'].permission};
-      Object.assign(env,submissionConfig.env,{OPENCODE_CONFIG_CONTENT:JSON.stringify({...base,mcp:added.mcp,agent:{...base.agent,'bug-scan-review':{...base.agent?.['bug-scan-review'],permission}}}),OPENCODE_PERMISSION:JSON.stringify(permission)});
-    } else Object.assign(env,submissionConfig.env);
-  }
-  if (codexMount) {
-    args = args.map((arg) => replacePathVariants(arg, codexMount.origPaths, codexMount.mountDir));
-    env = scrubCodexEnv(env, codexMount.origPaths, codexMount.mountDir, cwd);
+    if(submissionConfig?.cwd) {
+      prompt+=needsSourceMirror(runner) ? `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`
+        : `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
+      cwd=submissionConfig.cwd;
+    }
+    prompt = readOnlyPrompt(runner, prompt, full);
+    if (runner === 'codex' && mountCodexRepo) {
+      codexMount = codexRepoMount(cwd, { writable: !!full });
+      cwd = codexMount.mountDir;
+      prompt = replacePathVariants(prompt, codexMount.origPaths, codexMount.mountDir);
+    }
+    let p = prompt;
+    if (!r.stdin && Buffer.byteLength(p) > ARG_PROMPT_MAX) {
+      // too long for one argv string: hand it over as a file the agent reads first
+      const base = path.resolve(tmpDir || os.tmpdir());
+      fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+      const dir = ownDir = fs.mkdtempSync(path.join(base, 'bug-scan-prompt-'));
+      promptDirs.add(dir);
+      const f = path.join(dir, `prompt-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.md`);
+      fs.writeFileSync(f, prompt, { mode: 0o600 });
+      promptFile = f;
+      p = `Read the file ${f} completely (it is long; read all of it) and follow the instructions in it exactly. Your final reply is what that file asks for.`;
+    }
+    if (network && !full && r.networkScratchCwd) {
+      scratch = fs.mkdtempSync(path.join(runner === 'codex' ? codexTmpBase() : os.tmpdir(), 'bug-scan-net-'));
+      networkScratchDirs.add(scratch);
+      cwd = scratch;
+    }
+    const o = { prompt: p, model, effort, cwd, full, network, extra, submissionTools: submissionConfig?.tools };
+    args = r.argv(o);
+    if (runner === 'codex' && !model) model = codexArgumentModel(extraArgs(runner, o));
+    if(submissionConfig) {
+      // Keep the positional prompt last for Codex and OpenCode.
+      const inject=[...submissionConfig.args];
+      if(runner==='claude' && !full) {
+        const existing=args.indexOf('--allowedTools'),added=inject.indexOf('--allowedTools');
+        if(existing>=0 && added>=0){args[existing+1]+=','+inject[added+1];inject.splice(added,2);}
+      }
+      args.splice(runner==='codex' || runner==='opencode' ? args.length-1 : args.length,0,...inject);
+    }
+    env = { ...process.env, ...(r.env ? r.env(o) : {}) };
+    if(submissionConfig) {
+      // OpenCode permissions must include both its established read tools and the new tools.
+      if(runner==='opencode') {
+        const base=JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}'), added=JSON.parse(submissionConfig.env.OPENCODE_CONFIG_CONTENT);
+        const permission={...base.agent?.['bug-scan-review']?.permission,...added.agent['bug-scan-review'].permission};
+        Object.assign(env,submissionConfig.env,{OPENCODE_CONFIG_CONTENT:JSON.stringify({...base,mcp:added.mcp,agent:{...base.agent,'bug-scan-review':{...base.agent?.['bug-scan-review'],permission}}}),OPENCODE_PERMISSION:JSON.stringify(permission)});
+      } else Object.assign(env,submissionConfig.env);
+    }
+    if (codexMount) {
+      args = args.map((arg) => replacePathVariants(arg, codexMount.origPaths, codexMount.mountDir));
+      env = scrubCodexEnv(env, codexMount.origPaths, codexMount.mountDir, cwd);
+    }
+  } catch (e) {
+    cleanup();
+    return { ok: false, error: e?.message || String(e), exit: null, ms: 0 };
   }
   const t0 = Date.now();
   return new Promise((res) => {
@@ -946,8 +1006,10 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
     live.add(child);
     if (onSpawn) onSpawn(child.pid);
     const so = [], se = [];
+    const stdoutMeter = streamMeter(), stderrMeter = streamMeter();
     let progressTail = '', outputBytes = 0, failure = null;
     child.stdout.on('data', (b) => {
+      stdoutMeter.push(b);
       if (failure) return;
       if (b.length > maxOutputBytes - outputBytes) { stop('agent stdout exceeded output limit'); return; }
       outputBytes += b.length;
@@ -957,7 +1019,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
         try { onOutput(progressTail); } catch (e) { stop(`progress callback failed: ${e?.message || String(e)}`); }
       }
     });
-    child.stderr.on('data', (b) => { se.push(b); if (se.length > 200) se.splice(0, se.length - 200); });
+    child.stderr.on('data', (b) => { stderrMeter.push(b); se.push(b); if (se.length > 200) se.splice(0, se.length - 200); });
     if (sin) sin.close(); // the child has its own copy of the fd
     const kill = (sig) => killTree(child, sig);
     let killTimer = null;
@@ -973,13 +1035,33 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
         done(-1, failure); // output pipes must not keep the promise pending forever
       }, 10000);
     };
+    const cleanupGroup = () => {
+      if (!(child.pid > 0) || (child.exitCode === null && child.signalCode === null)) return;
+      let hasGroup = !!(child.killPids && child.killPids.size);
+      if (!hasGroup) {
+        try { process.kill(-child.pid, 0); hasGroup = true; } catch (e) { if (e.code !== 'ESRCH' && e.code !== 'EINVAL') hasGroup = true; }
+      }
+      if (!hasGroup) return;
+      if (kill('SIGTERM') > 0) {
+        terminating.add(child);
+        const escalation = setTimeout(() => {
+          kill('SIGKILL');
+          terminating.delete(child);
+        }, 10000);
+        escalation.unref();
+        child.killTimer = escalation;
+      }
+    };
     const timer = setTimeout(() => stop('agent timed out'), timeoutMs);
     let finished = false;
     const done = (code, errMsg) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      if (!failure) clearTimeout(killTimer);
+      if (!failure) {
+        clearTimeout(killTimer);
+        cleanupGroup();
+      }
       cleanup();
       live.delete(child);
       const stdout = Buffer.concat(so).toString('utf8');
@@ -991,6 +1073,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
       const error = failure || errMsg || parsed.error || (code !== 0 ? `exit ${code}: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : null);
       res({ ok: code === 0 && (!!submission || !!text) && !error, processOk: code === 0 && !error, text, usage: parsed.usage === undefined ? null : parsed.usage, costUsd: parsed.costUsd ?? null,
         model: parsed.model || model || null, exit: code, error, ms: Date.now() - t0, pid: child.pid, stderrTail: stderr.slice(-2000),
+        streams: { stdout: stdoutMeter.summary(), stderr: stderrMeter.summary() },
         submissionProbe:submissionConfig ? {status:'ready',tools:submissionConfig.tools} : undefined });
     };
     child.on('error', (e) => done(null, e.message));
