@@ -334,6 +334,8 @@ projects are anonymous. `npm run site:check` checks the public data schema and f
   disposition, confirmation and type. Manual annotations do not replace independent analysis.
 - `/bug-scan:config` — inspect or change user/repository settings and stage-cost approval thresholds.
 - `/bug-scan:cost` — preview selected-stage costs and approve an exact pending stage when requested.
+- `/bug-scan:memo` — show, edit or regenerate the shared repository operating memo (deployment, usage,
+  recovery and severity context).
 - `/bug-scan:calibrate` — optionally calibrate review chunk size when explicitly requested.
 - `/bug-scan:dupes` — duplicate groups and matching against existing GitHub/Jira issues.
 - `/bug-scan:verify` — double-check one finding (or each of several) in a fresh agent against the upstream

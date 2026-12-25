@@ -32,6 +32,7 @@ const SUBMISSIONS = require('./lib/submissions');
 const SCHEMAS = require('./lib/submission-schemas');
 const DISCOVERY = require('./lib/discovery-checklist');
 const DUPLICATES = require('./lib/discovery-duplicates');
+const MEMO = require('./lib/memo');
 let SERVICE_ACTIVE = false;
 const DIAGNOSTICS = require('./lib/diagnostics');
 function packageVersion() {
@@ -7483,7 +7484,6 @@ const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runn
   runScan:async(s,f) => { if (s.status === 'active') return cmdRun({pos:[String(s.id)],f:{detach:!!f.detach,concurrency:f.concurrency,'threshold-usd':f['approval-threshold-usd'] ?? f['threshold-usd']},detachArgs:['run',String(s.id),...(f.concurrency !== undefined ? ['--concurrency',String(f.concurrency)] : [])]}); },
   legacy:async(command,a) => { const saved=CAPTURE; CAPTURE=[]; try { await COMMANDS[command](a); return CAPTURE.join('\n'); } finally { CAPTURE=saved; } }});
 
-const MEMO = require('./lib/memo');
 const operatingMemo = MEMO.create({
   tx, cfgGet, cfgSet,
   cfgDel: (k, v) => db().prepare('DELETE FROM config WHERE key=? AND value=?').run(k, v),
@@ -7503,9 +7503,14 @@ const operatingMemo = MEMO.create({
     ctx.effort = f.effort !== undefined ? f.effort : sameSpec ? spec.effort : undefined;
     const effortErr = RN.effortError(ctx.runner, ctx.effort, ctx.model);
     if (effortErr) STAGES.fail('invalid_request', effortErr);
+    if (f['threshold-usd'] !== undefined) {
+      try { COST.threshold(f['threshold-usd'], true); }
+      catch (e) { STAGES.fail('invalid_request', e.message); }
+    }
     if (spec && ctx.runner === spec.runner && Array.isArray(spec.runnerArgs)) ctx.extra = spec.runnerArgs;
     ctx.sourceOnly = true;
-    const mirror = RN.needsSourceMirror(ctx.runner) ? path.resolve(perf.sourceDirectory({ commit_sha: commit })) : null;
+    // Only advertise an external pinned-source mirror to runners that can read external directories without a submission workspace.
+    const mirror = ['opencode', 'agy'].includes(ctx.runner) ? path.resolve(perf.sourceDirectory({ commit_sha: commit })) : null;
     if (mirror) ctx.sourceDirectories = [mirror];
     const pendingKey = 'memo:approval:'+specHash({commit,model:ctx.model,runner:ctx.runner,effort:ctx.effort,prior:prior?.version});
     ctx.costOperation = cfgGet(pendingKey) || 'verification-'+crypto.randomUUID();
@@ -7514,7 +7519,7 @@ const operatingMemo = MEMO.create({
     onStopSignals();
     costs.ensure(ctx.costOperation,'verification',{flag:f['threshold-usd'],desc:{
       operation:ctx.costOperation,stage:'verification',units:1,workload:'one repository context agent',
-      model:ctx.model,runner:ctx.runner,effort:ctx.effort,protocol:'operating-memo-v1'
+      model:ctx.model,runner:ctx.runner,effort:ctx.effort,protocol:MEMO.PROTOCOL
     }});
     db().prepare('DELETE FROM config WHERE key=?').run(pendingKey);
     const prompt = 'Repository operating memo at '+commit+'\n'+readPrompt('memo.md')+

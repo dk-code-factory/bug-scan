@@ -2349,12 +2349,23 @@ test('operating memo uses typed error codes, cleans lock, validates flags and re
   assert.equal(JSON.parse(badDryRun.stdout).error.code,'invalid_request');
   const editScan=f.cmd(['memo','edit','--scan',id,'--file',file,'--if-version','1','--json']);
   assert.equal(JSON.parse(editScan.stdout).error.code,'invalid_request');
+  // Editing without --commit preserves prior provenance commit even if that commit is absent in this clone
+  const saved=JSON.parse(f.sql("select value from config where key='bugs:operating-memo'")[0].value);
+  f.exec(`update config set value='${JSON.stringify({...saved,commit:'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'}).replace(/'/g,"''")}' where key='bugs:operating-memo'`);
+  const edited=api(f,['memo','edit','--file',file,'--if-version','1']);
+  assert.equal(edited.memo.version,2);
+  assert.equal(edited.memo.commit,'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef');
+  // Invalid --threshold-usd returns invalid_request without leaving stray approval keys or diagnostics
+  const badThreshold=f.cmd(['memo','regenerate','--profile','chosen','--threshold-usd','-1','--json']);
+  assert.notEqual(badThreshold.status,0);
+  assert.equal(JSON.parse(badThreshold.stdout).error.code,'invalid_request');
+  assert.equal(f.sql("select count(*) n from config where key like 'memo:approval:%'")[0].n,0);
   f.exec(`update scans set status='deleted' where id=${id}`);
   const deleted=f.cmd(['memo','regenerate','--scan',id,'--json']);
   assert.notEqual(deleted.status,0);
   assert.equal(JSON.parse(deleted.stdout).error.code,'not_found');
   assert.equal(api(f,['diagnostics','list']).results.length,0);
-  assert.equal(api(f,['memo','regenerate','--profile','chosen']).memo.version,2);
+  assert.equal(api(f,['memo','regenerate','--profile','chosen']).memo.version,3);
   assert.equal(f.sql("select count(*) n from config where key='bugs:operating-memo:writer'")[0].n,0);
 });
 
@@ -2383,9 +2394,13 @@ test('operating memo preserves runner overrides, effort validation, runnerArgs, 
   api(f,['memo','edit','--file',file,'--if-version','2']);
   const est2=api(f,['cost','estimate','--scan',id,'--ids',ids[0]]).estimates[0].protocol;
   assert.equal(est1,est2);
-  // OpenCode memo generation materializes a pinned-source mirror
+  // OpenCode memo generation materializes a pinned-source mirror; Gemini does not advertise an unreachable mirror
   const oc=fixture(t,'opencode');
   const gen=api(oc,['memo','create-if-missing']);
   assert.equal(gen.status,'generated');
   assert.ok(fs.existsSync(path.join(oc.dir,'store','perf-sources',gen.memo.commit,'src','a.js')));
+  const gm=fixture(t,'gemini');
+  const gGen=api(gm,['memo','create-if-missing']);
+  assert.equal(gGen.status,'generated');
+  assert.equal(fs.existsSync(path.join(gm.dir,'store','perf-sources',gGen.memo.commit)),false);
 });

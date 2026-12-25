@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const KEY = 'bugs:operating-memo';
 const LOCK = KEY + ':writer';
+const PROTOCOL = 'operating-memo-v1';
 const MAX_MEMO_BYTES = 6400;
 const REVIEWER_MEMO_MAX_BYTES = 3200;
 const ACTIONS = new Set(['show', 'create-if-missing', 'regenerate', 'edit']);
@@ -37,17 +38,12 @@ function create(h) {
       return memo;
     });
   }
-  function resolveProfileSpec(ref, scan) {
-    if (ref) return h.profileSpec ? h.profileSpec(ref) : h.runnableProfile(ref).spec;
-    if (scan) return h.scanSpec ? h.scanSpec(scan) || {} : {};
-    return {};
-  }
   function resolveTarget(f) {
     const scan = f.scan ? h.scanByRef(f.scan) : null;
     const commit = scan ? scan.commit_sha : h.commit(f.commit || 'HEAD');
     const ref = f.profile || (scan ? (scan.profile_id ? '#' + scan.profile_id : null) : h.defaultProfileRef());
-    const spec = resolveProfileSpec(ref, scan);
-    return { scan, commit, spec };
+    const spec = ref ? h.profileSpec(ref) : (scan && h.scanSpec ? h.scanSpec(scan) || {} : {});
+    return { commit, spec };
   }
   async function command({pos, f}) {
     const action = pos[0] || 'show';
@@ -62,7 +58,7 @@ function create(h) {
       if (f.scan) fail('invalid_request', 'memo edit accepts --commit REV, not --scan');
       if (typeof f.file !== 'string' || !f.file || !/^\d+$/.test(String(f['if-version'] ?? '')))
         fail('invalid_request', 'edit requires --file PATH or - and --if-version N');
-      const commit = h.commit(f.commit || old?.commit || 'HEAD');
+      const commit = f.commit ? h.commit(f.commit) : (old?.commit || h.commit('HEAD'));
       if (f['dry-run']) return emit('preview', old);
       let text;
       try { text = fs.readFileSync(f.file !== '-' ? f.file : 0, 'utf8'); }
@@ -98,4 +94,4 @@ function create(h) {
   }
   return {read,command};
 }
-module.exports = {create,render,LOCK,MAX_MEMO_BYTES,REVIEWER_MEMO_MAX_BYTES};
+module.exports = {create,render,LOCK,PROTOCOL,MAX_MEMO_BYTES,REVIEWER_MEMO_MAX_BYTES};
