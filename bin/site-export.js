@@ -368,7 +368,9 @@ function exportStore(key, home) {
   const usd = new Map();
   let scanList = [];
   function refresh(p) {
-    const o = cli(st, p, key, ['scans', '--json', '--status', 'done', '--limit', '-1']);
+    let o;
+    try { o = cli(st, p, key, ['scans', '--json', '--status', 'done', '--limit', '-1']); }
+    catch (e) { throw new Error(`cannot enumerate scans in store ${key}: ${e.message}`); }
     if (!o || !o.trim().startsWith('[')) throw new Error(`cannot enumerate scans in store ${key}`);
     scanList = JSON.parse(o);
   }

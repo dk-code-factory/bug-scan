@@ -696,9 +696,14 @@ test('a Workflow head ending in an incomplete JSON escape still attributes spend
 
 test('empty scan enumeration stays JSON for benchmark-only store exports (scan 25)', (t) => {
   const f = fixture(t); f.run(['init', 'start', '--models', 'opus', '--efforts', 'low']);
+  const d = f.db();
+  const calScan = d.prepare("SELECT id FROM scans WHERE kind='cal' ORDER BY id LIMIT 1").get().id;
+  d.close();
+  f.drain(calScan, [bug]);
+  f.exec("UPDATE calibrations SET status='done', result_kb=40 WHERE status='running'");
   assert.deepEqual(JSON.parse(f.run(['scans', '--json'])), []);
   const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
-  fs.writeFileSync(config, '{}');
+  fs.writeFileSync(config, JSON.stringify({ minInitIssues: 1 }));
   const result = spawnSync(process.execPath, [path.join(ROOT, 'bin/site-export.js'), '--home', path.dirname(f.store), '--config', config, '--out', out], { env: f.env, encoding: 'utf8', timeout: 10000 });
   assert.equal(result.status, 0, result.stderr); assert.ok(fs.existsSync(out));
 });
