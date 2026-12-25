@@ -720,8 +720,8 @@ o=$(B continue --scan "$r")
 [ "$(B sql "select state from chunks where id=$replay_held" | tail -1)" = claimed ] \
   && has "$o" 'still claimed' && ok repeat-continue-keeps-live || bad "repeat-continue-keeps-live: $o"
 B stop --scan "$r" >/dev/null; B continue --scan "$r" --reclaim >/dev/null
-[ "$(B sql "select state from chunks where id=$replay_held" | tail -1)" = pending ] \
-  && [ "$(B sql "select items_json from chunks where id=$replay_held" | tail -1)" = "$replay_items" ] \
+[ "$(B sql "select state from chunks where id=$replay_held" | tail -1)" = void ] \
+  && [ "$(B sql "select items_json from chunks where scan_id=$r and state='pending' order by ord limit 1" | tail -1)" = "$replay_items" ] \
   && ok repeat-continue-reclaims-same-chunk || bad repeat-continue-reclaims-same-chunk
 B stop --scan "$r" --close >/dev/null
 o=$(BUGSCAN_CLAUDE_BIN=/bin/true B repeat "$sa" 2>&1); has "$o" 'drift: runner binary' && ok repeat-drift || bad "repeat-drift: $o"

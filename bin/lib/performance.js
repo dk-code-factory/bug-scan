@@ -1235,7 +1235,8 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
   }
   function show(a) {
     const id = Number(a.pos[0]);
-    const finding = db().prepare("SELECT * FROM findings WHERE id=? AND type='performance'").get(id);
+    const finding = db().prepare(`SELECT f.* FROM findings f WHERE f.id=? AND EXISTS (
+      SELECT 1 FROM seen x JOIN perf_scans ps ON ps.scan_id=x.scan_id WHERE x.finding_id=f.id)`).get(id);
     if (!finding) throw new Error(`no performance finding ${id}`);
     const observations = db().prepare('SELECT scan_id FROM perf_details WHERE finding_id=? ORDER BY scan_id').all(id)
       .filter((r) => !a.f.scan || r.scan_id === h.scanByRef(a.f.scan).id).map((r) => details(id, r.scan_id));
