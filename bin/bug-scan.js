@@ -1367,7 +1367,7 @@ function nextObj(scan, plan) {
   if (so.lanes) o.lanes = so.lanes;
   o.runner = so.runner || null;
   if (isPerf(scan)) o.performance = true;
-  if (process.env.BUGSCAN_HOME) o.home = path.resolve(process.env.BUGSCAN_HOME);
+  o.home = stateDir();
   return o;
 }
 function runLine(scan) { return `RUN ${cliPrefix()} run ${scan.id} --detach`; }
@@ -1673,8 +1673,8 @@ function cmdContinue(a) {
     const pidRun = /^pid:/.test(current.workflow_task || '');
     const keepClaims = !a.f.reclaim && (!pidRun || pidAlive(current.workflow_task));
     const keepClaimedSince = keepClaims ? new Date(Date.now() - CLAIM_LIVE_MS).toISOString() : null;
-    // Failed performance assessments still need recovery on a standalone continue.
-    if (!why && isPerf(current) && (!keepClaims || (!pidRun && current.status === 'active'))) perf.recover(current.id);
+    // Recover failed/stale performance assessments while preserving live external claims unless --reclaim.
+    if (!why && isPerf(current)) perf.recover(current.id, { keepClaimedSince });
     setScanStatus(current.id, why ? 'stopped' : 'active');
     if (why) cfgSet(`stop_reason:${current.id}`, why);
     else d.prepare('DELETE FROM config WHERE key=?').run(`stop_reason:${current.id}`);
@@ -2679,7 +2679,7 @@ function calLine(cal, round) {
   const o = { batchVersion:2, cli: CLI, root: repoRoot(), costManaged:true, calId: cal.id, scanId: round.scanId, workers: Math.min(round.workers, MAX_WORKERS_PER_RUN) };
   if (modelAlias(cal.model)) o.model = modelAlias(cal.model);
   o.runner = RN.splitModel(cal.model).runner;
-  if (process.env.BUGSCAN_HOME) o.home = path.resolve(process.env.BUGSCAN_HOME);
+  o.home = stateDir();
   return `RUN ${cliPrefix()} calibrate run ${cal.id} --detach\nNEXT ` + JSON.stringify(o);
 }
 
@@ -3111,7 +3111,7 @@ function initNextLine(initId, ids) {
     return r;
   });
   const o = { batchVersion:2, cli: CLI, root: repoRoot(), costManaged:true, initId, rounds };
-  if (process.env.BUGSCAN_HOME) o.home = path.resolve(process.env.BUGSCAN_HOME);
+  o.home = stateDir();
   return `RUN ${cliPrefix()} init run ${initId} --detach\nNEXT ` + JSON.stringify(o);
 }
 
@@ -6017,7 +6017,7 @@ function atNext(run) {
   if (alias) o.model = alias;
   if (run.effort) o.effort = run.effort;
   o.runner = run.runner || null;
-  if (process.env.BUGSCAN_HOME) o.home = path.resolve(process.env.BUGSCAN_HOME);
+  o.home = stateDir();
   return (pending ? `RUN ${cliPrefix()} auto-triage run ${run.id} --detach\n` : '') + 'NEXT ' + JSON.stringify(o);
 }
 

@@ -872,3 +872,52 @@ test('summarizeAttempts scopes retry deduplication by operation, stage, kind, an
   assert.equal(s3.usd, 5);
   assert.equal(s3.retryUsd, 0);
 });
+
+test('workflow NEXT and auto-triage batch emit absolute home for default and relative BUGSCAN_HOME (#410, #411)', (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const cli = path.resolve(__dirname, '../bin/bug-scan.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bs-wf-home-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo');
+  const sub = path.join(repo, 'sub');
+  const xdg = path.join(dir, 'xdg');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.mkdirSync(xdg, { recursive: true });
+  fs.writeFileSync(path.join(sub, 'a.js'), 'export const x = 1;\n');
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@example.com');
+  git('config', 'user.name', 'T');
+  git('add', '.');
+  git('commit', '-q', '-m', 'init');
+
+  // #411: default-store scan NEXT includes absolute home matching the resolved default store directory.
+  const defaultEnv = { ...process.env, XDG_CACHE_HOME: xdg };
+  delete defaultEnv.BUGSCAN_HOME;
+  execFileSync('node', [cli, '-C', repo, 'profile', 'register', 'p', '--prompt', 'default', '--model', 'sonnet', '--no-plan'], { env: defaultEnv, encoding: 'utf8' });
+  const startOut = execFileSync('node', [cli, '-C', repo, 'start', '--profile', 'p'], { env: defaultEnv, encoding: 'utf8' });
+  const nextLine = startOut.split('\n').find((l) => l.startsWith('NEXT '));
+  assert.ok(nextLine, 'expected NEXT line');
+  const next = JSON.parse(nextLine.slice(5));
+  assert.ok(next.home && path.isAbsolute(next.home), `expected absolute default store home, got ${next.home}`);
+  assert.ok(next.home.startsWith(path.join(xdg, 'bug-scan') + path.sep), `expected home under XDG cache, got ${next.home}`);
+
+  // #410: auto-triage batch invoked from subdirectory with relative BUGSCAN_HOME resolves home against caller cwd.
+  const relEnv = { ...process.env, BUGSCAN_HOME: './rel-store', XDG_CACHE_HOME: xdg };
+  execFileSync('node', [cli, 'profile', 'register', 'p', '--prompt', 'default', '--model', 'sonnet', '--no-plan'], { cwd: sub, env: relEnv, encoding: 'utf8' });
+  execFileSync('node', [cli, 'start', '--profile', 'p'], { cwd: sub, env: relEnv, encoding: 'utf8' });
+  const claimOut = execFileSync('node', [cli, 'claim', '1', '--owner', 'o1'], { cwd: sub, env: relEnv, encoding: 'utf8' });
+  const chunkId = Number(claimOut.match(/CHUNK (\d+)/)[1]);
+  execFileSync('node', [cli, 'submit', '1', String(chunkId), '--owner', 'o1'], {
+    cwd: sub,
+    env: relEnv,
+    encoding: 'utf8',
+    input: JSON.stringify({ 'sub/a.js': [{ line: 1, end_line: 1, severity: 'low', type: 'logic', category: 'bug', title: 't', detail: 'd', evidence: 'e', confidence: 0.9 }] }),
+  });
+  execFileSync('node', [cli, 'auto-triage', 'start', '--model', 'sonnet'], { cwd: sub, env: relEnv, encoding: 'utf8' });
+  const batchJson = JSON.parse(execFileSync('node', [cli, 'auto-triage', 'batch', '1', '--json'], { cwd: sub, env: relEnv, encoding: 'utf8' }));
+  assert.equal(batchJson.home, path.resolve(sub, './rel-store'));
+});
