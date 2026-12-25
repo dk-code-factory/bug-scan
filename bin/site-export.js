@@ -15,7 +15,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { repositoryKey } = require('./lib/repository');
-const { anonymizeSiteData } = require('./lib/site-data');
+const { anonymizeSiteData, validateSiteData } = require('./lib/site-data');
 const { normalizeEnv, cacheRoots } = require('./lib/identity');
 normalizeEnv();
 // Both the sample probe and CLI reports read historic blobs from source checkouts.
@@ -106,7 +106,10 @@ function cli(st, cwd, key, a) {
     env.BUGSCAN_SPEND_HOME = path.join(st.home, key);
   }
   const r = spawnSync(process.execPath, [CLI, '-C', cwd, ...a], { encoding: 'utf8', env, maxBuffer: 64 << 20, timeout: 300000 });
-  if (r.status !== 0) { log(`  ${a.join(' ')}: ${(r.stderr || r.stdout || '').trim().split('\n').pop()}`); return null; }
+  if (r.error || r.status !== 0) {
+    const detail = r.error?.message || (r.stderr || r.stdout || '').trim().split('\n').pop() || (r.signal ? `signal ${r.signal}` : `exit ${r.status}`);
+    throw new Error(`CLI failed for store ${key} (${a.join(' ')}): ${detail}`);
+  }
   return r.stdout;
 }
 
@@ -126,6 +129,168 @@ function tsv(text, header) {
   return rows;
 }
 const num = (v) => (v === undefined || v === '-' || v === '' ? null : Number(v));
+
+const SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
+const MIN_CHUNK_KB = 8;
+const MAX_FILES_PER_CHUNK = 30;
+const STOP = new Set(['the', 'and', 'for', 'with', 'when', 'not', 'can', 'may', 'from', 'into', 'without', 'missing',
+  'possible', 'potential', 'could', 'this', 'that', 'are', 'was', 'has', 'have', 'use', 'via', 'after', 'before']);
+const tokens = (s) => new Set(String(s || '').toLowerCase().split(/[^a-z0-9_]+/).filter((t) => t.length > 2 && !STOP.has(t)));
+function jaccard(a, b) {
+  if (!a.size || !b.size) return 0;
+  let i = 0;
+  for (const x of a) if (b.has(x)) i++;
+  return i / (a.size + b.size - i);
+}
+function linesNear(a, b, pad = 3) {
+  if (!a.line || !b.line) return false;
+  const a2 = Math.max(a.end_line || a.line, a.line), b2 = Math.max(b.end_line || b.line, b.line);
+  return a.line - pad <= b2 && b.line - pad <= a2;
+}
+function sameBug(a, b, pad = 3) {
+  if (a.path !== b.path) return false;
+  const jt = jaccard(tokens(a.title), tokens(b.title));
+  if (jt >= 0.5) return true;
+  return linesNear(a, b, pad) && jt >= (a.category === b.category ? 0.2 : 0.35);
+}
+function clusterFindings(rows) {
+  const parent = rows.map((_, i) => i);
+  const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+  const byPath = new Map();
+  rows.forEach((r, i) => { if (!byPath.has(r.path)) byPath.set(r.path, []); byPath.get(r.path).push(i); });
+  for (const idx of byPath.values()) {
+    for (let x = 0; x < idx.length; x++) for (let y = x + 1; y < idx.length; y++) {
+      const a = rows[idx[x]], b = rows[idx[y]];
+      if ((a.type === 'performance') !== (b.type === 'performance')) continue;
+      if (sameBug(a, b) || (a.snippet && a.snippet === b.snippet && a.category === b.category)) parent[find(idx[y])] = find(idx[x]);
+    }
+  }
+  return rows.map((_, i) => find(i));
+}
+function defaultUnit(p) {
+  const parts = p.split('/');
+  if (parts.length <= 1) return '(root)';
+  return parts.slice(0, Math.min(2, parts.length - 1)).join('/');
+}
+function stemKey(p) {
+  const name = p.split('/').pop().toLowerCase();
+  const i = name.indexOf('.');
+  let stem = i > 0 ? name.slice(0, i) : name;
+  stem = stem.replace(/([_-](impl|inl|internal|linux|darwin|windows|win|unix|posix|bsd|amd64|arm64|x86|common|private|fwd|decl|defs?))+$/, '');
+  return stem;
+}
+function aLayout(sampleA, sizeKb) {
+  const files = sampleA.map((t) => ({ path: t.path, bytes: t.size, unit: defaultUnit(t.path) }))
+    .sort((x, y) => x.path.localeCompare(y.path));
+  const budget = Math.max(MIN_CHUNK_KB, sizeKb) * 1024;
+  const atoms = new Map();
+  const addAtom = (key, unit, dir, item) => {
+    let a = atoms.get(key);
+    if (!a) atoms.set(key, a = { unit, dir, items: [], bytes: 0 });
+    a.items.push(item);
+    a.bytes += item.bytes;
+  };
+  for (const f of files) {
+    const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '.';
+    if (f.bytes > budget) { addAtom(JSON.stringify(['whole', f.path]), f.unit, dir, { path: f.path, bytes: f.bytes }); continue; }
+    addAtom(JSON.stringify(['stem', dir, stemKey(f.path), f.unit]), f.unit, dir, { path: f.path, bytes: f.bytes });
+  }
+  for (const [k, a] of [...atoms.entries()]) {
+    if (a.items.length > 1 && a.bytes > budget) {
+      atoms.delete(k);
+      for (const it of a.items) atoms.set(JSON.stringify(['split', k, it.path]), { unit: a.unit, dir: a.dir, items: [it], bytes: it.bytes });
+    }
+  }
+  const list = [...atoms.values()].sort((a, b) =>
+    String(a.unit).localeCompare(String(b.unit)) || a.dir.localeCompare(b.dir));
+  const parent = (dir) => (dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '.');
+  const chunks = [];
+  let cur = null;
+  for (const a of list) {
+    if (cur) {
+      const sameUnit = cur.unit === a.unit;
+      const fits = cur.bytes + a.bytes <= budget && cur.items.length + a.items.length <= MAX_FILES_PER_CHUNK;
+      const sameDir = cur.dir === a.dir;
+      const nearDir = parent(cur.dir) === parent(a.dir) || parent(a.dir) === cur.dir || parent(cur.dir) === a.dir;
+      if (!sameUnit || !fits || (!sameDir && !(nearDir && cur.bytes < budget / 2))) { chunks.push(cur); cur = null; }
+    }
+    if (!cur) cur = { unit: a.unit, dir: a.dir, items: [], bytes: 0 };
+    cur.items.push(...a.items);
+    cur.bytes += a.bytes;
+    cur.dir = a.dir;
+  }
+  if (cur) chunks.push(cur);
+  return chunks.map((c) => c.items.map((i) => i.path).join('+')).sort().join('|');
+}
+function initWeights(sample, sizeKb) {
+  if (!sample.a.length) return { a: 0, b: 1 };
+  if (!sample.b.length) return { a: 1, b: 0 };
+  if (!sample.repo?.bytes) {
+    const aBytes = sample.a.reduce((x, t) => x + (t.size || 0), 0);
+    const bBytes = sample.b.reduce((x, t) => x + (t.size || 0), 0);
+    const a = aBytes + bBytes ? aBytes / (aBytes + bBytes) : 0.5;
+    return { a, b: 1 - a };
+  }
+  const over = (sample.repo.big || []).filter((n) => n > sizeKb * 1024).reduce((x, y) => x + y, 0);
+  const a = Math.min(1, over / sample.repo.bytes);
+  return { a, b: 1 - a };
+}
+// Score a two-batch init calibration curve by counting each effective batch
+// once per measured size (reusing batch A by layout) within this model's own issue pool.
+function batchedCurve(db, cal, conf) {
+  let sample;
+  try { sample = cal.sample_json && JSON.parse(cal.sample_json); } catch { return null; }
+  if (!sample || Array.isArray(sample) || !Array.isArray(sample.a) || !Array.isArray(sample.b)) return null;
+  const rounds = q(db, "SELECT id, options_json, status FROM scans WHERE kind='cal' AND cal_id=? ORDER BY id", cal.id).map((r) => {
+    const o = JSON.parse(r.options_json || '{}');
+    return { id: r.id, batch: o.batch, size: o.chunkKb, layout: o.layout || (o.batch === 'a' && o.chunkKb ? aLayout(sample.a, o.chunkKb) : null), status: r.status };
+  });
+  if (!rounds.some((r) => r.batch === 'a' || r.batch === 'b')) return null;
+  const recordedSizes = JSON.parse(conf[`init_sizes:${cal.id}`] || '[]');
+  const sizes = [...new Set([...rounds.map((r) => r.size), ...recordedSizes])]
+    .filter((s) => Number.isFinite(s) && s > 0).sort((a, b) => a - b);
+  const roundStats = new Map();
+  for (const batch of ['a', 'b']) {
+    const done = rounds.filter((r) => r.batch === batch && r.status === 'done');
+    const all = [];
+    for (const r of done) for (const f of q(db, 'SELECT * FROM cal_findings WHERE scan_id=?', r.id)) all.push({ ...f, rid: r.id });
+    const cid = clusterFindings(all);
+    const w = new Map();
+    all.forEach((f, i) => w.set(cid[i], Math.max(w.get(cid[i]) || 0, SEV_RANK[f.severity] || 1)));
+    const totalW = [...w.values()].reduce((x, y) => x + y, 0);
+    for (const r of done) {
+      const mine = new Set(all.map((f, i) => (f.rid === r.id ? cid[i] : null)).filter((x) => x !== null));
+      const got = [...mine].reduce((x, c) => x + w.get(c), 0);
+      roundStats.set(r.id, { q: totalW ? got / totalW : 1, findings: all.filter((f) => f.rid === r.id).length });
+    }
+  }
+  const usedIds = new Set();
+  const points = [];
+  for (const sizeKb of sizes) {
+    const w = initWeights(sample, sizeKb);
+    const needs = [];
+    if (sample.a.length && w.a > 0) needs.push({ batch: 'a', layout: aLayout(sample.a, sizeKb) });
+    if (sample.b.length && w.b > 0) needs.push({ batch: 'b' });
+    if (!needs.length) continue;
+    const got = {};
+    let complete = true;
+    for (const n of needs) {
+      const matched = rounds.filter((r) => r.status === 'done' && r.batch === n.batch
+        && (n.batch === 'a' ? r.layout === n.layout : r.size === sizeKb));
+      if (!matched.length) { complete = false; break; }
+      got[n.batch] = matched[matched.length - 1];
+    }
+    if (!complete) continue;
+    const effRounds = Object.values(got);
+    for (const r of effRounds) usedIds.add(r.id);
+    const qOf = (b) => (got[b] ? roundStats.get(got[b].id).q : 0);
+    const score = round(w.a * qOf('a') + w.b * qOf('b'), 2);
+    const findings = effRounds.reduce((x, r) => x + roundStats.get(r.id).findings, 0);
+    points.push({ kb: sizeKb, score, findings });
+  }
+  const physicalFindings = [...usedIds].reduce((x, id) => x + roundStats.get(id).findings, 0);
+  return { rounds: points, physicalFindings };
+}
 
 // init report derives LOC from Git blobs. An unrelated fallback checkout can still
 // produce a report, but cannot supply that denominator.
@@ -179,7 +344,9 @@ function exportStore(key, home) {
   const cfg = (CONFIG.stores || {})[key] || {};
   const { snapshot: st, include, aliases, scanIdentity, storeKey } = home;
   const repeated = new Map();
+  const byRepo = new Map();
   const db = new DatabaseSync(st.db, { readOnly: true });
+  try {
   const conf = Object.fromEntries(q(db, 'SELECT key, value FROM config').map((r) => [r.key, r.value]));
   // The CLI caches transcript owners even when invoked outside their checkout.
   // Revisit newly discovered owners so the first export also prices their usage.
@@ -232,7 +399,6 @@ function exportStore(key, home) {
   const repoOf = (id) => (cfg.scans && cfg.scans[id]) || cfg.repo || conf.code_repo || null;
   const langOf = (id) => (q(db, "SELECT lang, SUM(bytes) b FROM files WHERE scan_id=? AND state='reviewed' AND lang IS NOT NULL GROUP BY lang ORDER BY b DESC LIMIT 1", id)[0] || {}).lang || null;
 
-  const byRepo = new Map();
   const bucket = (repo, lang) => {
     if (!byRepo.has(repo)) byRepo.set(repo, { repo, lang, scans: [], compares: [], inits: [], curves: [], triage: [] });
     return byRepo.get(repo);
@@ -321,7 +487,7 @@ function exportStore(key, home) {
       findings: r.findings, severity: sev, triage: tri, triaged: conf_ + fp, precision: conf_ + fp ? round(conf_ / (conf_ + fp)) : null,
       usd: round(u), usdPer100Kb: u != null && bytes ? u / (bytes / 1024) * 100 : null, hours: ms > 0 ? round(ms / 3600000, 1) : null,
       confirmed: conf_, falsePositive: fp, untriaged: r.findings - conf_ - fp, confirmedSeverity: confSev,
-      usdPerConfirmed: u != null && conf_ ? round(u / conf_) : null, agentMinutes: agentMin ? round(agentMin, 1) : null,
+      usdPerConfirmed: u != null && conf_ ? u / conf_ : null, agentMinutes: agentMin ? round(agentMin, 1) : null,
       agentMinPer100Kb: agentMin && bytes ? round(agentMin / (bytes / 1024) * 100, 1) : null, wallMinutes,
     });
     if (prior) repeated.set(s.id, prior.scan);
@@ -340,18 +506,31 @@ function exportStore(key, home) {
     }
   }
 
-  const studies = (CONFIG.effortStudies || []).filter((x) => x.store === key && x.scans.every((id) => {
+  const studies = [];
+  for (const sd of CONFIG.effortStudies || []) {
+    if (sd.store !== key) continue;
+    const scanIds = sd.scans.map(Number);
+    if (new Set(scanIds).size < 2) continue;
+    const scanRows = scanIds.map((id) => q(db, 'SELECT * FROM scans WHERE id=?', id)[0]);
+    if (!scanRows.every((s, idx) => s?.status === 'done' && (s.kind || 'scan') === 'scan' && !excl.has(scanIds[idx]) && !specOf(s).performance)) continue;
+    const c = comparison(scanIds);
+    if (!c?.basis.files) continue;
+    studies.push({ sd, scanIds, c });
+    for (const s of scanRows) aliases.studyIdentities.add(scanIdentity(s));
+  }
+  const studyIds = new Set(studies.flatMap(({ scanIds }) => scanIds));
+  const isStudyScan = (id) => {
+    if (studyIds.has(id)) return true;
     const s = q(db, 'SELECT * FROM scans WHERE id=?', id)[0];
-    return s?.status === 'done' && !specOf(s).performance;
-  }));
-  const studyIds = new Set(studies.flatMap((x) => x.scans));
+    return !!(s && aliases.studyIdentities.has(scanIdentity(s)));
+  };
 
   // head-to-head: every pair of scans of one repo with different profiles
   for (const b of byRepo.values()) {
     for (let i = 0; i < b.scans.length; i++) for (let j = i + 1; j < b.scans.length; j++) {
       const A = b.scans[i], B = b.scans[j];
       if (A.model === B.model && A.effort === B.effort) continue;
-      if (studyIds.has(A.id) || studyIds.has(B.id)) continue; // study scans are compared together below
+      if (isStudyScan(A.id) || isStudyScan(B.id)) continue; // study scans are compared together below
       const c = comparison([A.id, B.id]);
       if (!c || c.basis.bytes < (CONFIG.minScanKb || 100) * 1024) continue;
       const clusters = c.clusters || [];
@@ -385,20 +564,21 @@ function exportStore(key, home) {
     bucket(repo, null).inits.push({ store: key, id, sampleKb: Math.round(c0.sample_bytes / 1024), issues, created: c0.created.slice(0, 10), rows });
   }
   for (const cal of q(db, "SELECT * FROM calibrations WHERE status IN ('done','failed') ORDER BY id")) {
-    const rounds = tsv(cli(st, cwd, key, ['calibrate', 'report', String(cal.id)]), 'size\t')
-      .filter((r) => /^[\d.]+$/.test(r.score)).map((r) => ({ kb: num(r.size.replace('KB', '')), score: num(r.score), findings: num(r.findings) }))
-      .sort((x, y) => x.kb - y.kb);
+    const batched = batchedCurve(db, cal, conf);
+    const rounds = batched ? batched.rounds
+      : tsv(cli(st, cwd, key, ['calibrate', 'report', String(cal.id)]), 'size\t')
+        .filter((r) => /^[\d.]+$/.test(r.score)).map((r) => ({ kb: num(r.size.replace('KB', '')), score: num(r.score), findings: num(r.findings) }))
+        .sort((x, y) => x.kb - y.kb);
+    const totalFindings = batched ? batched.physicalFindings : rounds.reduce((x, r) => x + (r.findings || 0), 0);
     // one or two issues in the whole sample make a flat or 0/1 curve that says nothing about chunk size
-    if (rounds.length < 2 || rounds.reduce((x, r) => x + (r.findings || 0), 0) < (CONFIG.minCurveFindings || 6) || new Set(rounds.map((r) => r.score)).size < 2) continue;
+    if (rounds.length < 2 || totalFindings < (CONFIG.minCurveFindings || 6) || new Set(rounds.map((r) => r.score)).size < 2) continue;
     if (!include('curve', cal)) continue;
     bucket(calCommitRepo(cal.commit_sha), null).curves.push({ store: key, id: cal.id, model: cal.model, effort: cal.effort || null, init: cal.init_id, resultKb: cal.result_kb, status: cal.status, decision: cal.decision, rounds });
   }
 
   // effort studies: the same code reviewed by each model at several effort levels, all compared at once
   const effortStudies = [];
-  for (const sd of studies) {
-    const c = comparison(sd.scans);
-    if (!c) continue;
+  for (const { sd, c } of studies) {
     const all = [...byRepo.values()].flatMap((b) => b.scans);
     const clusters = c.clusters || [];
     const sevW = { critical: 4, high: 3, medium: 2, low: 1 };
@@ -485,7 +665,53 @@ function exportStore(key, home) {
       groupSize: t.group_size, findings: p.n, verdicts: p.verdicts, severityChanged: p.changed,
       usd: p.unpriced ? null : round(p.usd), usdPerFinding: !p.unpriced && p.usd != null && p.n ? round(p.usd / p.n, 3) : null });
   }
-  db.close();
+  // advance workflow triage jobs: count each completed triage task once under its owning job
+  for (const j of q(db, 'SELECT * FROM stage_jobs ORDER BY id')) {
+    const tasks = q(db, `SELECT t.id, t.scan_id, t.finding_id, t.config_json, r.payload_json,
+      o.payload_json AS observation_json, x.severity AS seen_severity, f.severity AS finding_severity, snap.annotations_json
+      FROM stage_tasks t JOIN stage_results r ON r.task_id=t.id
+      LEFT JOIN finding_observations o ON o.scan_id=t.scan_id AND o.finding_id=t.finding_id
+      LEFT JOIN seen x ON x.scan_id=t.scan_id AND x.finding_id=t.finding_id
+      LEFT JOIN findings f ON f.id=t.finding_id
+      LEFT JOIN stage_triage_snapshots snap ON snap.task_id=t.id
+      WHERE t.job_id=? AND t.stage='triage' AND t.state='completed'`, j.id);
+    const workers = q(db, "SELECT unit, usd, model, runner FROM agent_runs WHERE cost_operation=? AND cost_stage='triage' AND triage_run_id IS NULL", `job-${j.id}`);
+    if (!tasks.length && !workers.length) continue;
+    if (!include('stage-triage', j)) continue;
+    const jobCfg = JSON.parse(j.config_json || '{}');
+    const stageCfg = jobCfg.stages?.triage || (tasks[0] ? JSON.parse(tasks[0].config_json || '{}') : {});
+    const verdictsMap = {};
+    let changed = 0;
+    for (const r of tasks) {
+      const payload = JSON.parse(r.payload_json);
+      if (payload.verdict) verdictsMap[payload.verdict] = (verdictsMap[payload.verdict] || 0) + 1;
+      const obsSev = r.observation_json ? JSON.parse(r.observation_json).severity : null;
+      const snapSev = r.annotations_json ? JSON.parse(r.annotations_json)[2] : null;
+      const oldSev = obsSev ?? r.seen_severity ?? snapSev ?? r.finding_severity;
+      if (oldSev != null && payload.severity != null && oldSev !== payload.severity) changed++;
+    }
+    const covered = new Set(workers.flatMap((a) => String(a.unit || '').split(',').filter((u) => /^\d+$/.test(u)).map(Number)));
+    let jobUsd = null, unpriced = workers.length > 0 && tasks.some((t) => !covered.has(t.finding_id));
+    for (const a of workers) {
+      if (a.usd == null) unpriced = true;
+      else jobUsd = (jobUsd ?? 0) + a.usd;
+    }
+    const n = tasks.length;
+    const model = stageCfg.model || workers.find((a) => a.model)?.model || null;
+    const runnerMatch = /^(claude|codex|gemini|agy|copilot|cursor|opencode):/i.exec(model || '');
+    const runner = stageCfg.runner || workers.find((a) => a.runner)?.runner || (runnerMatch ? runnerMatch[1].toLowerCase() : null);
+    bucket(repoOf(j.scan_id), null).triage.push({
+      model, runner,
+      effort: stageCfg.effort || null,
+      groupSize: jobCfg.groupSize ?? null,
+      findings: n, verdicts: verdictsMap, severityChanged: changed,
+      usd: unpriced ? null : round(jobUsd),
+      usdPerFinding: !unpriced && jobUsd != null && n ? round(jobUsd / n, 3) : null,
+    });
+  }
+  } finally {
+    db.close();
+  }
   for (const b of byRepo.values()) {
     b.scans = b.scans.filter((scan) => {
       const preferred = repeated.get(scan.id);
@@ -522,7 +748,7 @@ function* orderedStores(stores) {
   }
   for (const [group, copies] of groups) {
     copies.sort((a, b) => b.boundary - a.boundary);
-    const aliases = { key: copies[0].key, scans: new Map(), pairs: new Set() };
+    const aliases = { key: copies[0].key, scans: new Map(), pairs: new Set(), studyIdentities: new Set() };
     const seen = new Set(), byDatabase = new Map();
     for (const { key, st, physical, boundary } of copies) {
       const include = (kind, row) => {
@@ -561,7 +787,14 @@ async function main() {
       if (b.efforts) m.efforts = (m.efforts || []).concat(b.efforts);
     }
   }
+  for (const m of merged.values()) {
+    const studyMembers = new Set((m.efforts || []).flatMap((e) => e.rows.map((r) => JSON.stringify([r.store, r.id]))));
+    if (studyMembers.size) {
+      m.compares = m.compares.filter((pair) => !pair.scans.some((s) => studyMembers.has(JSON.stringify([s.store, s.id]))));
+    }
+  }
   const data = anonymizeSiteData({ generated: new Date().toISOString().slice(0, 10), bench: CONFIG.bench || null, repos: [...merged.values()] });
+  validateSiteData(data);
   const repos = data.repos;
   // Synchronous SQLite/child calls can defer signal callbacks. Honor cancellation before
   // publishing the output, while the exit handler still owns all staged snapshots.
