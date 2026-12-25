@@ -186,6 +186,10 @@ function create(h) {
       trackers:type==='bugs' ? [...new Set(h.listFlag(f.trackers) || [])].sort() : h.listFlag(f.trackers) || [] };
   }
   const hash = (x) => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
+  const costProtocol = (cfg) => {
+    const { operatingMemo, ...rest } = cfg;
+    return hash(operatingMemo ? { ...rest, hasOperatingMemo: true } : rest);
+  };
   const pinnedTrees = new Map();
   function treeAt(commit) {
     if (!pinnedTrees.has(commit)) {
@@ -267,7 +271,7 @@ function create(h) {
       if (!units) return [];
       const cfg = configs[stage];
       return [h.forecast({ operation,stage,mode:isPerf(scan) ? 'perf' : 'bug', units, model:cfg.model,runner:cfg.runner,effort:cfg.effort,
-        protocol:hash(cfg),workload:`${units} selected findings${stage === 'alternatives' ? ' (upper bound; only confirmed reviews proceed)' : ''}` })];
+        protocol:costProtocol(cfg),workload:`${units} selected findings${stage === 'alternatives' ? ' (upper bound; only confirmed reviews proceed)' : ''}` })];
     });
   }
   function load(scan,f,triageConfig) {
@@ -495,7 +499,7 @@ function create(h) {
     }
     const units = pending + tasks.filter((t) => t.job_id === j.id && t.stage === stage && (historical || t.state !== 'completed')).length;
     return {operation:`job-${j.id}`,stage,mode:j.type === 'perf' ? 'perf' : 'bug',model:cfg.model,runner:cfg.runner,effort:cfg.effort,
-      protocol:hash(cfg),units,workload:`${units} selected findings${pending ? " (upper bound including pending reviews)" : ""}`,productionLoc:0};
+      protocol:costProtocol(cfg),units,workload:`${units} selected findings${pending ? " (upper bound including pending reviews)" : ""}`,productionLoc:0};
   }
   function admit(j, stage) {
     // A shared task is admitted under its owning job, never the waiting job's larger selection.

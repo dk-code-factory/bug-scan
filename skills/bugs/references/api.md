@@ -245,7 +245,7 @@ See `documentation/submissions.md` for persistence tables, transport and recover
 ## Skill entries
 
 `bugs` and `perf` own their respective pipelines. `findings`, `status`, `compare`, `profiles`,
-`benchmark`, `calibrate`, `config`, `cost`, `verify` and `report` cover supporting operations.
+`benchmark`, `calibrate`, `config`, `cost`, `memo`, `verify` and `report` cover supporting operations.
 `findings` owns manual disposition, confirmation and type updates; `dupes` manages duplicate groups
 and tracker matching. Independent bug triage belongs to `bugs`; performance review and alternatives
 belong to `perf`. Settings belong to `config`. There are no compatibility skill entries. No skill

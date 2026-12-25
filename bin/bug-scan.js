@@ -6626,6 +6626,7 @@ function onStopSignals() {
       db().prepare("DELETE FROM config WHERE key LIKE 'init_runner:%' AND value=?").run(task);
       db().prepare("DELETE FROM config WHERE key LIKE 'calibration_runner:%' AND value=?").run(task);
       db().prepare("DELETE FROM config WHERE key LIKE 'perf_benchmark_runner:%' AND value=?").run(task);
+      db().prepare('DELETE FROM config WHERE key=? AND value=?').run(MEMO.LOCK, task);
     } catch (e) { /* best effort during synchronous signal shutdown */ }
   });
   const h = (sig) => {
@@ -7276,6 +7277,7 @@ config:    config show [--json]; config set|unset cost.approval-threshold-usd [N
 profiles:  profile register NAME --type bugs|perf --stage scan|triage|review|alternatives --prompt P --model M
            --validation-concurrency N (1-32, default ${STAGES.DEFAULT_VALIDATION_CONCURRENCY}) sets the follow-up worker limit for advance
 benchmark: benchmark models start|status|resume|report|pick; calibrate start|status|resume|report|set
+memo:      memo show | create-if-missing|regenerate [--profile REF] [--commit REV|--scan N] | edit --if-version N --file PATH [--commit REV] [--json]
 workers:   job batch|batch-status|plan|claim|submit|release job-N (structured native Workflow API; --owner on claim/submit)
            Full contract: skills/bugs/references/api.md
 Legacy compatibility commands follow:
@@ -7301,7 +7303,6 @@ runner:    run [scan] [--concurrency N] [--detach]     (runner, model and CLI ar
            --discovery-only persists performance discovery and leaves review pending
            runners  (installed agent CLIs, detected host, what a new scan would use) | run-prompt <file> [--runner r] [--model m] [--effort e] [--full]
            auto-triage run [run] | calibrate run [id] | init run [id]   (same flags; agents are headless CLI processes)
-memo:      memo show | memo regenerate [--commit REV] [--profile REF] | memo edit --if-version N --file PATH --json
 install:   install [--user|--project|--dir d] [--uninstall]   (render skills into ~/.agents/skills for non-Claude hosts)
 planner:   plan-context <scan> [--reply] | apply-plan <scan> --file plan.json | apply-plan <scan> --fallback
 workers:   claim <scan> [--owner token] | release <scan> --owner token | submit <scan> <chunk> --file <path> [--slice k] < findings.json
@@ -7484,12 +7485,28 @@ const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runn
 
 const MEMO = require('./lib/memo');
 const operatingMemo = MEMO.create({
-  tx, cfgGet, cfgSet, now, out:text=>process.stdout.write(text+"\n"), runnerTask, pidAlive, scanByRef, defaultProfileRef, runnableProfile,
+  tx, cfgGet, cfgSet,
+  cfgDel: (k, v) => db().prepare('DELETE FROM config WHERE key=? AND value=?').run(k, v),
+  now, out:text=>process.stdout.write(text+"\n"), runnerTask, pidAlive,
+  scanByRef: (ref) => {
+    const s = scanByRef(ref);
+    if (!s || s.status === 'deleted' || s.kind !== 'scan') STAGES.fail('not_found', `unknown scan ${ref}`);
+    return s;
+  },
+  defaultProfileRef,
+  profileSpec: (ref) => getProfile(ref).spec,
+  scanSpec,
   commit:ref => git(['rev-parse','--verify','--end-of-options',ref+'^{commit}']).trim(),
   async generate(f, spec, commit, prior) {
-    const ctx = runnerFor({...f,model:f.model || spec.model},spec);
-    ctx.effort = f.effort || spec.effort;
+    const ctx = runnerFor(f, spec);
+    const sameSpec = spec && ctx.runner === spec.runner && (!f.model || ctx.model === spec.model);
+    ctx.effort = f.effort !== undefined ? f.effort : sameSpec ? spec.effort : undefined;
+    const effortErr = RN.effortError(ctx.runner, ctx.effort, ctx.model);
+    if (effortErr) STAGES.fail('invalid_request', effortErr);
+    if (spec && ctx.runner === spec.runner && Array.isArray(spec.runnerArgs)) ctx.extra = spec.runnerArgs;
     ctx.sourceOnly = true;
+    const mirror = RN.needsSourceMirror(ctx.runner) ? path.resolve(perf.sourceDirectory({ commit_sha: commit })) : null;
+    if (mirror) ctx.sourceDirectories = [mirror];
     const pendingKey = 'memo:approval:'+specHash({commit,model:ctx.model,runner:ctx.runner,effort:ctx.effort,prior:prior?.version});
     ctx.costOperation = cfgGet(pendingKey) || 'verification-'+crypto.randomUUID();
     cfgSet(pendingKey,ctx.costOperation);
@@ -7501,9 +7518,10 @@ const operatingMemo = MEMO.create({
     }});
     db().prepare('DELETE FROM config WHERE key=?').run(pendingKey);
     const prompt = 'Repository operating memo at '+commit+'\n'+readPrompt('memo.md')+
+      (mirror ? `\nPinned-source mirror: ${mirror}. Use native read/glob/grep tools there; no shell or Git execution is needed. Never read target source from another checkout revision.` : '')+
       (prior ? '\nPrior context for rechecking: '+JSON.stringify(prior) : '');
     const r = await agentCall({ctx,prompt,kind:'verification'});
-    if (!r.ok) throw Error(r.error);
+    if (!r.ok) throw Error(r.error || 'memo agent failed without output');
     return RN.extractJson(r.text);
   }
 });

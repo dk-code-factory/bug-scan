@@ -2327,8 +2327,65 @@ test('operating memo excludes long context from review and preserves the last va
   const update=['memo','edit','--file',file,'--if-version'];
   assert.equal(api(f,[...update,0]).memo.reviewers,false);
   fs.writeFileSync(file,'x'.repeat(6401));
-  assert.notEqual(f.cmd([...update,1,'--json']).status,0);
+  const oversized=f.cmd([...update,1,'--json']);
+  assert.notEqual(oversized.status,0);
+  assert.equal(JSON.parse(oversized.stdout).error.code,'invalid_request');
   assert.equal(api(f,['memo','show']).memo.version,1);
   const scan=api(f,['scan','--profile','bug','--prepare']).scanId;
   assert.doesNotMatch(f.run(['claim',scan,'--inline','--reply','--owner','worker']),/Scheduling details/);
+});
+
+test('operating memo uses typed error codes, cleans lock, validates flags and rejects deleted scans',t=>{
+  const {f,id}=candidates(t,'bugs');
+  const file=path.join(f.dir,'m.md');
+  fs.writeFileSync(file,'Production runs worker A.');
+  assert.equal(api(f,['memo','edit','--file',file,'--if-version','0']).memo.version,1);
+  const conflict=f.cmd(['memo','edit','--file',file,'--if-version','0','--json']);
+  assert.notEqual(conflict.status,0);
+  assert.equal(JSON.parse(conflict.stdout).error.code,'version_conflict');
+  const missingFile=f.cmd(['memo','edit','--file',path.join(f.dir,'nope.md'),'--if-version','1','--json']);
+  assert.equal(JSON.parse(missingFile.stdout).error.code,'invalid_request');
+  const badDryRun=f.cmd(['memo','edit','--dry-run','--json']);
+  assert.equal(JSON.parse(badDryRun.stdout).error.code,'invalid_request');
+  const editScan=f.cmd(['memo','edit','--scan',id,'--file',file,'--if-version','1','--json']);
+  assert.equal(JSON.parse(editScan.stdout).error.code,'invalid_request');
+  f.exec(`update scans set status='deleted' where id=${id}`);
+  const deleted=f.cmd(['memo','regenerate','--scan',id,'--json']);
+  assert.notEqual(deleted.status,0);
+  assert.equal(JSON.parse(deleted.stdout).error.code,'not_found');
+  assert.equal(api(f,['diagnostics','list']).results.length,0);
+  assert.equal(api(f,['memo','regenerate','--profile','chosen']).memo.version,2);
+  assert.equal(f.sql("select count(*) n from config where key='bugs:operating-memo:writer'")[0].n,0);
+});
+
+test('operating memo preserves runner overrides, effort validation, runnerArgs, cost protocol and opencode mirror',t=>{
+  const {f,id,ids}=candidates(t,'bugs');
+  const logFile=path.join(f.dir,'agent.log');
+  f.run(['profile','register','with-args','--type','bugs','--stage','scan','--prompt','default','--model','codex:m1','--effort','high','--runner-args','--extra-flag','--no-plan']);
+  const claudeBin=path.join(f.dir,'claude-agent');
+  fs.writeFileSync(claudeBin,`#!/bin/sh\nexec '${process.execPath}' '${path.resolve(__dirname,'fake-runners/fake-agent.js')}' 'claude' "$@"\n`,{mode:0o755});
+  const env={FAKE_LOG:logFile,BUGSCAN_CLAUDE_BIN:claudeBin};
+  assert.equal(api(f,['memo','create-if-missing','--profile','with-args'],null,env).status,'generated');
+  assert.match(fs.readFileSync(logFile,'utf8'),/--extra-flag/);
+  // --runner override must not conflict with profile's codex:m1 model or leak codex effort
+  assert.equal(api(f,['memo','regenerate','--profile','with-args','--runner','claude'],null,env).memo.version,2);
+  const badEffort=f.cmd(['memo','regenerate','--profile','with-args','--effort','bogus','--json'],null,env);
+  assert.notEqual(badEffort.status,0);
+  assert.equal(JSON.parse(badEffort.stdout).error.code,'invalid_request');
+  // Cost harvest keeps operating-memo-v1 distinct from isolated verification
+  f.run(['cost','replay','--json']);
+  const obs=f.sql("select payload_json from cost_observations where stage='verification'").map(r=>JSON.parse(r.payload_json).protocol);
+  assert.ok(obs.length>=2 && obs.every(p=>p==='operating-memo-v1'),JSON.stringify(obs));
+  // Triage cost protocol stays stable across memo text edits while still invalidating reuse
+  const est1=api(f,['cost','estimate','--scan',id,'--ids',ids[0]]).estimates[0].protocol;
+  const file=path.join(f.dir,'edit.md');
+  fs.writeFileSync(file,'Updated production override details.');
+  api(f,['memo','edit','--file',file,'--if-version','2']);
+  const est2=api(f,['cost','estimate','--scan',id,'--ids',ids[0]]).estimates[0].protocol;
+  assert.equal(est1,est2);
+  // OpenCode memo generation materializes a pinned-source mirror
+  const oc=fixture(t,'opencode');
+  const gen=api(oc,['memo','create-if-missing']);
+  assert.equal(gen.status,'generated');
+  assert.ok(fs.existsSync(path.join(oc.dir,'store','perf-sources',gen.memo.commit,'src','a.js')));
 });

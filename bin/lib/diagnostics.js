@@ -19,7 +19,7 @@ function migrate(d) {
     issue_json TEXT, state TEXT NOT NULL DEFAULT 'draft', owner TEXT, fix_ref TEXT, decision_json TEXT, updated TEXT NOT NULL);`);
 }
 function category(code, message) {
-  if (['invalid_evidence','invalid_result','invalid_request','invalid_selection','approval_required','COST_APPROVAL'].includes(code)) return 'expected';
+  if (['invalid_evidence','invalid_result','invalid_request','invalid_selection','version_conflict','not_found','approval_required','COST_APPROVAL'].includes(code)) return 'expected';
   if (code === 'daybreak_threshold' || /quota|rate.?limit|authentication|unauthorized|not on PATH|ENOENT|permission denied|soft.deny|sandbox|agent failed|timed out|timeout|cybersecurity[\s-]risk|daybreak/i.test(message)) return 'environment_or_model';
   return 'unassessed';
 }

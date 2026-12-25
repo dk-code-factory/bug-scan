@@ -354,7 +354,7 @@ function create(h) {
       const complete=sessions.length ? sessions.some((s) => s.receipt) : rows.at(-1)?.ok;
       if (rows.length && complete) {
         const desc = JSON.parse(stage.estimate_json);
-        desc.protocol = C.verificationProtocol(sessions.length > 0);
+        if (desc.protocol !== 'operating-memo-v1') desc.protocol = C.verificationProtocol(sessions.length > 0);
         entries.push({desc,rows});
       }
       else if (sessions.length && !complete) d.prepare("DELETE FROM cost_observations WHERE operation=? AND stage='verification'").run(stage.operation);

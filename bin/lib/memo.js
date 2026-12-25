@@ -2,6 +2,16 @@
 const fs = require('node:fs');
 const KEY = 'bugs:operating-memo';
 const LOCK = KEY + ':writer';
+const MAX_MEMO_BYTES = 6400;
+const REVIEWER_MEMO_MAX_BYTES = 3200;
+const ACTIONS = new Set(['show', 'create-if-missing', 'regenerate', 'edit']);
+
+function fail(code, message, details) {
+  const error = Error(message);
+  error.code = code;
+  if (details !== undefined) error.details = details;
+  throw error;
+}
 
 function render(memo) {
   if (!memo) return '';
@@ -10,61 +20,82 @@ function render(memo) {
 }
 
 function create(h) {
-  const read = () => JSON.parse(h.cfgGet(KEY));
-  function save(text, commit, expected) {
-    if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text.trim()) > 6400)
-      throw Error('memo must contain 1–6400 UTF-8 bytes');
-    text = text.trim();
+  const read = () => {
+    const raw = h.cfgGet(KEY);
+    return raw ? JSON.parse(raw) : null;
+  };
+  function save(text, commit, expected, invalidCode = 'invalid_request') {
+    const trimmed = typeof text === 'string' ? text.trim() : '';
+    const bytes = Buffer.byteLength(trimmed);
+    if (!trimmed || bytes > MAX_MEMO_BYTES)
+      fail(invalidCode, `memo must contain 1–${MAX_MEMO_BYTES} UTF-8 bytes`);
     return h.tx(() => {
       const prior = read();
-      if ((prior?.version || 0) !== expected) throw Error('memo changed, read the current version before updating');
-      const bytes = Buffer.byteLength(text);
-      const memo = {version:expected+1, commit, updated:h.now(), text, bytes, reviewers:bytes<=3200};
+      if ((prior?.version || 0) !== expected) fail('version_conflict', 'memo changed, read the current version before updating');
+      const memo = {version:expected+1, commit, updated:h.now(), text:trimmed, bytes, reviewers:bytes<=REVIEWER_MEMO_MAX_BYTES};
       h.cfgSet(KEY, JSON.stringify(memo));
       return memo;
     });
+  }
+  function resolveProfileSpec(ref, scan) {
+    if (ref) return h.profileSpec ? h.profileSpec(ref) : h.runnableProfile(ref).spec;
+    if (scan) return h.scanSpec ? h.scanSpec(scan) || {} : {};
+    return {};
+  }
+  function resolveTarget(f) {
+    const scan = f.scan ? h.scanByRef(f.scan) : null;
+    const commit = scan ? scan.commit_sha : h.commit(f.commit || 'HEAD');
+    const ref = f.profile || (scan ? (scan.profile_id ? '#' + scan.profile_id : null) : h.defaultProfileRef());
+    const spec = resolveProfileSpec(ref, scan);
+    return { scan, commit, spec };
   }
   async function command({pos, f}) {
     const action = pos[0] || 'show';
     const emit = (status, memo, questions=[]) => h.out(JSON.stringify({
       apiVersion:1, jobs:[], nextActions:[], status, memo, questions
     },null,2));
-    if (pos.length > 1 || (f.scan && f.commit)) throw Error('use one action and at most one of --scan or --commit');
+    if (pos.length > 1 || (f.scan && f.commit)) fail('invalid_request', 'use one action and at most one of --scan or --commit');
+    if (!ACTIONS.has(action)) fail('invalid_request', 'memo show|create-if-missing|regenerate|edit --if-version N --file PATH');
     const old = read();
-    if (action === 'show') return emit(old?'ready':'missing',old);
-    if (f['dry-run'] && ['create-if-missing','regenerate','edit'].includes(action))
-      return emit(action === 'create-if-missing' && old ? 'cached':'preview',old);
+    if (action === 'show') return emit(old ? 'ready' : 'missing', old);
     if (action === 'edit') {
-      if (!f.file || !/^\d+$/.test(f['if-version'])) throw Error('edit requires --file PATH or - and --if-version N');
+      if (f.scan) fail('invalid_request', 'memo edit accepts --commit REV, not --scan');
+      if (typeof f.file !== 'string' || !f.file || !/^\d+$/.test(String(f['if-version'] ?? '')))
+        fail('invalid_request', 'edit requires --file PATH or - and --if-version N');
       const commit = h.commit(f.commit || old?.commit || 'HEAD');
-      const text = fs.readFileSync(f.file && f.file !== '-' ? f.file : 0,'utf8');
-      return emit('updated',save(text,commit,Number(f['if-version'])));
+      if (f['dry-run']) return emit('preview', old);
+      let text;
+      try { text = fs.readFileSync(f.file !== '-' ? f.file : 0, 'utf8'); }
+      catch (e) { fail('invalid_request', `cannot read memo file '${f.file}': ${e.message}`); }
+      return emit('updated', save(text, commit, Number(f['if-version']), 'invalid_request'));
     }
-    if (!['create-if-missing','regenerate'].includes(action)) throw Error('memo show|create-if-missing|regenerate|edit --if-version N --file PATH');
-    if (old && action === 'create-if-missing') return emit('cached',old);
-    const owner = h.runnerTask();
+    if (old && action === 'create-if-missing') return emit('cached', old);
+    const { commit, spec } = resolveTarget(f);
+    if (f['dry-run']) return emit('preview', old);
+    const owner = String(h.runnerTask());
     const state = h.tx(() => {
       const memo = read();
       if (memo && action === 'create-if-missing') return {status:'cached',memo};
       const lock = h.cfgGet(LOCK);
       if (lock && h.pidAlive(lock)) return {status:'busy',memo};
-      h.cfgSet(LOCK,owner);
+      h.cfgSet(LOCK, owner);
       return {memo};
     });
-    if (state.status) return emit(state.status,state.memo);
+    if (state.status) return emit(state.status, state.memo);
     try {
-      const scan = f.scan && h.scanByRef(f.scan);
-      const commit = scan ? scan.commit_sha : h.commit(f.commit || 'HEAD');
-      const ref = f.profile || (scan ? '#'+scan.profile_id : h.defaultProfileRef());
-      const spec = ref ? h.runnableProfile(ref).spec : {};
       const result = await h.generate(f, spec, commit, state.memo);
-      if (!Array.isArray(result?.questions) || !result.questions.every(q=>typeof q==='string'))
-        throw Error('memo agent must return a questions array');
-      return emit('generated',save(result.text,commit,state.memo?.version || 0),result.questions);
+      if (!result || typeof result !== 'object' || Array.isArray(result) || !Array.isArray(result.questions) || !result.questions.every(q=>typeof q==='string'))
+        fail('invalid_result', 'memo agent must return a questions array');
+      return emit('generated', save(result.text, commit, state.memo?.version || 0, 'invalid_result'), result.questions);
     } finally {
-      h.tx(() => { if (h.cfgGet(LOCK) === owner) h.cfgSet(LOCK,''); });
+      h.tx(() => {
+        if (h.cfgGet(LOCK) === owner) {
+          if (h.cfgDel) h.cfgDel(LOCK, owner);
+          else h.cfgSet(LOCK, '');
+        }
+      });
     }
   }
   return {read,command};
 }
-module.exports = {create,render};
+module.exports = {create,render,LOCK,MAX_MEMO_BYTES,REVIEWER_MEMO_MAX_BYTES};
