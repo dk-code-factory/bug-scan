@@ -3,7 +3,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const C = require('./cost');
+const COST_WORKFLOW = require('./cost-workflow');
 const { reviewComponents } = require('./performance');
+const SHW_RE = String.raw`(?:'(?:[^']|'\\{1,2}'')*'|\S+)`;
+const NATIVE_SUBMIT_RE = new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) 'auto-triage' 'validated-submit' (${SHW_RE}) '--owner' (${SHW_RE})`);
+function unshw(t) { return t.startsWith("'") ? t.slice(1, -1).replace(/'\\{1,2}''/g, "'") : t; }
 function create(h) {
   const { db, tx, cfgGet, cfgSet, catBlob, getScan, scanSpec, price, emit } = h;
   function config(operation, flag) {
@@ -62,9 +66,14 @@ function create(h) {
     // Old ensemble history used one discovery pass and every review perspective
     // per file. Read-only stores cannot be reharvested with the new denominators.
     const weighted = p?.strategy === 'ensemble' && ['discovery','review'].includes(stage);
+    // Old plan history used the post-plan file scope as its denominator.
+    // Read-only stores cannot be reharvested with admission scope units.
+    const planProtocol = !p && stage === 'plan'
+      ? h.hash({ ...(spec.prompt ? { prompt:spec.prompt, reviewer:spec.reviewer } : { profile:s.profile_hash }), planScope:2 })
+      : null;
     return { stage, model: spec.model || o.model, runner: spec.runner || o.runner || h.runnerOf(o.model), effort: spec.effort || null,
       mode: p ? 'perf' : 'bug', strategy: p?.strategy || null,
-      protocol: p ? h.hash({ version:p.version, instructions:p.instructions, review:p.review, assessment:p.assessmentVersion, components:p.components, prompt:spec.prompt, reviewer:spec.reviewer, ...(weighted ? {ensembleUnits:2} : {}) }) : (spec.prompt ? h.hash({ prompt:spec.prompt, reviewer:spec.reviewer }) : s.profile_hash) };
+      protocol: p ? h.hash({ version:p.version, instructions:p.instructions, review:p.review, assessment:p.assessmentVersion, components:p.components, prompt:spec.prompt, reviewer:spec.reviewer, ...(weighted ? {ensembleUnits:2} : {}) }) : (planProtocol || (spec.prompt ? h.hash({ prompt:spec.prompt, reviewer:spec.reviewer }) : s.profile_hash)) };
   }
   function parent(ctx, kind) {
     if (ctx.costOperation) return { operation: ctx.costOperation, stage: ctx.costStage || kind };
@@ -95,7 +104,28 @@ function create(h) {
         passes = historical ? (components || p.components).filter((c) => !c.reused_from).length
           : p.components.filter((c) => !h.cachedComponent(s,c)).length;
       }
-      let units = scanLoc(id, !historical && stage === 'review', stage === 'discovery', historical);
+      let units, productionLoc, scopeLoc;
+      if (historical && stage === 'plan') {
+        const saved = db().prepare("SELECT estimate_json FROM cost_stages WHERE operation=? AND stage='plan'").get(operation);
+        const savedEst = saved && JSON.parse(saved.estimate_json);
+        if (savedEst && Number.isFinite(savedEst.units)) {
+          units = savedEst.units;
+          productionLoc = Number.isFinite(savedEst.productionLoc) ? savedEst.productionLoc : units;
+          scopeLoc = Number.isFinite(savedEst.scopeLoc) ? savedEst.scopeLoc : units;
+        } else {
+          const plan = s.plan_json ? JSON.parse(s.plan_json) : null;
+          const mutated = Boolean(plan?.include?.length || plan?.exclude?.length)
+            || !!db().prepare("SELECT 1 FROM files WHERE scan_id=? AND reason LIKE 'plan:%' LIMIT 1").get(id);
+          if (mutated) {
+            const error = Error(`pre-plan inventory scope unavailable for ${operation}`);
+            error.code = 'COST_PLAN_SCOPE_UNAVAILABLE';
+            throw error;
+          }
+          units = scanLoc(id, false, false, true);
+        }
+      } else {
+        units = scanLoc(id, !historical && stage === 'review', stage === 'discovery', historical);
+      }
       if (ensemble && stage === 'review' && units) {
         // Before discovery a benchmark has no chunk plan. Reserve all perspectives.
         const plan = s.plan_json && JSON.parse(s.plan_json), coverage = Number(!!p.review);
@@ -115,8 +145,17 @@ function create(h) {
       let workload = `${Math.round(units)} scoped source LOC × ${Number.isInteger(passes) ? passes : passes.toFixed(2)+' weighted'} pass(es)`;
       if (stage === 'assessment') {
         const counts = db().prepare("SELECT COUNT(*) n FROM perf_details WHERE scan_id=? AND (? OR state!='done')").get(id,+historical).n;
-        // Candidate density uses only completed comparable repository scans.
-        const density = db().prepare(`SELECT s.*,(SELECT COUNT(*) FROM perf_details WHERE scan_id=s.id) candidates FROM scans s
+        // Candidate density uses only completed comparable repository scans,
+        // counting only candidates from files included in the historical LOC denominator.
+        const hasFindingPaths = db().prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='findings'").get()
+          && db().prepare('PRAGMA table_info(perf_details)').all().some((c) => c.name === 'finding_id');
+        const candidateCountSql = hasFindingPaths
+          ? `SELECT COUNT(*) FROM perf_details pd
+              JOIN findings fnd ON fnd.id=pd.finding_id
+              JOIN files fl ON fl.scan_id=pd.scan_id AND fl.path=fnd.path
+              WHERE pd.scan_id=s.id AND fl.state NOT IN ('unchanged','excluded')`
+          : 'SELECT COUNT(*) FROM perf_details WHERE scan_id=s.id';
+        const density = db().prepare(`SELECT s.*,(${candidateCountSql}) candidates FROM scans s
           WHERE s.status='done' AND s.kind='scan' AND s.id!=? AND s.id IN (SELECT scan_id FROM perf_scans)`).all(id)
           .filter((old) => C.signature(scanMeta(old,'assessment')) === C.signature(meta))
           .flatMap((old) => {
@@ -127,7 +166,9 @@ function create(h) {
         units = historical ? counts : counts + scanLoc(id,true) * rate;
         workload = `${units.toFixed(1)} forecast candidates (${counts} queued; ${density.length ? 'historical' : 'bundled'} candidate density)`;
       } else units *= passes;
-      return { operation, ...meta, units, workload, productionLoc:scanLoc(id,false,stage === 'discovery',historical), scopeLoc:scanLoc(id,false,true,historical), passes };
+      return { operation, ...meta, units, workload,
+        productionLoc: productionLoc ?? scanLoc(id,false,stage === 'discovery',historical),
+        scopeLoc: scopeLoc ?? scanLoc(id,false,true,historical), passes };
     }
     if (operation.startsWith('triage-')) {
       const r = db().prepare('SELECT * FROM triage_runs WHERE id=?').get(id);
@@ -204,7 +245,6 @@ function create(h) {
       (SELECT COUNT(*) FROM submission_receipts r JOIN submission_sessions s ON s.id=r.session_id WHERE s.stage='verification') v,
       (SELECT COUNT(*) FROM perf_benchmarks WHERE status IN ('awaiting-decision','done')) b`).get()]);
     if (version === harvestVersion) return;
-    harvestVersion=version;
     d.exec(`DELETE FROM cost_observations WHERE operation IN
       (SELECT 'calibration-' || id FROM calibrations WHERE status!='done'
        UNION SELECT 'init-' || init_id FROM calibrations WHERE status='abandoned' AND init_id IS NOT NULL)`);
@@ -227,7 +267,12 @@ function create(h) {
           desc.sampleOnly=at.operation !== desc.operation; desc.parentOperation=at.operation; desc.parentStage=at.stage;
           entries.push({ desc,rows });
         }
-        catch { /* Missing historical Git blobs cannot supply a LOC denominator. */ }
+        catch (e) {
+          if (e.code === 'COST_PLAN_SCOPE_UNAVAILABLE') {
+            d.prepare("DELETE FROM cost_observations WHERE operation=? AND stage='plan'").run(`scan-${s.id}`);
+          }
+          /* Missing historical Git blobs or mutated pre-plan scope cannot supply a LOC denominator. */
+        }
       }
     }
     }
@@ -243,9 +288,53 @@ function create(h) {
         entries.push({desc,rows});
       }
     }
+    const sessionCols = new Set(d.prepare('PRAGMA table_info(submission_sessions)').all().map((c) => c.name));
+    const hasSessionOwner = sessionCols.has('owner') && sessionCols.has('repository');
+    const agentCols = new Set(d.prepare('PRAGMA table_info(agent_runs)').all().map((c) => c.name));
+    const hasAgentSession = agentCols.has('submission_session_id');
     for (const r of d.prepare("SELECT * FROM triage_runs WHERE status='done'").all()) {
-      const rows=[...d.prepare('SELECT * FROM agent_runs WHERE triage_run_id=?').all(r.id), ...(h.workflowTriageRows ? h.workflowTriageRows(r) : [])];
-      if (rows.length) entries.push({ desc:descriptor(`triage-${r.id}`,'triage',true), rows });
+      const agentRows = d.prepare('SELECT * FROM agent_runs WHERE triage_run_id=?').all(r.id);
+      const workflowRows = h.workflowTriageRows ? h.workflowTriageRows(r) : [];
+      const rows = [...agentRows, ...workflowRows];
+      if (!rows.length) continue;
+      let missingSessions = 0;
+      const acceptedSessions = hasSessionOwner
+        ? d.prepare(`SELECT DISTINCT s.id, s.repository, s.owner FROM submission_sessions s
+            JOIN submission_receipts rc ON rc.session_id=s.id
+            WHERE s.operation=? AND s.stage='triage'`).all(`triage-${r.id}`)
+        : d.prepare(`SELECT DISTINCT s.id FROM submission_sessions s
+            JOIN submission_receipts rc ON rc.session_id=s.id
+            WHERE s.operation=? AND s.stage='triage'`).all(`triage-${r.id}`);
+      const headlessSessions = new Set(hasAgentSession ? agentRows.map((a) => a.submission_session_id).filter(Boolean) : []);
+      const nativeSessions = acceptedSessions.filter((s) => !headlessSessions.has(s.id));
+      if (nativeSessions.length) {
+        const byId = new Map(nativeSessions.map((s) => [s.id, s]));
+        const byMarker = new Map();
+        for (const s of nativeSessions) {
+          if (s.repository && s.owner) {
+            byMarker.set(COST_WORKFLOW.triageMarker(s.repository, h.stateDir(), s.id, s.owner), s.id);
+          }
+        }
+        const covered = new Set();
+        for (const wr of workflowRows) {
+          if (wr.session_id && byId.has(wr.session_id)) { covered.add(wr.session_id); continue; }
+          if (!wr.path) continue;
+          const task = COST_WORKFLOW.task(wr.path);
+          const marker = COST_WORKFLOW.readTriageMarker(task);
+          if (marker && byMarker.size) {
+            const sid = byMarker.get(marker);
+            if (sid) covered.add(sid);
+            continue;
+          }
+          const m = task.match(NATIVE_SUBMIT_RE);
+          if (m) {
+            const sid = unshw(m[3]), owner = unshw(m[4]);
+            if (byId.has(sid) && (!hasSessionOwner || byId.get(sid).owner === owner)) covered.add(sid);
+          }
+        }
+        missingSessions = nativeSessions.length - covered.size;
+      }
+      entries.push({ desc:descriptor(`triage-${r.id}`,'triage',true), rows, missingSessions });
     }
     for (const [operation,job] of jobs) {
       const id=Number(operation.match(/^perf-benchmark-(\d+)/)?.[1] || operation.split('-').at(-1));
@@ -270,8 +359,8 @@ function create(h) {
       }
       else if (sessions.length && !complete) d.prepare("DELETE FROM cost_observations WHERE operation=? AND stage='verification'").run(stage.operation);
     }
-    for (const { desc, rows } of entries) {
-      const usage = { input:0,output:0,cacheRead:0,cacheWrite:0 }; let missing=0,usd=0;
+    for (const { desc, rows, missingSessions = 0 } of entries) {
+      const usage = { input:0,output:0,cacheRead:0,cacheWrite:0 }; let missing=missingSessions,usd=0;
       for (const r of rows) {
         if (r.input_tokens === null || r.output_tokens === null || r.usd === null) missing++;
         usage.input+=r.input_tokens||0; usage.output+=r.output_tokens||0; usage.cacheRead+=r.cache_read||0; usage.cacheWrite+=r.cache_write||0; usd+=r.usd||0;
@@ -280,9 +369,21 @@ function create(h) {
         const s=getScan(Number(desc.operation.slice(5)));
         if (s.cal_id) { const cal=d.prepare('SELECT * FROM calibrations WHERE id=?').get(s.cal_id); desc.effort=cal?.effort; desc.protocol=JSON.parse(s.options_json).costProtocol || `legacy-cal:${s.profile_hash}`; }
       }
+      const sig = C.signature(desc);
+      if (desc.stage === 'triage') {
+        if (missing === 0) {
+          desc.triageReconciled = true;
+        } else {
+          const prev = d.prepare('SELECT signature,units,usd,missing,payload_json FROM cost_observations WHERE operation=? AND stage=?').get(desc.operation, desc.stage);
+          let prevReconciled = false;
+          try { prevReconciled = !!(prev?.payload_json && JSON.parse(prev.payload_json)?.triageReconciled); } catch {}
+          if (prev && prev.missing === 0 && prevReconciled && prev.signature === sig && prev.units === desc.units && Number.isFinite(prev.usd)) continue;
+        }
+      }
       d.prepare(`INSERT OR REPLACE INTO cost_observations(operation,stage,signature,units,usage_json,usd,missing,ended,production_loc,started,sample_only,payload_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(desc.operation,desc.stage,C.signature(desc),desc.units,JSON.stringify(usage),usd,missing,rows.map((r) => r.ended || r.started).sort().at(-1),desc.productionLoc ?? null,rows.map((r) => r.started).filter(Boolean).sort()[0] || rows[0].ended,+!!desc.sampleOnly,JSON.stringify(desc));
+        .run(desc.operation,desc.stage,sig,desc.units,JSON.stringify(usage),usd,missing,rows.map((r) => r.ended || r.started).sort().at(-1),desc.productionLoc ?? null,rows.map((r) => r.started).filter(Boolean).sort()[0] || rows[0].ended,+!!desc.sampleOnly,JSON.stringify(desc));
     }
+    harvestVersion=version;
   }
   function ensure(operation, stage, { flag, start = true, desc } = {}) {
     if (flag !== undefined) config(operation,flag);

@@ -522,3 +522,353 @@ test('alternatives replay uses admission units while subsequent estimates learn 
   assert.equal(result.rows[0].approval,true);
   assert.equal(result.rows[1].forecast,8);
 });
+
+test('plan history uses saved admission units across planner exclusions/inclusions and handles mutated legacy scans separately', t => {
+  const {d,h}=contextFixture();
+  t.after(()=>d.close());
+  d.exec(`DROP TABLE agent_runs;
+    CREATE TABLE agent_runs(id INTEGER,scan_id INTEGER,kind TEXT,input_tokens INTEGER,output_tokens INTEGER,cache_read INTEGER,cache_write INTEGER,usd REAL,started TEXT,ended TEXT,cost_operation TEXT);
+    ALTER TABLE scans ADD COLUMN options_json TEXT;
+    ALTER TABLE scans ADD COLUMN profile_hash TEXT;
+    ALTER TABLE scans ADD COLUMN plan_json TEXT;`);
+  const lines = (n) => Array.from({length:n},(_,i)=>`line ${i}`).join('\n')+'\n';
+  const blobs = { b100: lines(100), b900: lines(900) };
+  h.catBlob = (sha) => blobs[sha];
+  h.getScan = (id) => d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+  const context = require('../bin/lib/cost-context').create(h);
+
+  // Scan 1: admitted with 1000 LOC (100 + 900); planner excludes 90% leaving 100 LOC.
+  d.exec(`INSERT INTO scans VALUES(1,'active','scan',NULL,'{"model":"m"}','p',NULL);
+    INSERT INTO files VALUES(1,'src/keep.js','b100','pending',NULL,NULL,'[]'),(1,'src/drop.js','b900','pending',NULL,NULL,'[]');`);
+  const admitted1 = context.ensure('scan-1','plan',{flag:'off'});
+  assert.equal(admitted1.units, 1000);
+  d.prepare("UPDATE files SET state='excluded', reason='plan: generated' WHERE scan_id=1 AND path='src/drop.js'").run();
+  d.prepare("UPDATE scans SET status='done', plan_json=? WHERE id=1").run(JSON.stringify({exclude:[{glob:'src/drop.js'}]}));
+  d.exec("INSERT INTO agent_runs VALUES(1,1,'plan',100,50,0,0,10,'2026-01-01','2026-01-02',NULL)");
+
+  // Scan 2: admitted with 1000 LOC; planner excludes 100% leaving 0 LOC.
+  d.exec(`INSERT INTO scans VALUES(2,'active','scan',NULL,'{"model":"m"}','p',NULL);
+    INSERT INTO files VALUES(2,'src/keep.js','b100','pending',NULL,NULL,'[]'),(2,'src/drop.js','b900','pending',NULL,NULL,'[]');`);
+  assert.equal(context.ensure('scan-2','plan',{flag:'off'}).units, 1000);
+  d.prepare("UPDATE files SET state='excluded', reason='plan: all' WHERE scan_id=2").run();
+  d.prepare("UPDATE scans SET status='done', plan_json=? WHERE id=2").run(JSON.stringify({exclude:[{glob:'src/**'}]}));
+  d.exec("INSERT INTO agent_runs VALUES(2,2,'plan',100,50,0,0,6,'2026-01-03','2026-01-04',NULL)");
+
+  // Scan 3: admitted with 100 LOC; planner includes an extra 900 LOC file.
+  d.exec(`INSERT INTO scans VALUES(3,'active','scan',NULL,'{"model":"m"}','p',NULL);
+    INSERT INTO files VALUES(3,'src/keep.js','b100','pending',NULL,NULL,'[]'),(3,'src/extra.js','b900','excluded','test',NULL,'[]');`);
+  assert.equal(context.ensure('scan-3','plan',{flag:'off'}).units, 100);
+  d.prepare("UPDATE files SET state='reviewed', reason=NULL WHERE scan_id=3 AND path='src/extra.js'").run();
+  d.prepare("UPDATE scans SET status='done', plan_json=? WHERE id=3").run(JSON.stringify({include:[{glob:'src/extra.js'}]}));
+  d.exec("INSERT INTO agent_runs VALUES(3,3,'plan',10,5,0,0,1,'2026-01-05','2026-01-06',NULL)");
+
+  // Scan 4: older scan with NO cost_stages row and planner exclusions + pre-existing stale observation.
+  d.prepare("INSERT INTO scans VALUES(4,'done','scan',NULL,'{\"model\":\"m\"}','p',?)").run(JSON.stringify({exclude:[{glob:'src/drop.js'}]}));
+  d.exec(`INSERT INTO files VALUES(4,'src/keep.js','b100','reviewed',NULL,NULL,'[]'),(4,'src/drop.js','b900','excluded','plan: generated',NULL,'[]');
+    INSERT INTO agent_runs VALUES(4,4,'plan',100,50,0,0,99,'2026-01-07','2026-01-08',NULL);
+    INSERT INTO cost_observations(operation,stage,signature,units,usage_json,usd,missing,ended) VALUES('scan-4','plan','stale',100,'{}',99,0,'2026-01-08');`);
+
+  // Scan 5: older scan with NO cost_stages row and an unmutated plan (no include/exclude).
+  d.prepare("INSERT INTO scans VALUES(5,'done','scan',NULL,'{\"model\":\"m\"}','p',?)").run(JSON.stringify({units:[{name:'core',globs:['src/**']}]}));
+  d.exec(`INSERT INTO files VALUES(5,'src/keep.js','b100','reviewed',NULL,NULL,'[]');
+    INSERT INTO agent_runs VALUES(5,5,'plan',10,5,0,0,0.8,'2026-01-09','2026-01-10',NULL);`);
+
+  context.harvest();
+  const byOp = new Map(context.observations().map((r) => [r.operation, r]));
+  assert.equal(byOp.get('scan-1').units, 1000);
+  assert.equal(byOp.get('scan-1').usd, 10);
+  assert.equal(byOp.get('scan-2').units, 1000);
+  assert.equal(byOp.get('scan-2').usd, 6);
+  assert.equal(byOp.get('scan-3').units, 100);
+  assert.equal(byOp.get('scan-3').usd, 1);
+  assert.equal(byOp.has('scan-4'), false);
+  assert.equal(byOp.get('scan-5').units, 100);
+  assert.equal(byOp.get('scan-5').usd, 0.8);
+
+  // Forecast for a fresh 1000 LOC scan uses rates [0.01, 0.006, 0.01, 0.008] -> median 0.009 -> $9 (not inflated by scan-1/scan-4).
+  d.exec(`INSERT INTO scans VALUES(6,'active','scan',NULL,'{"model":"m"}','p',NULL);
+    INSERT INTO files VALUES(6,'src/keep.js','b100','pending',NULL,NULL,'[]'),(6,'src/drop.js','b900','pending',NULL,NULL,'[]');`);
+  const next = context.forecast(context.descriptor('scan-6','plan'));
+  assert.equal(next.observations, 4);
+  assert.ok(Math.abs(next.usd - 9) < 1e-9, `expected $9, got ${next.usd}`);
+
+  // Read-only shared store with legacy pre-fix plan signature is not matched.
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'cost-plan-shared-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const dir = path.join(root,'other'); fs.mkdirSync(dir);
+  const store = new DatabaseSync(path.join(dir,'codescan.db'));
+  t.after(()=>store.close());
+  store.exec('CREATE TABLE cost_observations(signature TEXT,units REAL,usage_json TEXT,usd REAL,missing INTEGER,ended TEXT)');
+  const legacySig = C.signature({stage:'plan',model:'other-model',runner:'codex',effort:null,mode:'bug',strategy:null,protocol:'p'});
+  store.prepare("INSERT INTO cost_observations VALUES(?,10,?,100,0,'2026-01')").run(legacySig,JSON.stringify({input:1,output:1,cacheRead:0,cacheWrite:0}));
+  h.cacheRoots = () => [root];
+  d.exec(`INSERT INTO scans VALUES(7,'active','scan',NULL,'{"model":"other-model"}','p',NULL);
+    INSERT INTO files VALUES(7,'src/keep.js','b100','pending',NULL,NULL,'[]');`);
+  const freshCtx = require('../bin/lib/cost-context').create(h);
+  assert.equal(freshCtx.forecast(freshCtx.descriptor('scan-7','plan')).observations, 0);
+});
+
+test('native triage harvest reconciles accepted sessions with transcripts and preserves complete history', t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const W = require('../bin/lib/cost-workflow');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'cost-triage-reconcile-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const repo = path.join(dir,'repo'), store = path.join(dir,'store');
+  const {d,h}=contextFixture();
+  t.after(()=>d.close());
+  d.exec(`DROP TABLE agent_runs;
+    CREATE TABLE agent_runs(id INTEGER,scan_id INTEGER,triage_run_id INTEGER,kind TEXT,input_tokens INTEGER,output_tokens INTEGER,cache_read INTEGER,cache_write INTEGER,usd REAL,started TEXT,ended TEXT,cost_operation TEXT,submission_session_id TEXT);
+    DROP TABLE triage_runs;
+    CREATE TABLE triage_runs(id INTEGER,status TEXT,model TEXT,runner TEXT,effort TEXT,group_size INTEGER,created TEXT);
+    CREATE TABLE triage_groups(run_id INTEGER,gid INTEGER,ids_json TEXT,state TEXT);
+    DROP TABLE submission_sessions;
+    CREATE TABLE submission_sessions(id TEXT,operation TEXT,stage TEXT,repository TEXT,owner TEXT);
+    DROP TABLE submission_receipts;
+    CREATE TABLE submission_receipts(id TEXT,session_id TEXT);`);
+  h.stateDir = () => store;
+  const writeTranscript = (name, header, input, output) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, [
+      {type:'user',message:{content:header}},
+      {type:'assistant',timestamp:'2026-01-01T00:00:00Z',message:{id:'m1',model:'claude-opus-5-5',usage:{input_tokens:input,output_tokens:output}}},
+    ].map(JSON.stringify).join('\n')+'\n');
+    return file;
+  };
+  const filesByRun = new Map();
+  h.workflowTriageRows = (run) => {
+    const files = (filesByRun.get(run.id) || []).filter((p) => fs.existsSync(p));
+    return W.rows(files.map((p) => ({path:p,created:run.created})), (_m, u) => (u.input_tokens + u.output_tokens) / 100).map((r) => ({...r,kind:'triage'}));
+  };
+  const context = require('../bin/lib/cost-context').create(h);
+
+  // Run 1: two accepted native sessions, both transcripts present initially.
+  d.exec(`INSERT INTO triage_runs VALUES(1,'done','claude-opus-5-5','claude',NULL,2,'2026-01-01');
+    INSERT INTO triage_groups VALUES(1,1,'[1,2]','done'),(1,2,'[3,4]','done');`);
+  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s1','triage-1','triage',repo,'owner-1');
+  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s2','triage-1','triage',repo,'owner-2');
+  d.exec("INSERT INTO submission_receipts VALUES('r1','s1'),('r2','s2')");
+  const t1 = writeTranscript('t1.jsonl', W.triageMarker(repo, store, 's1', 'owner-1') + '\ntriage group 1', 100, 100);
+  const t2 = writeTranscript('t2.jsonl', W.triageMarker(repo, store, 's2', 'owner-2') + '\ntriage group 2', 200, 100);
+  filesByRun.set(1, [t1, t2]);
+
+  context.harvest();
+  const obs1 = context.observations().find((r) => r.operation === 'triage-1');
+  assert.equal(obs1.missing, 0);
+  assert.equal(obs1.units, 4);
+  assert.equal(obs1.usd, 5);
+
+  // Delete s2's transcript and trigger a fresh harvest via another completed run.
+  fs.unlinkSync(t2);
+
+  // Run 2: two accepted native sessions; TWO transcripts exist for s3, ZERO for s4.
+  d.exec(`INSERT INTO triage_runs VALUES(2,'done','claude-opus-5-5','claude',NULL,2,'2026-01-02');
+    INSERT INTO triage_groups VALUES(2,1,'[5,6]','done'),(2,2,'[7,8]','done');`);
+  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s3','triage-2','triage',repo,'owner-3');
+  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s4','triage-2','triage',repo,'owner-4');
+  d.exec("INSERT INTO submission_receipts VALUES('r3','s3'),('r4','s4')");
+  const t3a = writeTranscript('t3a.jsonl', W.triageMarker(repo, store, 's3', 'owner-3') + '\ntriage attempt 1', 100, 0);
+  const t3b = writeTranscript('t3b.jsonl', W.triageMarker(repo, store, 's3', 'owner-3') + '\ntriage attempt 2', 100, 0);
+  filesByRun.set(2, [t3a, t3b]);
+
+  // Run 3: pre-marker legacy validated-submit transcript format still satisfies coverage.
+  d.exec(`INSERT INTO triage_runs VALUES(3,'done','claude-opus-5-5','claude',NULL,2,'2026-01-03');
+    INSERT INTO triage_groups VALUES(3,1,'[9,10]','done');`);
+  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s5','triage-3','triage',repo,'owner-5');
+  d.exec("INSERT INTO submission_receipts VALUES('r5','s5')");
+  const t5 = writeTranscript('t5.jsonl', `BUGSCAN_HOME='${store}' node '/cli' -C '${repo}' 'auto-triage' 'validated-submit' 's5' '--owner' 'owner-5'`, 100, 100);
+  filesByRun.set(3, [t5]);
+
+  context.harvest();
+  const byOp = new Map(context.observations().map((r) => [r.operation, r]));
+  // Run 1's earlier complete history is preserved instead of replaced by the partial surviving row.
+  assert.equal(byOp.get('triage-1').missing, 0);
+  assert.equal(byOp.get('triage-1').usd, 5);
+  // Run 2 has missing = 1 (s4 uncovered despite two transcripts for s3), so it cannot qualify for estimates.
+  assert.equal(byOp.get('triage-2').missing, 1);
+  assert.equal(byOp.get('triage-2').usd, 2);
+  // Run 3's legacy validated-submit transcript covers s5 cleanly.
+  assert.equal(byOp.get('triage-3').missing, 0);
+  assert.equal(byOp.get('triage-3').usd, 2);
+  const est = C.estimate(context.descriptor('triage-2','triage',true), [byOp.get('triage-2')], [], price);
+  assert.equal(est.observations, 0);
+  assert.equal(est.missingObservations, 1);
+
+  // Run 4: a pre-fix poisoned observation (missing=0 without triageReconciled in payload_json)
+  // is corrected to missing=1 on upgrade re-harvest when an accepted native session is uncovered.
+  d.exec(`INSERT INTO triage_runs VALUES(4,'done','claude-opus-5-5','claude',NULL,2,'2026-01-04');
+    INSERT INTO triage_groups VALUES(4,1,'[11,12]','done'),(4,2,'[13,14]','done');`);
+  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s6','triage-4','triage',repo,'owner-6');
+  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s7','triage-4','triage',repo,'owner-7');
+  d.exec("INSERT INTO submission_receipts VALUES('r6','s6'),('r7','s7')");
+  const t6 = writeTranscript('t6.jsonl', W.triageMarker(repo, store, 's6', 'owner-6') + '\ntriage group 1', 100, 100);
+  filesByRun.set(4, [t6]);
+  const desc4 = context.descriptor('triage-4','triage',true);
+  d.prepare(`INSERT INTO cost_observations(operation,stage,signature,units,usage_json,usd,missing,ended,payload_json) VALUES(?,?,?,?,?,?,?,?,?)`)
+    .run('triage-4','triage',C.signature(desc4),desc4.units,JSON.stringify({input:100,output:100,cacheRead:0,cacheWrite:0}),2,0,'2026-01-04',JSON.stringify(desc4));
+  context.harvest();
+  const obs4 = context.observations().find((r) => r.operation === 'triage-4');
+  assert.equal(obs4.missing, 1);
+
+  // Minimal schema without submission_sessions.owner/repository still matches modern marker-bearing transcripts via validated-submit.
+  const min = contextFixture();
+  t.after(()=>min.d.close());
+  min.d.exec(`DROP TABLE agent_runs;
+    CREATE TABLE agent_runs(id INTEGER,scan_id INTEGER,triage_run_id INTEGER,kind TEXT,input_tokens INTEGER,output_tokens INTEGER,cache_read INTEGER,cache_write INTEGER,usd REAL,started TEXT,ended TEXT,cost_operation TEXT);
+    DROP TABLE triage_runs;
+    CREATE TABLE triage_runs(id INTEGER,status TEXT,model TEXT,runner TEXT,effort TEXT,group_size INTEGER,created TEXT);
+    CREATE TABLE triage_groups(run_id INTEGER,gid INTEGER,ids_json TEXT,state TEXT);
+    INSERT INTO triage_runs VALUES(1,'done','claude-opus-5-5','claude',NULL,2,'2026-01-01');
+    INSERT INTO triage_groups VALUES(1,1,'[1,2]','done');
+    INSERT INTO submission_sessions VALUES('s-min','triage-1','triage');
+    INSERT INTO submission_receipts VALUES('r-min','s-min');`);
+  const tMin = writeTranscript('t-min.jsonl', `${W.triageMarker(repo, store, 's-min', 'owner-min')}\nSubmit through BUGSCAN_HOME='${store}' node '/cli' -C '${repo}' 'auto-triage' 'validated-submit' 's-min' '--owner' 'owner-min'`, 100, 100);
+  min.h.stateDir = () => store;
+  min.h.workflowTriageRows = (run) => W.rows([{path:tMin,created:run.created}], (_m, u) => (u.input_tokens + u.output_tokens) / 100).map((r) => ({...r,kind:'triage'}));
+  const minCtx = require('../bin/lib/cost-context').create(min.h);
+  minCtx.harvest();
+  assert.equal(minCtx.observations().find((r) => r.operation === 'triage-1').missing, 0);
+});
+
+test('partial performance rescan density counts only findings from reviewed LOC files while keeping queued counts intact', t => {
+  const {d,h}=contextFixture();
+  t.after(()=>d.close());
+  d.exec(`ALTER TABLE scans ADD COLUMN options_json TEXT;
+    ALTER TABLE scans ADD COLUMN profile_hash TEXT;
+    CREATE TABLE perf_scans(scan_id INTEGER,discovery_state TEXT);
+    CREATE TABLE findings(id INTEGER PRIMARY KEY,path TEXT);
+    CREATE TABLE perf_details(finding_id INTEGER,scan_id INTEGER,state TEXT);`);
+  h.getScan = (id) => d.prepare('SELECT * FROM scans WHERE id=?').get(id);
+  h.scanSpec = () => ({model:'m',runner:'codex',performance:{strategy:'bidirectional'}});
+  const context = require('../bin/lib/cost-context').create(h);
+
+  // Findings: id 1 in src/a (2 LOC), ids 2 & 3 in src/b (4 LOC).
+  d.exec(`INSERT INTO findings VALUES(1,'src/a'),(2,'src/b'),(3,'src/b');
+    INSERT INTO scans VALUES(1,'done','scan',NULL,'{}','p'),(2,'done','scan',NULL,'{}','p'),(3,'active','scan',NULL,'{}','p');
+    INSERT INTO perf_scans VALUES(1,'done'),(2,'done'),(3,'done');
+    -- Scan 1: full scan (6 LOC, 3 findings -> 0.5/LOC)
+    INSERT INTO files VALUES(1,'src/a','a','reviewed',NULL,NULL,'[]'),(1,'src/b','b','reviewed',NULL,NULL,'[]');
+    INSERT INTO perf_details VALUES(1,1,'done'),(2,1,'done'),(3,1,'done');
+    -- Scan 2: partial rescan (--force-path src/a): src/a reviewed (2 LOC, 1 finding), src/b unchanged (2 reused findings copied to perf_details)
+    INSERT INTO files VALUES(2,'src/a','a','reviewed',NULL,NULL,'[]'),(2,'src/b','b','unchanged',NULL,NULL,'[]');
+    INSERT INTO perf_details VALUES(1,2,'done'),(2,2,'done'),(3,2,'done');
+    -- Scan 3: active scan with 4 pending LOC (src/b) and 1 already-queued pending detail
+    INSERT INTO files VALUES(3,'src/a','a','unchanged',NULL,NULL,'[]'),(3,'src/b','b','pending',NULL,NULL,'[]');
+    INSERT INTO perf_details VALUES(1,3,'pending');`);
+
+  // Pooled density = (3 + 1) / (6 + 2) = 0.5 candidates/LOC; Scan 3 forecast = 1 queued + 4 * 0.5 = 3.0.
+  const est = context.descriptor('scan-3','assessment');
+  assert.equal(est.units, 3);
+  assert.match(est.workload, /1 queued; historical candidate density/);
+
+  // Even when only the partial rescan (Scan 2) is in history, density stays 1/2 = 0.5 (not 3/2 = 1.5).
+  d.exec("UPDATE scans SET status='deleted' WHERE id=1");
+  const estPartialOnly = context.descriptor('scan-3','assessment');
+  assert.equal(estPartialOnly.units, 3);
+});
+
+test('benchmark replay includes zero-candidate prior trials in assessment density', () => {
+  const assess = (op, units, loc = 1000) => ({
+    operation: op, stage: 'assessment', model: 'm', runner: 'codex', effort: null,
+    mode: 'perf', strategy: 'bidirectional', protocol: 'p1',
+    units, productionLoc: loc, scopeLoc: loc, passes: 1,
+  });
+  const bench = (op, candidates, usd, started, ended) => ({
+    operation: op, stage: 'benchmark',
+    signature: C.signature({stage:'benchmark',model:null,runner:null,effort:null,mode:'bug',strategy:null,protocol:null}),
+    units: candidates.reduce((n,c) => n + c.units, 0),
+    usage_json: JSON.stringify({input:10,output:10,cacheRead:0,cacheWrite:0}),
+    usd, missing: 0, started, ended, sample_only: 0,
+    payload_json: JSON.stringify({operation:op,stage:'benchmark',candidates}),
+  });
+
+  // Zero-only history: Round 1 reviewed 1000 LOC and found 0 candidates (no standalone assessment observation).
+  const r1Zero = bench('perf-benchmark-1-round-1', [assess('scan-1', 0, 1000)], 5, '2026-01-01', '2026-01-02');
+  const r2Zero = bench('perf-benchmark-1-round-2', [assess('scan-2', 0, 1000)], 5, '2026-01-03', '2026-01-04');
+  const zeroReplay = C.replay([r1Zero, r2Zero], price);
+  assert.ok(zeroReplay.rows[0].forecast > 0, 'first round falls back to empirical rate');
+  assert.equal(zeroReplay.rows[1].forecast, 0, 'second round uses 0/1000 historical density instead of bundled rate');
+
+  // Mixed history: Round 1 has scan-1 (0 candidates, 1000 LOC) + scan-2 (2 candidates, 1000 LOC, $4 standalone).
+  const s2Standalone = {
+    operation: 'scan-2', stage: 'assessment', signature: C.signature(assess('scan-2', 2, 1000)),
+    units: 2, production_loc: 1000, usage_json: JSON.stringify({input:100,output:100,cacheRead:0,cacheWrite:0}),
+    usd: 4, missing: 0, started: '2026-01-01', ended: '2026-01-02', sample_only: 1,
+  };
+  const r1Mixed = bench('perf-benchmark-2-round-1', [assess('scan-1', 0, 1000), assess('scan-2', 2, 1000)], 10, '2026-01-01', '2026-01-02');
+  const r2Mixed = bench('perf-benchmark-2-round-2', [assess('scan-3', 0, 1000)], 5, '2026-01-03', '2026-01-04');
+  const mixedReplay = C.replay([s2Standalone, r1Mixed, r2Mixed], price);
+  // Density = (2 + 0) / (1000 + 1000) = 0.001; forecast for 1000 LOC = 1 candidate * ($4 / 2) = $2 (not $4).
+  assert.equal(mixedReplay.rows[1].forecast, 2);
+
+  // Deduplication: repeating the same zero-candidate trial in another benchmark payload counts it once.
+  const r1Dup = bench('perf-benchmark-2', [assess('scan-1', 0, 1000)], 10, '2026-01-01', '2026-01-02');
+  const dupReplay = C.replay([s2Standalone, r1Mixed, r1Dup, r2Mixed], price);
+  assert.equal(dupReplay.rows.find((r) => r.operation === 'perf-benchmark-2-round-2').forecast, 2);
+
+  // Missing usage on a positive trial in Round 1 must not drop it while keeping the zero-candidate trial
+  // (which would asymmetrically bias density to 0); both trials contribute to density symmetrically.
+  const s2Missing = { ...s2Standalone, missing: 1, usd: null };
+  const r1Missing = { ...r1Mixed, missing: 1 };
+  const r2AfterMissing = bench('perf-benchmark-3-round-2', [assess('scan-4', 0, 1000)], 5, '2026-01-03', '2026-01-04');
+  const missingRoundReplay = C.replay([s2Missing, r1Missing, r2AfterMissing], price);
+  // Density is (2 + 0) / (1000 + 1000) = 0.001 -> 1 candidate priced with bundled prior (strictly > 0, not biased to $0).
+  const expectedUnit = C.estimate(assess('scan-4', 1, 1000), [], [], price).usd;
+  assert.ok(Math.abs(missingRoundReplay.rows[0].forecast - expectedUnit) < 1e-9);
+});
+
+test('harvest does not poison harvestVersion when a transient error aborts harvesting', t => {
+  const {d,h}=contextFixture();
+  t.after(()=>d.close());
+  d.exec("CREATE TABLE stage_jobs(id INTEGER,status TEXT); INSERT INTO stage_jobs VALUES(1,'completed')");
+  let attempts = 0;
+  h.jobDescriptor = () => {
+    attempts++;
+    if (attempts === 1) throw Error('transient SQLITE_BUSY');
+    return {...desc,operation:'job-1',stage:'triage',units:2};
+  };
+  h.jobRows = (_id, stage) => stage === 'triage'
+    ? [{input_tokens:10,output_tokens:20,usd:3,started:'2026-01',ended:'2026-01'}] : [];
+  const context = require('../bin/lib/cost-context').create(h);
+  assert.throws(() => context.harvest(), /transient SQLITE_BUSY/);
+  assert.equal(context.observations().length, 0);
+  // Retry in the same process with identical table counts must re-run harvest and persist observations.
+  context.harvest();
+  assert.equal(attempts, 2);
+  assert.equal(context.observations().length, 1);
+  assert.equal(context.observations()[0].usd, 3);
+  // Subsequent call with unchanged state is now properly memoized.
+  context.harvest();
+  assert.equal(attempts, 2);
+});
+
+test('summarizeAttempts scopes retry deduplication by operation, stage, kind, and run', () => {
+  const base = {scan_id:1,unit:'7',ok:1,input_tokens:10,output_tokens:10,cache_read:0,cache_write:0,usd_source:'reported'};
+  const distinctStages = [
+    {...base,cost_operation:'scan-1',cost_stage:'review',kind:'review',usd:2},
+    {...base,cost_operation:'scan-1',cost_stage:'assessment',kind:'assessment',usd:3},
+    {...base,cost_operation:'job-1',cost_stage:'review',kind:'review',usd:4},
+    {...base,cost_operation:'job-1',cost_stage:'alternatives',kind:'alternatives',usd:5},
+  ];
+  const s1 = C.summarizeAttempts(distinctStages);
+  assert.equal(s1.usd, 14);
+  assert.equal(s1.retryUsd, 0);
+
+  const withRetries = [
+    ...distinctStages,
+    {...base,cost_operation:'scan-1',cost_stage:'assessment',kind:'assessment',usd:6},
+    {...base,cost_operation:'scan-1',cost_stage:'discovery',kind:'discovery-fix',unit:'0',usd:1},
+  ];
+  const s2 = C.summarizeAttempts(withRetries);
+  assert.equal(s2.usd, 21);
+  assert.equal(s2.retryUsd, 7);
+
+  // Legacy triage rows without cost_operation do not collide across triage runs.
+  const triageRows = [
+    {scan_id:null,triage_run_id:1,unit:'1',kind:'triage',ok:1,input_tokens:1,output_tokens:1,cache_read:0,cache_write:0,usd:2,usd_source:'reported'},
+    {scan_id:null,triage_run_id:2,unit:'1',kind:'triage',ok:1,input_tokens:1,output_tokens:1,cache_read:0,cache_write:0,usd:3,usd_source:'reported'},
+  ];
+  const s3 = C.summarizeAttempts(triageRows);
+  assert.equal(s3.usd, 5);
+  assert.equal(s3.retryUsd, 0);
+});
