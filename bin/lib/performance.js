@@ -580,7 +580,7 @@ function create(h) {
       const opts=JSON.parse(scan.options_json); opts.hotPaths=selection;
       db().prepare('UPDATE scans SET options_json=? WHERE id=?').run(JSON.stringify(opts),scan.id); return;
     }
-    const plan=JSON.parse(s.catalog_json), catalog=plan.areas || [];
+    const plan=catalogPlan(JSON.parse(s.catalog_json)), catalog=plan.areas;
     const ids=selectionIds(catalog,selection);
     if (!ids) throw Error('select catalog IDs with --hot-paths ID,ID|all');
     if (JSON.stringify(ids)===s.selected_json && s.discovery_state==='done') return;
@@ -588,8 +588,24 @@ function create(h) {
     if (s.candidate_started || h.hasClaimedChunks(scan.id) || db().prepare("SELECT 1 FROM files WHERE scan_id=? AND state IN ('reviewed','unchanged') LIMIT 1").get(scan.id)) throw Error('area selection is frozen after candidate detection begins; start a new run');
     const chosen=catalog.filter((a)=>ids.includes(a.id));
     const pathIds=new Set(chosen.flatMap((a)=>[...a.paths,...a.related_paths.map((r)=>r.path_id)]));
-    const nodes=new Set(plan.paths.filter((p)=>pathIds.has(p.id)).flatMap((p)=>p.nodes));
-    const selected={...plan,selected_area_ids:ids,targets:plan.targets.map((t)=>({...t,selected:t.selected !== false && (!catalog.length || nodes.has(t.id))}))};
+    const chosenPaths=plan.paths.filter((p)=>pathIds.has(p.id));
+    const nodes=new Set(chosenPaths.flatMap((p)=>p.nodes));
+    const nodeStrategies=new Map();
+    for (const p of chosenPaths) {
+      if (!p.discovery_source) continue;
+      for (const id of p.nodes) {
+        let strategies=nodeStrategies.get(id);
+        if (!strategies) { strategies=new Set(); nodeStrategies.set(id,strategies); }
+        strategies.add(p.discovery_source);
+      }
+    }
+    const selected={...plan,selected_area_ids:ids,targets:plan.targets.map((t)=>{
+      if (Array.isArray(t.origins)) {
+        const origins=t.origins.map((o)=>({...o,selected:o.selected !== false && (!catalog.length || Boolean(nodeStrategies.get(t.id)?.has(o.strategy)))}));
+        return {...t,origins,selected:t.selected !== false && origins.some((o)=>o.selected !== false)};
+      }
+      return {...t,selected:t.selected !== false && (!catalog.length || nodes.has(t.id))};
+    })};
     tx(()=>{
       if (!['active','stopped'].includes(getScan(scan.id).status)) throw Error('area selection is frozen for terminal scans; start a new run');
       db().prepare('UPDATE perf_scans SET selected_json=? WHERE scan_id=?').run(JSON.stringify(ids),scan.id);
@@ -601,7 +617,7 @@ function create(h) {
   function areas(scan) {
     const s=state(scan.id);
     if (!s) throw Error('not a performance scan');
-    const catalog=s.catalog_json ? JSON.parse(s.catalog_json) : scan.plan_json ? catalogPlan(JSON.parse(scan.plan_json)) : null;
+    const catalog=s.catalog_json ? catalogPlan(JSON.parse(s.catalog_json)) : scan.plan_json ? catalogPlan(JSON.parse(scan.plan_json)) : null;
     return {scan:scan.id,commit:scan.commit_sha,areas:catalog?.areas || [],selected_area_ids:s.selected_json ? JSON.parse(s.selected_json) : null,
       status:s.discovery_state,selection_required:s.discovery_state==='awaiting_selection',
       nextActions:s.discovery_state==='awaiting_selection' ? [{command:'resume',args:['--scan',String(scan.id),'--hot-paths','ID,ID|all']}] : []};
@@ -690,29 +706,62 @@ function create(h) {
     });
     return `== PERFORMANCE STARTING POINTS AND COMPLETE CALL PATHS ==\n${JSON.stringify({ targets, paths, areas:plan.areas || [], selected_area_ids:plan.selected_area_ids || null })}\n${sourceMirror(scan)}\n${SOURCE_ONLY}\nInspect complete owned files and other relevant code, always at pinned commit ${scan.commit_sha} (git show or pinned-source mirror). Submit only findings in files owned by this chunk. One finding per bottleneck. type=performance; severity=high|medium|low is potential impact, confidence is separate. Any fix suggestions go in provisional (an array); these have NOT been independently assessed.`;
   }
-  function recover(id) {
+  const CLAIM_LIVE_MS = 60 * 60 * 1000;
+  const RUNNER_ASSESSMENT_OWNER = /^(pid:\d+(?::(?:[a-f0-9]{20}|unknown))?):assessment:/;
+  const claimableDetail = `(state='pending' OR (state='reviewed' AND EXISTS (SELECT 1 FROM perf_trials t WHERE t.scan_id=perf_details.scan_id))) AND ${unarchived}`;
+  function recover(id, { keepClaimedSince } = {}) {
     if (!state(id)) initialize(getScan(id));
-    // Called only with the scan runner reservation, or after continue has established it is dead.
-    db().prepare("UPDATE perf_details SET state='pending',owner=NULL WHERE scan_id=? AND state IN ('failed','confirming','alternatives')").run(id);
-    if (state(id)?.discovery_state === 'running') db().prepare("UPDATE perf_scans SET discovery_state='pending' WHERE scan_id=?").run(id);
+    const d = db();
+    d.prepare("UPDATE perf_details SET state='pending',owner=NULL WHERE scan_id=? AND state='failed'").run(id);
+    if (d.prepare('SELECT 1 FROM perf_trials WHERE scan_id=?').get(id)) {
+      d.prepare(`UPDATE perf_details SET state='pending',owner=NULL WHERE scan_id=? AND state='reviewed' AND ${unarchived}`).run(id);
+    }
+    const scan = getScan(id);
+    if (keepClaimedSince === null || (keepClaimedSince === undefined && scan?.status === 'stopped')) {
+      d.prepare("UPDATE perf_details SET state='pending',owner=NULL WHERE scan_id=? AND state IN ('confirming','alternatives')").run(id);
+    } else {
+      const keepSince = keepClaimedSince ?? new Date(Date.now() - CLAIM_LIVE_MS).toISOString();
+      const rows = d.prepare("SELECT finding_id,owner,updated FROM perf_details WHERE scan_id=? AND state IN ('confirming','alternatives')").all(id);
+      for (const r of rows) {
+        const runnerMatch = typeof r.owner === 'string' ? r.owner.match(RUNNER_ASSESSMENT_OWNER) : null;
+        const stale = !r.owner || !r.updated || r.updated < keepSince;
+        const deadRunner = runnerMatch && (keepClaimedSince === undefined || (h.pidAlive && !h.pidAlive(runnerMatch[1])));
+        if (stale || deadRunner) {
+          d.prepare("UPDATE perf_details SET state='pending',owner=NULL WHERE scan_id=? AND finding_id=? AND state IN ('confirming','alternatives') AND owner IS ?").run(id, r.finding_id, r.owner);
+        }
+      }
+    }
+    if (state(id)?.discovery_state === 'running') d.prepare("UPDATE perf_scans SET discovery_state='pending' WHERE scan_id=?").run(id);
   }
   function claimAssessment(id, owner) {
-    if (!db().prepare(`SELECT 1 FROM perf_details WHERE scan_id=? AND state='pending' AND ${unarchived} LIMIT 1`).get(id)) return null;
+    if (!db().prepare(`SELECT 1 FROM perf_details WHERE scan_id=? AND ${claimableDetail} LIMIT 1`).get(id)) return null;
     return tx((d) => {
       const scan = getScan(id);
       if (!['active','done'].includes(scan.status) || state(id)?.discovery_state !== 'done' || h.stopping()) return null;
       const why = h.limitReason(scan);
       if (why) { setScanStatus(id, 'stopped'); h.cfgSet(`stop_reason:${id}`, why); return null; }
-      const r = d.prepare(`SELECT * FROM perf_details WHERE scan_id=? AND state='pending' AND ${unarchived} ORDER BY finding_id LIMIT 1`).get(id);
+      const r = d.prepare(`SELECT * FROM perf_details WHERE scan_id=? AND ${claimableDetail} ORDER BY finding_id LIMIT 1`).get(id);
       if (!r) return null;
-      d.prepare("UPDATE perf_details SET state='confirming',owner=?,updated=? WHERE finding_id=? AND scan_id=?").run(owner, now(), r.finding_id, id);
+      d.prepare("UPDATE perf_details SET state='confirming',owner=?,updated=? WHERE finding_id=? AND scan_id=? AND state=?").run(owner, now(), r.finding_id, id, r.state);
       return r;
     });
   }
   function assessmentPrompt(scan, detail) {
-    const finding = db().prepare(`SELECT f.path,f.detail,f.evidence,x.* FROM findings f JOIN seen x ON x.finding_id=f.id
+    const finding = db().prepare(`SELECT f.path,f.commit_sha,f.detail,f.evidence,x.* FROM findings f JOIN seen x ON x.finding_id=f.id
       WHERE f.id=? AND x.scan_id=?`).get(detail.finding_id, scan.id);
-    return `PERFORMANCE ASSESSMENT\nPinned commit: ${scan.commit_sha}\nRepository: ${h.repoRoot()}\nCandidate: ${detail.candidate_json || JSON.stringify(finding)}\nProvisional suggestions (unassessed): ${detail.provisional_json}\n${reviewContext(scan, [{ path: finding.path }])}\n${scanSpec(scan).performance.assessment}
+    let candidateText = detail.candidate_json;
+    if (!candidateText) {
+      const snapshot = db().prepare('SELECT payload_json FROM finding_observations WHERE scan_id=? AND finding_id=?').get(scan.id, detail.finding_id);
+      const observed = snapshot && JSON.parse(snapshot.payload_json);
+      const { commit_sha, ...base } = finding;
+      const sameCommit = commit_sha === scan.commit_sha;
+      candidateText = JSON.stringify({
+        ...base,
+        detail: observed ? (observed.detail ?? null) : (sameCommit ? finding.detail : null),
+        evidence: observed ? (observed.evidence ?? null) : (sameCommit ? finding.evidence : null),
+      });
+    }
+    return `PERFORMANCE ASSESSMENT\nPinned commit: ${scan.commit_sha}\nRepository: ${h.repoRoot()}\nCandidate: ${candidateText}\nProvisional suggestions (unassessed): ${detail.provisional_json}\n${reviewContext(scan, [{ path: finding.path }])}\n${scanSpec(scan).performance.assessment}
 == VALIDATOR CONTRACT ==
 Evidence quotes must be literal substrings of the pinned source within line..end_line (inclusive).
 Prefer a minimal sufficient evidence set of short single-line literal snippets. Recheck every
@@ -733,8 +782,33 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       if (!['active', 'stopped', 'done'].includes(getScan(scan.id).status)) throw new Error(`scan ${scan.id} no longer accepts assessments`);
       const r = d.prepare('SELECT * FROM perf_details WHERE scan_id=? AND finding_id=?').get(scan.id, id);
       if (!r || !['confirming', 'alternatives'].includes(r.state) || r.owner !== owner) throw new Error('assessment is no longer owned by this worker');
+      const isTrial = !!d.prepare('SELECT 1 FROM perf_trials WHERE scan_id=?').get(scan.id);
+      const latestReview = isTrial ? d.prepare("SELECT t.*,r.payload_json FROM stage_tasks t LEFT JOIN stage_results r ON r.task_id=t.id WHERE t.scan_id=? AND t.finding_id=? AND t.stage='review' ORDER BY t.id DESC LIMIT 1").get(scan.id, id) : null;
+      if (latestReview?.state === 'completed' && latestReview.payload_json) {
+        const reviewed = JSON.parse(latestReview.payload_json);
+        const latestAlt = d.prepare("SELECT t.*,r.payload_json FROM stage_tasks t LEFT JOIN stage_results r ON r.task_id=t.id WHERE t.scan_id=? AND t.finding_id=? AND t.stage='alternatives' AND t.parent_id=? ORDER BY t.id DESC LIMIT 1").get(scan.id, id, latestReview.id);
+        const proposed = latestAlt?.state === 'completed' && latestAlt.payload_json ? JSON.parse(latestAlt.payload_json) : null;
+        d.prepare('INSERT OR IGNORE INTO perf_trial_assessments(scan_id,finding_id,assessment_json) VALUES(?,?,?)')
+          .run(scan.id, id, JSON.stringify(a));
+        if (proposed) {
+          d.prepare("UPDATE perf_details SET state='done',confirmation=?,assessment_json=?,error=NULL,owner=NULL,updated=? WHERE scan_id=? AND finding_id=?")
+            .run(reviewed.confirmation, JSON.stringify(VIEW.stageAssessment(reviewed, proposed)), now(), scan.id, id);
+          d.prepare('DELETE FROM perf_alternatives WHERE finding_id=? AND scan_id=?').run(id, scan.id);
+          proposed.alternatives.forEach((alt, i) => d.prepare('INSERT INTO perf_alternatives VALUES(?,?,?,?)').run(id, scan.id, i, JSON.stringify(alt)));
+        } else {
+          d.prepare("UPDATE perf_details SET state='reviewed',confirmation=?,assessment_json=NULL,error=NULL,owner=NULL,updated=? WHERE scan_id=? AND finding_id=?")
+            .run(reviewed.confirmation, now(), scan.id, id);
+          d.prepare('DELETE FROM perf_alternatives WHERE finding_id=? AND scan_id=?').run(id, scan.id);
+        }
+        finalize(scan.id);
+        return;
+      }
       d.prepare("UPDATE perf_details SET state='done',confirmation=?,assessment_json=?,error=NULL,owner=NULL,updated=? WHERE scan_id=? AND finding_id=?")
         .run(a.confirmation, JSON.stringify(a), now(), scan.id, id);
+      if (isTrial && latestReview) {
+        d.prepare('INSERT OR IGNORE INTO perf_trial_assessments(scan_id,finding_id,assessment_json) VALUES(?,?,?)')
+          .run(scan.id, id, JSON.stringify(a));
+      }
       d.prepare('DELETE FROM perf_alternatives WHERE finding_id=? AND scan_id=?').run(id, scan.id);
       a.alternatives.forEach((alt, i) => d.prepare('INSERT INTO perf_alternatives VALUES(?,?,?,?)').run(id, scan.id, i, JSON.stringify(alt)));
       // An old scan may finish after a newer observation. Preserve history without overwriting it.
@@ -770,7 +844,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       const ownsAssessment=()=>(!ctx.ownsWork || ctx.ownsWork()) && !!db().prepare("SELECT 1 FROM perf_details WHERE scan_id=? AND finding_id=? AND owner=? AND state IN ('confirming','alternatives')").get(scan.id,detail.finding_id,owner);
       const r=await agentCall({ctx:{...ctx,scanId:scan.id,ownsWork:ownsAssessment},prompt:assessmentPrompt(scan,detail),kind:'assessment',unit:detail.finding_id,
         submission:{owner,progress:(phase)=>{
-          if(phase==='alternatives') db().prepare("UPDATE perf_details SET state='alternatives' WHERE scan_id=? AND finding_id=? AND owner=? AND state='confirming'").run(scan.id,detail.finding_id,owner);
+          if(phase==='alternatives') db().prepare("UPDATE perf_details SET state='alternatives',updated=? WHERE scan_id=? AND finding_id=? AND owner=? AND state='confirming'").run(now(),scan.id,detail.finding_id,owner);
         },tasks:[{id:detail.finding_id,schema:SCHEMAS.assessment,
           owns:ownsAssessment,
           submit:(assessment)=>{
@@ -997,14 +1071,16 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       return;
     }
     if (getScan(scan.id).status === 'done') return;
-    db().prepare('UPDATE perf_scans SET candidate_started=1 WHERE scan_id=?').run(scan.id);
     h.costStage?.(getScan(scan.id), 'review');
+    db().prepare('UPDATE perf_scans SET candidate_started=1 WHERE scan_id=?').run(scan.id);
     // Only the explicitly invoked comparative benchmark retains its frozen combined procedure.
     // An ordinary scan ends with candidates; follow-up stages require advance.
     if (!db().prepare('SELECT 1 FROM perf_trials WHERE scan_id=?').get(scan.id)) {
       h.log('candidate detection (review and alternatives are not requested)');
       await review(ctx); finalize(scan.id); return;
     }
+    // Benchmark trials hold the exclusive runner reservation and execute combined assessments.
+    recover(scan.id, { keepClaimedSince: null });
     let assessmentAllowed = true, assessmentAdmitted = false;
     let reviewing = true;
     h.log('review and independent assessment');
@@ -1114,7 +1190,9 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const alternative=review && db().prepare("SELECT t.*,r.payload_json FROM stage_tasks t LEFT JOIN stage_results r ON r.task_id=t.id WHERE t.scan_id=? AND t.finding_id=? AND t.stage='alternatives' AND t.parent_id=? ORDER BY t.id DESC LIMIT 1").get(p.scan_id,r.id,review.id);
     const reviewed=review?.state==='completed' && review.payload_json ? JSON.parse(review.payload_json) : null;
     const proposed=reviewed && alternative?.state==='completed' && alternative.payload_json ? JSON.parse(alternative.payload_json) : null;
-    if (review) p={...p,state:reviewed ? proposed || reviewed.confirmation==='rejected' ? 'done' : 'reviewed' : 'pending',
+    if (review) p={...p,
+      state:reviewed ? (proposed || reviewed.confirmation==='rejected' ? 'done' : 'reviewed') : (review.state==='failed' ? 'failed' : 'pending'),
+      error:reviewed ? (reviewed.confirmation==='confirmed' && alternative?.state==='failed' ? alternative.error || null : null) : (review.state==='failed' ? review.error || null : null),
       confirmation:reviewed?.confirmation || 'pending',assessment:reviewed ? VIEW.stageAssessment(reviewed,proposed) : null,alternatives:proposed?.alternatives || []};
     if (review && p.assessment) { delete p.assessment.alternatives; delete p.assessment.scoring; }
     const score=proposed && db().prepare('SELECT * FROM perf_scores WHERE alternatives_task_id=? AND review_task_id=? AND scan_id=? AND finding_id=? AND commit_sha=?').get(alternative.id,review.id,p.scan_id,r.id,p.commit_sha);
@@ -1176,9 +1254,13 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
   function paths(a) {
     if (!a.f.scan) throw new Error('perf paths requires --scan <id>');
     const scan = h.scanByRef(a.f.scan);
-    if (!state(scan.id)) throw new Error('not a performance scan');
-    if (!scan.plan_json) { out(`discovery ${state(scan.id).discovery_state}; no successful discovery`); return; }
-    out(JSON.stringify({ scan: scan.id, commit: scan.commit_sha, strategy: scanSpec(scan).performance, ...JSON.parse(scan.plan_json) }, null, 2));
+    const s = state(scan.id);
+    if (!s) throw new Error('not a performance scan');
+    const raw = s.discovery_state === 'awaiting_selection' ? (s.catalog_json || scan.plan_json) : scan.plan_json;
+    if (!raw) { out(`discovery ${s.discovery_state}; no successful discovery`); return; }
+    out(JSON.stringify({ scan: scan.id, commit: scan.commit_sha, strategy: scanSpec(scan).performance,
+      ...(s.discovery_state === 'awaiting_selection' ? { discovery_state: s.discovery_state, selection_required: true } : {}),
+      ...JSON.parse(raw) }, null, 2));
   }
   function profile(f) {
     if (f.profile) {
@@ -1242,7 +1324,16 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     if (sub === 'assessment-claim') {
       if (!a.f.owner) throw new Error('--owner required');
       const scan = getScan(a.pos[0]), d = claimAssessment(scan.id, a.f.owner);
-      out(d ? `ASSESSMENT ${d.finding_id}\n${assessmentPrompt(scan, d)}` : 'NONE'); return;
+      if (!d) { out('NONE'); return; }
+      let prompt;
+      try {
+        prompt = assessmentPrompt(scan, d);
+      } catch (e) {
+        db().prepare("UPDATE perf_details SET state=?,owner=NULL,updated=? WHERE scan_id=? AND finding_id=? AND state='confirming' AND owner=?")
+          .run(d.state, now(), scan.id, d.finding_id, a.f.owner);
+        throw e;
+      }
+      out(`ASSESSMENT ${d.finding_id}\n${prompt}`); return;
     }
     if (sub === 'assessment-submit') { submitAssessment(getScan(a.pos[0]), Number(a.pos[1]), a.f.owner, JSON.parse(h.readInput(a))); return; }
     throw new Error('usage: perf scan [--profile p] [--detach] | findings [filters] | show <id> | paths --scan <id> | benchmark start|continue|report');
