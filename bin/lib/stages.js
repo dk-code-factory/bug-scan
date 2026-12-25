@@ -133,7 +133,7 @@ function create(h) {
     return row;
   }
   function displayFinding(row, scanId=row.last_scan) {
-    if (row.type==='performance' || !scanId) return row;
+    if (!scanId || db().prepare('SELECT 1 FROM perf_scans WHERE scan_id=?').get(scanId)) return row;
     const candidate=savedObservation(scanId,row.id);
     if (candidate?.discovery && candidate.severity===row.severity) {
       row.title=candidate.title;

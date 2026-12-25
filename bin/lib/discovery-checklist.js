@@ -18,11 +18,25 @@ function migrate(db) {
     PRIMARY KEY(chunk_id,item))`);
 }
 
+function claimKey(chunk) {
+  return chunk.claimed_at ? `${chunk.owner ?? ''}\0${chunk.claimed_at}` : (chunk.owner ?? '');
+}
+
+function matchSnapshot(list) {
+  return (list || []).map(({ ref, title, detail, evidence }) => ({
+    ref,
+    title: title ?? null,
+    detail: detail ?? null,
+    evidence: evidence ?? null,
+  }));
+}
+
 // File receipts are atomic. Bind each checklist to the original candidate so edits
 // cannot move a severity decision onto a different finding in the same file.
 function review(db, chunk, key, rows, raw, enabled, fail) {
+  const ownerKey = claimKey(chunk);
   const saved=db.prepare('SELECT candidates FROM discovery_checks WHERE chunk_id=? AND item=? AND owner=?')
-    .get(chunk.id,key,chunk.owner ?? '');
+    .get(chunk.id,key,ownerKey);
   if (!enabled && !saved) return; // Legacy imports without a reviewer session.
   const originals=saved ? JSON.parse(saved.candidates) : rows.map(({line,title,detail,severity})=>
     ({line,title,detail,severity,requested:severity}));
@@ -46,13 +60,16 @@ function review(db, chunk, key, rows, raw, enabled, fail) {
   const matches=duplicates.comparisons(db,rows,originals);
   const byIndex=new Map(matches.map(item=>[item.index,item]));
   for (const [i,original] of originals.entries()) {
-    const refs=byIndex.get(i)?.matches.map(m=>m.ref) || [];
-    if (JSON.stringify(original.refs || [])!==JSON.stringify(refs)) request=true;
+    const currentMatches=matchSnapshot(byIndex.get(i)?.matches);
+    const refs=currentMatches.map(m=>m.ref);
+    const prevMatches=original.matches!==undefined ? original.matches : (original.refs || []).map(ref=>({ref}));
+    if (JSON.stringify(prevMatches)!==JSON.stringify(currentMatches)) request=true;
     original.refs=refs;
+    original.matches=currentMatches;
   }
   if (request) {
     db.prepare('INSERT OR REPLACE INTO discovery_checks VALUES(?,?,?,?)')
-      .run(chunk.id,key,chunk.owner ?? '',JSON.stringify(originals));
+      .run(chunk.id,key,ownerKey,JSON.stringify(originals));
     return {status:'reassessment_required',taskId:key,checklist:checks,duplicate_checks:matches,
       instructions:[instructions,'Each index is zero-based.',checks.length?challenge(key,'medium').instructions:'',
         matches.length?duplicates.instructions:''].join(' ')};
