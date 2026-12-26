@@ -10,7 +10,17 @@ const MAX_BYTES = 16 * 1024 * 1024;
 class SubmissionError extends Error {
   constructor(code, message, location = null, retryable = true) { super(message); Object.assign(this, {code, location, retryable}); }
 }
+const SAFE_MAP_KEY = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
+const isSafeMapKey = (key) => typeof key === 'string' && SAFE_MAP_KEY.test(key) && !/(^|\/)\./.test(key);
 const canonical = (value) => JSON.stringify(value && typeof value === 'object' ? Array.isArray(value) ? value.map((v) => JSON.parse(canonical(v))) : Object.fromEntries(Object.keys(value).sort().map((k) => [k, JSON.parse(canonical(value[k]))])) : value);
+function entryResultSchema(tasks) {
+  const unique=[], seen=new Set();
+  for (const t of tasks.values()) {
+    const s=t.schema || {}, k=canonical(s);
+    if (!seen.has(k)) { seen.add(k); unique.push(s); }
+  }
+  return unique.length===1 ? unique[0] : {anyOf:unique};
+}
 const digest = (v) => crypto.createHash('sha256').update(v).digest('hex');
 // File read errors remain ordinary CLI errors; only malformed contents enter validation.
 function readResult(file = 0) {
@@ -137,8 +147,16 @@ function create({db, tx, now = () => new Date().toISOString()}) {
       const h=handlers.get(id);
       if (method==='submission_status') return status(id);
       if (method==='describe') {
-        const schemas=[...h.tasks.values()].map((t)=>t.schema || {});
-        const result=h.format==='map' ? {type:'object',properties:Object.fromEntries([...h.tasks].map(([id,t])=>[id,t.schema || {}])),additionalProperties:false} : h.format==='id-array' ? {type:'array',items:{type:'object',required:['id'],properties:{id:{enum:[...h.tasks.keys()].map(Number)}}}} : h.tasks.size===1 ? schemas[0] : {type:'array',items:{type:'object',properties:{taskId:{enum:[...h.tasks.keys()].flatMap((id)=>/^\d+$/.test(id)?[id,Number(id)]:[id])},result:{anyOf:schemas}},required:['taskId','result'],additionalProperties:false}};
+        const keys=[...h.tasks.keys()];
+        const result=h.format==='map'
+          ? (keys.every(isSafeMapKey)
+            ? {type:'object',properties:Object.fromEntries([...h.tasks].map(([id,t])=>[id,t.schema || {}])),additionalProperties:false}
+            : {type:'array',items:{type:'object',properties:{taskId:{enum:keys},result:entryResultSchema(h.tasks)},required:['taskId','result'],additionalProperties:false}})
+          : h.format==='id-array'
+            ? {type:'array',items:{type:'object',required:['id'],properties:{id:{enum:keys.map(Number)}}}}
+            : h.tasks.size===1
+              ? (h.tasks.values().next().value.schema || {})
+              : {type:'array',items:{type:'object',properties:{taskId:{enum:keys.flatMap((id)=>/^\d+$/.test(id)?[id,Number(id)]:[id])},result:entryResultSchema(h.tasks)},required:['taskId','result'],additionalProperties:false}};
         return {tools:[{name:'submit_result',annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},description:'Validate and persist result. Correct rejected tasks in this session; at most three attempts per task. Accepted results are immutable.',inputSchema:{type:'object',properties:{result},required:['result'],additionalProperties:false}},
           {name:'submission_status',annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},description:'Read authoritative receipts, errors and unresolved tasks.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
           ...(h.progress?[{name:'report_progress',annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},description:'Report assessment phase; does not complete work or alter verdicts.',inputSchema:{type:'object',properties:{phase:{enum:['confirming','alternatives']}},required:['phase'],additionalProperties:false}}]:[])]};
@@ -152,11 +170,23 @@ function create({db, tx, now = () => new Date().toISOString()}) {
       if (!args || typeof args!=='object' || Array.isArray(args) || Object.keys(args).length!==1 || !Object.hasOwn(args,'result')) throw new SubmissionError('invalid_request','expected {result: ...}','result');
       let outcomes;
       if(h.format==='map') {
-        if(!args.result || typeof args.result!=='object' || Array.isArray(args.result)) throw new SubmissionError('invalid_request','result must be an object keyed by owned file','result');
-        if(Object.hasOwn(args.result,'error') && !h.tasks.has('error'))
-          throw new SubmissionError('invalid_result','reviewer returned an error instead of findings','result.error');
-        const bad=Object.keys(args.result).filter((key)=>!h.tasks.has(key)); if(bad.length) throw new SubmissionError('wrong_task',`unassigned files: ${bad.join(', ')}`,'result');
-        outcomes=Object.entries(args.result).map(([key,value])=>submitOne(id,key,value,authorize));
+        if(Array.isArray(args.result)) {
+          const ids=new Set();
+          for (const r of args.result) {
+            if (!r || typeof r!=='object' || Array.isArray(r) || !Object.hasOwn(r,'taskId') || !Object.hasOwn(r,'result') || typeof r.taskId!=='string')
+              throw new SubmissionError('invalid_request','map entry result must be [{taskId,result}]','result');
+            if (!h.tasks.has(r.taskId) || ids.has(r.taskId))
+              throw new SubmissionError('wrong_task',`unassigned or duplicate file: ${r.taskId}`,'result.taskId');
+            ids.add(r.taskId);
+          }
+          outcomes=args.result.map((r)=>submitOne(id,r.taskId,r.result,authorize));
+        } else {
+          if(!args.result || typeof args.result!=='object') throw new SubmissionError('invalid_request','result must be an object keyed by owned file or [{taskId,result}]','result');
+          if(Object.hasOwn(args.result,'error') && !h.tasks.has('error'))
+            throw new SubmissionError('invalid_result','reviewer returned an error instead of findings','result.error');
+          const bad=Object.keys(args.result).filter((key)=>!h.tasks.has(key)); if(bad.length) throw new SubmissionError('wrong_task',`unassigned files: ${bad.join(', ')}`,'result');
+          outcomes=Object.entries(args.result).map(([key,value])=>submitOne(id,key,value,authorize));
+        }
       } else if(h.format==='id-array') {
         if(!Array.isArray(args.result) || new Set(args.result.map((r)=>r?.id)).size!==args.result.length || args.result.some((r)=>!Number.isSafeInteger(r?.id) || !h.tasks.has(String(r.id)))) throw new SubmissionError('wrong_task','result must contain unique assigned finding ids','result.id');
         outcomes=args.result.map((r)=>submitOne(id,String(r.id),r,authorize));
@@ -254,6 +284,6 @@ function create({db, tx, now = () => new Date().toISOString()}) {
     if(socketServer) socketServer.close();
     if(dir) fs.rmSync(dir,{recursive:true,force:true});
   }
-  return {open,restore,inspect,recover,request,status,listen,finish,revoke,revokeScan,close};
+  return {open,restore,inspect,recover,request,status,listen,finish,revoke,revokeScan,close,isSafeMapKey};
 }
-module.exports={VERSION,MAX_BYTES,SubmissionError,canonical,readResult,migrate,create};
+module.exports={VERSION,MAX_BYTES,SubmissionError,isSafeMapKey,canonical,readResult,migrate,create};
