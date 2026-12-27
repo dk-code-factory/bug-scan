@@ -138,11 +138,22 @@ cost estimate --scan REF (--ids ...|FILTERS|--all-ready) [--to end|STAGE] [--jso
 cost status (--scan REF|--job job-N) [--json]
 cost approve job-N [STAGE]
 config show [--json]
+config set run.max-consecutive-failures N|off --user|--repo [--json]
+config set run.max-stage-failures 0..9|off --user|--repo [--json]
+config set run.daybreak-max-pct 1..100|off --user|--repo [--json]
+config unset run.KEY --user|--repo [--json]
 config set cost.approval-threshold-usd N|off --user|--repo [--json]
 config unset cost.approval-threshold-usd --user|--repo [--json]
 ```
 
-The runtime flag is `--approval-threshold-usd`; `--threshold-usd` remains an alias.
+Local review lanes and auto-triage stop after `--max-consecutive-failures` (positive integer, default 2).
+Review scans separately stop at `--daybreak-max-pct` (default 30) after the minimum sample.
+Stage jobs use `--max-stage-failures` (default 3 per ten calls). Each flag accepts `off`
+to disable its rule for this invocation or `inherit` to follow repository, user, then default
+settings. Pass flags again on resume. Inspect `results.failureLimits` by flag name without
+leading dashes. JSON null means off. Retry and spending limits still apply.
+
+The runtime cost flag is `--approval-threshold-usd`; `--threshold-usd` remains an alias.
 Precedence is operation override, repository, user, default $50. `inherit` removes the operation
 override; `off` disables cost gates. Only a best estimate strictly over the threshold needs approval.
 The pending estimate, scope and approval are persisted per job/stage. `cost approve job-N` works
@@ -214,7 +225,7 @@ server startup failures and rate limits. Rate limits delay retries by one and
 then two seconds. Each worker call counts toward spend, and each retry checks
 the saved budget. Validation errors stay within the original session.
 
-When more than three of the last ten calls fail across a job's lanes, the runner
+By default, when more than three of the last ten calls fail across a job's lanes, the runner
 stops scheduling and lets active workers finish. Use `status --job job-N --json`
 to check the saved error and unfinished tasks. Failed sessions include diagnostic
 metadata in `process_json` with the MCP preflight result, worker duration, and

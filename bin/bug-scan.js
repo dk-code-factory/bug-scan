@@ -22,6 +22,7 @@ const { spawn, spawnSync } = require('child_process');
 const { DatabaseSync } = require('node:sqlite');
 const RN = require('./lib/runners');
 const PERF = require('./lib/performance');
+const limits = require('./lib/failure-limits');
 const COST = require('./lib/cost');
 const COST_CONTEXT = require('./lib/cost-context');
 const COST_WORKFLOW = require('./lib/cost-workflow');
@@ -6566,7 +6567,6 @@ function submitCommand(args, payload) {
 }
 const CODEX_DAYBREAK_RE = /flagged for possible cybersecurity[\s-]risk|apply for daybreak access|\bcybersecurity[\s-]risk\b[\s\S]{0,300}\bdaybreak\b|\bdaybreak\b[\s\S]{0,300}\bcybersecurity[\s-]risk\b|cybersecurity[\s-]risk\s+(?:classifier|filter|policy|refusal|block)|request(?:\s+was)?\s+(?:blocked|flagged|rejected)\s+(?:for|due to)\s+(?:possible\s+)?cybersecurity[\s-]risk/i;
 const DAYBREAK_MIN_SAMPLES = 10;
-const DAYBREAK_MAX_PCT = 30;
 
 function isCodexDaybreakFailure(runner, r) {
   if (runner !== 'codex' || !r || r.ok || isOwnedRepo()) return false;
@@ -6646,8 +6646,16 @@ function onStopSignals() {
   process.on('SIGINT', () => h('SIGINT'));
 }
 
-/** Reviewer lanes over one scan until no chunk is left (or 2 failures in a row on a lane). */
-async function reviewLanes(scanId, ctx, lanes) {
+function laneStopped(count, limit) {
+  if (limit === null || count < limit) return false;
+  log(`lane stops after ${count} failure${count === 1 ? '' : 's'} in a row`);
+  return true;
+}
+
+async function reviewLanes(scanId, ctx, lanes, flags) {
+  const config = limits.resolve(db,flags);
+  const limit = config['max-consecutive-failures'].value;
+  const daybreakPct = config['daybreak-max-pct'].value;
   const res = { chunks: 0, findings: 0, failed: 0, daybreak: 0, daybreakStopped: false, daybreakStopReason: null };
   const at = costs.parent({ ...ctx, scanId }, 'review');
   costs.ensure(at.operation, at.stage);
@@ -6659,12 +6667,12 @@ async function reviewLanes(scanId, ctx, lanes) {
   let started = 0;
   const c0 = { ...ctx, scanId };
   const checkDaybreakThreshold = () => {
-    if (res.daybreakStopped || !res.daybreak) return false;
+    if (daybreakPct === null || res.daybreakStopped || !res.daybreak) return false;
     const total = res.chunks + res.failed;
     if (total < daybreakMinSamples) return false;
-    if (res.daybreak * 100 < total * DAYBREAK_MAX_PCT) return false;
+    if (res.daybreak * 100 < total * daybreakPct) return false;
     const pct = ((res.daybreak / total) * 100).toFixed(1).replace(/\.0$/, '');
-    const reason = `Codex Daybreak/cybersecurity-risk failure rate ${pct}% (${res.daybreak}/${total} runs) reached or exceeded the ${DAYBREAK_MAX_PCT}% tolerance threshold`;
+    const reason = `Codex Daybreak/cybersecurity-risk failure rate ${pct}% (${res.daybreak}/${total} runs) reached or exceeded the ${daybreakPct}% tolerance threshold`;
     res.daybreakStopped = true;
     res.daybreakStopReason = reason;
     if (getScan(scanId)?.status === 'active') setScanStatus(scanId, 'stopped');
@@ -6679,7 +6687,7 @@ async function reviewLanes(scanId, ctx, lanes) {
       started++;
       const owner = `${runnerTask()}:review:${scanId}:${started}`;
       const c = self(['claim', '--inline', '--rules', '--reply', String(scanId), '--owner', owner]);
-      if (!c.ok) { log(`claim failed: ${c.err}`); if (++failures >= 2) break; continue; }
+      if (!c.ok) { log(`claim failed: ${c.err}`); if (laneStopped(++failures, limit)) break; continue; }
       if (/^NONE/.test(c.out.trim())) { const why = c.out.trim().match(/^NONE \((.*)\)/); if (why) log(`no more chunks: ${why[1]}`); break; }
       const chunkId = Number((c.out.match(/^CHUNK (\d+)/m) || [])[1]);
       if (res.daybreakStopped) {
@@ -6717,7 +6725,7 @@ async function reviewLanes(scanId, ctx, lanes) {
           log(`chunk ${chunkId} failed: ${String(r.error).split('\n')[0].slice(0, 300)}`);
           if (!STOPPING) releaseChunk(scanId, chunkId, r.exhausted ? new Map([[chunkId, 1]]) : attempts, owner);
           if (checkDaybreakThreshold()) break;
-          if (++failures >= 2) { log('lane stops after 2 failures in a row'); break; }
+          if (laneStopped(++failures, limit)) break;
         }
       }
     }
@@ -6823,7 +6831,7 @@ async function cmdRun(a, acquire = null) {
     if (acquire) ctx.acquire = acquire;
     let reviewResult = null;
     await perf.execute(scan, ctx, lanesMax, async (sharedCtx) => {
-      reviewResult = await reviewLanes(scan.id, sharedCtx, lanesMax);
+      reviewResult = await reviewLanes(scan.id, sharedCtx, lanesMax, a.f);
       return reviewResult;
     });
     if (getScan(scan.id).workflow_task === runnerTask()) db().prepare('UPDATE scans SET workflow_task=NULL WHERE id=?').run(scan.id);
@@ -6870,7 +6878,7 @@ async function cmdRun(a, acquire = null) {
   }
   const workers = pendingChunks(scan.id);
   const lanes = Math.min(lanesMax, Math.max(1, workers));
-  const r = workers ? await reviewLanes(scan.id, ctx, lanes) : { chunks: 0, findings: 0, failed: 0, daybreak: 0, daybreakStopped: false };
+  const r = workers ? await reviewLanes(scan.id, ctx, lanes, a.f) : { chunks: 0, findings: 0, failed: 0, daybreak: 0, daybreakStopped: false };
   const cur = getScan(scan.id);
   if (cur.workflow_task === runnerTask()) db().prepare('UPDATE scans SET workflow_task=NULL WHERE id=?').run(scan.id);
   const dbk = r.daybreak ? `, ${r.daybreak} Daybreak-skipped` : '';
@@ -6882,7 +6890,7 @@ async function cmdRun(a, acquire = null) {
 }
 
 /** Rounds of one calibration until it decides a size. Returns the DONE line or null. */
-async function calRunLoop(cal, lanesMax, label) {
+async function calRunLoop(cal, lanesMax, label, flags) {
   const ctx = { runner: RN.splitModel(cal.model).runner, model: cal.model, ...(cal.effort ? { effort: cal.effort } : {}) };
   if (!RN.binOf(ctx.runner)) { log(`${label}: ${ctx.runner} CLI not on PATH — skipped`); return null; }
   while (!STOPPING) {
@@ -6890,7 +6898,7 @@ async function calRunLoop(cal, lanesMax, label) {
     if (last && last.status === 'active' && pendingChunks(last.id)) {
       const kbz = JSON.parse(last.options_json).chunkKb;
       log(`${label}: round at ${kbz}KB, ${pendingChunks(last.id)} chunk(s)`);
-      await reviewLanes(last.id, ctx, Math.min(lanesMax, pendingChunks(last.id)));
+      await reviewLanes(last.id, ctx, Math.min(lanesMax, pendingChunks(last.id)), flags);
     }
     const n = self(['calibrate', 'next', String(cal.id)]);
     if (!n.ok) { log(`${label}: calibrate next failed: ${n.err}`); return null; }
@@ -6926,7 +6934,7 @@ async function cmdCalibrateRun(a) {
   });
   if (a.f.detach) { out(`RUNNING calibration ${cal.id} (${cal.model}): pid ${pid}, log ${logPath}; \`calibrate status\` when done`); return; }
   onStopSignals();
-  try { await calRunLoop(cal, lanes, cal.model); }
+  try { await calRunLoop(cal, lanes, cal.model, a.f); }
   finally { if (cfgGet(ownerKey) === runnerTask()) db().prepare('DELETE FROM config WHERE key=?').run(ownerKey); }
 }
 
@@ -6961,13 +6969,13 @@ async function cmdInitRun(a) {
   try {
     if (!all[0].init_opts) {
       // init made before batches and effort: one calibration loop per model
-      await runLimited(cals.map((c) => () => calRunLoop(c, 1, c.model)), lanes);
+      await runLimited(cals.map((c) => () => calRunLoop(c, 1, c.model, a.f)), lanes);
     } else {
       // rounds left from `init start` (or an interrupted run) first, then one decision step after each batch of rounds
       let ids = cals.flatMap((c) => db().prepare("SELECT id FROM scans WHERE kind='cal' AND cal_id=? AND status='active'").all(c.id).map((r) => r.id))
         .filter((id) => pendingChunks(id));
       while (!STOPPING) {
-        if (ids.length) await initRunRounds(ids, lanes);
+        if (ids.length) await initRunRounds(ids, lanes, a.f);
         if (STOPPING) break;
         const n = self(['init', 'next', String(initId)]);
         if (!n.ok) { log(`init next failed: ${n.err}`); break; }
@@ -6995,7 +7003,7 @@ async function runLimited(tasks, lanes) {
 }
 
 /** Review several init rounds with one shared pool of reviewer lanes. */
-async function initRunRounds(ids, lanes) {
+async function initRunRounds(ids, lanes, flags) {
   const d = db();
   const work = ids.map((id) => ({ id, n: pendingChunks(id) })).filter((x) => x.n);
   const tasks = work.flatMap((w) => {
@@ -7005,12 +7013,13 @@ async function initRunRounds(ids, lanes) {
     const ctx = { runner: RN.splitModel(cal.model).runner, model: cal.model, ...(cal.effort ? { effort: cal.effort } : {}) };
     const k = Math.min(w.n, lanes);
     log(`${candLabel(cal)}: batch ${String(o.batch).toUpperCase()} at ${o.chunkKb}KB, ${w.n} chunk(s), ${k} lane(s)`);
-    return Array.from({ length: k }, () => () => reviewLanes(w.id, ctx, 1));
+    return Array.from({ length: k }, () => () => reviewLanes(w.id, ctx, 1, flags));
   });
   await runLimited(tasks, lanes);
 }
 
 async function atRunCmd(a) {
+  const limit = limits.resolve(db,a.f)['max-consecutive-failures'].value;
   const run = atRun(a.pos[0]);
   if (run.status !== 'active') die(`auto-triage run ${run.id} is ${run.status} — \`auto-triage continue\` it first`);
   const ctx = runnerFor(a.f, { model: run.model, runner: run.runner });
@@ -7051,7 +7060,7 @@ async function atRunCmd(a) {
       started++;
       const owner = `${runnerTask()}:triage:${started}`;
       const c = self(['auto-triage', 'claim', '--rules', '--reply', String(run.id), '--owner', owner]);
-      if (!c.ok) { log(`claim failed: ${c.err}`); if (++failures >= 2) break; continue; }
+      if (!c.ok) { log(`claim failed: ${c.err}`); if (laneStopped(++failures, limit)) break; continue; }
       if (/^NONE/.test(c.out.trim())) break;
       const gid = Number((c.out.match(/^GROUP (\d+)/m) || [])[1]);
       INFLIGHT.groups.set(gid, { runId: run.id, owner });
@@ -7062,7 +7071,7 @@ async function atRunCmd(a) {
         res.failed++;
         log(`group ${gid} failed: ${String(r.error).split('\n')[0].slice(0, 300)}`);
         if (!STOPPING) db().prepare("UPDATE triage_groups SET state='pending', claimed_at=NULL,owner=NULL WHERE run_id=? AND gid=? AND state='claimed' AND owner=?").run(run.id, gid, owner);
-        if (r.exhausted || ++failures >= 2) break;
+        if (r.exhausted || laneStopped(++failures, limit)) break;
       }
     }
   }));
@@ -7307,6 +7316,9 @@ runner:    run [scan] [--concurrency N] [--detach]     (runner, model and CLI ar
 install:   install [--user|--project|--dir d] [--uninstall]   (render skills into ~/.agents/skills for non-Claude hosts)
 planner:   plan-context <scan> [--reply] | apply-plan <scan> --file plan.json | apply-plan <scan> --fallback
 workers:   claim <scan> [--owner token] | release <scan> --owner token | submit <scan> <chunk> --file <path> [--slice k] < findings.json
+limits:    --max-consecutive-failures N|off (default 2), --daybreak-max-pct 1..100|off (default 30)
+           --max-stage-failures 0..9|off (default 3 per 10 calls)
+           config set|unset run.<flag-name> [N|off] --user|--repo
 cost:      cost-config [--user|--repo] [--threshold-usd N|off|inherit] [--json]
            cost status [operation] [--json] | cost check <operation> <stage> [--threshold-usd N|off|inherit]
            cost approve <operation> <stage> | cost replay [--json]
@@ -7421,6 +7433,7 @@ function cmdCostConfig(a) {
   const repo = inRepo ? cfgGet('cost_threshold_usd') : null, user = COST.readUser();
   const effective = a.f.operation ? costs.config(a.f.operation) : COST.effective(undefined,repo === null ? undefined : JSON.parse(repo),user);
   const result = { ...effective, user:user === undefined ? 'inherit' : user, repo:repo === null ? 'inherit' : JSON.parse(repo), userFile:COST.userFile() };
+  if (a.includeLimits) result.failureLimits = limits.resolve(inRepo ? db : null, a.f);
   out(a.f.json ? JSON.stringify(result) : `cost threshold: ${effective.thresholdUsd === null ? 'off' : '$' + effective.thresholdUsd} (${effective.source}); user=${result.user}, repo=${result.repo}`);
 }
 function cmdCost(a) {
@@ -7481,7 +7494,14 @@ const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runn
   hostModel:() => { const runner=preferredRunner(), choice=defaultModelChoice(runner); return { model:choice.model || (runner && RN.defaultModel(runner) ? RN.joinModel(runner,RN.defaultModel(runner)) : null),effort:choice.effort }; },
   git,optsFromProfile,listFlag,createScan,loadFindings,now,pidAlive,rejectSpecFlags,submissions,
   repeatScan:(s,f) => { const previous=CAPTURE; CAPTURE=[]; try { return cmdRepeat({pos:[String(s.id)],f:{...f,commit:'same'}}); } finally { CAPTURE=previous; } },
-  runScan:async(s,f) => { if (s.status === 'active') return cmdRun({pos:[String(s.id)],f:{detach:!!f.detach,concurrency:f.concurrency,'threshold-usd':f['approval-threshold-usd'] ?? f['threshold-usd']},detachArgs:['run',String(s.id),...(f.concurrency !== undefined ? ['--concurrency',String(f.concurrency)] : [])]}); },
+  runScan:async(s,f) => {
+    if (s.status !== 'active') return;
+    const detachArgs = ['run',String(s.id),...limits.args(f)];
+    if (f.concurrency !== undefined) detachArgs.push('--concurrency',String(f.concurrency));
+    const flags = {concurrency:f.concurrency,detach:!!f.detach,'threshold-usd':f['threshold-usd']};
+    for (const name of limits.names) flags[name] = f[name];
+    return cmdRun({pos:[String(s.id)],f:flags,detachArgs});
+  },
   legacy:async(command,a) => { const saved=CAPTURE; CAPTURE=[]; try { await COMMANDS[command](a); return CAPTURE.join('\n'); } finally { CAPTURE=saved; } }});
 
 const operatingMemo = MEMO.create({
@@ -7581,6 +7601,7 @@ function main() {
   const canonical = ['scan','advance','resume','findings','config','job','benchmark','report','verify','doctor','uninstall'];
   API_ACTIVE = canonical.includes(cmd) || cmd === 'memo';
   const parsed = parseArgs(argv.slice(1),cmd);
+  for (const name of limits.names) limits.parse(name,parsed.f[name]);
   invocation={phase:cmd+(parsed.pos[0]?`:${parsed.pos[0]}`:''),scanId:parsed.f.scan?Number(parsed.f.scan):null,jobId:parsed.f.job || (cmd==='job'?parsed.pos[1]:null)};
   if (parsed.f.help) { API_ACTIVE=false;out(HELP);return; }
   const useApi = canonical.includes(cmd) || ['restart','repeat'].includes(cmd) && parsed.f.scan || cmd === 'profile' && (parsed.f.stage || ['bugs','perf'].includes(parsed.f.type)) || cmd === 'scans' && parsed.pos[0] === 'remove' || cmd === 'prompt' && parsed.pos[0] === 'remove' || cmd === 'compare' && parsed.f.scans || cmd === 'calibrate' && parsed.pos[0] === 'resume' || ['status','stop'].includes(cmd) && (parsed.f.json || parsed.f.job) || cmd === 'cost' && (['estimate'].includes(parsed.pos[0]) || parsed.f.scan || parsed.f.job || /^job-/.test(parsed.pos[1] || ''));

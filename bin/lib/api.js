@@ -1,4 +1,5 @@
 'use strict';
+const limits = require('./failure-limits');
 const fs = require('node:fs');
 const SUBMISSIONS = require('./submissions');
 const VIEW = require('./performance-findings');
@@ -59,7 +60,7 @@ function create(h) {
       // runScan. The action substitutes pinned identifiers and omits --dry-run.
       const args=['--type',type,'--commit',commit];
       if (p.id) args.push('--profile',`#${p.id}`);
-      for (const key of ['label','force-path','incremental-from','hot-paths','concurrency','max-usd','max-5h-pct','threshold-usd']) {
+      for (const key of ['label','force-path','incremental-from','hot-paths','concurrency','max-usd','max-5h-pct','threshold-usd',...limits.names]) {
         for (const value of [].concat(a.f[key] ?? [])) args.push(key==='threshold-usd'?'--approval-threshold-usd':`--${key}`,String(value));
       }
       for (const key of ['force','replan','prepare','detach','json']) if (a.f[key]) args.push(`--${key}`);
@@ -175,12 +176,19 @@ function create(h) {
   function config(a) {
     const [sub='show',key,value]=a.pos;
     if (!['show','set','unset'].includes(sub)) fail('invalid_command','config show|set|unset');
+    const flags = {json:true};
     if (sub!=='show') {
-      if (key!=='cost.approval-threshold-usd') fail('invalid_configuration','supported key: cost.approval-threshold-usd');
       if (!!a.f.user===!!a.f.repo) fail('invalid_configuration','choose --user or --repo');
-      return legacy('cost-config',{pos:[],f:{...a.f,'threshold-usd':sub==='unset'?'inherit':value,json:true}});
+      if (a.pos.length !== (sub==='set'?3:2)) fail('invalid_configuration','config set requires a key and value, unset requires a key');
+      const setting = sub==='unset'?'inherit':value;
+      if (key==='cost.approval-threshold-usd') Object.assign(flags,{user:a.f.user,repo:a.f.repo,'threshold-usd':setting});
+      else {
+        const name = limits.names.find(name => key==='run.'+name);
+        if (!name) fail('invalid_configuration','supported keys: cost.approval-threshold-usd, '+limits.names.map(n=>'run.'+n).join(', '));
+        limits.set(db,name,setting,a.f.user);
+      }
     }
-    return legacy('cost-config',{pos:[],f:{json:true}});
+    return legacy('cost-config',{pos:[],f:flags,includeLimits:true});
   }
   async function cost(a) {
     const [sub='status',ref,stage]=a.pos;

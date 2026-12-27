@@ -33,14 +33,15 @@ function retryDelay(result, attempt) {
 }
 
 // Shared by all lanes of one invocation. A manual resume starts a new window.
-function failureWindow() {
+function failureWindow(limit = 3) {
   const recent = [];
   let tripped = false;
   return {
     record(ok) {
+      if (limit === null) return;
       recent.push(ok);
       if (recent.length > 10) recent.shift();
-      if (recent.length === 10 && recent.filter(value => !value).length > 3) tripped = true;
+      if (recent.length === 10 && recent.filter(value => !value).length > limit) tripped = true;
     },
     get tripped() { return tripped; },
   };

@@ -4026,6 +4026,26 @@ test('reviewLanes tolerates Codex Daybreak failures below 30% and stops cleanly 
     assert.doesNotMatch(result, /Daybreak-skipped/);
   }
 
+  for (const [mode,flag] of [['non-daybreak','max-consecutive-failures'],['exceed','daybreak-max-pct']]) {
+    const f = fixture(t, files);
+    const count = path.join(f.dir, 'calls');
+    t.after(installRunner(f, 'codex', makeFakeCodex(count, mode)));
+    f.run(['profile','register','p','--prompt','default','--model','codex:gpt-5.4','--chunk-kb','8','--no-plan']);
+    f.run(['config','set','run.'+flag,'off','--user']);
+    const scan = f.start('p');
+    if (mode==='non-daybreak') {
+      f.run(['config','set','run.'+flag,'3','--repo']);
+      assert.match(f.run(['run',scan,'--concurrency','1']),/lane stops after 3 failures in a row/);
+      assert.equal(fs.readFileSync(count,'utf8'),'3');
+      f.run(['resume','--scan',scan,'--concurrency','1','--'+flag,'off','--json']);
+      assert.ok(Number(fs.readFileSync(count,'utf8')) > 10);
+      assert.equal(JSON.parse(f.run(['config','show','--json'])).results.failureLimits[flag].value,3);
+    } else {
+      f.run(['run',scan,'--concurrency','1']);
+      assert.equal(fs.readFileSync(count,'utf8'),'12');
+    }
+  }
+
   // 3) Non-Daybreak errors still stop a lane after 2 consecutive failures
   {
     const f = fixture(t, files);
