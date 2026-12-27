@@ -1,8 +1,6 @@
 'use strict';
 // Forecasts are admission notices, never runtime spending limits. No runner dependency.
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
+const config = require('./user-config');
 const DEFAULT_THRESHOLD = 50;
 const TOKEN_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite'];
 const EMPIRICAL = require('./cost-rates.json');
@@ -12,16 +10,13 @@ function threshold(value, inherit = false) {
   if (String(value).trim() === '' || typeof value === 'boolean' || !Number.isFinite(Number(value)) || Number(value) < 0) throw Error('threshold-usd must be a nonnegative number, off, or inherit');
   return Number(value);
 }
-function userFile(env = process.env) { return path.join(env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'bug-scan', 'cost.json'); }
+function userFile(env) { return config.file('cost.json', env); }
 function readUser(env) {
-  try { const c = JSON.parse(fs.readFileSync(userFile(env), 'utf8')); return c.thresholdUsd === undefined ? undefined : threshold(c.thresholdUsd); }
-  catch (e) { if (e.code === 'ENOENT') return undefined; throw e; }
+  const c = config.read(userFile(env));
+  return c.thresholdUsd === undefined ? undefined : threshold(c.thresholdUsd);
 }
 function writeUser(value, env) {
-  const file = userFile(env); fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value === undefined ? {} : { thresholdUsd: value }) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  config.write(userFile(env), { thresholdUsd:value });
 }
 function effective(run, repo, user) {
   for (const [source, value] of [['run', run], ['repo', repo], ['user', user], ['default', DEFAULT_THRESHOLD]]) {

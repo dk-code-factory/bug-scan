@@ -2102,6 +2102,17 @@ test('native triage batches retain ownership and host recovers unfinished work i
   assert.equal(f.sql("SELECT COUNT(*) n FROM triage_groups WHERE state='pending'")[0].n,1);
   const second=JSON.parse(f.run(['auto-triage','batch',1,'--json']));assert.notEqual(first.work[0].owner,second.work[0].owner);
 });
+test('unlimited auto-triage tries later groups before retrying failures',t=>{
+  const f=fixture(t); f.profile();
+  f.drain(f.start(),[bug,{...bug,title:'another bug',category:'other'}]);
+  f.run(['auto-triage','start','--runner','claude','--group-size','1','--concurrency','1']);
+  t.after(installRunner(f,'claude',`
+    if (process.argv.includes('--version')) { console.log('fake 1.0'); process.exit(0); }
+    process.exit(1);
+  `));
+  const output=f.run(['auto-triage','run',1,'--max-consecutive-failures','off']);
+  assert.match(output,/group 1 failed:.*group 2 failed:.*group 1 failed:/s);
+});
 test('repeated native triage preparation respects occupied lanes',t=>{
   const f=fixture(t); f.profile();
   f.drain(f.start(),[bug,{...bug,title:'another bug',category:'other'}]);
@@ -4024,6 +4035,26 @@ test('reviewLanes tolerates Codex Daybreak failures below 30% and stops cleanly 
     assert.match(result, /lane stops after 2 failures in a row/);
     assert.equal(fs.readFileSync(count, 'utf8'), '2');
     assert.doesNotMatch(result, /Daybreak-skipped/);
+  }
+
+  for (const [mode,flag] of [['non-daybreak','max-consecutive-failures'],['exceed','daybreak-max-pct']]) {
+    const f = fixture(t, files);
+    const count = path.join(f.dir, 'calls');
+    t.after(installRunner(f, 'codex', makeFakeCodex(count, mode)));
+    f.run(['profile','register','p','--prompt','default','--model','codex:gpt-5.4','--chunk-kb','8','--no-plan']);
+    f.run(['config','set','run.'+flag,'off','--user']);
+    const scan = f.start('p');
+    if (mode==='non-daybreak') {
+      f.run(['config','set','run.'+flag,'3','--repo']);
+      assert.match(f.run(['run',scan,'--concurrency','1']),/lane stops after 3 failures in a row/);
+      assert.equal(fs.readFileSync(count,'utf8'),'3');
+      f.run(['resume','--scan',scan,'--concurrency','1','--'+flag,'off','--json']);
+      assert.ok(Number(fs.readFileSync(count,'utf8')) > 10);
+      assert.equal(JSON.parse(f.run(['config','show','--json'])).results.failureLimits[flag].value,3);
+    } else {
+      f.run(['run',scan,'--concurrency','1']);
+      assert.equal(fs.readFileSync(count,'utf8'),'12');
+    }
   }
 
   // 3) Non-Daybreak errors still stop a lane after 2 consecutive failures

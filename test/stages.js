@@ -1811,6 +1811,10 @@ test('worker recovery pauses scheduling after repeated missing receipts and resu
   assert.equal(job.submissions.length,10);
   assert.equal(job.counts.failed,4);
   assert.equal(job.results.filter(r=>r.status==='queued').length,2);
+  api(f,['config','set','run.max-stage-failures','off','--repo']);
+  const unrestricted=api(f,['resume','--job',job.jobId],null,{FAKE_NO_SUBMISSION:'1'}).jobs[0];
+  assert.equal(unrestricted.counts.failed,6);
+  assert.equal(unrestricted.error,null);
   const resumed=api(f,['resume','--job',job.jobId]).jobs[0];
   assert.equal(resumed.status,'completed');
   assert.equal(resumed.counts.completed,6);
@@ -2403,4 +2407,24 @@ test('operating memo preserves runner overrides, effort validation, runnerArgs, 
   const gGen=api(gm,['memo','create-if-missing']);
   assert.equal(gGen.status,'generated');
   assert.equal(fs.existsSync(path.join(gm.dir,'store','perf-sources',gGen.memo.commit)),false);
+});
+
+test('failure limits inherit independently and validate before creating work',t=>{
+  const f=fixture(t);
+  const config=(...args)=>api(f,['config',...args]).results.failureLimits;
+  const name='max-stage-failures', key='run.'+name;
+  assert.equal(config('show')[name].value,3);
+  config('set',key,'off','--user');
+  config('set','run.daybreak-max-pct','50','--user');
+  assert.deepEqual(config('set',key,'0','--repo')[name],{value:0,source:'repo',user:null,repo:0});
+  assert.equal(config('unset',key,'--repo')[name].value,null);
+  assert.equal(config('unset',key,'--user')[name].source,'default');
+  assert.equal(config('show')['daybreak-max-pct'].value,50);
+  for(const args of [['config','set',key,'10','--user'],['scan','--max-consecutive-failures','0'],
+    ['advance','--max-stage-failures','1.5'],['resume','--daybreak-max-pct','101']]) {
+    assert.equal(JSON.parse(f.cmd([...args,'--json']).stdout).error.code,'invalid_configuration');
+  }
+  const window=require('../bin/lib/stage-recovery').failureWindow(0);
+  for(let i=0;i<10;i++) window.record(i!==0);
+  assert.equal(window.tripped,true);
 });

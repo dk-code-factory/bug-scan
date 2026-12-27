@@ -10,6 +10,7 @@ const RN = require('./runners');
 const VIEW = require('./performance-findings');
 const SCHEMAS=require('./submission-schemas');
 const checklist = require('./triage-checklist');
+const limits = require('./failure-limits');
 const recovery = require('./stage-recovery');
 const MEMO = require('./memo');
 const VERSION = 3;
@@ -875,6 +876,7 @@ function create(h) {
       .some((t) => !prefix || typeof t.owner !== 'string' || !t.owner.startsWith(prefix));
   }
   async function run(ref, f = {}) {
+    const limit = limits.resolve(db,f)['max-stage-failures'].value;
     let j = job(ref);
     const maxUsdFlag = f['max-usd'];
     if (maxUsdFlag !== undefined && maxUsdFlag !== 'off') {
@@ -911,7 +913,7 @@ function create(h) {
         try { admittedStage(j); }
         catch (e) { if (e.code === 'approval_required') { approvalError = e; return; } throw e; }
         db().prepare("UPDATE stage_tasks SET state='queued',owner=NULL WHERE job_id=? AND state='running'").run(j.id);
-        const pid = h.detachSelf(path.join(h.stateDir(),'jobs',`job-${j.id}.log`),['resume','--job',`job-${j.id}`,'--json',...(f.reclaim ? ['--reclaim'] : [])]);
+        const pid = h.detachSelf(path.join(h.stateDir(),'jobs',`job-${j.id}.log`),['resume','--job',`job-${j.id}`,'--json',...limits.args(f),...(f.reclaim ? ['--reclaim'] : [])]);
         db().prepare("UPDATE stage_jobs SET status='queued',runner_task=?,updated=? WHERE id=?").run(h.runnerTask(pid),now(),j.id);
       });
       if (approvalError) throw approvalError;
@@ -933,7 +935,7 @@ function create(h) {
     });
     if (!started) return status(ref);
     h.onStopSignals();
-    const failures = recovery.failureWindow();
+    const failures = recovery.failureWindow(limit);
     const stopping = () => failures.tripped || h.stopping() || job(ref).status === 'stopped';
     async function runBatch(owner,batch) {
       for (let attempt=1; ; attempt++) {
@@ -994,7 +996,7 @@ function create(h) {
       if (s.status !== 'completed' && s.status !== 'stopped') {
         if (failures.tripped) {
           db().prepare("UPDATE stage_jobs SET status='failed',error=? WHERE id=? AND status='running'")
-            .run('Stopped scheduling after more than 3 of the last 10 worker calls failed. Resume to retry unfinished tasks.',j.id);
+            .run(`Stopped scheduling after more than ${limit} of the last 10 worker calls failed. Resume to retry unfinished tasks.`,j.id);
         } else {
           db().prepare('UPDATE stage_jobs SET status=? WHERE id=?').run(approval ? 'awaiting_approval' : s.counts.failed ? 'failed' : 'queued',j.id);
         }

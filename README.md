@@ -1,7 +1,7 @@
 # bug-scan
 
 Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI, Gemini CLI,
-Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.10.0.
+Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.11.0.
 
 Almost all coordination is done by a deterministic CLI (`bin/bug-scan.js`, Node 22.5+, no
 dependencies, SQLite via `node:sqlite`), so tokens go to reviewing code rather than orchestrating it.
@@ -230,6 +230,26 @@ bug-scan.js start --profile sec-codex     # prints RUN <cmd> and NEXT {...}
 bug-scan.js run --detach                  # reviewers in the background (pid + log in `status`)
 bug-scan.js stop [--now]                  # --now kills the runner and releases claimed chunks
 ```
+
+**Failure limits** apply to local CLI runners. Each rule accepts an integer or `off`.
+
+| CLI flag | Config key | Default stop condition |
+| --- | --- | --- |
+| `--max-consecutive-failures` | `run.max-consecutive-failures` | A review or auto-triage lane stops after 2 consecutive failures. Use 1 or higher. |
+| `--max-stage-failures` | `run.max-stage-failures` | A stage job pauses after more than 3 failures in its last 10 worker calls across lanes. Use 0–9. |
+| `--daybreak-max-pct` | `run.daybreak-max-pct` | A scan stops when Codex Daybreak refusals reach 30% after the minimum sample. Use 1–100. |
+
+```sh
+bug-scan config set run.max-stage-failures off --user
+bug-scan config set run.max-consecutive-failures 5 --repo
+bug-scan run --max-consecutive-failures off --daybreak-max-pct off
+bug-scan config unset run.max-consecutive-failures --repo
+bug-scan config show --json
+```
+
+CLI overrides apply to one invocation, including detached workers. Repository settings
+override user settings. Use `inherit` on the CLI to follow saved settings. Disabling
+a rule leaves failed work visible and preserves retry, worker and spending limits.
 
 `auto-triage run`, `calibrate run`, `init run` and `run-prompt <file>` (one isolated agent, used by verify
 outside Claude Code; `--full` gives it the host's unattended full-access mode) work the same way. `init`

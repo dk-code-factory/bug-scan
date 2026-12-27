@@ -1,4 +1,5 @@
 'use strict';
+const limits = require('./failure-limits');
 const SCHEMAS=require('./submission-schemas');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -1309,7 +1310,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     out(`profile ${h.profileLabel(p)} #${p.id} ${p.hash}; pinned commit ${s.commit_sha}`);
     out(`status --scan ${s.id}; stop --scan ${s.id}; continue --scan ${s.id}; run ${s.id}`);
     if (a.f.prepare || s.status !== 'active' || h.pidAlive(s.workflow_task)) return;
-    await h.cmdRun({ pos: [String(s.id)], f: { detach: !!a.f.detach, 'threshold-usd':a.f['threshold-usd'] }, detachArgs: ['run', String(s.id)] });
+    await h.cmdRun({ pos: [String(s.id)], f: { ...limits.overrides(a.f), detach: !!a.f.detach, 'threshold-usd':a.f['threshold-usd'] }, detachArgs: ['run', String(s.id), ...limits.args(a.f)] });
   }
   async function command(a) {
     const sub = a.pos.shift();
@@ -1381,7 +1382,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
     const pid = tx(() => {
       const current = h.cfgGet(runnerKey);
       if (current && current !== h.runnerTask() && h.pidAlive(current)) throw new Error(`benchmark ${b.id} already has a runner (${current})`);
-      const pid = a.f.detach ? h.detachSelf(logPath, ['perf','benchmark','continue', String(b.id), ...(a.f.reaudit ? ['--reaudit'] : [])]) : process.pid;
+      const pid = a.f.detach ? h.detachSelf(logPath, ['perf','benchmark','continue', String(b.id), ...limits.args(a.f), ...(a.f.reaudit ? ['--reaudit'] : [])]) : process.pid;
       h.cfgSet(runnerKey, h.runnerTask(pid));
       return pid;
     });
@@ -1417,7 +1418,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       if (state(s.id)?.discovery_state !== 'done') return;
       if (s.status === 'stopped' || s.status === 'active') h.cmdContinue({ pos: [], f: { scan: String(s.id) } });
       s = getScan(s.id);
-      if (s.status === 'active') await h.cmdRun({ pos: [String(s.id)], f: {} }, acquire);
+      if (s.status === 'active') await h.cmdRun({ pos: [String(s.id)], f: limits.overrides(a.f) }, acquire);
     }));
     const reviewFailure = reviews.find((r) => r.status === 'rejected');
     if (reviewFailure) throw reviewFailure.reason;

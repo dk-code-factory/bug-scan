@@ -1,5 +1,6 @@
 'use strict';
 
+const {DEFAULT_STAGE_FAILURES} = require('./failure-limits');
 const RATE_LIMIT = /rate[ _-]?limit|too many requests|HTTP 429/i;
 
 // Only fixed signals and lengths may leave the runner. Streams can contain
@@ -33,14 +34,15 @@ function retryDelay(result, attempt) {
 }
 
 // Shared by all lanes of one invocation. A manual resume starts a new window.
-function failureWindow() {
+function failureWindow(limit = DEFAULT_STAGE_FAILURES) {
   const recent = [];
   let tripped = false;
   return {
     record(ok) {
+      if (limit === null) return;
       recent.push(ok);
       if (recent.length > 10) recent.shift();
-      if (recent.length === 10 && recent.filter(value => !value).length > 3) tripped = true;
+      if (recent.length === 10 && recent.filter(value => !value).length > limit) tripped = true;
     },
     get tripped() { return tripped; },
   };
