@@ -1,15 +1,13 @@
 'use strict';
-const fs = require('node:fs');
-const path = require('node:path');
-const cost = require('./cost');
-
+const config = require('./user-config');
+const DEFAULT_STAGE_FAILURES = 3;
 const settings = {
   'max-consecutive-failures': { min:1, max:Number.MAX_SAFE_INTEGER, fallback:2 },
-  'max-stage-failures': { min:0, max:9, fallback:3 },
+  'max-stage-failures': { min:0, max:9, fallback:DEFAULT_STAGE_FAILURES },
   'daybreak-max-pct': { min:1, max:100, fallback:30 },
 };
 const names = Object.keys(settings);
-const userFile = () => path.join(path.dirname(cost.userFile()), 'failure-limits.json');
+const userFile = () => config.file('failure-limits.json');
 
 function parse(name, value) {
   if (value === undefined || value === 'inherit') return undefined;
@@ -21,20 +19,12 @@ function parse(name, value) {
   return Number(value);
 }
 
-function readUser() {
-  try { return JSON.parse(fs.readFileSync(userFile(),'utf8')); }
-  catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
-}
-
 function set(db, name, value, user) {
   const parsed = parse(name,value);
   if (user) {
-    const file = userFile(), data = readUser();
+    const file = userFile(), data = config.read(file);
     data[name] = parsed;
-    fs.mkdirSync(path.dirname(file), { recursive:true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data)+'\n', { mode:0o600 });
-    fs.renameSync(tmp,file);
+    config.write(file,data);
   } else if (parsed === undefined) {
     db().prepare('DELETE FROM config WHERE key=?').run('run.'+name);
   } else {
@@ -43,7 +33,7 @@ function set(db, name, value, user) {
 }
 
 function resolve(db, flags = {}) {
-  const data = readUser();
+  const data = config.read(userFile());
   const query = db?.().prepare('SELECT value FROM config WHERE key=?');
   return Object.fromEntries(names.map(name => {
     const raw = query?.get('run.'+name);
@@ -59,4 +49,8 @@ function args(flags) {
   return names.flatMap(name => flags[name] === undefined ? [] : ['--'+name,String(flags[name])]);
 }
 
-module.exports = { names, parse, set, resolve, args, userFile };
+function overrides(flags) {
+  return Object.fromEntries(names.filter(name => flags[name] !== undefined).map(name => [name,flags[name]]));
+}
+
+module.exports = { names, parse, set, resolve, args, overrides, DEFAULT_STAGE_FAILURES };

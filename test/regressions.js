@@ -2102,6 +2102,17 @@ test('native triage batches retain ownership and host recovers unfinished work i
   assert.equal(f.sql("SELECT COUNT(*) n FROM triage_groups WHERE state='pending'")[0].n,1);
   const second=JSON.parse(f.run(['auto-triage','batch',1,'--json']));assert.notEqual(first.work[0].owner,second.work[0].owner);
 });
+test('unlimited auto-triage tries later groups before retrying failures',t=>{
+  const f=fixture(t); f.profile();
+  f.drain(f.start(),[bug,{...bug,title:'another bug',category:'other'}]);
+  f.run(['auto-triage','start','--runner','claude','--group-size','1','--concurrency','1']);
+  t.after(installRunner(f,'claude',`
+    if (process.argv.includes('--version')) { console.log('fake 1.0'); process.exit(0); }
+    process.exit(1);
+  `));
+  const output=f.run(['auto-triage','run',1,'--max-consecutive-failures','off']);
+  assert.match(output,/group 1 failed:.*group 2 failed:.*group 1 failed:/s);
+});
 test('repeated native triage preparation respects occupied lanes',t=>{
   const f=fixture(t); f.profile();
   f.drain(f.start(),[bug,{...bug,title:'another bug',category:'other'}]);

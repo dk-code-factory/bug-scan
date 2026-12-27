@@ -6184,7 +6184,9 @@ function atClaim(a, analysisCommit = null) {
     if (analysisCommit && d.prepare("SELECT COUNT(*) n FROM triage_groups WHERE run_id=? AND state='claimed'").get(runId).n >= (run.lanes || 10)) return null;
     // A slow live reviewer keeps its claim. Recovery uses release or continue --reclaim;
     // wall-clock expiry can race the reviewer's valid submission and its failure cleanup.
-    const g = d.prepare("SELECT * FROM triage_groups WHERE run_id=? AND state='pending' ORDER BY gid LIMIT 1").get(runId);
+    // Prefer untried groups before spending the remaining attempts on retries.
+    const g = d.prepare(`SELECT * FROM triage_groups WHERE run_id=? AND state='pending'
+      ORDER BY gid <= ?, gid LIMIT 1`).get(runId, Number(a.f['after-gid'] || 0));
     if (!g) {
       if (!d.prepare("SELECT 1 FROM triage_groups WHERE run_id=? AND state!='done'").get(runId)) {
         d.prepare("UPDATE triage_runs SET status='done' WHERE id=?").run(runId);
@@ -7053,16 +7055,18 @@ async function atRunCmd(a) {
   const c0 = { ...ctx, triageRunId: run.id };
   log(`auto-triage run ${run.id}: ${pending} group(s), runner ${ctx.runner} — ${ctx.why}`);
   let started = 0;
+  let lastGroup = 0;
   const res = { groups: 0, findings: 0, failed: 0 };
   await Promise.all(Array.from({ length: lanes }, async () => {
     let failures = 0;
     while (started < pending + lanes * 2 && !STOPPING) {
       started++;
       const owner = `${runnerTask()}:triage:${started}`;
-      const c = self(['auto-triage', 'claim', '--rules', '--reply', String(run.id), '--owner', owner]);
+      const c = self(['auto-triage', 'claim', '--rules', '--reply', String(run.id), '--owner', owner, '--after-gid', String(lastGroup)]);
       if (!c.ok) { log(`claim failed: ${c.err}`); if (laneStopped(++failures, limit)) break; continue; }
       if (/^NONE/.test(c.out.trim())) break;
       const gid = Number((c.out.match(/^GROUP (\d+)/m) || [])[1]);
+      lastGroup = gid;
       INFLIGHT.groups.set(gid, { runId: run.id, owner });
       const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'triage', unit: gid, submitArgs: ['auto-triage', 'submit', String(run.id), String(gid), '--owner', owner] });
       INFLIGHT.groups.delete(gid);
@@ -7498,8 +7502,7 @@ const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runn
     if (s.status !== 'active') return;
     const detachArgs = ['run',String(s.id),...limits.args(f)];
     if (f.concurrency !== undefined) detachArgs.push('--concurrency',String(f.concurrency));
-    const flags = {concurrency:f.concurrency,detach:!!f.detach,'threshold-usd':f['threshold-usd']};
-    for (const name of limits.names) flags[name] = f[name];
+    const flags = {...limits.overrides(f),concurrency:f.concurrency,detach:!!f.detach,'threshold-usd':f['threshold-usd']};
     return cmdRun({pos:[String(s.id)],f:flags,detachArgs});
   },
   legacy:async(command,a) => { const saved=CAPTURE; CAPTURE=[]; try { await COMMANDS[command](a); return CAPTURE.join('\n'); } finally { CAPTURE=saved; } }});
