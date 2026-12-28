@@ -76,6 +76,47 @@ Cells report **`REAL_BUG / total`** followed by `(all_real / total; standalone F
 | **C. Path-only (`-C repo`, RO tools)** | **3/5** *(5/5; 0 FP; 3 uniq)* | **8/9** *(9/9; 0 FP; 10 uniq; 1 retry)* | **17/29** *(26/29; 3 FP + 1 sub-FP; 17 uniq)* |
 | **D. Path + full text (`-C repo`, RO tools)** | **6/6** *(6/6; 0 FP; 6 uniq)* | **11/11** *(11/11; 0 FP; 15 uniq)* | **23/33** *(32/33; 1 FP + 0 sub-FP; 24 uniq)* |
 
+## Standardized minimal 3-field prompt benchmark (5 models × 3 harnesses)
+
+To make ingestion benchmarking machine-parseable without biasing recall through verbose JSON
+schemas or field rubrics, we retested all 4 modes using `bug-scan`'s runner (`bin/lib/runners.js`)
+and a minimal 3-field reporting instruction (with canonical `file.path` attached from run metadata):
+
+```text
+Report each finding on its own line in this format:
+<place> | <severity> | <short description>
+where <place> is /path/to/file:line or /path/to/file:line1-line2.
+Output only finding lines, or NONE if no problems are found.
+```
+
+Across all **40 runs** (`5` model+harness pairs × `4` modes × `2` files), **40/40 succeeded on
+attempt 1** and **767/767 emitted lines (100.0%) parsed cleanly** with valid line numbers and zero
+path mismatches.
+
+### Combined verified results (`real_unique / total` across `memory.cc` + `tls_openssl.cc`)
+
+| Model + Harness | A. `inline-isolated` | B. `inline-no-tools` | C. `path-only` | D. `inline-with-tools` | Winner |
+|---|---:|---:|---:|---:|---|
+| **`codex` · `gpt-6.3-astra` (med)** | **45/57** *(26/29 + 19/28)* | 38/48 *(22/24 + 16/24)* | 21/21 *(12/12 + 9/9)* | 38/45 *(25/26 + 13/19)* | **`inline-isolated`** |
+| **`codex` · `gpt-6.2-sol` (high)** | 40/43 *(22/24 + 18/19)* | 40/44 *(21/23 + 19/21)* | 40/42 *(22/23 + 18/19)* | **42/44** *(20/21 + 22/23)* | **`inline-with-tools`** |
+| **`agy` · `gemini-helium-high`** | **42/53** *(16/20 + 26/33)* | 40/56 *(13/19 + 27/37)* | 37/47 *(18/23 + 19/24)* | 37/44 *(17/19 + 20/25)* | **`inline-isolated`** |
+| **`claude` · `claude-opus-5-6` (high)** | 31/33 *(13/13 + 18/20; $0.55)* | 28/30 *(13/13 + 15/17; $0.46)* | 34/37 *(15/16 + 19/21; $1.37)* | **35/36** *(15/15 + 20/21; $1.85)* | **`inline-with-tools`** |
+| **`claude` · `claude-fable-5-2` (high)** | 16/17 *(5/5 + 11/12; $4.01)* | 17/18 *(6/6 + 11/12; $3.91)* | **26/27** *(10/10 + 16/17; $5.30)* | 25/25 *(9/9 + 16/16; $6.43)* | **`path-only`** |
+
+**Additional takeaways from the 5-model standardized benchmark:**
+- **Three different modes win across five top `(model, harness)` pairs** (`inline-isolated` on
+  `codex:gpt-6.3-astra` and `agy:gemini-helium-high`; `inline-with-tools` on `codex:gpt-6.2-sol`
+  and `claude:claude-opus-5-6`; `path-only` on `claude:claude-fable-5-2`). There is no universal
+  one-size-fits-all ingestion mode.
+- **Claude models strongly favor tool-assisted modes:** `claude-fable-5-2` lost **38% of its real
+  bugs** when tools were removed (`16/17` in `inline-isolated` vs. `26/27` in `path-only` and
+  `25/25` in `inline-with-tools`). On `claude-opus-5-6`, verifying `real_unique` separated
+  `inline-with-tools` (**35/36**, 0 dupes) from `path-only` (**34/37**, 2 dupes + 1 FP), showing
+  why blinded pooled verification matters over raw finding count.
+- **The minimal 3-field prompt boosted Codex recall by ~35%** compared to freeform prose
+  (`astra` Mode A: `33 → 45` unique real bugs; `sol` Mode D: `31 → 42`) while achieving 100%
+  parseability across all three harnesses.
+
 ## Key findings
 
 1. **Path-only ingestion can silently skip most of a large file on shell-based harnesses.**
