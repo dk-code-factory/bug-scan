@@ -781,7 +781,7 @@ function registerSpec(name, spec, { promptSource = null, note = null, legacy = 0
 /** Spec from `profile register` flags. */
 function specFromFlags(f) {
   if (!f.prompt && !f['prompt-file']) die('profile register needs --prompt <name> (see `prompt list`) or --prompt-file <file>');
-  if (!f.model) die('profile register needs --model <model> (opus, sonnet, codex:gpt-6.2-sol, gemini:gemini-3.1-pro-preview, …; `default` = the model picked at init)');
+  if (!f.model) die('profile register needs --model <model> (opus, sonnet, codex:gpt-6.2-sol, agy:gemini-helium-high, …; `default` = the model picked at init)');
   const pr = promptFromFlags(f);
   const choice = f.model === 'default' ? defaultModelChoice(f.runner) : null;
   const model = choice ? choice.model : modelId(f.model);
@@ -3705,7 +3705,7 @@ const PRICES = [
   ['claude-sonnet', [3, 15, 0.1]],
   ['claude-haiku-5-5', [0.10, 0.50, 0.1]],
   ['claude-haiku', [1, 5, 0.1]],
-  // OpenAI (Codex CLI) and Google (Gemini CLI / Antigravity) list prices; [from, price] rows are
+  // OpenAI (Codex CLI) and Google (Antigravity) list prices; [from, price] rows are
   // announced changes, applied from that UTC date
   ['gpt-6.2-astra', [8, 40, 0.05]],
   ['gpt-6.2-sol', [2, 10, 0.05]],
@@ -7184,7 +7184,7 @@ function runnerLines(scan) {
 // ------------------------------------------------------------------- install
 //
 // Skills for hosts that do not install this repo as a plugin: rendered into an Agent Skills
-// directory (`~/.agents/skills` is read by Codex, Gemini CLI, Antigravity, Copilot CLI, Cursor and
+// directory (`~/.agents/skills` is read by Codex, Antigravity, Copilot CLI, Cursor and
 // OpenCode) with the plugin root resolved to this checkout and names prefixed `bug-scan-`.
 
 const INSTALL_MANIFEST = '.bug-scan-installed.json';

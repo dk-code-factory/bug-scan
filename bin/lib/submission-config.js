@@ -20,7 +20,7 @@ function prepare(runner,submission,{repository,sourceDirectories=[]}={}) {
     for(const tool of tools) args.push('-c',`mcp_servers.${NAME}.tools.${tool}.approval_mode="approve"`);
   }
   if(runner==='copilot') args.push('--additional-mcp-config',`@${config}`,...tools.flatMap((t)=>['--allow-tool',`${NAME}(${t})`]));
-  if(['gemini','agy','cursor'].includes(runner)) {
+  if(['agy','cursor'].includes(runner)) {
     cwd=path.join(directory,'workspace'); fs.mkdirSync(cwd,{mode:0o700});
   }
   if(runner==='agy') {
@@ -38,17 +38,11 @@ function prepare(runner,submission,{repository,sourceDirectories=[]}={}) {
     env.GH_CONFIG_DIR=process.env.GH_CONFIG_DIR || path.join(process.env.XDG_CONFIG_HOME || path.join(home,'.config'),'gh');
     args.push('--no-server');
   }
-  if(runner==='gemini' || runner==='cursor') {
-    const relative={gemini:'.gemini/settings.json',cursor:'.cursor/mcp.json'}[runner];
-    const file=path.join(cwd,relative);fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
-    const included=runner==='gemini' ? [...new Set([repository,...sourceDirectories].filter(Boolean).map((dir)=>fs.realpathSync(dir)))] : [];
-    fs.writeFileSync(file,JSON.stringify({mcpServers:{[NAME]:{...server,...(runner==='gemini'?{trust:true,includeTools:tools}:{})}},
-      ...(runner==='gemini'?{context:{includeDirectories:included}}:{})}),{mode:0o600});
-    if(runner==='gemini') args.push('--allowed-tools',...tools.map((t)=>`${NAME}__${t}`));
-    if(runner==='cursor') {
-      const permissions=path.join(cwd,'.cursor/cli.json');
-      fs.writeFileSync(permissions,JSON.stringify({permissions:{allow:tools.map((t)=>`Mcp(${NAME}:${t})`),deny:['Write','Delete','Shell']}}),{mode:0o600});
-    }
+  if(runner==='cursor') {
+    const file=path.join(cwd,'.cursor/mcp.json');fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
+    fs.writeFileSync(file,JSON.stringify({mcpServers:{[NAME]:server}}),{mode:0o600});
+    const permissions=path.join(cwd,'.cursor/cli.json');
+    fs.writeFileSync(permissions,JSON.stringify({permissions:{allow:tools.map((t)=>`Mcp(${NAME}:${t})`),deny:['Write','Delete','Shell']}}),{mode:0o600});
   }
   if(runner==='opencode') {
     const base=JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');

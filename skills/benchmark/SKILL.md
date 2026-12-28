@@ -48,7 +48,7 @@ other models or a runner. Do not select a foreign model merely because an old be
    Omit `--models` unless the user specifies models; the CLI detects the host. If a non-Claude host
    has no configured benchmark model, use the CLI's diagnostic to request a model for that runner.
    Other vendors' models run through their own CLI and are compared the same way: `codex:<model>`
-   (e.g. `codex:gpt-6.2-sol`), `gemini:<model>` (e.g. `gemini:gemini-3.1-pro-preview`), `agy:`, `copilot:`,
+   (e.g. `codex:gpt-6.2-sol`), `agy:<model>` (e.g. `agy:gemini-helium-high`), `copilot:`,
    `cursor:`, `opencode:<provider/model>`. `$CS runners` shows which CLIs are installed (a model whose CLI is missing fails).
    Reasoning effort: by default each model whose CLI has effort levels (claude, codex) is tried at its
    lowest, middle and highest level, plus one level in between where quality differs; models without

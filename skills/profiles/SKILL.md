@@ -1,6 +1,6 @@
 ---
 name: profiles
-description: Manage bug-scan review profiles — the registered, versioned spec a scan runs (review prompt, model and runner, runner CLI args, chunk size, scope, planner) — and the prompt library they are made from (builtins default, security, memory, concurrency, or your own). Register, list, show, diff, set the default, retire; add/edit prompts. Use for "create a review profile for X", "security review on codex", "same review with gemini", "what does the security profile check", "what changed between profile versions", "make the scan look for Y".
+description: Manage bug-scan review profiles — the registered, versioned spec a scan runs (review prompt, model and runner, runner CLI args, chunk size, scope, planner) — and the prompt library they are made from (builtins default, security, memory, concurrency, or your own). Register, list, show, diff, set the default, retire; add/edit prompts. Use for "create a review profile for X", "security review on codex", "same review with antigravity", "what does the security profile check", "what changed between profile versions", "make the scan look for Y".
 ---
 
 # bug-scan: profiles
@@ -45,7 +45,7 @@ application code or reproduction scripts.
    severity meaning) to a temp file and show it to the user. Save reusable ones with
    `$CS prompt add <name> --file <f>`.
 2. `$CS profile register <name> --prompt <prompt> | --prompt-file <f> --model <model> [flags]`
-   - `--model`: `opus`/`sonnet`/`haiku`/`fable`, `codex:<model>`, `gemini:<model>`, `agy:`, `copilot:`,
+   - `--model`: `opus`/`sonnet`/`haiku`/`fable`, `codex:<model>`, `agy:<model>`, `copilot:`,
      `cursor:`, `opencode:<provider/model>`; `default` = the model picked at init for this host's runner.
      Unless the user names a model or runner, use the host's runner: Codex models inside Codex, Claude
      agents inside Claude Code. All profiles, scans and findings remain in the same shared repo store.

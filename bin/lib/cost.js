@@ -72,7 +72,7 @@ function estimate(spec, local = [], shared = [], price) {
     // These adapters report cache reads but no separately billed cache creation. Preserve
     // the pooled prompt volume by charging those tokens as ordinary uncached input.
     const runner=spec.runner || String(spec.model || '').split(':')[0];
-    if (['codex','gemini','agy','copilot'].includes(runner)) {
+    if (['codex','agy','copilot'].includes(runner)) {
       usage.input+=usage.cacheWrite; usage.cacheWrite=0;
     }
     basis+='; pooled cold-start rates, no comparable model/effort history; output includes thinking when reported by the runner';

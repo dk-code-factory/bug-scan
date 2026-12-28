@@ -1,6 +1,6 @@
 # bug-scan
 
-Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI, Gemini CLI,
+Repository-wide bug scanning for agentic coding CLIs: Claude Code, OpenAI Codex CLI,
 Antigravity (`agy`), GitHub Copilot CLI, Cursor CLI and OpenCode. MIT. Version 2.11.0.
 
 Almost all coordination is done by a deterministic CLI (`bin/bug-scan.js`, Node 22.5+, no
@@ -60,13 +60,7 @@ Copilot CLI reads the Claude plugin manifest (`.claude-plugin/`):
 copilot plugin install dk-code-factory/bug-scan
 ```
 
-Gemini CLI (Antigravity can import it with `agy plugin import gemini`):
-
-```text
-gemini extensions install https://github.com/dk-code-factory/bug-scan
-```
-
-Any host that reads Agent Skills (Cursor, OpenCode, and the above if their plugin route does not work for
+Any host that reads Agent Skills (Antigravity, Cursor, OpenCode, and the above if their plugin route does not work for
 you): clone the repo and render its skills into `~/.agents/skills` (`--project` for `<repo>/.agents/skills`,
 `--dir` for another skills directory; `--uninstall` removes them):
 
@@ -196,14 +190,13 @@ agents are read-only: they get the code and reply with JSON.
 |---|---|---|---|
 | claude | `claude` | `claude -p --output-format json`, read-only tool allowlist | tokens + reported USD |
 | codex | `codex` | `codex exec --json --sandbox read-only` | tokens (priced from the list below) |
-| gemini | `gemini` | `gemini -p -o json`, read-only tool allowlist | tokens |
 | agy | `agy` | `agy -p --output-format json` | tokens |
 | copilot | `copilot` | `copilot -p --output-format=json`, read-only shell allowlist, writes denied | none reported |
 | cursor | `cursor-agent` / `agent` | `-p --output-format json` | tokens if reported |
 | opencode | `opencode` | `opencode run --format json`, shell and edits denied; native read tools | tokens + reported USD |
 
 Which runner a scan uses is fixed by its review profile's model (see below): `<runner>:<model>` (e.g.
-`codex:gpt-6.2-sol`, `gemini:gemini-3.1-pro-preview`, `opencode:anthropic/claude-sonnet-5-5`) runs on that
+`codex:gpt-6.2-sol`, `agy:gemini-helium-high`, `opencode:anthropic/claude-sonnet-5-5`) runs on that
 CLI, bare ids like `opus` on Claude. Without an explicit selection, Codex uses Codex models and Claude
 Code uses Claude agents. `init start` benchmarks the configured Codex model inside Codex, or the four
 Claude models inside Claude Code; `--models` explicitly selects other models or vendors. If another
@@ -253,7 +246,7 @@ a rule leaves failed work visible and preserves retry, worker and spending limit
 
 `auto-triage run`, `calibrate run`, `init run` and `run-prompt <file>` (one isolated agent, used by verify
 outside Claude Code; `--full` gives it the host's unattended full-access mode) work the same way. `init`
-can compare models across vendors: `init start --models sonnet,codex:gpt-6.2-sol,gemini:gemini-3.1-pro-preview`.
+can compare models across vendors: `init start --models sonnet,codex:gpt-6.2-sol,agy:gemini-helium-high`.
 Extra arguments for one CLI: `BUGSCAN_<RUNNER>_ARGS` (frozen into a review profile when it is registered, or
 `profile register --runner-args "…"`; e.g. `BUGSCAN_CODEX_ARGS="--sandbox workspace-write -c sandbox_workspace_write.network_access=true"`
 so triage agents can run `gh`); another binary: `BUGSCAN_<RUNNER>_BIN`.
@@ -264,7 +257,7 @@ Reasoning effort: `profile register --effort <level>` (frozen into the profile) 
 explicit model and replaces any variant already in its ID); Workflow agents get it as
 their `effort`. Other runners have no effort setting.
 
-Read-only Antigravity, Gemini, and Copilot workers receive prompt guidance listing their allowed
+Read-only Antigravity and Copilot workers receive prompt guidance listing their allowed
 shell command prefixes and unsupported shell constructs. Use native read tools where available,
 or simple commands such as `grep`, `git ls-files`, `head`, and `tail`. Commands such as `rg`, `sed`,
 and `git show` are deliberately absent from the default allowlist. Antigravity print mode can cancel

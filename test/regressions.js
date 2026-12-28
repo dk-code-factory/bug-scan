@@ -172,15 +172,15 @@ test('agy full-access workers retain permission bypass and explicit runner argum
   assert.deepEqual(RN.RUNNERS.agy.argv({ prompt: 'review', extra }).slice(-extra.length), extra);
 });
 
-for (const runner of ['agy', 'gemini', 'copilot']) {
+for (const runner of ['agy', 'copilot']) {
   test(`${runner} read-only workers receive permission guidance through their actual prompt transport (#82)`, async (t) => {
     const f = fixture(t), capture = path.join(f.dir, 'received.json');
     t.after(installRunner(f, runner, `const fs=require('node:fs'),args=process.argv.slice(2);
-      const prompt=${runner === 'gemini' ? "fs.readFileSync(0,'utf8')" : "args[args.indexOf('-p')+1]"};
+      const prompt=args[args.indexOf('-p')+1];
       fs.writeFileSync(${JSON.stringify(capture)},JSON.stringify({prompt,args}));
       // Simulate a headless model choosing an unavailable inspection command without guidance.
       const guided=prompt.startsWith('Read-only ${runner} worker permissions:');
-      if(!guided&&!args.includes('--dangerously-skip-permissions')&&!args.includes('--approval-mode=yolo')&&!args.includes('--allow-all-tools'))process.exit(1);
+      if(!guided&&!args.includes('--dangerously-skip-permissions')&&!args.includes('--allow-all-tools'))process.exit(1);
       console.log(${JSON.stringify(runner === 'copilot' ? JSON.stringify({ type: 'assistant.message', data: { content: 'inspected' } }) : JSON.stringify({ response: 'inspected' }))});`));
     for (const full of [false, true]) {
       const prompt = 'Read pinned source with git show COMMIT:path | nl -ba.\nBatch GitHub shell searches in one Bash call.';
@@ -201,11 +201,6 @@ for (const runner of ['agy', 'gemini', 'copilot']) {
           assert.ok(received.prompt.includes(rule.slice(8, -1)), rule);
         }
         const tools = settings.permissions.allow.filter((r) => !r.startsWith('command(')).map((r) => r.replace(/\(\*\)$/, ''));
-        assert.ok(received.prompt.includes(`Prefer these native read tools: ${tools.join(', ')}.`));
-      }
-      if (runner === 'gemini') {
-        const tools = received.args[received.args.indexOf('--allowed-tools') + 1].split(',').filter((r) => !r.startsWith('run_shell_command('));
-        assert.ok(tools.length > 0);
         assert.ok(received.prompt.includes(`Prefer these native read tools: ${tools.join(', ')}.`));
       }
     }
@@ -785,19 +780,6 @@ test('run-prompt prices Codex from actual arguments and never reads ignored user
   }
 });
 
-test('Gemini run-prompt prices each model independently of response order', (t) => {
-  const f = fixture(t);
-  t.after(installRunner(f,'gemini',`
-    const entries=['gemini-3-flash','gemini-3.1-pro'].map(id=>[id,{tokens:{prompt:0,candidates:1000000}}]);
-    const models=Object.fromEntries(process.env.REVERSE==='1'?entries.reverse():entries);
-    console.log(JSON.stringify({response:'answer',stats:{models}}));`));
-  for (const REVERSE of ['0','1']) {
-    f.run(['run-prompt','src/a.js','--runner','gemini'],undefined,{REVERSE});
-    const row=f.sql('SELECT usd,usd_source,output_tokens FROM agent_runs ORDER BY id DESC LIMIT 1')[0];
-    assert.equal(row.usd,15); assert.equal(row.usd_source,'list'); assert.equal(row.output_tokens,2000000);
-  }
-});
-
 test('list-price conversion distinguishes explicit models, fallback estimates and missing usage (#81)', () => {
   const source=fs.readFileSync(CLI,'utf8');
   const pricing=source.slice(source.indexOf('const PRICES ='),source.indexOf('const HAIKU_55_LONG'));
@@ -980,7 +962,7 @@ function fixture(t, files = { 'src/a.js': 'function a() { return 1; }\n' }, stor
   const env = { ...process.env, XDG_CONFIG_HOME: path.join(dir, 'config'), BUGSCAN_HOME: store, BUGSCAN_DETECT: 'env', CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
   for (const k of Object.keys(env)) if (k.startsWith('CODESCAN_')) delete env[k];
   for (const k of ['BUGSCAN_RUNNER', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED',
-    'CODEX_THREAD_ID', 'GEMINI_CLI', 'ANTIGRAVITY_CLI', 'ANTIGRAVITY_AGENT', 'COPILOT_CLI', 'COPILOT_AGENT', 'CURSOR_AGENT', 'CURSOR_CLI', 'OPENCODE']) delete env[k];
+    'CODEX_THREAD_ID', 'ANTIGRAVITY_CLI', 'ANTIGRAVITY_AGENT', 'COPILOT_CLI', 'COPILOT_AGENT', 'CURSOR_AGENT', 'CURSOR_CLI', 'OPENCODE']) delete env[k];
   const git = (...args) => {
     const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr); return r.stdout.trim();

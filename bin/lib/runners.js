@@ -35,7 +35,6 @@ const RO_CMDS = ['git blame', 'git ls-files', 'git rev-parse', 'git cat-file',
   'gh search', 'gh issue list', 'gh issue view', 'gh pr list', 'gh pr view', 'gh label list'];
 const RO_NATIVE_TOOLS = {
   agy: ['read_file'],
-  gemini: ['read_file', 'read_many_files', 'glob', 'search_file_content', 'list_directory'],
   copilot: [],
 };
 /** Describe the same restricted command prefixes that the runner actually receives. */
@@ -240,32 +239,6 @@ const RUNNERS = {
       return { text, error: turnFailed || trailingErr, usage: sawUsage && !missingUsage ? usage : null, costUsd: null, model: null };
     },
   },
-  gemini: {
-    bins: ['gemini'], vendor: 'google', stdin: true,
-    argv: (o) => ['-p', 'Follow the instructions given on standard input.', '-o', 'json',
-      ...(o.full ? ['--approval-mode=yolo']
-        : ['--approval-mode=default', '--allowed-tools', [...RO_NATIVE_TOOLS.gemini,
-          ...RO_CMDS.map((c) => `run_shell_command(${c})`)].join(',')]),
-      ...(o.model ? ['-m', o.model] : []), ...extraArgs('gemini', o)],
-    parse(stdout) {
-      const j = firstJson(stdout);
-      if (!j) return { text: stdout };
-      const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-      const byModel = Object.create(null);
-      let sawUsage = false, missingUsage = false;
-      for (const [id, m] of Object.entries((j.stats && j.stats.models) || {})) {
-        const t = m.tokens || {};
-        sawUsage = true; missingUsage ||= !reportedTokens(t.prompt,t.candidates);
-        const cached = num(t.cached);
-        const counts = byModel[id] = { input: Math.max(0, num(t.prompt) - cached), cacheRead: cached, output: num(t.candidates) + num(t.thoughts) };
-        for (const [key, count] of Object.entries(counts)) usage[key] += count;
-      }
-      const ids = Object.keys(byModel).sort();
-      const model = ids.length === 1 ? ids[0] : null;
-      if (ids.length > 1) usage.byModel = Object.fromEntries(ids.map((id) => [id, byModel[id]]));
-      return { text: String(j.response ?? ''), error: j.error ? (j.error.message || String(j.error)) : null, usage: sawUsage && !missingUsage ? usage : null, costUsd: null, model };
-    },
-  },
   agy: {
     bins: ['agy'], vendor: 'google', stdin: false,
     argv: (o) => ['-p', o.prompt, '--output-format', 'json', ...(o.full ? ['--dangerously-skip-permissions']
@@ -365,7 +338,7 @@ const RUNNERS = {
     },
   },
 };
-const ORDER = ['claude', 'codex', 'gemini', 'agy', 'copilot', 'cursor', 'opencode'];
+const ORDER = ['claude', 'codex', 'agy', 'copilot', 'cursor', 'opencode'];
 
 /** `codex:gpt-6.2-sol` → {runner:'codex', model:'gpt-6.2-sol'}; a bare id is a claude model. */
 function splitModel(id) {
@@ -419,7 +392,6 @@ function version(name) {
 const ANCESTOR_PATS = [
   ['claude', /(^|\/)claude(\.exe)?$|@anthropic-ai\/claude-code/],
   ['codex', /(^|\/)codex(\.exe)?$|@openai\/codex/],
-  ['gemini', /(^|\/)gemini$|@google\/gemini-cli/],
   ['agy', /(^|\/)agy$|antigravity-cli/],
   ['copilot', /(^|\/)copilot$|@github\/copilot/],
   ['cursor', /(^|\/)cursor-agent$|cursor-agent\/|\.cursor\/.*\/agent$/],
@@ -428,7 +400,6 @@ const ANCESTOR_PATS = [
 const ENV_HINTS = [
   ['claude', ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT']],
   ['codex', ['CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID']],
-  ['gemini', ['GEMINI_CLI']],
   ['agy', ['ANTIGRAVITY_CLI', 'ANTIGRAVITY_AGENT']],
   ['copilot', ['COPILOT_CLI', 'COPILOT_AGENT']],
   ['cursor', ['CURSOR_AGENT', 'CURSOR_CLI']],
@@ -757,7 +728,7 @@ function killAll(sig = 'SIGTERM') {
   }
 }
 
-function needsSourceMirror(runner) { return ['gemini','agy','opencode','cursor'].includes(runner); }
+function needsSourceMirror(runner) { return ['agy','opencode','cursor'].includes(runner); }
 
 function processRows() {
   // Read the same process table used to match inherited pipes, even in images without ps.

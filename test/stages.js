@@ -1975,7 +1975,7 @@ test('bug submissions validate pinned ranges before progress and discard abandon
 });
 
 test('performance verification publishes only authorized drafts and never repeats an ambiguous write',t=>{
-  const {f,ids}=candidates(t,'perf','gemini'),base=f.git('rev-parse','HEAD');
+  const {f,ids}=candidates(t,'perf','agy'),base=f.git('rev-parse','HEAD');
   const log=path.join(f.dir,'calls'),gh=path.join(f.dir,'gh');
   fs.writeFileSync(gh,`#!${process.execPath}
     require('node:fs').appendFileSync(${JSON.stringify(log)},JSON.stringify(process.argv.slice(2))+'\\n');
@@ -2398,15 +2398,15 @@ test('operating memo preserves runner overrides, effort validation, runnerArgs, 
   api(f,['memo','edit','--file',file,'--if-version','2']);
   const est2=api(f,['cost','estimate','--scan',id,'--ids',ids[0]]).estimates[0].protocol;
   assert.equal(est1,est2);
-  // OpenCode memo generation materializes a pinned-source mirror; Gemini does not advertise an unreachable mirror
+  // OpenCode memo generation materializes a pinned-source mirror; Codex does not advertise an unreachable mirror
   const oc=fixture(t,'opencode');
   const gen=api(oc,['memo','create-if-missing']);
   assert.equal(gen.status,'generated');
   assert.ok(fs.existsSync(path.join(oc.dir,'store','perf-sources',gen.memo.commit,'src','a.js')));
-  const gm=fixture(t,'gemini');
-  const gGen=api(gm,['memo','create-if-missing']);
-  assert.equal(gGen.status,'generated');
-  assert.equal(fs.existsSync(path.join(gm.dir,'store','perf-sources',gGen.memo.commit)),false);
+  const cx=fixture(t,'codex');
+  const cGen=api(cx,['memo','create-if-missing']);
+  assert.equal(cGen.status,'generated');
+  assert.equal(fs.existsSync(path.join(cx.dir,'store','perf-sources',cGen.memo.commit)),false);
 });
 
 test('failure limits inherit independently and validate before creating work',t=>{

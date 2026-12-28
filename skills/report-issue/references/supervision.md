@@ -53,9 +53,9 @@ Do not resume/reclaim live work, change permissions, approve costs or install up
 
 When a newer fixed release applies, give the command for the user's installed host, without running
 it: Claude `/plugin update bug-scan@bug-scan`; Codex `codex plugin update bug-scan@bug-scan` if the host's
-help supports that command (otherwise its plugin update UI); Gemini `gemini extensions update bug-scan`;
-Copilot its plugin update command after checking local help; Antigravity update the Gemini extension
-then import it using the documented host procedure. For standalone clones, fetch tags, check out the
+help supports that command (otherwise its plugin update UI); Copilot its plugin update command after
+checking local help; Antigravity its plugin update command or standalone `node bin/bug-scan.js install`.
+For standalone clones, fetch tags, check out the
 verified fixed release after preserving local edits, and rerun `node bin/bug-scan.js install`. Verify
 host-specific syntax from local help rather than inventing a command. Do not suggest `bug-scan upgrade`:
 that command migrates caches and does not update plugin code. Report release evidence even when an

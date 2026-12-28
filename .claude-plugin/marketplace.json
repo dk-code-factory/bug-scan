@@ -3,7 +3,7 @@
   "owner": {
     "name": "dk-code-factory"
   },
-  "description": "Repository-wide bug scanning for Claude Code, Codex, Gemini CLI, Antigravity, Copilot CLI, Cursor and OpenCode.",
+  "description": "Repository-wide bug scanning for Claude Code, Codex, Antigravity, Copilot CLI, Cursor and OpenCode.",
   "plugins": [
     {
       "name": "bug-scan",
