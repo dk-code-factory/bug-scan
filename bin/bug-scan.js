@@ -1848,7 +1848,7 @@ function cmdRepeat(a) {
   opts.incrementalFrom = so.incrementalFrom || 'same-profile';
   opts.repeatOf = src.id;
   if (so.operatingMemo) opts.operatingMemo = so.operatingMemo;
-  if (a.f.ingestion === undefined && so.ingestion) opts.ingestion = so.ingestion;
+  if (!isPerf(src) && a.f.ingestion === undefined && so.ingestion) opts.ingestion = so.ingestion;
   const commit = !a.f.commit || a.f.commit === 'same' ? src.commit_sha : git(['rev-parse', a.f.commit]).trim();
   const label = (listFlag(a.f.label) || [])[0] || null;
   const srcRun = src.run_json ? JSON.parse(src.run_json) : null;
@@ -6988,9 +6988,11 @@ async function cmdRun(a, acquire = null) {
     return;
   }
   onStopSignals();
-  const ingInfo = so.ingestion || INGESTION.resolve(db, { runner: ctx.runner, model: ctx.model, effort: ctx.effort || null });
-  log(`scan ${scan.id}: runner ${ctx.runner}${ctx.model ? ` model ${ctx.model}` : ' (default model)'} — ${ctx.why}; ingestion ${ingInfo.method} (${ingInfo.source})`);
-  if (ingInfo.assessment_required) log(`advisory: ${ingInfo.advisory}`);
+  const ingInfo = (!isPerf(scan) && scan.kind === 'scan')
+    ? (so.ingestion || INGESTION.resolve(db, { runner: ctx.runner, model: ctx.model, effort: ctx.effort || null }))
+    : null;
+  log(`scan ${scan.id}: runner ${ctx.runner}${ctx.model ? ` model ${ctx.model}` : ' (default model)'} — ${ctx.why}${ingInfo ? `; ingestion ${ingInfo.method} (${ingInfo.source})` : ''}`);
+  if (ingInfo?.assessment_required) log(`advisory: ${ingInfo.advisory}`);
   if (isPerf(scan)) {
     ctx.discoveryOnly = !!a.f['discovery-only'];
     if (acquire) ctx.acquire = acquire;
