@@ -4,6 +4,16 @@ const os=require('node:os');
 const path=require('node:path');
 const {spawn}=require('node:child_process');
 const NAME='bug_scan_submission';
+function parseOpenCodeConfig(rawValue) {
+  const raw=String(rawValue || '').trim();
+  if (!raw) return {};
+  let parsed;
+  try { parsed=JSON.parse(raw); } catch (e) { throw new Error(`invalid OPENCODE_CONFIG_CONTENT JSON: ${e.message}`); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('OPENCODE_CONFIG_CONTENT must be a JSON object');
+  }
+  return parsed;
+}
 function prepare(runner,submission) {
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'bug-scan-mcp-')); fs.chmodSync(directory,0o700);
   try {
@@ -45,7 +55,7 @@ function prepare(runner,submission) {
     fs.writeFileSync(permissions,JSON.stringify({permissions:{allow:tools.map((t)=>`Mcp(${NAME}:${t})`),deny:['Write','Delete','Shell']}}),{mode:0o600});
   }
   if(runner==='opencode') {
-    const base=JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
+    const base=parseOpenCodeConfig(process.env.OPENCODE_CONFIG_CONTENT);
     const permission=Object.fromEntries(tools.map((t)=>[`${NAME}_${t}`,'allow']));
     env.OPENCODE_CONFIG_CONTENT=JSON.stringify({...base,mcp:{...base.mcp,[NAME]:{type:'local',command:[server.command,...server.args],enabled:true}},agent:{...base.agent,'bug-scan-review':{...base.agent?.['bug-scan-review'],mode:'primary',permission}}});
     env.OPENCODE_PERMISSION=JSON.stringify(permission);
@@ -71,4 +81,4 @@ function probe(config) {
     child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'bug-scan-preflight',version:'1'}}})+'\n');
   });
 }
-module.exports={prepare,probe,NAME};
+module.exports={prepare,probe,parseOpenCodeConfig,NAME};
