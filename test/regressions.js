@@ -4081,6 +4081,18 @@ test('removed gemini CLI runner is rejected cleanly without rerouting to claude 
   const startRes = f.cmd(['start', '--profile', 'leg']);
   assert.notEqual(startRes.status, 0);
   assert.match(startRes.stderr + startRes.stdout, /runner 'gemini' has been removed/);
+  const defRes = f.cmd(['profile', 'default', 'leg']);
+  assert.notEqual(defRes.status, 0);
+  assert.match(defRes.stderr + defRes.stdout, /runner 'gemini' has been removed/);
+
+  // Legacy gemini scan cannot advance without a supported stage profile; legacy gemini stage job fails before detach.
+  f.profile('okp');
+  const sid = f.start('okp');
+  f.drain(sid, [bug]);
+  f.exec(`UPDATE scans SET options_json=json_set(options_json,'$.runner','gemini','$.model','gemini:gemini-3.1-pro-preview'), profile_id=NULL WHERE id=${sid}`);
+  const advRes = f.cmd(['advance', '--scan', sid, '--all-ready', '--prepare', '--json']);
+  assert.notEqual(advRes.status, 0);
+  assert.match(advRes.stderr + advRes.stdout, /runner 'gemini' has been removed/);
 
   f.exec("INSERT OR REPLACE INTO config VALUES('default_model','gemini:gemini-3.1-pro-preview')");
   const runnersOut = f.run(['runners'], undefined, { CLAUDECODE: '1' });
@@ -4119,4 +4131,7 @@ test('removed gemini CLI runner is rejected cleanly without rerouting to claude 
   const split = usageUsd('gemini:gemini-3.1-pro-preview', 'gemini', { byModel: { 'gemini-3.1-pro-preview': { input: 1e6, output: 0, cacheRead: 0, cacheWrite: 0 } } });
   assert.equal(split.fallback, false);
   assert.ok(split.usd > 0 && split.usd < 10);
+  const nullModel = usageUsd(null, 'gemini', { input: 0, output: 1e6, cacheRead: 0, cacheWrite: 0 });
+  assert.equal(nullModel.fallback, true);
+  assert.ok(nullModel.usd < 50, 'null-model legacy gemini run should use Google vendor fallback, not PRICE_MAX');
 });

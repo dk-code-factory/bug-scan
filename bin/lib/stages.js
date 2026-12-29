@@ -392,6 +392,14 @@ function create(h) {
     db().prepare('INSERT OR IGNORE INTO stage_job_items VALUES(?,?,?,?)').run(j.id,p.findingId,p.stage,t.id);
     return t;
   }
+  function assertRunnableConfig(cfg) {
+    if (!cfg) return;
+    if (cfg.runner && !RN.RUNNERS[cfg.runner]) {
+      fail('configuration_required', RN.REMOVED_RUNNERS.has(cfg.runner) ? RN.removedRunnerError(cfg.runner).message : `unknown runner '${cfg.runner}'`);
+    }
+    const removed = RN.removedRunnerOf(cfg.model);
+    if (removed) fail('configuration_required', RN.removedRunnerError(removed).message);
+  }
   function prepare(scan, f) {
     try { C.threshold(f['approval-threshold-usd'] ?? f['threshold-usd'] ?? 'inherit',true); } catch(e) { fail('invalid_configuration',e.message); }
     const type = isPerf(scan) ? 'perf' : 'bugs';
@@ -401,6 +409,7 @@ function create(h) {
       const rows = selection(scan,f,triage), plan = plans(scan,rows,f,triage);
       const configs = triage ? {triage} : Object.fromEntries(['review','alternatives'].map((s) =>
         [s,profile(scan,{...f,profile:plan.some((p) => p.stage === s) ? f.profile : undefined},s)]));
+      for (const s of new Set(plan.flatMap((p) => p.remaining))) assertRunnableConfig(configs[s]);
       const stageSpec = f.profile && (triage || plan.some((p) => p.stage)) ? h.runnableProfile(f.profile).spec : null;
       const concurrency = override ?? stageSpec?.validationConcurrency ?? scanSpec(scan)?.validationConcurrency ?? DEFAULT_VALIDATION_CONCURRENCY;
       return {rows,plan,configs,concurrency};
@@ -893,6 +902,8 @@ function create(h) {
     };
     const saved = status(ref);
     if (saved.status==='completed' || (j.type==='bugs' && !items(j).some((t) => t.job_id===j.id && t.state!=='completed'))) return saved;
+    for (const t of items(j)) if (t.job_id===j.id && t.state!=='completed') assertRunnableConfig(JSON.parse(t.config_json));
+    if (j.target==='end' && j.config?.stages?.alternatives) assertRunnableConfig(j.config.stages.alternatives);
     if (f.prepare) {
       tx(() => {
         j = job(ref);

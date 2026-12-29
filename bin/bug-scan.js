@@ -3748,7 +3748,7 @@ function rowPrice(row, at = Date.now()) {
 function vendorOf(model, runner) {
   const m = bareModel(model);
   const v = VENDOR_OF.find(([k]) => m.startsWith(k));
-  return v ? v[1] : (runner && RN.RUNNERS[runner] ? RN.RUNNERS[runner].vendor : null);
+  return v ? v[1] : (runner && (RN.RUNNERS[runner]?.vendor || (runner === 'gemini' ? 'google' : null)));
 }
 /** [in, out, cacheMul, estimated] per 1M tokens; unknown models take their vendor's most expensive row. */
 function priceOf(model, runner) {
@@ -4635,7 +4635,7 @@ function cmdProfile(a) {
     return;
   }
   if (sub === 'default') {
-    if (ref) { const p = getProfile(ref); setDefaultProfile(p, ref); out(`default profile for \`start\` on ${p.spec.runner}: ${ref} (now ${profileLabel(p)} ${p.hash})`); return; }
+    if (ref) { const p = runnableProfile(ref); setDefaultProfile(p, ref); out(`default profile for \`start\` on ${p.spec.runner}: ${ref} (now ${profileLabel(p)} ${p.hash})`); return; }
     const def = defaultProfileRef();
     const p = def ? findProfile(def) : null;
     out(p ? `default profile: ${def} (${profileLabel(p)} ${p.hash})` : 'no default profile (`profile default <ref>`)');
