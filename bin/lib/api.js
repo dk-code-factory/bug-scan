@@ -386,7 +386,7 @@ function create(h) {
       result={scanId:s.id,results};
     } else if (command==='scans' && a.pos[0]==='remove') result=await legacy('scans',{...a,pos:['rm',...a.pos.slice(1)]});
     else if (command==='prompt' && a.pos[0]==='remove') result=await legacy('prompt',{...a,pos:['rm',...a.pos.slice(1)]});
-    else if (command==='compare' && a.f.scans) result=await legacy('compare',{...a,pos:h.listFlag(a.f.scans)});
+    else if (command==='compare' && h.listFlag(a.f.scans)) result=await legacy('compare',{...a,pos:h.listFlag(a.f.scans)});
     else if (command==='calibrate' && a.pos[0]==='resume') result=await legacy('calibrate',{...a,pos:['run',...a.pos.slice(1)]});
     else if (command==='uninstall') result=await legacy('install',{pos:[],f:{...a.f,uninstall:true}});
     else if (command==='doctor') result=await legacy('runners',a);

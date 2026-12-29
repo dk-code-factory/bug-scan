@@ -570,7 +570,7 @@ function create(h) {
     else if (opts.hotPaths && selectionIds(plan.areas,opts.hotPaths)) selectAreas(scan,opts.hotPaths);
   }
   function selectionIds(catalog, selection) {
-    const ids=selection === 'all' ? catalog.map((a)=>a.id).sort() : [...new Set(h.listFlag(selection))].sort();
+    const ids=selection === 'all' ? catalog.map((a)=>a.id).sort() : [...new Set(h.listFlag(selection) || [])].sort();
     if ((!ids.length && catalog.length) || ids.some((id)=>!catalog.some((a)=>a.id===id))) return null;
     return ids;
   }
@@ -1140,7 +1140,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
   }
   function findings(a) {
     for (const [key, values] of [['impact', ['high','medium','low']], ['confirmation', ['pending','confirmed','rejected','inconclusive','all']], ['benefit-evidence', ['static-work-reduction','modeled','measured','unknown']], ['recommendation', ['assessed','retained','investigate','pending','rejected']]]) {
-      if (a.f[key] && h.listFlag(a.f[key]).some((x) => !values.includes(x))) throw new Error(`invalid ${key}: ${a.f[key]}`);
+      if (h.listFlag(a.f[key])?.some((x) => !values.includes(x))) throw new Error(`invalid ${key}: ${a.f[key]}`);
     }
     for (const key of ['min-loc','max-loc']) if (a.f[key] !== undefined && (!Number.isInteger(Number(a.f[key])) || Number(a.f[key]) < 0)) throw new Error(`${key} must be a nonnegative integer`);
     if (a.f['min-loc'] !== undefined && a.f['max-loc'] !== undefined && Number(a.f['min-loc']) > Number(a.f['max-loc'])) throw new Error('min-loc cannot exceed max-loc');
@@ -1162,7 +1162,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       const p = details(r.id, observation_scan_id);
       return p ? findingView(r, p, currentBlobs) : null;
     }).filter(Boolean);
-    const includes = (filter, value) => !filter || h.listFlag(filter).includes('all') || h.listFlag(filter).includes(value);
+    const includes = (filter, value) => { const vals = h.listFlag(filter); return !vals || vals.includes('all') || vals.includes(value); };
     data = data.filter((r) => includes(a.f.impact, r.impact) && includes(a.f.confirmation, r.confirmation) && includes(a.f['benefit-evidence'], r.benefit.evidence)
       && includes(a.f.recommendation, r.recommendation.status)
       && (!a.f.stale || r.stale === 1) && (!a.f['no-stale'] || r.stale === 0)

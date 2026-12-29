@@ -278,14 +278,15 @@ function create(h) {
   }
   function load(scan,f,triageConfig) {
     if (!isPerf(scan) && ['area','component','scoring-type'].some((k) => f[k] !== undefined)) fail('invalid_filter','--area, --component and --scoring-type are only valid for performance scans');
-    if (f.recommendation && h.listFlag(f.recommendation).some((v)=>!['assessed','retained','investigate','pending'].includes(v))) fail('invalid_filter','--recommendation must be assessed|retained|investigate|pending');
+    if (h.listFlag(f.recommendation)?.some((v)=>!['assessed','retained','investigate','pending'].includes(v))) fail('invalid_filter','--recommendation must be assessed|retained|investigate|pending');
     if (f['ready-for'] && !(isPerf(scan)?['review','alternatives']:['triage']).includes(f['ready-for'])) fail('invalid_filter','--ready-for must name a stage in this scan type');
-    if (f['benefit-evidence'] && h.listFlag(f['benefit-evidence']).some((v)=>!['static-work-reduction','modeled','measured','unknown'].includes(v))) fail('invalid_filter','invalid benefit evidence');
+    if (h.listFlag(f['benefit-evidence'])?.some((v)=>!['static-work-reduction','modeled','measured','unknown'].includes(v))) fail('invalid_filter','invalid benefit evidence');
     for (const k of ['min-loc','max-loc']) if (f[k]!==undefined && (!Number.isFinite(Number(f[k])) || Number(f[k])<0)) fail('invalid_filter',`--${k} must be nonnegative`);
     if (f['min-loc']!==undefined && f['max-loc']!==undefined && Number(f['min-loc'])>Number(f['max-loc'])) fail('invalid_filter','min-loc exceeds max-loc');
-    const locSort=h.listFlag(f.sort)?.find((s) => s.startsWith('loc'));
-    const scoreSort=isPerf(scan) && (!f.sort || h.listFlag(f.sort).some((s)=>s.startsWith('score')));
-    const performanceSeverity=isPerf(scan) && (f.severity || h.listFlag(f.sort)?.some((s)=>/^-?severity(:|$)/.test(s)))
+    const sortList = h.listFlag(f.sort);
+    const locSort=sortList?.find((s) => s.startsWith('loc'));
+    const scoreSort=isPerf(scan) && (!sortList || sortList.some((s)=>s.startsWith('score')));
+    const performanceSeverity=isPerf(scan) && (f.severity || sortList?.some((s)=>/^-?severity(:|$)/.test(s)))
       && db().prepare('SELECT severity FROM seen WHERE finding_id=? AND scan_id=?');
     const rows=h.loadFindings({...f,profile:triageConfig?undefined:f.profile,scan:String(scan.id),triage:['all'],confirmation:undefined,severity:undefined,text:undefined,
       category:undefined,'min-confidence':undefined,unit:undefined,sort:locSort || scoreSort?'id':f.sort,'include-gone':true},
@@ -325,24 +326,26 @@ function create(h) {
   }
   function filter(scan, rows, f, triageConfig) {
     const categories=h.listFlag(f.category), categoryMatch=categories && db().prepare('SELECT ? LIKE ? AS matches');
+    const selected=h.listFlag(f.severity), ranks={low:1,medium:2,high:3,critical:4};
+    const confFilter=h.listFlag(f.confirmation);
+    const triageFilter=h.listFlag(f.triage);
     rows=rows.filter((r) => {
       const original=observe(scan,r.id), stages=isPerf(scan) ? state(scan,r.id) : {triage:projectedTriage.get(r) || scanTriage(scan,r.id)}, triage=stages.triage?.result;
       const confirmation=stages.review?.result?.confirmation || (triage ? triage.verdict==='real'?'confirmed':triage.verdict==='unsure'?'unchecked':'not_confirmed' : 'unchecked');
       const tri=triage && r.triage !== 'duplicate' ? ({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[triage.verdict] : r.triage;
       const severity=isPerf(scan) ? r.severity : triage?.severity || original.severity;
-      const selected=h.listFlag(f.severity), ranks={low:1,medium:2,high:3,critical:4};
       if (selected && !selected.some((s) => s.endsWith('+') ? ranks[severity]>=ranks[s.slice(0,-1)] : severity===s)) return false;
-      if (f.confirmation) {
+      if (confFilter) {
         // Combined benchmark assessments have a verdict without a standalone review task.
         const verdict = stages.review?.status === 'not_requested' ? h.perfView(scan,r).confirmation : confirmation;
-        if (!h.listFlag(f.confirmation).some((c) => c==='all' || c===verdict || c==='not_confirmed' && verdict==='rejected'
+        if (!confFilter.some((c) => c==='all' || c===verdict || c==='not_confirmed' && verdict==='rejected'
           || c==='pending' && verdict==='unchecked' || c==='unchecked' && verdict==='pending')) return false;
       }
       if (categories && !categories.some((category) => categoryMatch.get(original.category,`%${category}%`).matches)) return false;
       if (f['min-confidence'] && !((original.confidence ?? 1) >= Number(f['min-confidence']))) return false;
       if (f.unit && original.unit !== f.unit) return false;
       if (f.text && !containsText([original.title,original.detail,original.evidence,stages.triage?.result,stages.review?.result,stages.alternatives?.result],String(f.text).toLowerCase())) return false;
-      if (f.triage && !h.listFlag(f.triage).some((t) => t==='all' || t===tri)) return false;
+      if (triageFilter && !triageFilter.some((t) => t==='all' || t===tri)) return false;
       return true;
     });
     if (f['ready-for']) {
@@ -353,8 +356,8 @@ function create(h) {
       }
     }
     const recommendations=h.listFlag(f.recommendation), benefits=h.listFlag(f['benefit-evidence']);
-    if (f.recommendation || f['min-loc'] !== undefined || f['max-loc'] !== undefined || f['benefit-evidence']) rows = rows.filter((r) => {
-      if (!isPerf(scan)) return recommendations?.includes('pending') && f['min-loc'] === undefined && f['max-loc'] === undefined && !f['benefit-evidence'];
+    if (recommendations || f['min-loc'] !== undefined || f['max-loc'] !== undefined || benefits) rows = rows.filter((r) => {
+      if (!isPerf(scan)) return recommendations?.includes('pending') && f['min-loc'] === undefined && f['max-loc'] === undefined && !benefits;
       // Use the public projection for both combined trials and follow-up stages.
       const view = h.perfView(scan,r);
       if (recommendations && !recommendations.includes(view.recommendation.status)) return false;

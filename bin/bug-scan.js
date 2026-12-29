@@ -183,7 +183,7 @@ function classifyPath(p, mode, size, opts) {
   if (GENERATED_PAT.test(p)) return { code: false, reason: 'generated/vendored' };
   if (BUILD_NAMES.has(name)) return { code: false, reason: 'build' };
   if (DOC_EXT.has(ext)) return { code: false, reason: 'docs' };
-  if (CONFIG_EXT.has(ext)) return { code: false, reason: 'config' };
+  if (CONFIG_EXT.has(ext) || name === '.env') return { code: false, reason: 'config' };
   if (CODE_EXT.has(ext) || (ext === '' && mode === '100755')) {
     if (!opts.includeTests && TEST_PAT.test(p)) return { code: false, reason: 'test' };
     if (size > MAX_CODE_BYTES) return { code: false, reason: 'too-large' };
@@ -220,7 +220,8 @@ function git(args, opts = {}) {
   });
   if (r.status !== 0) {
     if (opts.allowFail) return null;
-    die(`git ${args.join(' ')} failed: ${(r.stderr || '').toString().trim()}`);
+    const detail = (r.stderr || '').toString().trim() || r.error?.message || (r.signal ? `terminated by ${r.signal}` : `exit ${r.status}`);
+    die(`git ${args.join(' ')} failed: ${detail}`);
   }
   return r.stdout;
 }
@@ -242,7 +243,7 @@ function isOwnedRepo() {
     die(`${file} must contain a JSON array of owner/repo globs using * or ?`);
   }
   const origin = git(['remote', 'get-url', 'origin'], { allowFail: true })?.trim();
-  const match = origin?.match(/^(?:https?:\/\/(?:[^/@\s]+@)?github\.com\/|ssh:\/\/(?:git@)?github\.com\/|(?:git@)?github\.com:)([\w-]+\/[\w.-]+?)(?:\.git)?\/?$/i);
+  const match = origin?.match(/^(?:https?:\/\/(?:[^/@\s]+@)?github\.com\/|ssh:\/\/(?:[^/@\s]+@)?(?:ssh\.)?github\.com(?::\d+)?\/|(?:[^/:@\s]+@)?github\.com:)([\w-]+\/[\w.-]+?)(?:\.git)?\/?$/i);
   ownedRepo = !!match && patterns.some(p => globRe(p.toLowerCase()).test(match[1].toLowerCase()));
   return ownedRepo;
 }
@@ -274,38 +275,74 @@ function stateDir() {
   return d;
 }
 
-function globRe(g) {
-  let s = g.trim();
-  if (s.startsWith('./')) s = s.slice(2);
-  if (s.endsWith('/')) s += '**';
-  const anchored = s.includes('/');
+function findMatchingBrace(s, openIdx) {
+  let depth = 1;
+  for (let j = openIdx + 1; j < s.length; j++) {
+    if (s[j] === '{') depth++;
+    else if (s[j] === '}' && --depth === 0) return j;
+  }
+  return -1;
+}
+
+function compileGlob(s, prevEndedSlash = true) {
   let re = '';
+  let endedSlash = prevEndedSlash;
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (c === '*') {
       if (s[i + 1] === '*') {
         i++;
-        if (s[i + 1] === '/') { i++; re += '(?:.*/)?'; } else re += '.*';
-      } else re += '[^/]*';
-    } else if (c === '?') re += '[^/]';
+        if (endedSlash && s[i + 1] === '/') { i++; re += '(?:.*/)?'; endedSlash = true; }
+        else { re += '.*'; endedSlash = false; }
+      } else { re += '[^/]*'; endedSlash = false; }
+    } else if (c === '?') { re += '[^/]'; endedSlash = false; }
     else if (c === '{') {
-      const j = s.indexOf('}', i);
-      if (j < 0) { re += '\\{'; continue; }
-      re += '(?:' + s.slice(i + 1, j).split(',').map(escRe).join('|') + ')';
-      i = j;
-    } else re += escRe(c);
+      const close = findMatchingBrace(s, i);
+      if (close < 0) { re += '\\{'; endedSlash = false; continue; }
+      const branches = splitSpecs(s.slice(i + 1, close));
+      const compiled = branches.map((b) => compileGlob(b, endedSlash));
+      re += '(?:' + compiled.map((x) => x.re).join('|') + ')';
+      endedSlash = compiled.length > 0 && compiled.every((x) => x.endedSlash);
+      i = close;
+    } else {
+      re += escRe(c);
+      endedSlash = c === '/';
+    }
   }
-  return new RegExp('^' + (anchored ? '' : '(?:.*/)?') + re + '$');
+  return { re, endedSlash };
+}
+
+function globRe(g) {
+  let s = g.trim();
+  if (s.startsWith('./')) s = s.slice(2);
+  if (s.startsWith('{') && findMatchingBrace(s, 0) === s.length - 1) {
+    const branches = splitSpecs(s.slice(1, -1));
+    return new RegExp('^(?:' + branches.map((b) => globRe(b).source.slice(1, -1)).join('|') + ')$');
+  }
+  if (s.endsWith('/')) s += '**';
+  const anchored = s.includes('/');
+  return new RegExp('^' + (anchored ? '' : '(?:.*/)?') + compileGlob(s, true).re + '$');
 }
 function escRe(s) { return s.replace(/[.+^$()|[\]\\{}*?]/g, '\\$&'); }
 
-/** Split a comma-separated spec list, keeping commas inside `{a,b}` brace groups. */
+/** Split a comma-separated spec list, keeping commas inside matched `{a,b}` brace groups. */
 function splitSpecs(s) {
+  const str = String(s);
+  const openStack = [];
+  const matched = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i++) {
+    if (str[i] === '{') openStack.push(i);
+    else if (str[i] === '}' && openStack.length) {
+      matched[openStack.pop()] = 1;
+      matched[i] = 1;
+    }
+  }
   const parts = [];
   let depth = 0, cur = '';
-  for (const c of s) {
-    if (c === '{') depth++;
-    else if (c === '}' && depth > 0) depth--;
+  for (let i = 0; i < str.length; i++) {
+    const c = str[i];
+    if (c === '{' && matched[i]) depth++;
+    else if (c === '}' && matched[i] && depth > 0) depth--;
     if (c === ',' && depth === 0) { parts.push(cur); cur = ''; } else cur += c;
   }
   parts.push(cur);
@@ -316,6 +353,7 @@ function splitSpecs(s) {
 function pathMatcher(spec) {
   if (!spec) return null;
   const specs = [].concat(spec).flatMap(splitSpecs).map((s) => s.trim()).filter(Boolean);
+  if (!specs.length) return null;
   const ms = specs.map((s) => {
     if (/[*?{]/.test(s) || s.endsWith('/')) return globRe(s);
     const clean = s.replace(/^\.\//, '').replace(/\/$/, '');
@@ -333,6 +371,14 @@ const BOOL_FLAGS = new Set(['fallback', 'reclaim', 'close', 'no-dismissed', 'all
 const MULTI_FLAGS = new Set(['include', 'exclude', 'only', 'force-path', 'path', 'severity',
   'category', 'triage', 'confirmation', 'sort', 'label', 'jira', 'files', 'modes']);
 
+function parseBoolFlag(name, val) {
+  if (val === undefined) return true;
+  const norm = String(val).trim().toLowerCase();
+  if (norm === 'true' || norm === '1' || norm === 'yes') return true;
+  if (norm === 'false' || norm === '0' || norm === 'no') return false;
+  die(`--${name} expects true or false (got '${val}')`);
+}
+
 function parseArgs(argv, command) {
   const pos = [];
   const f = {};
@@ -344,7 +390,7 @@ function parseArgs(argv, command) {
       let val;
       const eq = name.indexOf('=');
       if (eq >= 0) { val = name.slice(eq + 1); name = name.slice(0, eq); }
-      if (BOOL_FLAGS.has(name) || name === 'project' && ['install','uninstall'].includes(command) || name === 'group' && command === 'job' || name === 'repo' && ['cost-config','config','ingestion'].includes(command)) { f[name] = val === undefined ? true : val !== 'false'; continue; }
+      if (BOOL_FLAGS.has(name) || name === 'project' && ['install','uninstall'].includes(command) || name === 'group' && command === 'job' || name === 'repo' && ['cost-config','config','ingestion'].includes(command)) { f[name] = parseBoolFlag(name, val); continue; }
       if (val === undefined) {
         if (i + 1 >= argv.length) die(`--${name} needs a value`);
         val = argv[++i];
@@ -358,7 +404,8 @@ function parseArgs(argv, command) {
 
 function listFlag(v) {
   if (!v) return null;
-  return [].concat(v).flatMap((s) => String(s).split(',')).map((s) => s.trim()).filter(Boolean);
+  const items = [].concat(v).flatMap((s) => String(s).split(',')).map((s) => s.trim()).filter(Boolean);
+  return items.length ? items : null;
 }
 
 // ------------------------------------------------------------------------ db
@@ -1342,7 +1389,7 @@ function pack(scan, { keepClaimedSince = null } = {}) {
 /** Chunks for `files` ({path, bytes, unit}, sorted by path) at `budget` bytes: pure, no database. */
 function packPlan(files, budget, plan) {
   const unitMeta = new Map((plan && plan.units || []).map((u) => [u.name, u]));
-  const groups = (plan && plan.groups || []).map((g) => pathMatcher(g));
+  const groups = (plan && plan.groups || []).map((g) => pathMatcher(g)).filter(Boolean);
   const atoms = new Map();
   const addAtom = (key, unit, dir, item) => {
     let a = atoms.get(key);
@@ -1688,12 +1735,13 @@ function cmdRestart(a) {
   tx((d) => {
     const latestOf = (name) => d.prepare("SELECT * FROM scans WHERE kind='scan' AND profile_name=? AND status!='deleted' ORDER BY (status IN ('active','stopped')) DESC, id DESC LIMIT 1").get(name);
     let pairs;
+    const profileRefs = listFlag(a.f.profile);
     if (a.f.all) {
       const names = [...new Set(openScans().map((s) => s.profile_name))];
       if (!names.length) die('no open scans to restart');
       pairs = names.map((n) => ({ prev: latestOf(n), prof: runnableProfile(n) }));
-    } else if (a.f.profile) {
-      pairs = listFlag(a.f.profile).map((ref) => { const prof = runnableProfile(ref); return { prev: latestOf(prof.name), prof }; });
+    } else if (profileRefs) {
+      pairs = profileRefs.map((ref) => { const prof = runnableProfile(ref); return { prev: latestOf(prof.name), prof }; });
     } else {
       const prev = pickScan(a.f) || latestScan(false);
       if (!prev) die('no scan to restart — `start --profile <name>`');
@@ -1831,7 +1879,7 @@ function cmdRepeat(a) {
   if (isPerf(src) && a.f['hot-paths']) {
     const catalog=perf.areas(src);
     const selected=catalog.selected_area_ids || catalog.areas.map((a)=>a.id);
-    const requested=a.f['hot-paths']==='all' ? catalog.areas.map((a)=>a.id) : [...new Set(listFlag(a.f['hot-paths']))];
+    const requested=a.f['hot-paths']==='all' ? catalog.areas.map((a)=>a.id) : [...new Set(listFlag(a.f['hot-paths']) || [])];
     if (JSON.stringify(selected.sort())!==JSON.stringify(requested.sort())) die('repeat preserves area selection; start a new run to change areas');
   }
   const prof = runnableProfile(`#${src.profile_id}`);
@@ -3351,7 +3399,7 @@ function cmdInit(a) {
   const d = db();
   if (sub === 'start') {
     if (a.f['threshold-usd'] !== undefined) COST.threshold(a.f['threshold-usd'], true);
-    const models = [...new Set(listFlag(a.f.models ?? initDefaultModels()).map((m) => assertModelSupported(modelId(m))))];
+    const models = [...new Set((listFlag(a.f.models ?? initDefaultModels()) || []).map((m) => assertModelSupported(modelId(m))))];
     if (!models.length) die('--models: a nonempty comma-separated list of models');
     const prof = promptFromFlags(a.f);
     const commit = git(['rev-parse', 'HEAD']).trim();
@@ -3362,7 +3410,7 @@ function cmdInit(a) {
     if (!Number.isFinite(bigKb) || !Number.isFinite(smallKb) || !(bigKb > 0) || !(smallKb > 0)) die('--big-kb / --small-kb must be finite and positive (KB)');
     let sizes = null;
     if (a.f.sizes !== undefined) {
-      sizes = [...new Set(listFlag(a.f.sizes).map(Number))].sort((x, y) => x - y);
+      sizes = [...new Set((listFlag(a.f.sizes) || []).map(Number))].sort((x, y) => x - y);
       if (!sizes.length || sizes.some((s) => !Number.isFinite(s) || !(s >= MIN_CHUNK_KB))) die(`--sizes: finite chunk sizes in KB, each at least ${MIN_CHUNK_KB}`);
     }
     const efforts = a.f.efforts !== undefined ? listFlag(a.f.efforts) : null;
@@ -4285,9 +4333,11 @@ function loadFindings(f, { performanceFilters = false, defaultTriage = ['open', 
   const d = db();
   const where = [];
   const params = [];
-  const scanIds = (v) => listFlag(v).map((r) => scanByRef(r).id);
-  const selectedScans = f.scan ? scanIds(f.scan) : null;
-  const selectedProfiles = f.profile ? listFlag(f.profile).flatMap((ref) => !/[@#]/.test(ref) && d.prepare('SELECT 1 FROM review_profiles WHERE name=?').get(ref)
+  const scanIds = (v) => (listFlag(v) || []).map((r) => scanByRef(r).id);
+  const scanRefs = listFlag(f.scan);
+  const selectedScans = scanRefs ? scanRefs.map((r) => scanByRef(r).id) : null;
+  const profileRefs = listFlag(f.profile);
+  const selectedProfiles = profileRefs ? profileRefs.flatMap((ref) => !/[@#]/.test(ref) && d.prepare('SELECT 1 FROM review_profiles WHERE name=?').get(ref)
     ? d.prepare('SELECT id FROM review_profiles WHERE name=?').all(ref).map((p) => p.id) : [getProfile(ref).id]) : null;
   // Performance confirmation belongs to the newest observation within the selected scope.
   const observation = `FROM perf_details p JOIN seen x ON x.finding_id=p.finding_id AND x.scan_id=p.scan_id
@@ -4305,10 +4355,10 @@ function loadFindings(f, { performanceFilters = false, defaultTriage = ['open', 
   }
   const cat = listFlag(f.category);
   if (cat) { where.push(`(${cat.map(() => `${observed('category')} LIKE ?`).join(' OR ')})`); params.push(...cat.map((c) => `%${c}%`)); }
-  if (!f.type && !f.ids && !(f.scan && listFlag(f.scan).some((ref) => isPerf(scanByRef(ref))))) {
+  const typ = listFlag(f.type);
+  if (!typ && !f.ids && !(scanRefs && scanRefs.some((ref) => isPerf(scanByRef(ref))))) {
     where.push(`NOT ${PERF_FINDING_SQL('findings')}`);
   }
-  const typ = listFlag(f.type);
   if (typ) {
     const bad = typ.filter((t) => !TYPES.includes(t));
     if (bad.length) die(`unknown type ${bad.join(', ')}; types: ${TYPES.join(', ')}`);
@@ -4331,17 +4381,17 @@ function loadFindings(f, { performanceFilters = false, defaultTriage = ['open', 
     const ids = STAGES.explicitIds(f.ids);
     where.push(`id IN (${ids.map(() => '?').join(',')})`); params.push(...ids);
   }
-  if (f.scan) {
+  if (selectedScans) {
     const ids = selectedScans;
     where.push(`id IN (SELECT finding_id FROM seen WHERE scan_id IN (${ids.map(() => '?').join(',')}))`); params.push(...ids);
   }
-  if (f.profile) {
+  if (selectedProfiles) {
     where.push(`id IN (SELECT finding_id FROM seen WHERE profile_id IN (${selectedProfiles.map(() => '?').join(',')}))`);
     params.push(...selectedProfiles);
   }
   if (f['seen-by-all']) for (const id of scanIds(f['seen-by-all'])) { where.push('id IN (SELECT finding_id FROM seen WHERE scan_id=?)'); params.push(id); }
   if (f['not-seen-by']) for (const id of scanIds(f['not-seen-by'])) { where.push('id NOT IN (SELECT finding_id FROM seen WHERE scan_id=?)'); params.push(id); }
-  if (f.scan) { /* handled above */ } else if (f.latest) { where.push('id IN (SELECT finding_id FROM seen WHERE scan_id=(SELECT MAX(id) FROM scans WHERE kind=\'scan\' AND status!=\'deleted\'))'); }
+  if (selectedScans) { /* handled above */ } else if (f.latest) { where.push('id IN (SELECT finding_id FROM seen WHERE scan_id=(SELECT MAX(id) FROM scans WHERE kind=\'scan\' AND status!=\'deleted\'))'); }
   if (f.gone) where.push('gone_scan IS NOT NULL');
   else if (!f['include-gone'] && !f.ids) where.push('gone_scan IS NULL');
   if (f['min-confidence']) { where.push(`COALESCE(${observed('confidence')},1) >= ?`); params.push(Number(f['min-confidence'])); }
@@ -4826,15 +4876,17 @@ function cmdScans(a) {
   const d = db();
   if (sub === 'list') {
     const where = ["kind='scan'", "status!='deleted'"], params = [];
-    if (a.f.profile) {
+    const profileList = listFlag(a.f.profile);
+    if (profileList) {
       const ors = [];
-      for (const ref of listFlag(a.f.profile)) {
+      for (const ref of profileList) {
         if (!/[@#]/.test(ref) && d.prepare('SELECT 1 FROM scans WHERE profile_name=?').get(ref)) { ors.push('profile_name=?'); params.push(ref); }
         else { ors.push('profile_id=?'); params.push(getProfile(ref).id); }
       }
       where.push(`(${ors.join(' OR ')})`);
     }
-    if (a.f.status) { const st = listFlag(a.f.status); where.push(`status IN (${st.map(() => '?').join(',')})`); params.push(...st); }
+    const statusList = listFlag(a.f.status);
+    if (statusList) { where.push(`status IN (${statusList.map(() => '?').join(',')})`); params.push(...statusList); }
     if (a.f.commit) { where.push('commit_sha LIKE ?'); params.push(`${git(['rev-parse', a.f.commit], { allowFail: true })?.trim() || a.f.commit}%`); }
     if (a.f.label) { where.push('label LIKE ?'); params.push(`%${[].concat(a.f.label).pop()}%`); }
     if (a.f.model) {
@@ -5058,11 +5110,11 @@ function compareClusters(scans, paths, f, inherit = false) {
 }
 function severityFilter(v) {
   const out_ = new Set();
-  for (const s of listFlag(v)) {
+  for (const s of listFlag(v) || []) {
     if (s.endsWith('+')) { const r = SEV_RANK[s.slice(0, -1)]; if (!r) die(`unknown severity ${s}`); SEVERITIES.filter((k) => SEV_RANK[k] >= r).forEach((k) => out_.add(k)); }
     else if (SEVERITIES.includes(s)) out_.add(s); else die(`unknown severity ${s}`);
   }
-  return [...out_];
+  return out_.size ? [...out_] : null;
 }
 function clusterLine(c, scans) {
   const h = c.head;
@@ -5759,13 +5811,14 @@ function cmdRender(a) {
   if (!target) die('no report target — `report-config set target gh:owner/repo|jira:PROJ` (or pass --target)');
   const isJira = target.startsWith('jira:');
   const minSev = a.f['min-severity'] || cfgGet('min_severity', 'high');
-  let tri = listFlag(a.f.triage) || listFlag(cfgGet('require_triage', 'confirmed'));
+  let tri = listFlag(a.f.triage) || listFlag(cfgGet('require_triage', 'confirmed')) || ['confirmed'];
   if (tri.includes('any')) tri = ['open', 'confirmed'];
   const groupBy = a.f['group-by'] || cfgGet('group_by', 'dupe-group');
   const max = Number(a.f.max || cfgGet('max_per_run', '20'));
-  const f = { ...a.f, unreported: true, triage: tri, severity: a.f.severity || [`${minSev}+`] };
+  const f = { ...a.f, unreported: true, triage: tri, severity: listFlag(a.f.severity) || [`${minSev}+`] };
   delete f.out;
-  const scan = f.scan && listFlag(f.scan).length===1 ? scanByRef(f.scan) : null;
+  const scanRefs = listFlag(f.scan);
+  const scan = scanRefs?.length===1 ? scanByRef(scanRefs[0]) : null;
   let rows = loadFindings(f,{project:r=>stages.displayFinding(r,scan?.id)});
   const hb = headBlobs();
   const stale = rows.filter((r) => hb.get(r.path) !== r.blob_sha);
