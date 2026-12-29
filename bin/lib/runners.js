@@ -339,6 +339,16 @@ const RUNNERS = {
   },
 };
 const ORDER = ['claude', 'codex', 'agy', 'copilot', 'cursor', 'opencode'];
+const REMOVED_RUNNERS = new Map([['gemini', 'use agy:<model> (Antigravity CLI) instead']]);
+function removedRunnerOf(id) {
+  if (!id) return null;
+  const s = String(id), i = s.indexOf(':');
+  const prefix = i > 0 ? s.slice(0, i) : null;
+  return prefix && REMOVED_RUNNERS.has(prefix) ? prefix : null;
+}
+function removedRunnerError(name) {
+  return new Error(`runner '${name}' has been removed (${REMOVED_RUNNERS.get(name)}; supported runners: ${ORDER.join(', ')})`);
+}
 
 /** `codex:gpt-6.2-sol` → {runner:'codex', model:'gpt-6.2-sol'}; a bare id is a claude model. */
 function splitModel(id) {
@@ -444,6 +454,7 @@ function detectHost(env = process.env) {
 function preferredRunner() {
   const pref = envValue('RUNNER', process.env);
   if (pref) {
+    if (REMOVED_RUNNERS.has(pref)) throw removedRunnerError(pref);
     if (!RUNNERS[pref]) throw new Error(`BUGSCAN_RUNNER=${pref} is not a runner (one of ${ORDER.join(', ')})`);
     return { runner: pref, why: '$BUGSCAN_RUNNER' };
   }
@@ -456,7 +467,10 @@ function preferredRunner() {
  * Returns {runner, model (stored form), why}.
  */
 function resolve({ flagRunner, flagModel, storedModel, storedRunner }) {
+  if (flagRunner && REMOVED_RUNNERS.has(flagRunner)) throw removedRunnerError(flagRunner);
   if (flagRunner && !RUNNERS[flagRunner]) throw new Error(`unknown runner '${flagRunner}' (one of ${ORDER.join(', ')})`);
+  const removedFlag = removedRunnerOf(flagModel);
+  if (removedFlag) throw removedRunnerError(removedFlag);
   const prefixed = !!flagModel && splitModel(flagModel).runner !== 'claude' || /^claude:/.test(String(flagModel || ''));
   if (flagRunner || prefixed) {
     let runner = flagRunner, model = null;
@@ -465,14 +479,22 @@ function resolve({ flagRunner, flagModel, storedModel, storedRunner }) {
       if (flagRunner && fm.runner !== flagRunner) throw new Error(`--runner ${flagRunner} conflicts with --model ${flagModel}`);
       runner = fm.runner;
       model = fm.model;
-    } else if (storedModel && splitModel(storedModel).runner === runner) {
+    } else if (storedModel && !removedRunnerOf(storedModel) && splitModel(storedModel).runner === runner) {
       // `--runner codex` alone keeps the stored model only if it belongs to that runner
       model = splitModel(storedModel).model;
     }
     return { runner, model: joinModel(runner, model), why: flagRunner ? '--runner' : `--model ${flagModel}` };
   }
   if (flagModel) return { runner: 'claude', model: String(flagModel), why: `--model ${flagModel}` };
-  if (storedRunner && RUNNERS[storedRunner]) return { runner: storedRunner, model: storedModel || null, why: 'chosen when the scan started' };
+  if (storedRunner) {
+    if (REMOVED_RUNNERS.has(storedRunner)) throw removedRunnerError(storedRunner);
+    if (!RUNNERS[storedRunner]) throw new Error(`unknown stored runner '${storedRunner}' (one of ${ORDER.join(', ')})`);
+    const removedStored = removedRunnerOf(storedModel);
+    if (removedStored) throw removedRunnerError(removedStored);
+    return { runner: storedRunner, model: storedModel || null, why: 'chosen when the scan started' };
+  }
+  const removedStored = removedRunnerOf(storedModel);
+  if (removedStored) throw removedRunnerError(removedStored);
   const h = preferredRunner();
   if (h) return { runner: h.runner, model: storedModel && splitModel(storedModel).runner === h.runner ? storedModel : null, why: h.why };
   if (storedModel) return { runner: splitModel(storedModel).runner, model: storedModel, why: `model ${storedModel}` };
@@ -867,10 +889,11 @@ function streamMeter() {
  */
 async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories = [], mountCodexRepo = true, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput, beforeSpawn, spawnTransaction, submission }) {
   const r = RUNNERS[runner];
+  if (!r) return Promise.resolve({ ok: false, error: REMOVED_RUNNERS.has(runner) ? removedRunnerError(runner).message : `unknown runner '${runner}' (one of ${ORDER.join(', ')})`, exit: null, ms: 0 });
   const bin = binOf(runner);
-  if (!r || !bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
+  if (!bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
   let submissionConfig=null;
-  try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission,{repository:cwd,sourceDirectories}); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
+  try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
   catch(e) { if(submissionConfig){cleanupSubmission(submissionConfig);} return {ok:false,submissionProbe:{status:'failed'},error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
   let codexMount = null, promptFile = null, ownDir = null, scratch = null;
   const cleanup = () => {
@@ -886,8 +909,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
       prompt+='\nPinned-source directories supplied by the supervisor: '+JSON.stringify(sourceDirectories)+'. Use native read/glob/grep there. The repository checkout may have moved.';
     }
     if(submissionConfig?.cwd) {
-      prompt+=needsSourceMirror(runner) ? `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`
-        : `\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace. Use absolute source paths or git -C ${JSON.stringify(cwd)} to read the pinned source; do not inspect scratch as source.`;
+      prompt+=`\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`;
       cwd=submissionConfig.cwd;
     }
     prompt = readOnlyPrompt(runner, prompt, full);
@@ -1081,4 +1103,4 @@ function defaultModel(name) {
   return null;
 }
 
-module.exports = { needsSourceMirror, EFFORT, effortLevels, effortError, stdinFd, spawnSyncIn, extraArgs, defaultModel, RUNNERS, ORDER, splitModel, joinModel, binOf, installed, version, detectHost, preferredRunner, resolve, extractJson, runAgent, killAll, processIdentity };
+module.exports = { needsSourceMirror, EFFORT, effortLevels, effortError, stdinFd, spawnSyncIn, extraArgs, defaultModel, RUNNERS, ORDER, REMOVED_RUNNERS, removedRunnerOf, removedRunnerError, splitModel, joinModel, binOf, installed, version, detectHost, preferredRunner, resolve, extractJson, runAgent, killAll, processIdentity };

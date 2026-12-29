@@ -4,7 +4,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {spawn}=require('node:child_process');
 const NAME='bug_scan_submission';
-function prepare(runner,submission,{repository,sourceDirectories=[]}={}) {
+function prepare(runner,submission) {
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'bug-scan-mcp-')); fs.chmodSync(directory,0o700);
   try {
   const credentialFile=path.join(directory,'session.json');

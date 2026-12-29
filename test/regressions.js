@@ -4054,3 +4054,43 @@ test('reviewLanes tolerates Codex Daybreak failures below 30% and stops cleanly 
     assert.equal(f.sql('SELECT value FROM config WHERE key=?', `stop_reason:${scan}`).length, 0);
   }
 });
+
+test('removed gemini CLI runner is rejected cleanly without rerouting to claude while legacy gemini: pricing replays accurately', async (t) => {
+  assert.throws(() => RN.resolve({ flagRunner: 'gemini' }), /runner 'gemini' has been removed.*agy:/);
+  assert.throws(() => RN.resolve({ flagModel: 'gemini:gemini-3.1-pro-preview' }), /runner 'gemini' has been removed.*agy:/);
+  assert.throws(() => RN.resolve({ storedRunner: 'gemini', storedModel: 'gemini:gemini-3.1-pro-preview' }), /runner 'gemini' has been removed.*agy:/);
+  assert.throws(() => RN.resolve({ storedModel: 'gemini:gemini-3.1-pro-preview' }), /runner 'gemini' has been removed.*agy:/);
+  const runRes = await RN.runAgent({ runner: 'gemini', model: 'gemini-3.1-pro-preview', prompt: 'hi', cwd: os.tmpdir() });
+  assert.equal(runRes.ok, false);
+  assert.match(runRes.error, /runner 'gemini' has been removed/);
+
+  const f = fixture(t);
+  for (const args of [
+    ['profile', 'register', 'g', '--prompt', 'default', '--model', 'gemini:gemini-3.1-pro-preview'],
+    ['calibrate', 'start', '--model', 'gemini:gemini-3.1-pro-preview'],
+    ['init', 'start', '--models', 'gemini:gemini-3.1-pro-preview'],
+  ]) {
+    const r = f.cmd(args);
+    assert.notEqual(r.status, 0, args.join(' '));
+    assert.match(r.stderr + r.stdout, /runner 'gemini' has been removed/);
+  }
+  // Legacy stored gemini profile and scan must fail explicitly rather than rerouting to claude.
+  f.profile('leg');
+  f.exec("UPDATE review_profiles SET spec_json=json_set(spec_json,'$.runner','gemini','$.model','gemini:gemini-3.1-pro-preview') WHERE name='leg'");
+  const startRes = f.cmd(['start', '--profile', 'leg']);
+  assert.notEqual(startRes.status, 0);
+  assert.match(startRes.stderr + startRes.stdout, /runner 'gemini' has been removed/);
+
+  // Legacy gemini:<model> cost replay prices using Google Gemini rates (not PRICE_MAX).
+  const src = fs.readFileSync(CLI, 'utf8');
+  const pricingStart = src.indexOf('const PRICES = [');
+  const pricingEnd = src.indexOf('const HAIKU_55_LONG');
+  const usageUsd = vm.runInNewContext(src.slice(pricingStart, pricingEnd) + '\nusageUsd', { RN });
+  const legacy = usageUsd('gemini:gemini-3.1-pro-preview', 'gemini', { input: 1e6, output: 1e6, cacheRead: 0, cacheWrite: 0 });
+  const current = usageUsd('agy:gemini-3.1-pro-preview', 'agy', { input: 1e6, output: 1e6, cacheRead: 0, cacheWrite: 0 });
+  assert.equal(legacy.fallback, false);
+  assert.equal(legacy.usd, current.usd);
+  const split = usageUsd('gemini:gemini-3.1-pro-preview', 'gemini', { byModel: { 'gemini-3.1-pro-preview': { input: 1e6, output: 0, cacheRead: 0, cacheWrite: 0 } } });
+  assert.equal(split.fallback, false);
+  assert.ok(split.usd > 0 && split.usd < 10);
+});

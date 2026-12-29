@@ -758,10 +758,19 @@ function getProfile(ref) {
   if (!p) die(`no registered review profile '${ref}' — see \`profile list\`; register one with \`profile register <name> --prompt <prompt> --model <runner:model>\``);
   return p;
 }
+function assertModelSupported(m) {
+  const removed = RN.removedRunnerOf(m);
+  if (removed) die(RN.removedRunnerError(removed).message);
+  return m;
+}
 /** A profile a new scan can run: its prompt must be known (legacy profiles may have lost theirs). */
 function runnableProfile(ref) {
   const p = getProfile(ref);
   if (!p.spec.prompt) die(`${profileLabel(p)} was registered from an old scan whose prompt text is no longer known — register a new profile`);
+  if (p.spec.runner && !RN.RUNNERS[p.spec.runner]) {
+    die(`${profileLabel(p)}: ${RN.REMOVED_RUNNERS.has(p.spec.runner) ? RN.removedRunnerError(p.spec.runner).message : `unknown runner '${p.spec.runner}'`}`);
+  }
+  if (p.spec.model) assertModelSupported(p.spec.model);
   return p;
 }
 
@@ -3233,7 +3242,7 @@ function cmdInit(a) {
   const d = db();
   if (sub === 'start') {
     if (a.f['threshold-usd'] !== undefined) COST.threshold(a.f['threshold-usd'], true);
-    const models = [...new Set(listFlag(a.f.models ?? initDefaultModels()).map(modelId))];
+    const models = [...new Set(listFlag(a.f.models ?? initDefaultModels()).map((m) => assertModelSupported(modelId(m))))];
     if (!models.length) die('--models: a nonempty comma-separated list of models');
     const prof = promptFromFlags(a.f);
     const commit = git(['rev-parse', 'HEAD']).trim();
@@ -3331,7 +3340,7 @@ function cmdInit(a) {
   }
   if (sub === 'pick') {
     if (!a.pos[1]) die('usage: init pick <model> [--effort e]');
-    const model = modelId(a.pos[1]);
+    const model = assertModelSupported(modelId(a.pos[1]));
     const lastInit = d.prepare('SELECT MAX(init_id) m FROM calibrations WHERE model=?').get(model).m;
     const cmp = lastInit ? initCompare(lastInit) : null;
     let effort = a.f.effort !== undefined ? (String(a.f.effort) || null) : undefined;
@@ -3384,7 +3393,7 @@ function cmdCalibrate(a) {
   const sub = a.pos[0] || 'status';
   const d = db();
   if (sub === 'start') {
-    const model = a.f.model ? modelId(a.f.model) : null;
+    const model = a.f.model ? assertModelSupported(modelId(a.f.model)) : null;
     if (!model) die('calibrate start needs --model <model id> (calibration is per model)');
     const prof = promptFromFlags(a.f);
     const commit = git(['rev-parse', 'HEAD']).trim();
@@ -3417,7 +3426,7 @@ function cmdCalibrate(a) {
   }
   if (sub === 'set') {
     const [, rawModel, val] = a.pos;
-    const model = rawModel ? modelId(rawModel) : null;
+    const model = rawModel ? assertModelSupported(modelId(rawModel)) : null;
     if (!model || !(Number(val) >= MIN_CHUNK_KB)) die(`usage: calibrate set <model> <kb>  (kb >= ${MIN_CHUNK_KB})`);
     cfgSet(`chunk_kb:${model}`, Number(val));
     out(`chunk_kb for ${model} = ${val}KB`);
@@ -3727,7 +3736,7 @@ const PRICE_MAX = [10, 50, 0.1];
 const VENDOR_OF = [['claude-', 'anthropic'], ['gpt-', 'openai'], ['o3', 'openai'], ['o4', 'openai'], ['codex', 'openai'], ['gemini-', 'google']];
 
 /** Bare model name (no runner, no provider/ prefix) of a stored model id. */
-function bareModel(m) { return String(RN.splitModel(m).model || '').replace(/^.*\//, ''); }
+function bareModel(m) { return String(RN.splitModel(m).model || '').replace(/^gemini:/, '').replace(/^.*\//, ''); }
 function rowPrice(row, at = Date.now()) {
   let p = row[1];
   for (const ch of row.slice(2)) if (at >= Date.parse(ch[0])) p = ch[1];
@@ -6893,6 +6902,7 @@ async function cmdRun(a, acquire = null) {
 
 /** Rounds of one calibration until it decides a size. Returns the DONE line or null. */
 async function calRunLoop(cal, lanesMax, label, flags) {
+  assertModelSupported(cal.model);
   const ctx = { runner: RN.splitModel(cal.model).runner, model: cal.model, ...(cal.effort ? { effort: cal.effort } : {}) };
   if (!RN.binOf(ctx.runner)) { log(`${label}: ${ctx.runner} CLI not on PATH — skipped`); return null; }
   while (!STOPPING) {
@@ -6947,6 +6957,7 @@ async function cmdInitRun(a) {
   if (!cals.length) die(initId ? `init ${initId} has nothing running — \`init report\`` : 'no init yet — `init start`');
   costs.ensure(`init-${initId}`, 'benchmark', { flag:a.f['threshold-usd'], start:!a.f.detach });
   const lanes = a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : 12;
+  for (const c of cals) assertModelSupported(c.model);
   const missing = [...new Set(cals.map((c) => RN.splitModel(c.model).runner).filter((r) => !RN.binOf(r)))];
   if (missing.length) die(`not on PATH: ${missing.join(', ')} — install them or start init without those models`);
   const ownerKey = `init_runner:${initId}`;
@@ -7012,6 +7023,7 @@ async function initRunRounds(ids, lanes, flags) {
     const s = getScan(w.id);
     const o = JSON.parse(s.options_json);
     const cal = d.prepare('SELECT * FROM calibrations WHERE id=?').get(s.cal_id);
+    assertModelSupported(cal.model);
     const ctx = { runner: RN.splitModel(cal.model).runner, model: cal.model, ...(cal.effort ? { effort: cal.effort } : {}) };
     const k = Math.min(w.n, lanes);
     log(`${candLabel(cal)}: batch ${String(o.batch).toUpperCase()} at ${o.chunkKb}KB, ${w.n} chunk(s), ${k} lane(s)`);
