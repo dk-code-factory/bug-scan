@@ -11,8 +11,9 @@ class SubmissionError extends Error {
   constructor(code, message, location = null, retryable = true) { super(message); Object.assign(this, {code, location, retryable}); }
 }
 const SAFE_MAP_KEY = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
-const isSafeMapKey = (key) => typeof key === 'string' && SAFE_MAP_KEY.test(key) && !/(^|\/)\./.test(key);
-const canonical = (value) => JSON.stringify(value && typeof value === 'object' ? Array.isArray(value) ? value.map((v) => JSON.parse(canonical(v))) : Object.fromEntries(Object.keys(value).sort().map((k) => [k, JSON.parse(canonical(value[k]))])) : value);
+const isSafeMapKey = (key) => typeof key === 'string' && SAFE_MAP_KEY.test(key) && !/\/\./.test(key) && !Object.hasOwn(Object.prototype, key);
+const usesMapObject = (format, keys) => format === 'map' && keys.every(isSafeMapKey);
+const canonical = (value) => JSON.stringify(value && typeof value === 'object' ? Array.isArray(value) ? value.map((v) => v === undefined ? null : JSON.parse(canonical(v))) : Object.fromEntries(Object.keys(value).sort().filter((k) => value[k] !== undefined).map((k) => [k, JSON.parse(canonical(value[k]))])) : value);
 function entryResultSchema(tasks) {
   const unique=[], seen=new Set();
   for (const t of tasks.values()) {
@@ -149,14 +150,14 @@ function create({db, tx, now = () => new Date().toISOString()}) {
       if (method==='describe') {
         const keys=[...h.tasks.keys()];
         const result=h.format==='map'
-          ? (keys.every(isSafeMapKey)
+          ? (usesMapObject(h.format,keys)
             ? {type:'object',properties:Object.fromEntries([...h.tasks].map(([id,t])=>[id,t.schema || {}])),additionalProperties:false}
-            : {type:'array',items:{type:'object',properties:{taskId:{enum:keys},result:entryResultSchema(h.tasks)},required:['taskId','result'],additionalProperties:false}})
+            : {type:'array',items:{type:'object',properties:{taskId:{type:'string',enum:keys},result:entryResultSchema(h.tasks)},required:['taskId','result'],additionalProperties:false}})
           : h.format==='id-array'
             ? {type:'array',items:{type:'object',required:['id'],properties:{id:{enum:keys.map(Number)}}}}
             : h.tasks.size===1
               ? (h.tasks.values().next().value.schema || {})
-              : {type:'array',items:{type:'object',properties:{taskId:{enum:keys.flatMap((id)=>/^\d+$/.test(id)?[id,Number(id)]:[id])},result:entryResultSchema(h.tasks)},required:['taskId','result'],additionalProperties:false}};
+              : {type:'array',items:{type:'object',properties:{taskId:{enum:keys.flatMap((id)=>/^\d+$/.test(id)?[id,Number(id)]:[id])},result:{anyOf:[...h.tasks.values()].map((t)=>t.schema || {})}},required:['taskId','result'],additionalProperties:false}};
         return {tools:[{name:'submit_result',annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},description:'Validate and persist result. Correct rejected tasks in this session; at most three attempts per task. Accepted results are immutable.',inputSchema:{type:'object',properties:{result},required:['result'],additionalProperties:false}},
           {name:'submission_status',annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},description:'Read authoritative receipts, errors and unresolved tasks.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
           ...(h.progress?[{name:'report_progress',annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},description:'Report assessment phase; does not complete work or alter verdicts.',inputSchema:{type:'object',properties:{phase:{enum:['confirming','alternatives']}},required:['phase'],additionalProperties:false}}]:[])]};
@@ -171,14 +172,16 @@ function create({db, tx, now = () => new Date().toISOString()}) {
       let outcomes;
       if(h.format==='map') {
         if(Array.isArray(args.result)) {
-          const ids=new Set();
+          const ids=new Set(), unassigned=[], duplicate=[];
           for (const r of args.result) {
-            if (!r || typeof r!=='object' || Array.isArray(r) || !Object.hasOwn(r,'taskId') || !Object.hasOwn(r,'result') || typeof r.taskId!=='string')
+            if (!r || typeof r!=='object' || Array.isArray(r) || Object.keys(r).length!==2 || !Object.hasOwn(r,'taskId') || !Object.hasOwn(r,'result') || typeof r.taskId!=='string')
               throw new SubmissionError('invalid_request','map entry result must be [{taskId,result}]','result');
-            if (!h.tasks.has(r.taskId) || ids.has(r.taskId))
-              throw new SubmissionError('wrong_task',`unassigned or duplicate file: ${r.taskId}`,'result.taskId');
-            ids.add(r.taskId);
+            if (!h.tasks.has(r.taskId)) unassigned.push(r.taskId);
+            else if (ids.has(r.taskId)) duplicate.push(r.taskId);
+            else ids.add(r.taskId);
           }
+          if (unassigned.length) throw new SubmissionError('wrong_task',`unassigned files: ${unassigned.join(', ')}`,'result.taskId');
+          if (duplicate.length) throw new SubmissionError('wrong_task',`duplicate files: ${duplicate.join(', ')}`,'result.taskId');
           outcomes=args.result.map((r)=>submitOne(id,r.taskId,r.result,authorize));
         } else {
           if(!args.result || typeof args.result!=='object') throw new SubmissionError('invalid_request','result must be an object keyed by owned file or [{taskId,result}]','result');
@@ -201,10 +204,11 @@ function create({db, tx, now = () => new Date().toISOString()}) {
         outcomes=args.result.map((r)=>submitOne(id,String(r.taskId),r.result,authorize));
       }
       const supplied=new Set(outcomes.map((outcome)=>outcome.taskId));
+      const missingLocation=(taskId)=>usesMapObject(h.format,[...h.tasks.keys()])?`result.${taskId}`:'result';
       const st=supplied.size===h.tasks.size ? status(id) : tx(()=>{
         authorize();
         for(const task of status(id).tasks) if(!task.accepted && !supplied.has(task.taskId)) {
-          const error={code:task.attempts>=3?'attempts_exhausted':'missing_task',location:`result.${task.taskId}`,explanation:'No result supplied for this unresolved task',retryable:true};
+          const error={code:task.attempts>=3?'attempts_exhausted':'missing_task',location:missingLocation(task.taskId),explanation:'No result supplied for this unresolved task',retryable:true};
           outcomes.push(rejectUnresolved(id,task,null,error));
         }
         return status(id);
@@ -284,6 +288,6 @@ function create({db, tx, now = () => new Date().toISOString()}) {
     if(socketServer) socketServer.close();
     if(dir) fs.rmSync(dir,{recursive:true,force:true});
   }
-  return {open,restore,inspect,recover,request,status,listen,finish,revoke,revokeScan,close,isSafeMapKey};
+  return {open,restore,inspect,recover,request,status,listen,finish,revoke,revokeScan,close,isSafeMapKey,usesMapObject};
 }
-module.exports={VERSION,MAX_BYTES,SubmissionError,isSafeMapKey,canonical,readResult,migrate,create};
+module.exports={VERSION,MAX_BYTES,SubmissionError,isSafeMapKey,usesMapObject,canonical,readResult,migrate,create};
