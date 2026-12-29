@@ -134,7 +134,7 @@ against `src/core/memory.cc` isolating **chunking**, **tool access**, and **syst
 
 **Root cause:** `path-only` did **not** win because hiding code helps — it won because:
 1. Claude Code's `Read` tool forced Fable to ingest `memory.cc` in **five 430–700 line chunks**
-   (`1–700`, `700–1349`, `1349–1949`, `1949–2508`, `2508–2938`) with a dedicated thinking pass after
+   (`1–700`, `700–1349`, `1349–1949`, `1949–2508`, `2508–2933`) with a dedicated thinking pass after
    each chunk, whereas monolithic inline dumped all 2,933 lines into one turn (where Fable burned
    41k–53k thinking tokens on a few bugs in the back half and reported **zero bugs in lines 1–1159**).
 2. Starting in active tool-loop mode kept Fable investigating (`19` tool calls including `git log` /
@@ -151,35 +151,38 @@ both **`func-chunks-no-tools`** (file path known, empty cwd, no tools, stripped 
 **`func-chunks-with-tools`** (focus on chunk lines `X-Y`, read-only tools allowed for the rest of
 the file and external headers/callers) across all 5 models:
 
-- **~24 KB chunks (4 chunks/file, 80 runs total):** `memory.cc` (`1–705`, `706–1424`, `1425–2079`, `2080–2934`; `23.0–24.8 KB` raw) and `tls_openssl.cc` (`1–732`, `733–1386`, `1387–1893`, `1894–2494`; `20.1–29.2 KB` raw). **80/80 succeeded**, 673 emitted findings blindly verified, **137 distinct real bugs** uncovered.
-- **~48 KB chunks (2 chunks/file, 40 runs total):** `memory.cc` (`1–1468` 49.7 KB, `1469–2934` 44.6 KB) and `tls_openssl.cc` (`1–1283` 50.1 KB, `1284–2494` 49.5 KB). **38/40 succeeded** (2 `sol62` `with-tools` chunks hit OpenAI's cyber filter twice in a row), 423 emitted findings blindly verified.
+- **~24 KB chunks (4 chunks/file, 80 runs total):** `memory.cc` (2,933 lines: `1–705`, `706–1424`, `1425–2079`, `2080–2933`; `23.5–25.4 KB` / `23.0–24.8 KiB` each) and `tls_openssl.cc` (2,493 lines: `1–732`, `733–1386`, `1387–1893`, `1894–2493`; `20.6–29.9 KB` / `20.1–29.2 KiB` each). **80/80 succeeded**, 673 emitted findings blindly verified, **137 distinct real bugs** uncovered.
+- **~48 KB chunks (2 chunks/file, 40 runs total):** `memory.cc` (`1–1468` 50.9 KB / 49.7 KiB, `1469–2933` 45.7 KB / 44.6 KiB) and `tls_openssl.cc` (`1–1283` 51.3 KB / 50.1 KiB, `1284–2493` 50.7 KB / 49.5 KiB). **38/40 succeeded** (2 `gpt-6.2-sol` `with-tools` chunks hit OpenAI's cyber filter twice in a row), 423 emitted findings blindly verified.
 
 ### Verified chunk-size curve (`unique_real / total` across `memory.cc` + `tls_openssl.cc`)
 
-| Model + Harness | Whole file (~97 KB, 1 chunk) | **48 KB (~1,350L, 2 chunks)** | **24 KB (~680L, 4 chunks)** | Winner & lift vs whole-file |
+| Model + Harness | Whole file (~99 KB avg, 1 chunk) | **48 KB (~1,350L, 2 chunks)** | **24 KB (~680L, 4 chunks)** | Winner & lift vs best whole-file inline |
 |---|---:|---:|---:|---|
 | **`agy` · `gemini-helium-high`** | 42/53 (`iso`, 265s) · 37/44 (`tools`) | 55/66 (`no-tools`, 230s) · 45/55 (`tools`, 335s) | **80/110** (`no-tools`, **192s**) · 72/89 (`tools`, 292s) | **`func-chunks-no-tools@24kb`** (**+90%**, +45% vs 48 KB) |
-| **`codex` · `gpt-6.2-sol` (high)** | 40/43 (`iso`) · 42/44 (`tools`, 494s) | 54/59 (`no-tools`, 342s) · *2/4 cyber-blocked* (`tools`) | 62/72 (`no-tools`, 247s) · **78/91** (`tools`, **1 FP**, 392s) | **`func-chunks-with-tools@24kb`** (**+86%**, +44% vs 48 KB) |
-| **`claude` · `claude-fable-5-2` (high)** | 16/17 (`iso`, $4.01) · 25/25 (`tools`, $6.43) | 17/20 (`no-tools`, $4.91) · 29/32 (`tools`, $11.36) | 32/44 (`no-tools`, $5.97) · **57/67** (`tools`, $16.85) | **`func-chunks-with-tools@24kb`** (**+128%**, +97% vs 48 KB) |
-| **`codex` · `gpt-6.3-astra` (med)** | 45/57 (`iso`, 65s) · 38/45 (`tools`) | 44/53 (`no-tools`, 40s) · 38/41 (`tools`, 60s) | **48/64** (`no-tools`, **27s**) · 46/51 (`tools`, **0 FP**) | **`func-chunks-no-tools@24kb`** (**+7%**, fastest at 27s) |
-| **`claude` · `claude-opus-5-6` (high)** | 31/33 (`iso`, $0.55) · 35/36 (`tools`, $1.85) | 28/30 (`no-tools`, $1.44) · 34/35 (`tools`, $3.82) | 31/36 (`no-tools`, $1.69) · **40/49** (`tools`, $6.89) | **`func-chunks-with-tools@24kb`** (**+14%**, +18% vs 48 KB) |
+| **`codex` · `gpt-6.2-sol` (high)** | 40/43 (`iso`) · 42/44 (`tools`, 494s) | 54/59 (`no-tools`, 342s) · *2/4 cyber-blocked* (`tools`) | 62/72 (`no-tools`, 247s) · **78/91** (`tools`, **1 FP**, 12 dupes, 392s) | **`func-chunks-with-tools@24kb`** (**+86%**, +44% vs 48 KB) |
+| **`claude` · `claude-fable-5-2` (high)** | 16/17 (`iso`, $4.01) · 25/25 (`tools`, $6.43) | 17/20 (`no-tools`, $4.91) · 29/32 (`tools`, $11.36) | 32/44 (`no-tools`, $5.97) · **57/67** (`tools`, $16.85) | **`func-chunks-with-tools@24kb`** (**+128%** vs inline, +119% vs `path-only`, +97% vs 48 KB) |
+| **`codex` · `gpt-6.3-astra` (med)** | 45/57 (`iso`, 65s) · 38/45 (`tools`) | 44/53 (`no-tools`, 40s) · 38/41 (`tools`, 60s) | **48/64** (`no-tools`, **27s**) · 46/51 (`tools`, **0 FP**, 5 dupes) | **`func-chunks-no-tools@24kb`** (**+7%**, fastest at 27s) |
+| **`claude` · `claude-opus-5-6` (high)** | 31/33 (`iso`, $0.55) · 35/36 (`tools`, $1.85) | 28/30 (`no-tools`, $1.44) · 34/35 (`tools`, $3.82) | 31/36 (`no-tools`, $1.69) · **40/49** (`tools`, **1 FP**, $6.89) | **`func-chunks-with-tools@24kb`** (**+14%**, +18% vs 48 KB) |
 
 **Conclusions from the 120-run chunking & size scaling benchmark:**
 - **`24 KB` beat `48 KB` on 10/10 `(model × tool-mode)` pairs** and beat every whole-file mode
-  (including `path-only`) on **5/5 models**, while finishing **faster in parallel wall time** on
-  every model (`astra` 27s vs 40s, `helium` 192s vs 230s, `sol` 247s vs 342s, `fable` 572s vs 645s).
+  (including `path-only`) on **5/5 models**, while finishing **faster in parallel wall time** across
+  the timed runs (`astra` 27s vs 40s, `helium` 192s vs 230s, `sol` 247s vs 342s on `no-tools` and
+  392s vs 494s whole-file on `with-tools`).
 - **`48 KB` falls into an uncanny valley:** ~1,350 lines is still large enough to trigger single-turn
   attention saturation on Claude (`fable` `no-tools` `memory_c1` emitted 0 findings in 294s; `opus`
   `with-tools@48kb` cost $3.82 for 34 real bugs vs. whole-file $1.85 for 35 real bugs) and triggered
   repeated OpenAI cyber-filter blocks on Codex `sol` `with-tools` (2/4 chunks blocked).
 - **Clean split on tools inside 24 KB chunks:** conservative reasoning models (`fable`, `sol`, `opus`)
   gain **+26% to +78%** more unique real bugs and cut FPs by **64–90%** with `func-chunks-with-tools`
-  (`sol` hit **78/91 with 1 FP — 98.9% precision**), while aggressive high-recall models (`helium`,
-  `astra`) peak on `func-chunks-no-tools` (`80/110` and `48/64`) with zero Codex cyber-filter triggers.
+  (`sol` hit **78 unique real bugs + 12 cross-chunk dupes out of 91 total, with only 1 FP — 98.9%
+  true-positive precision**), while aggressive high-recall models (`helium`, `astra`) peak on
+  `func-chunks-no-tools` (`80/110` and `48/64`) with zero Codex cyber-filter triggers.
 - **`path-only` is obsolete:** once function-boundary chunking is in the matrix, `path-only` does not
   win on a single model.
-- **`DEFAULT_CHUNK_KB = 24`:** `bug-scan` now uses **24 KB** as the default chunk size, splits large
-  files (`> 1.35 × chunkKb`) at function/class boundaries inline inside `pack()` for `func-chunks-*`
+- **Recommended default (`DEFAULT_CHUNK_KB = 24`):** based on these results, the follow-up ingestion
+  assessment implementation (PR #136) sets **24 KB** as `DEFAULT_CHUNK_KB`, splits large files
+  (`> 1.35 × chunkKb`) at function/class boundaries inline inside `pack()` for `func-chunks-*`
   modes, and sweeps `24 KB` and `48 KB` chunk sizes by default in `ingestion benchmark`.
 
 ## Key findings
@@ -197,8 +200,10 @@ the file and external headers/callers) across all 5 models:
    were enabled (C and D), `gpt-6.3-astra` inspected repo review skills and headers, queried ~15
    candidates, and then pruned its final answer to a compact 6–7 item summary — raising precision
    to 100% while dropping confirmed bugs it had already noticed. `gemini-helium-high` did **not**
-   exhibit this pruning behavior: Mode D was its strongest configuration overall (29 and 24 unique
-   real bugs with much lower false-positive rates than Mode B).
+   exhibit this pruning behavior in the initial freeform 2×2 run (Mode D reached 53 combined unique
+   real bugs — 29 on `memory.cc` and 24 on `tls_openssl.cc` — vs. 51 in Mode A with lower FP rates
+   than Mode B; later minimal-prompt and chunked runs showed `inline-isolated` and especially
+   `func-chunks-no-tools@24kb` pulling further ahead once tool/system-prompt overhead was stripped).
 
 3. **Cross-file repo access catches real bugs that single-file text reviews miss — and vice versa.**
    Tool-assisted modes surfaced cross-file and contract bugs (such as overflow inside a helper header
@@ -232,20 +237,23 @@ the file and external headers/callers) across all 5 models:
 
 Before adopting a new model or CLI harness as a `bug-scan` reviewer:
 
-1. **Run the 2×2 matrix (Modes A, B, C, D)** on at least two large (>64 KB) files from different
-   subsystems (e.g. systems/memory + networking/protocol) where ground-truth bugs are known or can
-   be verified.
-2. **Audit actual line coverage in Mode C** from runner logs/transcripts to verify whether the
-   harness reads 100% of each file or skims via selective slices.
+1. **Run the orthogonal ingestion matrix** (`inline-isolated`, `inline-with-tools`, and
+   function-boundary chunked `func-chunks-no-tools` / `func-chunks-with-tools` swept at `24 KB` and
+   `48 KB`) on at least two large (>64 KB) files from different subsystems (e.g. systems/memory +
+   networking/protocol) where ground-truth bugs are known or can be verified.
+2. **Audit actual line coverage when tools read source** from runner logs/transcripts to verify
+   whether the harness reads 100% of each file or skims via selective slices.
 3. **Prioritize unique real findings found over false-positive rate.** Measure `REAL_BUG / total`,
    `all_real / total`, and especially **unique real bugs found** — at the ingestion stage, false
    positives are secondary because independent triage filters them later, whereas missed real bugs
    are permanently lost.
-4. **Check for Mode D pruning** (comparing Mode B vs. Mode D) to see whether tool-use triggers
-   top-N curation or repo-skill distraction (e.g. PR-style checklists in `.agents/skills/`).
+4. **Check for tool-loop pruning and chunk-size saturation** (comparing `no-tools` vs. `with-tools`
+   and `24 KB` vs. `48 KB` vs. whole-file) to see whether tool-use triggers top-N curation or
+   repo-skill distraction, or whether larger chunks saturate single-turn attention.
 5. **Check harness mechanics** (stdin vs. argv size limits, native read tools vs. shell fallbacks,
    headless permission rejection behavior, and transient safety-filter retries).
-6. **Pick the ingestion strategy per `(harness, model)` to maximize real-bug recall** — e.g., inline
-   full chunks (up to harness limits) + read-only repo access (Mode D) for harnesses/models that
-   keep high recall with tools, or single-turn full-text discovery (Mode A/B) followed by
-   tool-assisted independent triage for models that prune real findings in multi-turn repo mode.
+6. **Pick the ingestion strategy and chunk budget per `(harness, model)` to maximize real-bug
+   recall** — e.g., `func-chunks-with-tools@24kb` for reasoning models that gain recall and cross-file
+   precision from read-only tools, or `func-chunks-no-tools@24kb` (or `inline-isolated`) for models
+   that prune findings or hit oversized tool/system prompts when tools are enabled, followed by
+   tool-assisted independent triage.

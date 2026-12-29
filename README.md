@@ -662,12 +662,14 @@ the driver's Go code): 80KB → 0.46, 40KB → 0.71, 20KB → 0.56. Calibration 
 ## Ingestion benchmark
 
 How code is delivered to a reviewer — inline text vs. file path, isolated directory vs. repository
-working directory, and single-turn reading vs. multi-turn tool inspection — strongly affects both
-recall and false-positive rate, especially on large files that exceed the 24KB `INLINE_MAX_CHARS`
-threshold. See [experiments/ingestion-benchmark/README.md](experiments/ingestion-benchmark/README.md)
-for the 2×2 benchmark protocol (text-only empty dir, text-only in repo, path-only with read-only
-tools, and path + full inline text with read-only tools) and verified `REAL_BUG / total` results
-across `codex` (`gpt-6.3-astra`, `gpt-6.2-sol`) and `agy` (`gemini-helium-high`).
+working directory, whole-file vs. function-boundary chunks, and single-turn reading vs. multi-turn
+tool inspection — strongly affects both recall and false-positive rate, especially on large files
+that exceed the 24KB `INLINE_MAX_CHARS` threshold. See
+[experiments/ingestion-benchmark/README.md](experiments/ingestion-benchmark/README.md) for the
+benchmark protocol and verified `REAL_BUG / total` results across 5 models and 3 harnesses: `codex`
+(`gpt-6.3-astra`, `gpt-6.2-sol`), `agy` (`gemini-helium-high`), and `claude` (`claude-opus-5-6`,
+`claude-fable-5-2`), including the 120-run 24 KB vs. 48 KB function-boundary chunking scaling study
+where 24 KB chunks won 10/10 `(model × tool-mode)` pairs.
 
 Key takeaway: ingestion behavior varies sharply across both **harnesses** (e.g. shell-based `sed`
 skimming vs. native paginated `read_file`, stdin vs. argv limits, headless permission handling) and
