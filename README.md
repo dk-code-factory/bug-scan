@@ -758,9 +758,9 @@ scan. The rest is reviewers, and two things dominate their non-productive spend:
 
 Measured on the same 109–118KB of gocql (4–5 agents): 988k → 379k raw tokens, 2,958 → 2,174
 price-weighted units per KB reviewed, 6.8 → 5.0 turns per reviewer, preamble share 18–40% → 7%,
-with the same bugs found. In `func-chunks-*` ingestion modes, files exceeding `1.35 × chunkKb` are split
+with the same bugs found. In `func-chunks-*` and default ingestion modes, files exceeding `1.35 × chunkKb` are split
 cleanly at function/class boundaries right inside `pack()` (zero mid-function cuts); in whole-file modes
-and legacy `default`, each file stays in one chunk.
+(`inline-isolated`, `inline-with-tools`), each file stays in one chunk.
 
 ### Performance areas and tradeoff scores
 

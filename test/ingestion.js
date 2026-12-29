@@ -1087,6 +1087,21 @@ test('non-Claude production scan strips runner prefix, default ingestion chunks 
     assert.ok(nextArgs.includes('--verify'));
     assert.ok(!nextArgs.includes('triage'), `dry-run --verify must be boolean flag, got: ${JSON.stringify(nextArgs)}`);
 
+    // Restart/repeat on a scan created with `--ingestion default` must not crash with `default@24kb`
+    fx.run(['stop', '--all', '--close']);
+    const defScan = fx.runJson(['scan', '--type', 'bugs', '--profile', 'p-codex', '--force', '--ingestion', 'default', '--prepare', '--json']);
+    assert.equal(defScan.status, 0, defScan.stderr || defScan.stdout);
+    fx.run(['stop', '--scan', String(defScan.json.scanId), '--now']);
+    const repScan = fx.runJson(['repeat', '--scan', String(defScan.json.scanId), '--prepare', '--json']);
+    assert.equal(repScan.status, 0, repScan.stderr || repScan.stdout);
+    assert.equal(repScan.json.ingestion.method, 'default');
+
+    // Invalid --chunk-kb on save/set must fail validation
+    const badKb = fx.runJson(['ingestion', 'set', 'func-chunks-no-tools', '--chunk-kb', '2', '--runner', 'codex', '--model', 'gpt-6.3-astra', '--user', '--json']);
+    assert.notEqual(badKb.status, 0);
+    const badModeKb = fx.runJson(['ingestion', 'set', 'inline-isolated', '--chunk-kb', '24', '--runner', 'codex', '--model', 'gpt-6.3-astra', '--user', '--json']);
+    assert.notEqual(badModeKb.status, 0);
+
     // Interrupted benchmark trial left in state='running' resumes and finishes
     const bPrep = fx.runJson(['ingestion', 'benchmark', 'start', '--profile', 'p-codex', '--files', 'src/large.c', '--modes', 'inline-isolated', '--prepare', '--json']);
     assert.equal(bPrep.status, 0, bPrep.stderr);

@@ -355,8 +355,17 @@ function save(db, target, record, { user = true, env = process.env } = {}) {
   }
   const spec = parseVariantSpec(record.method, { allowDefault: true });
   const method = spec.mode;
-  const rawKb = record.chunkKb !== undefined && record.chunkKb !== null ? Number(record.chunkKb) : spec.chunkKb;
-  const chunkKb = CHUNKED_METHODS.has(method) && Number.isFinite(rawKb) && rawKb >= MIN_CHUNK_KB ? Math.round(rawKb) : null;
+  let chunkKb = spec.chunkKb ?? null;
+  if (record.chunkKb !== undefined && record.chunkKb !== null) {
+    if (!CHUNKED_METHODS.has(method)) {
+      throw fail('invalid_configuration', `--chunk-kb is only valid on chunked modes (${[...CHUNKED_METHODS].join(', ')})`);
+    }
+    const rawKb = Number(record.chunkKb);
+    if (!Number.isInteger(rawKb) || rawKb < MIN_CHUNK_KB || rawKb > 1024) {
+      throw fail('invalid_configuration', `invalid chunk size '${record.chunkKb}'; expected integer KB between ${MIN_CHUNK_KB} and 1024`);
+    }
+    chunkKb = rawKb;
+  }
   const entry = {
     runner: t.runner,
     model: t.model,

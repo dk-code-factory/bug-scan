@@ -869,7 +869,9 @@ function optsFromProfile(p, f, base = {}) {
   if (PERF.isPerformance(s) && o.incrementalFrom !== 'same-profile') die('performance reviews require matching profile and discovery context; any-profile reuse is unavailable');
   const ingFlag = f.ingestion !== undefined
     ? f.ingestion
-    : (base.ingestion?.explicit ? (base.ingestion.chunkKb ? `${base.ingestion.method}@${base.ingestion.chunkKb}kb` : base.ingestion.method) : undefined);
+    : (base.ingestion?.explicit
+      ? (INGESTION.CHUNKED_METHODS.has(base.ingestion.method) && base.ingestion.chunkKb ? `${base.ingestion.method}@${base.ingestion.chunkKb}kb` : base.ingestion.method)
+      : undefined);
   const ing = INGESTION.resolve(db, { runner: o.runner, model: o.model, effort: s.effort || null, flag: ingFlag });
   o.ingestion = {
     method: ing.method,
@@ -7909,7 +7911,7 @@ function sanitizeSplitReason(raw, filePath) {
   }
   // Scrub Unix/Windows/relative paths (with or without extensions), quoted/backticked symbols, qualified names, and calls.
   s = s.replace(/[A-Za-z]:\\[^\s:,;)"']+/g, '<file>');
-  s = s.replace(/(?:^|\s)(?:\/|\.{0,2}\/|[A-Za-z0-9_.-]+\/)[A-Za-z0-9_./-]+/g, (m) => `${m.startsWith(' ') ? ' ' : ''}<file>`);
+  s = s.replace(/(^|[\s(=:,\[{"'])(?:\/|\.{0,2}\/|[A-Za-z0-9_.-]+\/)[A-Za-z0-9_./-]+/g, '$1<file>');
   s = s.replace(/\b[A-Za-z0-9_-]+\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|rs|py|js|ts|tsx|jsx|go|java|rb|cs|swift|kt|php|ex|exs|lua)\b/gi, '<file>');
   s = s.replace(/`[^`]*`/g, '<symbol>');
   s = s.replace(/'[^']{1,80}'|"[^"]{1,80}"/g, '<symbol>');
@@ -8182,7 +8184,7 @@ function summarizeIngestionBenchmark(bench) {
     verifyMode: bench.verify_mode,
     verifierModel: bench.verifier_model,
     verified: hasVerified,
-    winner: bench.winner || pick.winner,
+    winner: pick.winner || bench.winner,
     criterion: pick.criterion,
     reason: pick.reason,
     sampleFiles: files.map((s) => ({ path: s.path, bytes: s.bytes })),
