@@ -172,15 +172,15 @@ test('agy full-access workers retain permission bypass and explicit runner argum
   assert.deepEqual(RN.RUNNERS.agy.argv({ prompt: 'review', extra }).slice(-extra.length), extra);
 });
 
-for (const runner of ['agy', 'gemini', 'copilot']) {
+for (const runner of ['agy', 'copilot']) {
   test(`${runner} read-only workers receive permission guidance through their actual prompt transport (#82)`, async (t) => {
     const f = fixture(t), capture = path.join(f.dir, 'received.json');
     t.after(installRunner(f, runner, `const fs=require('node:fs'),args=process.argv.slice(2);
-      const prompt=${runner === 'gemini' ? "fs.readFileSync(0,'utf8')" : "args[args.indexOf('-p')+1]"};
+      const prompt=args[args.indexOf('-p')+1];
       fs.writeFileSync(${JSON.stringify(capture)},JSON.stringify({prompt,args}));
       // Simulate a headless model choosing an unavailable inspection command without guidance.
       const guided=prompt.startsWith('Read-only ${runner} worker permissions:');
-      if(!guided&&!args.includes('--dangerously-skip-permissions')&&!args.includes('--approval-mode=yolo')&&!args.includes('--allow-all-tools'))process.exit(1);
+      if(!guided&&!args.includes('--dangerously-skip-permissions')&&!args.includes('--allow-all-tools'))process.exit(1);
       console.log(${JSON.stringify(runner === 'copilot' ? JSON.stringify({ type: 'assistant.message', data: { content: 'inspected' } }) : JSON.stringify({ response: 'inspected' }))});`));
     for (const full of [false, true]) {
       const prompt = 'Read pinned source with git show COMMIT:path | nl -ba.\nBatch GitHub shell searches in one Bash call.';
@@ -201,11 +201,6 @@ for (const runner of ['agy', 'gemini', 'copilot']) {
           assert.ok(received.prompt.includes(rule.slice(8, -1)), rule);
         }
         const tools = settings.permissions.allow.filter((r) => !r.startsWith('command(')).map((r) => r.replace(/\(\*\)$/, ''));
-        assert.ok(received.prompt.includes(`Prefer these native read tools: ${tools.join(', ')}.`));
-      }
-      if (runner === 'gemini') {
-        const tools = received.args[received.args.indexOf('--allowed-tools') + 1].split(',').filter((r) => !r.startsWith('run_shell_command('));
-        assert.ok(tools.length > 0);
         assert.ok(received.prompt.includes(`Prefer these native read tools: ${tools.join(', ')}.`));
       }
     }
@@ -785,19 +780,6 @@ test('run-prompt prices Codex from actual arguments and never reads ignored user
   }
 });
 
-test('Gemini run-prompt prices each model independently of response order', (t) => {
-  const f = fixture(t);
-  t.after(installRunner(f,'gemini',`
-    const entries=['gemini-3-flash','gemini-3.1-pro'].map(id=>[id,{tokens:{prompt:0,candidates:1000000}}]);
-    const models=Object.fromEntries(process.env.REVERSE==='1'?entries.reverse():entries);
-    console.log(JSON.stringify({response:'answer',stats:{models}}));`));
-  for (const REVERSE of ['0','1']) {
-    f.run(['run-prompt','src/a.js','--runner','gemini'],undefined,{REVERSE});
-    const row=f.sql('SELECT usd,usd_source,output_tokens FROM agent_runs ORDER BY id DESC LIMIT 1')[0];
-    assert.equal(row.usd,15); assert.equal(row.usd_source,'list'); assert.equal(row.output_tokens,2000000);
-  }
-});
-
 test('list-price conversion distinguishes explicit models, fallback estimates and missing usage (#81)', () => {
   const source=fs.readFileSync(CLI,'utf8');
   const pricing=source.slice(source.indexOf('const PRICES ='),source.indexOf('const HAIKU_55_LONG'));
@@ -980,7 +962,7 @@ function fixture(t, files = { 'src/a.js': 'function a() { return 1; }\n' }, stor
   const env = { ...process.env, XDG_CONFIG_HOME: path.join(dir, 'config'), BUGSCAN_HOME: store, BUGSCAN_DETECT: 'env', CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
   for (const k of Object.keys(env)) if (k.startsWith('CODESCAN_')) delete env[k];
   for (const k of ['BUGSCAN_RUNNER', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED',
-    'CODEX_THREAD_ID', 'GEMINI_CLI', 'ANTIGRAVITY_CLI', 'ANTIGRAVITY_AGENT', 'COPILOT_CLI', 'COPILOT_AGENT', 'CURSOR_AGENT', 'CURSOR_CLI', 'OPENCODE']) delete env[k];
+    'CODEX_THREAD_ID', 'ANTIGRAVITY_CLI', 'ANTIGRAVITY_AGENT', 'COPILOT_CLI', 'COPILOT_AGENT', 'CURSOR_AGENT', 'CURSOR_CLI', 'OPENCODE']) delete env[k];
   const git = (...args) => {
     const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr); return r.stdout.trim();
@@ -4071,4 +4053,94 @@ test('reviewLanes tolerates Codex Daybreak failures below 30% and stops cleanly 
     assert.equal(f.sql('SELECT status FROM scans WHERE id=?', scan)[0].status, 'active');
     assert.equal(f.sql('SELECT value FROM config WHERE key=?', `stop_reason:${scan}`).length, 0);
   }
+});
+
+test('removed gemini CLI runner is rejected cleanly without rerouting to claude while legacy gemini: pricing replays accurately', async (t) => {
+  assert.deepEqual(RN.splitModel('gemini:gemini-3.1-pro-preview'), { runner: 'gemini', model: 'gemini-3.1-pro-preview' });
+  assert.throws(() => RN.resolve({ flagRunner: 'gemini' }), /runner 'gemini' has been removed.*agy:/);
+  assert.throws(() => RN.resolve({ flagModel: 'gemini:gemini-3.1-pro-preview' }), /runner 'gemini' has been removed.*agy:/);
+  assert.throws(() => RN.resolve({ storedRunner: 'gemini', storedModel: 'gemini:gemini-3.1-pro-preview' }), /runner 'gemini' has been removed.*agy:/);
+  assert.throws(() => RN.resolve({ storedModel: 'gemini:gemini-3.1-pro-preview' }), /runner 'gemini' has been removed.*agy:/);
+  const runRes = await RN.runAgent({ runner: 'gemini', model: 'gemini-3.1-pro-preview', prompt: 'hi', cwd: os.tmpdir() });
+  assert.equal(runRes.ok, false);
+  assert.match(runRes.error, /runner 'gemini' has been removed/);
+
+  const f = fixture(t, {
+    'src/a.js': 'function a(){return 1;}\n'.repeat(400),
+    'src/b.js': 'function b(){return 2;}\n'.repeat(400),
+  });
+  for (const args of [
+    ['profile', 'register', 'g', '--prompt', 'default', '--model', 'gemini:gemini-3.1-pro-preview'],
+    ['calibrate', 'start', '--model', 'gemini:gemini-3.1-pro-preview'],
+    ['init', 'start', '--models', 'gemini:gemini-3.1-pro-preview'],
+  ]) {
+    const r = f.cmd(args);
+    assert.notEqual(r.status, 0, args.join(' '));
+    assert.match(r.stderr + r.stdout, /runner 'gemini' has been removed/);
+  }
+  // Legacy stored gemini profile, default_model, calibrations, and init fail explicitly without poisoning claude.
+  f.profile('leg');
+  f.exec("UPDATE review_profiles SET spec_json=json_set(spec_json,'$.runner','gemini','$.model','gemini:gemini-3.1-pro-preview') WHERE name='leg'");
+  const startRes = f.cmd(['start', '--profile', 'leg']);
+  assert.notEqual(startRes.status, 0);
+  assert.match(startRes.stderr + startRes.stdout, /runner 'gemini' has been removed/);
+  const defRes = f.cmd(['profile', 'default', 'leg']);
+  assert.notEqual(defRes.status, 0);
+  assert.match(defRes.stderr + defRes.stdout, /runner 'gemini' has been removed/);
+
+  // Legacy gemini stage job fails before detach, and legacy gemini scan cannot advance without a supported stage profile.
+  f.profile('okp');
+  const sid = f.start('okp');
+  f.drain(sid, [bug]);
+  const prepJob = JSON.parse(f.run(['advance', '--scan', sid, '--all-ready', '--prepare', '--json']));
+  const jobId = prepJob.jobs[0].jobId;
+  f.exec("UPDATE stage_tasks SET config_json=json_set(config_json,'$.runner','gemini','$.model','gemini:gemini-3.1-pro-preview')");
+  const resumeJobRes = f.cmd(['resume', '--job', jobId, '--detach', '--json']);
+  assert.notEqual(resumeJobRes.status, 0);
+  assert.match(resumeJobRes.stderr + resumeJobRes.stdout, /runner 'gemini' has been removed/);
+
+  f.exec(`UPDATE scans SET options_json=json_set(options_json,'$.runner','gemini','$.model','gemini:gemini-3.1-pro-preview'), profile_id=NULL WHERE id=${sid}`);
+  const advRes = f.cmd(['advance', '--scan', sid, '--all-ready', '--prepare', '--json']);
+  assert.notEqual(advRes.status, 0);
+  assert.match(advRes.stderr + advRes.stdout, /runner 'gemini' has been removed/);
+
+  f.exec("INSERT OR REPLACE INTO config VALUES('default_model','gemini:gemini-3.1-pro-preview')");
+  const runnersOut = f.run(['runners'], undefined, { CLAUDECODE: '1' });
+  assert.doesNotMatch(runnersOut, /gemini:gemini-3\.1-pro-preview/);
+  assert.equal(f.sql("SELECT value FROM config WHERE key='default_model:claude'").length, 0);
+
+  // Stored running gemini calibration & init fail before advancing or detaching.
+  f.run(['calibrate', 'start', '--model', 'opus', '--medium', '8', '--sample-kb', '200']);
+  const calId = f.sql("SELECT id FROM calibrations WHERE init_opts IS NULL ORDER BY id DESC LIMIT 1")[0]?.id;
+  assert.ok(calId, 'calibrate start should create a calibration row on >=16KB fixture');
+  f.exec(`UPDATE calibrations SET model='gemini:gemini-3.1-pro-preview', status='running' WHERE id=${calId}`);
+  for (const args of [['calibrate', 'next', calId], ['calibrate', 'run', calId, '--detach']]) {
+    const r = f.cmd(args);
+    assert.notEqual(r.status, 0, args.join(' '));
+    assert.match(r.stderr + r.stdout, /runner 'gemini' has been removed/);
+  }
+  f.run(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8']);
+  const initId = f.sql('SELECT MAX(init_id) id FROM calibrations')[0].id;
+  f.exec(`UPDATE calibrations SET model='gemini:gemini-3.1-pro-preview', status='running' WHERE init_id=${initId}`);
+  for (const args of [['init', 'next', initId], ['init', 'run', initId, '--detach']]) {
+    const r = f.cmd(args);
+    assert.notEqual(r.status, 0, args.join(' '));
+    assert.match(r.stderr + r.stdout, /runner 'gemini' has been removed/);
+  }
+
+  // Legacy gemini:<model> cost replay prices using Google Gemini rates (not PRICE_MAX).
+  const src = fs.readFileSync(CLI, 'utf8');
+  const pricingStart = src.indexOf('const PRICES = [');
+  const pricingEnd = src.indexOf('const HAIKU_55_LONG');
+  const usageUsd = vm.runInNewContext(src.slice(pricingStart, pricingEnd) + '\nusageUsd', { RN });
+  const legacy = usageUsd('gemini:gemini-3.1-pro-preview', 'gemini', { input: 1e6, output: 1e6, cacheRead: 0, cacheWrite: 0 });
+  const current = usageUsd('agy:gemini-3.1-pro-preview', 'agy', { input: 1e6, output: 1e6, cacheRead: 0, cacheWrite: 0 });
+  assert.equal(legacy.fallback, false);
+  assert.equal(legacy.usd, current.usd);
+  const split = usageUsd('gemini:gemini-3.1-pro-preview', 'gemini', { byModel: { 'gemini-3.1-pro-preview': { input: 1e6, output: 0, cacheRead: 0, cacheWrite: 0 } } });
+  assert.equal(split.fallback, false);
+  assert.ok(split.usd > 0 && split.usd < 10);
+  const nullModel = usageUsd(null, 'gemini', { input: 0, output: 1e6, cacheRead: 0, cacheWrite: 0 });
+  assert.equal(nullModel.fallback, true);
+  assert.ok(nullModel.usd < 50, 'null-model legacy gemini run should use Google vendor fallback, not PRICE_MAX');
 });

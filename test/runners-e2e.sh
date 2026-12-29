@@ -8,7 +8,7 @@ rm -rf "$W"; mkdir -p "$W/repo" "$W/bin" "$W/home"
 export XDG_CONFIG_HOME=$W/config PATH=$W/bin:$PATH FAKE_LOG=$W/argv.log HOME=$W/home
 export BUGSCAN_DETECT=env
 unset BUGSCAN_RUNNER CLAUDECODE CLAUDE_CODE_ENTRYPOINT CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID
-unset GEMINI_CLI ANTIGRAVITY_CLI ANTIGRAVITY_AGENT COPILOT_CLI COPILOT_AGENT CURSOR_AGENT CURSOR_CLI OPENCODE
+unset ANTIGRAVITY_CLI ANTIGRAVITY_AGENT COPILOT_CLI COPILOT_AGENT CURSOR_AGENT CURSOR_CLI OPENCODE
 B() { node "$HERE/bin/bug-scan.js" "$@"; }
 FAILS=0
 ok()   { echo "PASS $1"; }
@@ -17,7 +17,7 @@ has()  { grep -q -- "$2" <<<"$1"; }
 Q()    { B sql "$1" | tail -1 | tr '\t' ','; }
 M()    { [ "$1" = claude ] && echo opus || echo "$1:m1"; }   # a model id per runner
 P()    { B profile register "$@" >/dev/null || echo "REGFAIL $*"; }
-for r in claude codex gemini agy copilot cursor-agent opencode; do
+for r in claude codex agy copilot cursor-agent opencode; do
   n=$r; [ "$r" = cursor-agent ] && n=cursor
   printf '#!/bin/sh\nexec node %s %s "$@"\n' "$HERE/test/fake-runners/fake-agent.js" "$n" > "$W/bin/$r"; chmod +x "$W/bin/$r"
 done
@@ -37,7 +37,7 @@ o=$(BUGSCAN_DETECT=env CODEX_SANDBOX=seatbelt B runners); has "$o" 'running insi
 o=$(BUGSCAN_RUNNER=opencode B runners); has "$o" 'would use: opencode' && ok runner-env || bad "runner-env: $o"
 o=$(B runners --model codex:gpt-6.2-sol); has "$o" 'would use: codex model codex:gpt-6.2-sol' && ok runner-from-model || bad "runner-from-model: $o"
 o=$(B runners --runner nope 2>&1); has "$o" "unknown runner 'nope'" && ok runner-unknown || bad "runner-unknown: $o"
-o=$(B runners --runner codex --model gemini:x 2>&1); has "$o" 'conflicts' && ok runner-conflict || bad "runner-conflict: $o"
+o=$(B runners --runner codex --model agy:x 2>&1); has "$o" 'conflicts' && ok runner-conflict || bad "runner-conflict: $o"
 
 # --- host-native defaults, explicit overrides and one shared store
 CX() { CODEX_THREAD_ID=test-codex B "$@"; }
@@ -94,7 +94,7 @@ o=$(CX status); has "$o" 'scan 1' && has "$o" '\[active\]' && ok hosts-share-def
 unset XDG_CACHE_HOME
 
 # --- a full scan per runner (planner + reviewers), usage and dollars recorded
-for r in claude codex gemini agy copilot cursor opencode; do
+for r in claude codex agy copilot cursor opencode; do
   rm -rf "$W/state-$r"; export BUGSCAN_HOME=$W/state-$r
   P "p-$r" --prompt default --model "$(M "$r")" --chunk-kb 8
   o=$(B start --profile "p-$r")
@@ -146,21 +146,21 @@ has "$st" 'stopped by limit: spend' && has "$st" 'pending' && ok max-usd-stops |
 
 # --- detach + stop --now
 export BUGSCAN_HOME=$W/state-det
-P gm --prompt default --model gemini:m1 --no-plan --chunk-kb 8; B start --profile gm >/dev/null
-o=$(FAKE_SLEEP_MS=20000 B run --detach); has "$o" 'RUNNING scan 1 on gemini' || bad "detach: $o"
+P ag --prompt default --model agy:m1 --no-plan --chunk-kb 8; B start --profile ag >/dev/null
+o=$(FAKE_SLEEP_MS=20000 B run --detach); has "$o" 'RUNNING scan 1 on agy' || bad "detach: $o"
 for i in $(seq 1 50); do [ "$(Q "SELECT COUNT(*) FROM chunks WHERE state='claimed'")" != 0 ] && break; sleep 0.2; done
 has "$(B status)" 'runner process [0-9]*: running' && ok detach-running || bad "detach-running: $(B status)"
 o=$(B stop --now); has "$o" 'killed' || bad "stop-now: $o"
 sleep 1
 st=$(B status); c=$(Q "SELECT COUNT(*) FROM chunks WHERE state='claimed'")
-[ "$c" = 0 ] && has "$st" 'not running' && ! pgrep -f "fake-agent.js gemini" >/dev/null && ok stop-now-kills || bad "stop-now-kills: claimed=$c $st"
+[ "$c" = 0 ] && has "$st" 'not running' && ! pgrep -f "fake-agent.js agy" >/dev/null && ok stop-now-kills || bad "stop-now-kills: claimed=$c $st"
 o=$(B run 2>&1); has "$o" 'stopped' && ok run-needs-continue || bad "run-needs-continue: $o"
 
 # --- two review profiles on different runners side by side; frozen runner args; run record
 export BUGSCAN_HOME=$W/state-par
 BUGSCAN_CODEX_ARGS=--frozen-arg P par-cx --prompt security --model codex:m1 --chunk-kb 8
-P par-gm --prompt security --model gemini:m1 --chunk-kb 8
-o=$(B start --profile par-cx,par-gm); has "$o" 'plans for the batch' && has "$o" 'waits for the plan of scan' && ok parallel-batch || bad "parallel-batch: $o"
+P par-ag --prompt security --model agy:m1 --chunk-kb 8
+o=$(B start --profile par-cx,par-ag); has "$o" 'plans for the batch' && has "$o" 'waits for the plan of scan' && ok parallel-batch || bad "parallel-batch: $o"
 : > "$FAKE_LOG"
 o1=$(B run 1 --detach); o2=$(B run 2 --detach)
 for i in $(seq 1 150); do [ "$(Q "SELECT COUNT(*) FROM scans WHERE status='done'")" = 2 ] && break; sleep 0.2; done
@@ -168,12 +168,12 @@ st=$(B status --scan 1; B status --scan 2)
 [ "$(Q "SELECT COUNT(*) FROM scans WHERE status='done'")" = 2 ] && [ "$(Q "SELECT COUNT(*) FROM agent_runs WHERE kind='plan'")" = 1 ] && ok parallel-runners || bad "parallel-runners: $st"
 [ "$(Q "SELECT COUNT(DISTINCT ps) FROM (SELECT group_concat(path) ps FROM (SELECT scan_id, path FROM files WHERE state='reviewed' ORDER BY path) GROUP BY scan_id)")" = 1 ] && ok parallel-same-code-set || bad parallel-same-code-set
 grep '^codex ' "$FAKE_LOG" | grep -q -- '--frozen-arg' && ok runner-args-frozen || bad "runner-args-frozen: $(grep '^codex ' "$FAKE_LOG" | head -1)"
-has "$(B scans show 2)" 'runner: gemini fake-gemini 1.0.0' && ok run-record || bad "run-record: $(B scans show 2)"
+has "$(B scans show 2)" 'runner: agy fake-agy 1.0.0' && ok run-record || bad "run-record: $(B scans show 2)"
 has "$(B compare 1 2)" 'compare 2 scans' && ok compare-runners || bad compare-runners
 
 # --- reasoning effort: frozen in a profile, passed to the runner CLI and to Workflow agents
 export BUGSCAN_HOME=$W/state-effort
-o=$(B profile register ef-gm --prompt security --model gemini:m1 --effort high 2>&1); has "$o" 'no reasoning-effort setting' && ok effort-unsupported || bad "effort-unsupported: $o"
+o=$(B profile register ef-ag --prompt security --model agy:m1 --effort high 2>&1); has "$o" 'no reasoning-effort setting' && ok effort-unsupported || bad "effort-unsupported: $o"
 o=$(B profile register ef-cx --prompt security --model codex:m1 --effort turbo 2>&1); has "$o" 'accepts minimal' && ok effort-bad-level || bad "effort-bad-level: $o"
 # a model listed in Codex's own catalog is held to the levels it lists
 mkdir -p "$W/codex-home" && echo '{"models":[{"slug":"m2","supported_reasoning_levels":[{"effort":"low"},{"effort":"ultra"}]}]}' > "$W/codex-home/models_cache.json"
@@ -219,13 +219,13 @@ for i in $(seq 1 50); do [ -n "$net_scratch" ] && [ ! -d "$net_scratch" ] && bre
 export BUGSCAN_HOME=$W/state-init
 o=$(B calibrate start --model codex:gpt-6.2-sol --sample-kb 200 --medium 8); has "$o" 'calibrate run' || bad "cal-start: $o"
 o=$(B calibrate run 2>&1); has "$o" 'DONE chunk_kb=' && has "$(B calibrate status)" 'codex:gpt-6.2-sol \[done\]' && ok calibrate-run || bad "calibrate-run: $o"
-o=$(B init start --models sonnet,codex:gpt-6.2-sol,gemini:gemini-3.1-pro-preview --sample-kb 40 --medium 8)
+o=$(B init start --models sonnet,codex:gpt-6.2-sol,agy:gemini-helium-high --sample-kb 40 --medium 8)
 has "$o" '"runner":"codex"' && has "$o" 'init run' || bad "init-start: $o"
 o=$(B init run 2>&1)
-has "$o" 'claude-sonnet-5-5' && has "$o" 'codex:gpt-6.2-sol' && has "$o" 'gemini:gemini-3.1-pro-preview' && has "$o" 'recommended:' && ok init-run-mixed || bad "init-run-mixed: $o"
-# effort bracket per runner reaches the agent CLIs; gemini has no effort setting, so one candidate
+has "$o" 'claude-sonnet-5-5' && has "$o" 'codex:gpt-6.2-sol' && has "$o" 'agy:gemini-helium-high' && has "$o" 'recommended:' && ok init-run-mixed || bad "init-run-mixed: $o"
+# effort bracket per runner reaches the agent CLIs; agy has no effort setting, so one candidate
 grep -q -- '--effort max' "$FAKE_LOG" && grep -q 'model_reasoning_effort="minimal"' "$FAKE_LOG" && has "$o" 'claude-sonnet-5-5	low' \
-  && [ "$(B sql "select count(*) from calibrations where model like 'gemini:%' and init_id is not null" | tail -1)" = 1 ] && ok init-run-effort || bad "init-run-effort: $o"
+  && [ "$(B sql "select count(*) from calibrations where model like 'agy:%' and init_id is not null" | tail -1)" = 1 ] && ok init-run-effort || bad "init-run-effort: $o"
 
 # --- run-prompt
 echo 'PING' > "$W/p.md"

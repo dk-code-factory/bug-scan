@@ -15,7 +15,7 @@ independent of the accounting operation: immediate scan stops revoke its unfinis
 when calibration, init or benchmark workers charge a shared parent operation. Graceful stops let
 in-flight sessions finish and sibling scans keep their sessions. Configuration is temporary:
 Claude `--mcp-config`; Codex per-invocation `mcp_servers` overrides; Copilot
-`--additional-mcp-config`; private scratch workspaces for Gemini, Antigravity and Cursor;
+`--additional-mcp-config`; private scratch workspaces for Antigravity and Cursor;
 and OpenCode's isolated configuration. Shared settings and scanned repositories are not edited.
 
 Antigravity workers run with `--no-server` and a temporary `HOME` so each worker loads its own
@@ -23,10 +23,6 @@ Antigravity workers run with `--no-server` and a temporary `HOME` so each worker
 and preserve the GitHub CLI configuration path for triage. User MCP servers and plugins
 under the original home are unavailable in these sessions.
 
-Gemini's scratch settings include the repository and explicit supervisor-supplied pinned-source
-directories as workspace roots for native reads, including prepared verification worktrees. Scan
-workers receive a pinned tracked-source mirror. The parent state directory is not included, and
-source text cannot add workspace roots. Existing tool permissions remain in force.
 The executor probes MCP initialization and discovery before starting a submission worker.
 Failure stops the worker with a resumable diagnostic; there is no final-text fallback.
 

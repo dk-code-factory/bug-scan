@@ -14,7 +14,7 @@ if (process.env.FAKE_FAIL) { console.error(process.env.FAKE_FAIL); process.exit(
 if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, `${runner} ${args.filter((a) => a.length < 200).join(' ')}\n`);
 
 function promptText() {
-  if (['claude', 'codex', 'gemini'].includes(runner)) return fs.readFileSync(0, 'utf8');
+  if (['claude', 'codex'].includes(runner)) return fs.readFileSync(0, 'utf8');
   if (runner === 'opencode') return args[args.length - 1];
   return args[args.indexOf('-p') + 1];
 }
@@ -115,9 +115,6 @@ async function emit() {
       for (const e of [{ type: 'thread.started', thread_id: 't' }, { type: 'turn.started' },
         { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text } },
         { type: 'turn.completed', usage: { input_tokens: U.in + U.cache, cached_input_tokens: U.cache, output_tokens: U.out } }]) console.log(JSON.stringify(e));
-      break;
-    case 'gemini':
-      console.log(JSON.stringify({ response: text, stats: { models: { 'gemini-3.1-pro-preview': { tokens: { prompt: U.in + U.cache, candidates: U.out, cached: U.cache, thoughts: 0 } } } } }));
       break;
     case 'agy':
       console.log(JSON.stringify({ response: text, status: 'success', usage: { input_tokens: U.in + U.cache, output_tokens: U.out, cache_read_tokens: U.cache } }));

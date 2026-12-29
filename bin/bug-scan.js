@@ -618,7 +618,8 @@ function preferredRunner() {
 function defaultModelChoice(runner = preferredRunner()) {
   const scoped = runner && cfgGet(`default_model:${runner}`);
   const model = scoped || cfgGet('default_model');
-  if (!model || (runner && RN.splitModel(model).runner !== runner)) return { model: null, effort: null };
+  const modelRunner = model && RN.splitModel(model).runner;
+  if (!model || RN.REMOVED_RUNNERS.has(modelRunner) || (runner && modelRunner !== runner)) return { model: null, effort: null };
   return { model, effort: cfgGet(scoped ? `default_effort:${runner}` : 'default_effort') };
 }
 
@@ -626,7 +627,7 @@ function defaultProfileRef() {
   const runner = preferredRunner();
   for (const ref of [runner && cfgGet(`default_profile:${runner}`), cfgGet('default_profile')]) {
     const p = ref && findProfile(ref);
-    if (p && (!runner || p.spec.runner === runner)) return ref;
+    if (p && !RN.REMOVED_RUNNERS.has(p.spec.runner) && (!runner || p.spec.runner === runner)) return ref;
   }
   return null;
 }
@@ -635,14 +636,14 @@ function defaultProfileRef() {
 function preserveLegacyDefaults() {
   const model = cfgGet('default_model');
   const runner = model && RN.splitModel(model).runner;
-  if (runner && !cfgGet(`default_model:${runner}`)) {
+  if (runner && !RN.REMOVED_RUNNERS.has(runner) && !cfgGet(`default_model:${runner}`)) {
     cfgSet(`default_model:${runner}`, model);
     const effort = cfgGet('default_effort');
     if (effort) cfgSet(`default_effort:${runner}`, effort);
   }
   const ref = cfgGet('default_profile');
   const p = ref && findProfile(ref);
-  if (p && !cfgGet(`default_profile:${p.spec.runner}`)) cfgSet(`default_profile:${p.spec.runner}`, profileLabel(p));
+  if (p && !RN.REMOVED_RUNNERS.has(p.spec.runner) && !cfgGet(`default_profile:${p.spec.runner}`)) cfgSet(`default_profile:${p.spec.runner}`, profileLabel(p));
 }
 
 function setDefaultProfile(p, ref, pin = false) {
@@ -758,10 +759,19 @@ function getProfile(ref) {
   if (!p) die(`no registered review profile '${ref}' — see \`profile list\`; register one with \`profile register <name> --prompt <prompt> --model <runner:model>\``);
   return p;
 }
+function assertModelSupported(m) {
+  const removed = RN.removedRunnerOf(m);
+  if (removed) die(RN.removedRunnerError(removed).message);
+  return m;
+}
 /** A profile a new scan can run: its prompt must be known (legacy profiles may have lost theirs). */
 function runnableProfile(ref) {
   const p = getProfile(ref);
   if (!p.spec.prompt) die(`${profileLabel(p)} was registered from an old scan whose prompt text is no longer known — register a new profile`);
+  if (p.spec.runner && !RN.RUNNERS[p.spec.runner]) {
+    die(`${profileLabel(p)}: ${RN.REMOVED_RUNNERS.has(p.spec.runner) ? RN.removedRunnerError(p.spec.runner).message : `unknown runner '${p.spec.runner}'`}`);
+  }
+  if (p.spec.model) assertModelSupported(p.spec.model);
   return p;
 }
 
@@ -781,7 +791,7 @@ function registerSpec(name, spec, { promptSource = null, note = null, legacy = 0
 /** Spec from `profile register` flags. */
 function specFromFlags(f) {
   if (!f.prompt && !f['prompt-file']) die('profile register needs --prompt <name> (see `prompt list`) or --prompt-file <file>');
-  if (!f.model) die('profile register needs --model <model> (opus, sonnet, codex:gpt-6.2-sol, gemini:gemini-3.1-pro-preview, …; `default` = the model picked at init)');
+  if (!f.model) die('profile register needs --model <model> (opus, sonnet, codex:gpt-6.2-sol, agy:gemini-helium-high, …; `default` = the model picked at init)');
   const pr = promptFromFlags(f);
   const choice = f.model === 'default' ? defaultModelChoice(f.runner) : null;
   const model = choice ? choice.model : modelId(f.model);
@@ -3233,7 +3243,7 @@ function cmdInit(a) {
   const d = db();
   if (sub === 'start') {
     if (a.f['threshold-usd'] !== undefined) COST.threshold(a.f['threshold-usd'], true);
-    const models = [...new Set(listFlag(a.f.models ?? initDefaultModels()).map(modelId))];
+    const models = [...new Set(listFlag(a.f.models ?? initDefaultModels()).map((m) => assertModelSupported(modelId(m))))];
     if (!models.length) die('--models: a nonempty comma-separated list of models');
     const prof = promptFromFlags(a.f);
     const commit = git(['rev-parse', 'HEAD']).trim();
@@ -3287,6 +3297,7 @@ function cmdInit(a) {
     const cals = initCals(initId);
     if (!cals.length) die(`no init ${initId}`);
     if (!cals[0].init_opts) die(`init ${initId} predates staged init — \`calibrate next <id>\` per model, or \`init start\` again`);
+    for (const c of cals.filter((x) => x.status === 'running')) assertModelSupported(c.model);
     const { run, notes, waiting = [] } = initNext(initId);
     for (const n of notes) out(n);
     if (run.length) {
@@ -3331,7 +3342,7 @@ function cmdInit(a) {
   }
   if (sub === 'pick') {
     if (!a.pos[1]) die('usage: init pick <model> [--effort e]');
-    const model = modelId(a.pos[1]);
+    const model = assertModelSupported(modelId(a.pos[1]));
     const lastInit = d.prepare('SELECT MAX(init_id) m FROM calibrations WHERE model=?').get(model).m;
     const cmp = lastInit ? initCompare(lastInit) : null;
     let effort = a.f.effort !== undefined ? (String(a.f.effort) || null) : undefined;
@@ -3384,7 +3395,7 @@ function cmdCalibrate(a) {
   const sub = a.pos[0] || 'status';
   const d = db();
   if (sub === 'start') {
-    const model = a.f.model ? modelId(a.f.model) : null;
+    const model = a.f.model ? assertModelSupported(modelId(a.f.model)) : null;
     if (!model) die('calibrate start needs --model <model id> (calibration is per model)');
     const prof = promptFromFlags(a.f);
     const commit = git(['rev-parse', 'HEAD']).trim();
@@ -3417,7 +3428,7 @@ function cmdCalibrate(a) {
   }
   if (sub === 'set') {
     const [, rawModel, val] = a.pos;
-    const model = rawModel ? modelId(rawModel) : null;
+    const model = rawModel ? assertModelSupported(modelId(rawModel)) : null;
     if (!model || !(Number(val) >= MIN_CHUNK_KB)) die(`usage: calibrate set <model> <kb>  (kb >= ${MIN_CHUNK_KB})`);
     cfgSet(`chunk_kb:${model}`, Number(val));
     out(`chunk_kb for ${model} = ${val}KB`);
@@ -3480,6 +3491,7 @@ function advanceCalibration(cal, last) {
   const d = db();
   if (cal.init_opts) die(`calibration ${cal.id} is a candidate of init ${cal.init_id} — \`init next ${cal.init_id}\``);
   if (cal.status !== 'running') { out(`DONE chunk_kb=${cal.result_kb} (${cal.status})`); return; }
+  assertModelSupported(cal.model);
   if (last && last.status !== 'done') {
     if (hasClaimedChunks(last.id)) { out(`WAIT calibration ${cal.id}: reviewers still hold chunks in scan ${last.id}`); return; }
     // round did not finish (agents failed): retry the rest of it once, then give up on it
@@ -3705,7 +3717,7 @@ const PRICES = [
   ['claude-sonnet', [3, 15, 0.1]],
   ['claude-haiku-5-5', [0.10, 0.50, 0.1]],
   ['claude-haiku', [1, 5, 0.1]],
-  // OpenAI (Codex CLI) and Google (Gemini CLI / Antigravity) list prices; [from, price] rows are
+  // OpenAI (Codex CLI) and Google (Antigravity) list prices; [from, price] rows are
   // announced changes, applied from that UTC date
   ['gpt-6.2-astra', [8, 40, 0.05]],
   ['gpt-6.2-sol', [2, 10, 0.05]],
@@ -3736,7 +3748,7 @@ function rowPrice(row, at = Date.now()) {
 function vendorOf(model, runner) {
   const m = bareModel(model);
   const v = VENDOR_OF.find(([k]) => m.startsWith(k));
-  return v ? v[1] : (runner && RN.RUNNERS[runner] ? RN.RUNNERS[runner].vendor : null);
+  return v ? v[1] : (runner && (RN.RUNNERS[runner]?.vendor || (runner === 'gemini' ? 'google' : null)));
 }
 /** [in, out, cacheMul, estimated] per 1M tokens; unknown models take their vendor's most expensive row. */
 function priceOf(model, runner) {
@@ -4623,7 +4635,7 @@ function cmdProfile(a) {
     return;
   }
   if (sub === 'default') {
-    if (ref) { const p = getProfile(ref); setDefaultProfile(p, ref); out(`default profile for \`start\` on ${p.spec.runner}: ${ref} (now ${profileLabel(p)} ${p.hash})`); return; }
+    if (ref) { const p = runnableProfile(ref); setDefaultProfile(p, ref); out(`default profile for \`start\` on ${p.spec.runner}: ${ref} (now ${profileLabel(p)} ${p.hash})`); return; }
     const def = defaultProfileRef();
     const p = def ? findProfile(def) : null;
     out(p ? `default profile: ${def} (${profileLabel(p)} ${p.hash})` : 'no default profile (`profile default <ref>`)');
@@ -6893,6 +6905,7 @@ async function cmdRun(a, acquire = null) {
 
 /** Rounds of one calibration until it decides a size. Returns the DONE line or null. */
 async function calRunLoop(cal, lanesMax, label, flags) {
+  assertModelSupported(cal.model);
   const ctx = { runner: RN.splitModel(cal.model).runner, model: cal.model, ...(cal.effort ? { effort: cal.effort } : {}) };
   if (!RN.binOf(ctx.runner)) { log(`${label}: ${ctx.runner} CLI not on PATH — skipped`); return null; }
   while (!STOPPING) {
@@ -6920,6 +6933,7 @@ async function cmdCalibrateRun(a) {
   if (!cal) die('no running calibration — `calibrate start --model <m>` first');
   if (cal.init_opts) die(`calibration ${cal.id} is a candidate of init ${cal.init_id} — \`init run ${cal.init_id}\``);
   if (cal.status !== 'running') die(`calibration ${cal.id} is ${cal.status}`);
+  assertModelSupported(cal.model);
   costs.ensure(cal.init_id ? `init-${cal.init_id}` : `calibration-${cal.id}`, cal.init_id ? 'benchmark' : 'calibration', { flag:a.f['threshold-usd'], start:!a.f.detach });
   const lanes = a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : 10;
   const ownerKey = `calibration_runner:${cal.id}`;
@@ -6945,6 +6959,7 @@ async function cmdInitRun(a) {
   const all = initId ? initCals(initId) : [];
   const cals = all.filter((c) => c.status === 'running');
   if (!cals.length) die(initId ? `init ${initId} has nothing running — \`init report\`` : 'no init yet — `init start`');
+  for (const c of cals) assertModelSupported(c.model);
   costs.ensure(`init-${initId}`, 'benchmark', { flag:a.f['threshold-usd'], start:!a.f.detach });
   const lanes = a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : 12;
   const missing = [...new Set(cals.map((c) => RN.splitModel(c.model).runner).filter((r) => !RN.binOf(r)))];
@@ -7012,6 +7027,7 @@ async function initRunRounds(ids, lanes, flags) {
     const s = getScan(w.id);
     const o = JSON.parse(s.options_json);
     const cal = d.prepare('SELECT * FROM calibrations WHERE id=?').get(s.cal_id);
+    assertModelSupported(cal.model);
     const ctx = { runner: RN.splitModel(cal.model).runner, model: cal.model, ...(cal.effort ? { effort: cal.effort } : {}) };
     const k = Math.min(w.n, lanes);
     log(`${candLabel(cal)}: batch ${String(o.batch).toUpperCase()} at ${o.chunkKb}KB, ${w.n} chunk(s), ${k} lane(s)`);
@@ -7184,7 +7200,7 @@ function runnerLines(scan) {
 // ------------------------------------------------------------------- install
 //
 // Skills for hosts that do not install this repo as a plugin: rendered into an Agent Skills
-// directory (`~/.agents/skills` is read by Codex, Gemini CLI, Antigravity, Copilot CLI, Cursor and
+// directory (`~/.agents/skills` is read by Codex, Antigravity, Copilot CLI, Cursor and
 // OpenCode) with the plugin root resolved to this checkout and names prefixed `bug-scan-`.
 
 const INSTALL_MANIFEST = '.bug-scan-installed.json';

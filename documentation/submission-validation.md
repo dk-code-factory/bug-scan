@@ -7,7 +7,6 @@ Real tool invocation smoke checks on 2026-12-18, Node v24.16.0:
 | Claude | 2.1.351 | Passed |
 | Codex | 0.165.0 | Passed |
 | OpenCode | 2.5.1 | Passed |
-| Gemini | unavailable locally | Not verified with a real binary |
 | Antigravity | unavailable locally | Not verified with a real binary |
 | Copilot | unavailable locally | Not verified with a real binary |
 | Cursor | unavailable locally | Not verified with a real binary |
@@ -21,7 +20,7 @@ No shared configuration was edited.
 installed runner defaults. This is an opt-in model call. `BUGSCAN_SMOKE_RUNNERS=codex` limits it
 to selected comma-separated runners. Missing binaries are reported explicitly, not treated as passes.
 
-Automated coverage uses real stdio bridges and fake agent processes across all seven adapter
+Automated coverage uses real stdio bridges and fake agent processes across all six adapter
 configurations, including same-session rejection/correction and empty final messages for discovery,
 candidate review, independent review and alternatives. Additional tests cover planning, legacy and
 selected bug triage, combined assessments, ensemble coverage and benchmark path audits; historical

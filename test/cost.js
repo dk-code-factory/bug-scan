@@ -8,7 +8,7 @@ const desc = { operation:'scan-1', stage:'review', model:'m', runner:'codex', un
 function database() { const d = new DatabaseSync(':memory:'); d.exec('CREATE TABLE agent_runs(id INTEGER)'); C.migrate(d); return d; }
 test('cold forecasts preserve prompt tokens without inventing unsupported cache writes', () => {
   const units=9240, raw=C.estimate({...desc,runner:'claude',units},[],[],price);
-  for (const runner of ['agy','gemini','codex','copilot']) {
+  for (const runner of ['agy','codex','copilot']) {
     const e=C.estimate({...desc,runner,units},[],[],price);
     assert.equal(e.usage.cacheWrite,0,runner);
     assert.equal(e.usage.input,raw.usage.input+raw.usage.cacheWrite,runner);
@@ -393,7 +393,6 @@ test('runner accounting distinguishes missing or partial usage from reported zer
   const {RUNNERS}=require('../bin/lib/runners');
   const shapes=[
     ['claude', (u)=>({result:'ok',...(u === undefined ? {} : {usage:u})}),{input_tokens:0,output_tokens:0},{input_tokens:1}],
-    ['gemini', (u)=>({response:'ok',...(u === undefined ? {} : {stats:{models:{m:{tokens:u}}}})}),{prompt:0,candidates:0},{prompt:1}],
     ['agy', (u)=>({response:'ok',...(u === undefined ? {} : {usage:u})}),{input_tokens:0,output_tokens:0},{input_tokens:1}],
     ['copilot', (u)=>({type:'assistant.message',data:{content:'ok',...(u === undefined ? {} : {usage:u})}}),{inputTokens:0,outputTokens:0},{inputTokens:1}],
     ['cursor', (u)=>({result:'ok',...(u === undefined ? {} : {usage:u})}),{inputTokens:0,outputTokens:0},{inputTokens:1}],
