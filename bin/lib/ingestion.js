@@ -563,10 +563,39 @@ function listAll(db, { env = process.env, includeBuiltin = true } = {}) {
 
 const INDENT_LANG_EXT = new Set(['.py', '.pyi', '.rb', '.ex', '.exs', '.lua', '.coffee', '.nim', '.yaml', '.yml']);
 const CHAR_LITERAL_EXT = new Set(['.c', '.h', '.cc', '.cpp', '.cxx', '.hh', '.hpp', '.hxx', '.m', '.mm', '.rs', '.go', '.java', '.cs', '.kt', '.kts', '.swift', '.zig', '.d']);
-const BRACE_LANG_EXT = new Set([...CHAR_LITERAL_EXT, '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.php', '.scala', '.groovy', '.dart', '.sol', '.css', '.scss', '.less']);
+const JS_LANG_EXT = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx']);
+const BRACE_LANG_EXT = new Set([...CHAR_LITERAL_EXT, ...JS_LANG_EXT, '.php', '.scala', '.groovy', '.dart', '.sol', '.css', '.scss', '.less']);
 const CONTAINER_KW_RE = /\b(?:namespace|class|struct|union|enum|interface|trait|impl|mod|module|package|extern\s+"[^"]*")\b/;
 const FUNC_CLOSING_PAREN_RE = /\)\s*(?:(?:const|volatile|noexcept(?:\((?:[^()]|\([^()]*\))*\))?|override|final|mutable|async|&&?|throws\b[^{]*|->[^{]*|requires\b[^{]*|where\b[^{]*)\s*)*$/;
 const CHAR_LIT_RE = /^'(?:[^'\\\r\n]|\\(?:x[0-9a-fA-F]{1,4}|u\{[0-9a-fA-F_]{1,6}\}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|.))'/;
+const JS_REGEX_PREFIX_RE = /(?:^|[(\[{,;:?=!&|^~*%<]|=>|\}[ \t]*\n|(?<!\+)\+|(?<!-)-|(?<![.$#\w])(?:return|throw|case|in|of|typeof|void|delete|yield|await|else|do|new|default))\s*$/;
+
+function isJsRegexStart(codeTail, next = '') {
+  if (codeTail.endsWith('<')) return false; // `</tag>` JSX closing tag in .js/.jsx/.ts/.tsx
+  if (next === '>' && /\}[ \t]*\n\s*$/.test(codeTail)) return false; // multiline self-closing JSX `<C a={1}\n/>`
+  return JS_REGEX_PREFIX_RE.test(codeTail);
+}
+
+function scanJsRegexEnd(raw, startIdx) {
+  let inClass = false;
+  let esc = false;
+  for (let k = startIdx + 1; k < raw.length; k++) {
+    const c = raw[k];
+    if (esc) { esc = false; continue; }
+    if (c === '\\') { esc = true; continue; }
+    if (inClass) {
+      if (c === ']') inClass = false;
+      continue;
+    }
+    if (c === '[') { inClass = true; continue; }
+    if (c === '/') {
+      let end = k;
+      while (end + 1 < raw.length && /[a-z]/i.test(raw[end + 1])) end++;
+      return end;
+    }
+  }
+  return -1;
+}
 
 function analyzeBraceBoundaries(lines, ext = '') {
   const n = lines.length;
@@ -576,22 +605,37 @@ function analyzeBraceBoundaries(lines, ext = '') {
   const inBlockAfter = new Uint8Array(n);
   const isCommentLine = new Uint8Array(n);
   const strictCharLit = CHAR_LITERAL_EXT.has(ext);
+  const isJs = JS_LANG_EXT.has(ext);
   let frameStack = []; // 'container' | 'block'
   let funcDepth = 0;
   let containerDepth = 0;
   let inBlockComment = false;
   let inBacktick = false; // multi-line JS/TS template literal or Go raw string
+  const templateExprStack = []; // nested brace depth for each active JS/TS `${...}` interpolation
   let rawDelim = null; // C++ R"delim(...)delim" -> end token is `)${delim}"`
   let rustRawEnd = null; // Rust r#"..."# -> end token is `"${'#'.repeat(k)}`
   let headerBuf = '';
+  let codeTail = ''; // recent non-comment code tokens for JS regex-vs-division disambiguation
+  const pushCodeTail = (s) => {
+    if (!isJs) return;
+    if (s === '\n') {
+      if (codeTail && !codeTail.endsWith('\n')) codeTail += '\n';
+    } else if (/^\s+$/.test(s)) {
+      if (codeTail && !/\s$/.test(codeTail)) codeTail += ' ';
+    } else {
+      codeTail += s;
+    }
+    if (codeTail.length > 120) codeTail = codeTail.slice(-64);
+  };
   // Snapshot brace stack at C/C++ #if/#ifdef/#ifndef so imbalanced #ifdef/#else
   // opening braces restore cleanly instead of drifting funcDepth for the rest of the file.
   const preprocStack = [];
+  const inMultiline = () => inBlockComment || inBacktick || templateExprStack.length > 0 || rawDelim !== null || rustRawEnd !== null;
 
   for (let i = 0; i < n; i++) {
     const raw = lines[i];
     const trimmed = raw.trim();
-    if (!inBlockComment && !inBacktick && rawDelim === null && rustRawEnd === null) {
+    if (!inMultiline()) {
       if (/^#\s*(?:if|ifdef|ifndef)\b/.test(trimmed)) {
         preprocStack.push({ frameStack: frameStack.slice(), funcDepth, containerDepth });
       } else if (/^#\s*(?:else|elif)\b/.test(trimmed) && preprocStack.length) {
@@ -629,23 +673,39 @@ function analyzeBraceBoundaries(lines, ext = '') {
         continue;
       }
       if (inBlockComment) {
-        if (ch === '*' && next === '/') { inBlockComment = false; j++; }
+        if (ch === '*' && next === '/') { inBlockComment = false; j++; if (codeTail && !/\s$/.test(codeTail)) pushCodeTail(' '); }
         continue;
       }
       if (inBacktick) {
         if (ext !== '.go' && esc) { esc = false; continue; }
         if (ext !== '.go' && ch === '\\') { esc = true; continue; }
-        if (ch === '`') inBacktick = false;
+        if (isJs && ch === '$' && next === '{') {
+          inBacktick = false;
+          templateExprStack.push(0);
+          pushCodeTail(' {');
+          j++;
+          continue;
+        }
+        if (ch === '`') { inBacktick = false; pushCodeTail(' s'); }
         continue;
       }
       if (inStr) {
         if (esc) { esc = false; continue; }
         if (ch === '\\') { esc = true; continue; }
-        if (ch === inStr) inStr = null;
+        if (ch === inStr) { inStr = null; pushCodeTail(' s'); }
         continue;
       }
       if (ch === '/' && next === '/') break;
       if (ch === '/' && next === '*') { inBlockComment = true; j++; continue; }
+      if (isJs && ch === '/' && next && isJsRegexStart(codeTail, next)) {
+        const reEnd = scanJsRegexEnd(raw, j);
+        if (reEnd > j) {
+          j = reEnd;
+          codeSeen = true;
+          pushCodeTail(' r');
+          continue;
+        }
+      }
       if (ch === 'R' && next === '"' && /(?:^|[^A-Za-z0-9_])(?:u8|[LuU])?$/.test(raw.slice(0, j))) {
         const m = raw.slice(j + 2).match(/^([^\s()\\]{0,16})\(/);
         if (m) {
@@ -704,8 +764,13 @@ function analyzeBraceBoundaries(lines, ext = '') {
         continue;
       }
       if (!/\s/.test(ch)) codeSeen = true;
+      pushCodeTail(ch);
 
       if (ch === '{') {
+        if (templateExprStack.length) {
+          templateExprStack[templateExprStack.length - 1]++;
+          continue;
+        }
         const hdr = headerBuf.trim();
         const isContainer = funcDepth === 0 && CONTAINER_KW_RE.test(hdr) && !FUNC_CLOSING_PAREN_RE.test(hdr);
         if (isContainer) {
@@ -717,6 +782,17 @@ function analyzeBraceBoundaries(lines, ext = '') {
         }
         headerBuf = '';
       } else if (ch === '}') {
+        if (templateExprStack.length) {
+          const top = templateExprStack[templateExprStack.length - 1];
+          if (top === 0) {
+            templateExprStack.pop();
+            inBacktick = true;
+            esc = false;
+          } else {
+            templateExprStack[templateExprStack.length - 1] = top - 1;
+          }
+          continue;
+        }
         closedBrace[i] = 1;
         const popped = frameStack.pop();
         if (popped === 'container') containerDepth = Math.max(0, containerDepth - 1);
@@ -730,10 +806,11 @@ function analyzeBraceBoundaries(lines, ext = '') {
       }
     }
     if (headerBuf.length && !headerBuf.endsWith(' ')) headerBuf += ' ';
+    if (!inBlockComment && !inBacktick) pushCodeTail('\n');
     isCommentLine[i] = (!codeSeen && startsComment) ? 1 : 0;
     funcDepthAfter[i] = funcDepth;
     containerDepthAfter[i] = containerDepth;
-    inBlockAfter[i] = inBlockComment || inBacktick || rawDelim !== null || rustRawEnd !== null ? 1 : 0;
+    inBlockAfter[i] = inMultiline() ? 1 : 0;
   }
 
   return { funcDepthAfter, containerDepthAfter, closedBrace, inBlockAfter, isCommentLine };
@@ -1318,6 +1395,7 @@ module.exports = {
   parsePlace,
   parseChunkSplitError,
   parseBenchmarkFindings,
+  analyzeBraceBoundaries,
   chunkFileByFunctions,
   clusterTrialFindings,
   applyTruthVerdicts,
