@@ -1166,86 +1166,86 @@ test('chunkFileByFunctions handles JS/TS nested template literals, regex literal
     assert.ok(!(c.end >= afterReStart && c.end < afterReEnd), `regex backtick inverted chunking at line ${c.end} inside ${afterReStart}-${afterReEnd}`);
   }
 
-  // 3) Go raw strings do not treat `${` as interpolation
-  const goLines = [];
-  for (let i = 0; i < 400; i++) goLines.push(`func helper${i}(x int) int { return x + ${i} } // ${'a'.repeat(50)}`);
-  const goStart = goLines.length + 1;
-  goLines.push('func rawTemplate() string {');
-  goLines.push('  return `literal ${notAnExpr` + "`still ok`"');
-  goLines.push('}');
-  const goEnd = goLines.length;
-  for (let i = 0; i < 400; i++) goLines.push(`func after${i}(x int) int { return x + ${i} } // ${'b'.repeat(50)}`);
-
-  const goChunks = INGESTION.chunkFileByFunctions(goLines, { chunkKb: 24, filePath: 'sample.go' });
-  for (const c of goChunks) {
-    assert.ok(!(c.end >= goStart && c.end < goEnd), `Go raw string broke chunking at line ${c.end}`);
-  }
-
-  // 4) Non-JS/TS languages (PHP, CSS) and JSX/postfix/property divisions do not trigger false regex scans
-  const assertNoMidSplit = (lines, filePath, blockStart, blockEnd, label) => {
+  // Helper that asserts NO multi-line block range in `blocks` is ever split across any chunk boundary
+  const assertNoBlockSplit = (lines, filePath, blocks, label) => {
     const chunks = INGESTION.chunkFileByFunctions(lines, { chunkKb: 24, filePath });
     assert.ok(chunks.length >= 2, `${label}: expected multiple chunks`);
-    for (const c of chunks) {
-      assert.ok(!(c.end >= blockStart && c.end < blockEnd), `${label}: split inside function at line ${c.end} (${blockStart}-${blockEnd})`);
+    for (const { start, end } of blocks) {
+      for (const c of chunks) {
+        assert.ok(!(c.end >= start && c.end < end), `${label}: chunk ${c.index} split block ${start}-${end} at line ${c.end}`);
+        assert.ok(!(c.start > start && c.start <= end), `${label}: chunk ${c.index} started inside block ${start}-${end} at line ${c.start}`);
+      }
     }
   };
+  const makeBlocks = (prefixLines, count, fnBuilder) => {
+    const lines = [...prefixLines];
+    const blocks = [];
+    for (let i = 0; i < count; i++) {
+      const start = lines.length + 1;
+      lines.push(...fnBuilder(i));
+      blocks.push({ start, end: lines.length });
+    }
+    return { lines, blocks };
+  };
 
-  // JS postfix ++/--, .in, $in division before trailing comment
-  const divLines = [];
-  for (let i = 0; i < 400; i++) divLines.push(`function p${i}(x) { return x + ${i}; } // ${'a'.repeat(50)}`);
-  const divStart = divLines.length + 1;
-  divLines.push('function ratio(n, m, $in) {');
-  divLines.push('  if (n++ / 2 > 1) { // half');
-  divLines.push('    if (m.in / 1000 > 1 || $in / 2 > 1) { // check');
-  for (let i = 0; i < 60; i++) divLines.push(`      n += ${i}; // ${'b'.repeat(50)}`);
-  divLines.push('    }');
-  divLines.push('  }');
-  divLines.push('  return n;');
-  divLines.push('}');
-  const divEnd = divLines.length;
-  for (let i = 0; i < 400; i++) divLines.push(`function q${i}(x) { return x + ${i}; } // ${'c'.repeat(50)}`);
-  assertNoMidSplit(divLines, 'sample.js', divStart, divEnd, 'JS division');
+  // 3) Go raw strings do not treat `${` as interpolation (verify subsequent multi-line funcs stay intact across cuts)
+  const go = makeBlocks(
+    ['func rawTemplate() string {', '  return `literal ${notAnExpr` + "`still ok`"', '}'],
+    45,
+    (i) => [`func after${i}(x int) int {`, ...Array.from({ length: 12 }, (_, k) => `  x += ${k} // ${'b'.repeat(60)}`), '  return x', '}'],
+  );
+  assertNoBlockSplit(go.lines, 'sample.go', go.blocks, 'Go raw string');
 
-  // JSX closing tags before `{` and trailing comment
-  const jsxLines = [];
-  for (let i = 0; i < 400; i++) jsxLines.push(`function C${i}() { return <div>${i}</div>; } // ${'a'.repeat(50)}`);
-  const jsxStart = jsxLines.length + 1;
-  jsxLines.push('function View(items) {');
-  jsxLines.push('  return <div><span>Title</span>{items.map((x) => { // render');
-  for (let i = 0; i < 60; i++) jsxLines.push(`    const v${i} = x + ${i}; // ${'b'.repeat(50)}`);
-  jsxLines.push('    return <span>{x}</span>;');
-  jsxLines.push('  })}</div>;');
-  jsxLines.push('}');
-  const jsxEnd = jsxLines.length;
-  for (let i = 0; i < 400; i++) jsxLines.push(`function D${i}() { return <div>${i}</div>; } // ${'c'.repeat(50)}`);
-  assertNoMidSplit(jsxLines, 'sample.jsx', jsxStart, jsxEnd, 'JSX closing tag');
+  // 4) JS: `export default /[`]/`, block comment before regex, multi-line division, `#in`, `n++ / 2`, `m.in / 2`, JSX in .js/.jsx
+  const jsEdge = makeBlocks(
+    [
+      'export default /[`\'"{}]/g;',
+      'function strip(s) { return /* strip */ /[`\'"]/g.test(s); }',
+      'function checkDivs(a, b, n, m) {',
+      '  if (\n    a\n    / b > 1) { // multi-line div',
+      '    if (n++ / 2 > 1 && m.in / 1000 > 1 && this.#in / 2 > 1) { // check',
+      '      return <span>x</span>;',
+      '    }',
+      '  }',
+      '  return null;',
+      '}',
+    ].flatMap((l) => l.split('\n')),
+    45,
+    (i) => [`function fn${i}(x) {`, ...Array.from({ length: 12 }, (_, k) => `  x += ${k}; // ${'a'.repeat(60)}`), '  return x;', '}'],
+  );
+  assertNoBlockSplit(jsEdge.lines, 'sample.js', jsEdge.blocks, 'JS regex/division/JSX edge cases');
 
-  // PHP HTML closing tags before `{` and trailing comment
-  const phpLines = ['<?php'];
-  for (let i = 0; i < 400; i++) phpLines.push(`function helper${i}($x) { return $x + ${i}; } // ${'a'.repeat(50)}`);
-  const phpStart = phpLines.length + 1;
-  phpLines.push('function render($a) {');
-  phpLines.push('  ?><div><span>x</span><?php if ($a) { // ok');
-  for (let i = 0; i < 60; i++) phpLines.push(`    $a += ${i}; // ${'b'.repeat(50)}`);
-  phpLines.push('  }');
-  phpLines.push('}');
-  const phpEnd = phpLines.length;
-  for (let i = 0; i < 400; i++) phpLines.push(`function after${i}($x) { return $x + ${i}; } // ${'c'.repeat(50)}`);
-  assertNoMidSplit(phpLines, 'sample.php', phpStart, phpEnd, 'PHP closing tag');
+  // 5) JSX closing tags before `{` and trailing comment
+  const jsxEdge = makeBlocks(
+    [
+      'function View(items) {',
+      '  return <div><span>Title</span>{items.map((x) => { // render',
+      '    return <span>{x}</span>;',
+      '  })}</div>;',
+      '}',
+    ],
+    45,
+    (i) => [`function Comp${i}(x) {`, ...Array.from({ length: 12 }, (_, k) => `  const v${k} = x + ${k}; // ${'b'.repeat(60)}`), '  return <div>{x}</div>;', '}'],
+  );
+  assertNoBlockSplit(jsxEdge.lines, 'sample.jsx', jsxEdge.blocks, 'JSX closing tag');
 
-  // CSS url(/path) followed by /* comment */
-  const cssLines = [];
-  for (let i = 0; i < 400; i++) cssLines.push(`.c${i} { color: red; } /* ${'a'.repeat(50)} */`);
-  const cssStart = cssLines.length + 1;
-  cssLines.push('.icon { background: url(/a.png); } /* note */');
-  cssLines.push('.panel {');
-  for (let i = 0; i < 60; i++) cssLines.push(`  --v${i}: ${i}px; /* ${'b'.repeat(50)} */`);
-  cssLines.push('}');
-  const cssEnd = cssLines.length;
-  for (let i = 0; i < 400; i++) cssLines.push(`.d${i} { color: blue; } /* ${'c'.repeat(50)} */`);
-  assertNoMidSplit(cssLines, 'sample.css', cssStart + 1, cssEnd, 'CSS url(/path)');
+  // 6) PHP HTML closing tags before `{` and trailing comment
+  const phpEdge = makeBlocks(
+    ['<?php', 'function render($a) {', '  ?><div><span>x</span><?php if ($a) { // ok', '    return $a;', '  }', '}'],
+    45,
+    (i) => [`function after${i}($x) {`, ...Array.from({ length: 12 }, (_, k) => `  $x += ${k}; // ${'c'.repeat(60)}`), '  return $x;', '}'],
+  );
+  assertNoBlockSplit(phpEdge.lines, 'sample.php', phpEdge.blocks, 'PHP closing tag');
 
-  // 5) Smoke check on bug-scan's own CLI file: every chunk boundary stays outside function bodies
+  // 7) CSS url(/path) followed by /* comment */
+  const cssEdge = makeBlocks(
+    ['.icon { background: url(/a.png); } /* note */'],
+    45,
+    (i) => [`.panel-${i} {`, ...Array.from({ length: 12 }, (_, k) => `  --v${k}: ${k}px; /* ${'d'.repeat(60)} */`), '}'],
+  );
+  assertNoBlockSplit(cssEdge.lines, 'sample.css', cssEdge.blocks, 'CSS url(/path)');
+
+  // 8) Smoke check on bug-scan's own CLI file: every chunk boundary stays outside function bodies
   const cliLines = fs.readFileSync(path.resolve(__dirname, '../bin/bug-scan.js'), 'utf8').split('\n');
   const cliChunks = INGESTION.chunkFileByFunctions(cliLines, { chunkKb: 24, filePath: 'bin/bug-scan.js' });
   assert.ok(cliChunks.length >= 10);
