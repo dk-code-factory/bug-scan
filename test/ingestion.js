@@ -109,6 +109,14 @@ test('normalizeTarget handles runner+bare model, aliases, effort, and conflicts'
     (err) => err.code === 'invalid_configuration' && /conflicts/.test(err.message),
   );
   assert.throws(
+    () => INGESTION.normalizeTarget({ runner: 'gemini', model: 'gemini-3.1-pro-preview' }),
+    (err) => err.code === 'invalid_configuration' && /removed/.test(err.message),
+  );
+  assert.throws(
+    () => INGESTION.normalizeTarget({ model: 'gemini:gemini-3.1-pro-preview' }),
+    (err) => err.code === 'invalid_configuration' && /removed/.test(err.message),
+  );
+  assert.throws(
     () => INGESTION.normalizeTarget({ runner: 'unknown-cli', model: 'm1' }),
     (err) => err.code === 'invalid_configuration' && /unknown runner/.test(err.message),
   );
@@ -994,6 +1002,44 @@ test('non-Claude production scan strips runner prefix, default ingestion chunks 
     assert.match(trickyPy[nextIdx], /^def outer_\d+\(/, `tricky Python cut mid-function before: ${trickyPy[nextIdx]}`);
   }
 
+  // Python PEP 8/Black multi-line signatures (`def foo(\n    a,\n) -> int:`) must not pop blockStack.
+  const multiSigPy = [];
+  for (let i = 0; i < 160; i++) {
+    multiSigPy.push(`def multi_${i}(`);
+    multiSigPy.push('    a: int,');
+    multiSigPy.push('    b: int,');
+    multiSigPy.push(') -> int:');
+    multiSigPy.push('    total = a + b');
+    multiSigPy.push('    if total > 0:');
+    multiSigPy.push('        return total');
+    multiSigPy.push('    return 0');
+    multiSigPy.push('');
+  }
+  const multiPyCuts = INGESTION.chunkFileByFunctions(multiSigPy, { chunkKb: 8, filePath: 'src/multisig.py' });
+  assert.ok(multiPyCuts.length >= 2);
+  for (let i = 0; i < multiPyCuts.length - 1; i++) {
+    let nextIdx = multiPyCuts[i].end;
+    while (nextIdx < multiSigPy.length && multiSigPy[nextIdx].trim() === '') nextIdx++;
+    assert.match(multiSigPy[nextIdx], /^def multi_\d+\(/, `multi-line Python sig cut mid-function before: ${multiSigPy[nextIdx]}`);
+  }
+
+  // C++ macro ending in R before `"("` + nested noexcept + Rust `where` clause
+  const macroCpp = [];
+  for (let i = 0; i < 180; i++) {
+    macroCpp.push(`int Foo::m_${i}(const struct Bar& x) const noexcept(noexcept(x.v)) {`);
+    macroCpp.push('  printf("addr=%" PRIxPTR "(val=%d)\\n", (uintptr_t)&x, x.v);');
+    macroCpp.push('  if (x.v > 0) { return x.v + 1; }');
+    macroCpp.push('  return 0;');
+    macroCpp.push('}');
+    macroCpp.push('');
+  }
+  const macroCuts = INGESTION.chunkFileByFunctions(macroCpp, { chunkKb: 8, filePath: 'src/macro.cc' });
+  assert.ok(macroCuts.length >= 2);
+  for (let i = 0; i < macroCuts.length - 1; i++) {
+    const endLine = macroCpp[macroCuts[i].end - 1].trim();
+    assert.ok(endLine === '' || endLine === '}', `macro C++ cut mid-function at line ${macroCuts[i].end}: ${endLine}`);
+  }
+
   // 3. Non-Claude production scan strips `codex:` prefix before invoking CLI, AND partial slices + stuck 'running' trials resume cleanly.
   const fx = makeFixture();
   try {
@@ -1033,6 +1079,13 @@ test('non-Claude production scan strips runner prefix, default ingestion chunks 
     } finally {
       d.close();
     }
+
+    // Dry-run nextActions emits boolean --verify (no stray positional 'triage')
+    const dry = fx.runJson(['ingestion', 'benchmark', 'start', '--profile', 'p-codex', '--files', 'src/large.c', '--modes', 'inline-isolated', '--verify', '--dry-run', '--json']);
+    assert.equal(dry.status, 0, dry.stderr);
+    const nextArgs = dry.json.nextActions[0].args;
+    assert.ok(nextArgs.includes('--verify'));
+    assert.ok(!nextArgs.includes('triage'), `dry-run --verify must be boolean flag, got: ${JSON.stringify(nextArgs)}`);
 
     // Interrupted benchmark trial left in state='running' resumes and finishes
     const bPrep = fx.runJson(['ingestion', 'benchmark', 'start', '--profile', 'p-codex', '--files', 'src/large.c', '--modes', 'inline-isolated', '--prepare', '--json']);

@@ -281,10 +281,17 @@ const CLAUDE_ALIASES = {
 
 function normalizeTarget({ runner = null, model = null, effort = null } = {}) {
   const rawRunner = runner ? String(runner).trim() : null;
+  if (rawRunner && RN.REMOVED_RUNNERS.has(rawRunner)) {
+    throw fail('invalid_configuration', RN.removedRunnerError(rawRunner).message);
+  }
   if (rawRunner && !RN.RUNNERS[rawRunner]) {
     throw fail('invalid_configuration', `unknown runner '${rawRunner}'`);
   }
   const rawModel = model ? String(model).trim() : null;
+  const removedModelRunner = RN.removedRunnerOf(rawModel);
+  if (removedModelRunner) {
+    throw fail('invalid_configuration', RN.removedRunnerError(removedModelRunner).message);
+  }
   let explicitPrefix = null;
   let bareModel = rawModel;
   if (rawModel) {
@@ -549,7 +556,7 @@ const INDENT_LANG_EXT = new Set(['.py', '.pyi', '.rb', '.ex', '.exs', '.lua', '.
 const CHAR_LITERAL_EXT = new Set(['.c', '.h', '.cc', '.cpp', '.cxx', '.hh', '.hpp', '.hxx', '.m', '.mm', '.rs', '.go', '.java', '.cs', '.kt', '.kts', '.swift', '.zig', '.d']);
 const BRACE_LANG_EXT = new Set([...CHAR_LITERAL_EXT, '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.php', '.scala', '.groovy', '.dart', '.sol', '.css', '.scss', '.less']);
 const CONTAINER_KW_RE = /\b(?:namespace|class|struct|union|enum|interface|trait|impl|mod|module|package|extern\s+"[^"]*")\b/;
-const FUNC_CLOSING_PAREN_RE = /\)\s*(?:(?:const|volatile|noexcept(?:\([^)]*\))?|override|final|mutable|async|&&?|throws\b[^{]*|->[^{]*|requires\b[^{]*)\s*)*$/;
+const FUNC_CLOSING_PAREN_RE = /\)\s*(?:(?:const|volatile|noexcept(?:\((?:[^()]|\([^()]*\))*\))?|override|final|mutable|async|&&?|throws\b[^{]*|->[^{]*|requires\b[^{]*|where\b[^{]*)\s*)*$/;
 const CHAR_LIT_RE = /^'(?:[^'\\\r\n]|\\(?:x[0-9a-fA-F]{1,4}|u\{[0-9a-fA-F_]{1,6}\}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|.))'/;
 
 function analyzeBraceBoundaries(lines, ext = '') {
@@ -630,7 +637,7 @@ function analyzeBraceBoundaries(lines, ext = '') {
       }
       if (ch === '/' && next === '/') break;
       if (ch === '/' && next === '*') { inBlockComment = true; j++; continue; }
-      if (ch === 'R' && next === '"') {
+      if (ch === 'R' && next === '"' && /(?:^|[^A-Za-z0-9_])(?:u8|[LuU])?$/.test(raw.slice(0, j))) {
         const m = raw.slice(j + 2).match(/^([^\s()\\]{0,16})\(/);
         if (m) {
           rawDelim = m[1];
@@ -743,8 +750,9 @@ function analyzeIndentBoundaries(lines) {
   const FUNC_DECL_RE = /^(?:async\s+def|def|defp|local\s+function|function)\b/;
   const ANY_DECL_RE = /^(?:async\s+def\s+|def\s+|defp\s+|defmodule\s+|class\s+|module\s+|local\s+function\s+|function\s+|@)/;
 
-  const scanTripleState = (raw, curTriple) => {
+  const scanLineState = (raw, curTriple, curParen) => {
     let t = curTriple;
+    let p = curParen;
     let inStr = null;
     let esc = false;
     for (let j = 0; j < raw.length; j++) {
@@ -771,26 +779,32 @@ function analyzeIndentBoundaries(lines) {
         inStr = ch;
         continue;
       }
+      if (ch === '(' || ch === '[' || ch === '{') p++;
+      else if (ch === ')' || ch === ']' || ch === '}') p = Math.max(0, p - 1);
     }
-    return t;
+    return { triple: t, paren: p };
   };
 
+  let parenDepth = 0;
   for (let i = 0; i < n; i++) {
     const raw = lines[i];
     const trimmed = raw.trim();
     const wasInTriple = triple !== null;
-    triple = scanTripleState(raw, triple);
-    isCommentLine[i] = !wasInTriple && trimmed.startsWith('#') ? 1 : 0;
-    inBlockAfter[i] = triple !== null ? 1 : 0;
+    const wasInParen = parenDepth > 0;
+    const scanned = scanLineState(raw, triple, parenDepth);
+    triple = scanned.triple;
+    parenDepth = scanned.paren;
+    isCommentLine[i] = !wasInTriple && !wasInParen && trimmed.startsWith('#') ? 1 : 0;
+    inBlockAfter[i] = triple !== null || parenDepth > 0 ? 1 : 0;
 
-    if (!wasInTriple && trimmed !== '' && !trimmed.startsWith('#')) {
+    if (!wasInTriple && !wasInParen && trimmed !== '' && !trimmed.startsWith('#')) {
       const ind = indentOf(raw);
       while (blockStack.length && blockStack[blockStack.length - 1].indent >= ind) blockStack.pop();
       if (CONTAINER_DECL_RE.test(trimmed)) blockStack.push({ kind: 'container', indent: ind });
       else if (FUNC_DECL_RE.test(trimmed)) blockStack.push({ kind: 'func', indent: ind });
     }
 
-    if (triple !== null) {
+    if (triple !== null || parenDepth > 0) {
       funcDepthAfter[i] = Math.max(1, blockStack.filter((b) => b.kind === 'func').length);
       containerDepthAfter[i] = blockStack.filter((b) => b.kind === 'container').length;
       continue;

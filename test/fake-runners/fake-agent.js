@@ -89,7 +89,8 @@ function answer() {
     if (bad) fs.writeFileSync(path.join(process.env.FAKE_BAD_ONCE, 'done'), '1');
     const o = process.env.FAKE_REVIEW_REFUSAL ? {error:'No review was performed.'} : {};
     for (const k of keys) {
-      o[k] = k.endsWith('buf.c') ? [{ line: 1, severity: bad ? 'bad' : 'high', type: 'memory-safety', category: 'use-after-free',
+      const opaqueBuf = /^item-\d+$/.test(k) && new RegExp(`=== CODE \\(${k};[^\\n]*\\n(?:(?!=== )[\\s\\S])*?free\\(b\\); b\\[0\\]=1;`).test(prompt);
+      o[k] = (k.endsWith('buf.c') || opaqueBuf) ? [{ line: 1, severity: bad ? 'bad' : 'high', type: 'memory-safety', category: 'use-after-free',
         severity_justification:'A normal request writes to released memory.', title: 'write after free in f', detail: 'b freed then written', evidence: 'buf.c:1', confidence: 0.9 }] : [];
     }
     return `Reviewed.\n${JSON.stringify(o)}`;

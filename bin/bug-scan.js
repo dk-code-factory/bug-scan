@@ -2167,20 +2167,27 @@ function renderClaim(a, { scan, c, items }, codex) {
   const unit = plan && (plan.units || []).find((u) => u.name === c.unit);
   const blobs = new Map(db().prepare(`SELECT path,blob_sha FROM files WHERE scan_id=? AND path IN (${items.map(() => '?').join(',')})`)
     .all(scanId, ...items.map((i) => i.path)).map((r) => [r.path, r.blob_sha]));
-  emitL(`CHUNK ${c.id} (scan ${scanId}, unit ${c.unit}, ${kb(c.bytes)}) commit ${scan.commit_sha}`);
+  const scanRunner = so.runner || (so.model ? RN.splitModel(so.model).runner : null);
+  const rawClaimIngestion = INGESTION.parseMethod(a.f.ingestion || so.ingestion?.method || 'default');
+  const claimIngestion = (!performance && scan.kind === 'scan') ? INGESTION.effectiveMethod(rawClaimIngestion, scanRunner) : rawClaimIngestion;
+  const hidePath = !!a.f.inline && INGESTION.HIDE_PATH_METHODS.has(claimIngestion);
+  emitL(hidePath
+    ? `CHUNK ${c.id} (scan ${scanId}, ${kb(c.bytes)})`
+    : `CHUNK ${c.id} (scan ${scanId}, unit ${c.unit}, ${kb(c.bytes)}) commit ${scan.commit_sha}`);
   emitL('== REVIEW PROFILE ==');
   emitL(scanPromptText(scan) || '(default)');
   const memo = so.operatingMemo;
-  if (!performance && memo) emitL(MEMO.render(memo));
+  if (!performance && !hidePath && memo) emitL(MEMO.render(memo));
   const callPaths = performance ? perf.reviewContext(scan, items) : null;
   if (callPaths) emitL(callPaths);
-  if (unit && unit.hint) { emitL('== SUBSYSTEM FOCUS =='); emitL(unit.hint); }
+  if (!hidePath && unit && unit.hint) { emitL('== SUBSYSTEM FOCUS =='); emitL(unit.hint); }
   // findings already judged not to be bugs (or not worth fixing) for these files: tell the reviewer, so a
   // rescan does not report them again under new wording unless the code has really changed. A repeated
   // scan replays exactly the list its original chunk had.
   let dismissedText = '';
   const prevCtx = c.context_json ? JSON.parse(c.context_json) : null;
-  if (so.replay && prevCtx) dismissedText = prevCtx.dismissed || '';
+  if (hidePath) dismissedText = '';
+  else if (so.replay && prevCtx) dismissedText = prevCtx.dismissed || '';
   else if (!spec || spec.dismissedContext !== false) {
     const paths = [...new Set(items.map((i) => i.path))];
     const dismissed = db().prepare(`SELECT path, line, title, triage, note FROM findings WHERE triage IN ('false_positive','wontfix')
@@ -2203,7 +2210,6 @@ function renderClaim(a, { scan, c, items }, codex) {
     }
   }
   if (dismissedText) emitL(dismissedText);
-  const claimIngestion = INGESTION.parseMethod(a.f.ingestion || so.ingestion?.method || 'default');
   if (a.f.rules) {
     // the default agent (fallback when the plugin agent type is not loaded) has no reviewer instructions;
     // a headless runner agent (--reply) gets the variant that answers instead of submitting. A registered
@@ -2238,7 +2244,14 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
     ? 'category: your own short free-form tag (e.g. "nil-deref", "fd-leak").'
     : `type: exactly one of\n${typeList()}\ncategory: your own short free-form tag (e.g. "nil-deref", "fd-leak").`;
   if (a.f.inline) {
-    const keys = `{${items.map((it) => JSON.stringify(it.slice !== undefined ? `${it.path}#${it.slice}` : it.path) + ': [ ]').join(', ')}}`;
+    const scanOpts = JSON.parse(scan.options_json || '{}');
+    const scanRunner = scanOpts.runner || (scanOpts.model ? RN.splitModel(scanOpts.model).runner : null);
+    const rawIngestionMethod = INGESTION.parseMethod(a.f.ingestion || scanOpts.ingestion?.method || 'default');
+    const ingestionMethod = (!performance && scan.kind === 'scan') ? INGESTION.effectiveMethod(rawIngestionMethod, scanRunner) : rawIngestionMethod;
+    const hidePath = INGESTION.HIDE_PATH_METHODS.has(ingestionMethod);
+    const useOpaqueKeys = hidePath && !!a.f.reply;
+    const keyOf = (it, idx) => (useOpaqueKeys ? `item-${idx}` : (it.slice !== undefined ? `${it.path}#${it.slice}` : it.path));
+    const keys = `{${items.map((it, idx) => JSON.stringify(keyOf(it, idx)) + ': [ ]').join(', ')}}`;
     const submitHelp = () => {
       if (a.f.reply) {
         emitL('== REPLY (your final answer is the submission; do not run any submit command) ==');
@@ -2258,16 +2271,13 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
       const lines = (it.slice !== undefined && it.start && it.end) ? all.slice(start - 1, end) : all;
       return { it, lines, start: (it.slice !== undefined && it.start) ? start : 1, end: (it.slice !== undefined && it.end) ? end : all.length, total: all.length };
     });
-    const scanOpts = JSON.parse(scan.options_json || '{}');
-    const scanRunner = scanOpts.runner || (scanOpts.model ? RN.splitModel(scanOpts.model).runner : null);
-    const rawIngestionMethod = INGESTION.parseMethod(a.f.ingestion || scanOpts.ingestion?.method || 'default');
-    const ingestionMethod = (!performance && scan.kind === 'scan') ? INGESTION.effectiveMethod(rawIngestionMethod, scanRunner) : rawIngestionMethod;
-    const hidePath = INGESTION.HIDE_PATH_METHODS.has(ingestionMethod);
     const hasSplitChunk = texts.some(({ it, start, end, total }) => it.slice !== undefined && (start > 1 || end < total));
-    const numbered = texts.map(({ it, lines, start, end, total }) => {
+    const numbered = texts.map(({ it, lines, start, end, total }, idx) => {
+      const label = hidePath ? 'CODE' : it.path;
+      const keyTag = useOpaqueKeys ? `${keyOf(it, idx)}; ` : '';
       const hdr = it.slice !== undefined && it.start && it.end
-        ? `=== ${hidePath ? 'CODE' : it.path} (lines ${start}-${end} of ${total})`
-        : `=== ${hidePath ? 'CODE' : it.path} (${lines.length} lines)`;
+        ? `=== ${label} (${keyTag}lines ${start}-${end} of ${total})`
+        : `=== ${label} (${keyTag}${lines.length} lines)`;
       return `${hdr}\n` + lines.map((l, i) => `${String(start + i).padStart(6)}\t${l}`).join('\n');
     }).join('\n');
     const forceInline = INGESTION.INLINE_METHODS.has(ingestionMethod);
@@ -2276,7 +2286,15 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
     if (forceInline || (numbered.length + dismissedText.length <= INLINE_MAX_CHARS)) {
       emitL('== CODE TO REVIEW (scanned commit; numbers are real file lines) ==');
       if (ingestionMethod === 'inline-with-tools' || ingestionMethod === 'func-chunks-with-tools') {
-        for (const { it } of texts) emitL(`Target file: ${path.join(repoRoot(), it.path)}`);
+        for (const { it } of texts) {
+          let p = path.join(repoRoot(), it.path);
+          if (!worktreeMatches(it.path, blobs.get(it.path))) {
+            p = path.join(stateDir(), 'chunks', String(c.id), it.path);
+            fs.mkdirSync(path.dirname(p), { recursive: true });
+            fs.writeFileSync(p, catBlob(blobs.get(it.path)));
+          }
+          emitL(`Target file: ${p}`);
+        }
       }
       if (hasSplitChunk && INGESTION.CHUNKED_METHODS.has(ingestionMethod)) {
         emitL(INGESTION.CHUNK_SPLIT_ERROR_INSTRUCTION);
@@ -6688,7 +6706,8 @@ async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, produce = nul
     const chunk=db().prepare('SELECT items_json FROM chunks WHERE id=?').get(Number(unit));
     const scan=getScan(ctx.scanId);
     const bugs=!isPerf(scan) && scan.kind==='scan';
-    tasks=unresolvedChunkItems(ctx.scanId,JSON.parse(chunk.items_json)).map((it)=>({id:it.path+(it.slice!==undefined?'#'+it.slice:''),schema:bugs ? SCHEMAS.discoveryBugs : {type:'array',items:{type:'object'}},
+    const opaque=bugs && INGESTION.HIDE_PATH_METHODS.has(ctx.ingestion);
+    tasks=unresolvedChunkItems(ctx.scanId,JSON.parse(chunk.items_json)).map((it,idx)=>({id:opaque ? `item-${idx}` : (it.path+(it.slice!==undefined?'#'+it.slice:'')),schema:bugs ? SCHEMAS.discoveryBugs : {type:'array',items:{type:'object'}},
       submit:(payload)=>submitCommand([...submitArgs,...(bugs?['--reassess']:[]),'--file',it.path,...(it.slice!==undefined?['--slice',String(it.slice)]:[])],payload)}));
   } else {
     format='id-array';
@@ -7882,20 +7901,18 @@ async function runIngestionReviewForFile(target, file, modeSpec, commit, { onRun
 
 function sanitizeSplitReason(raw, filePath) {
   let s = String(raw || 'function body cut across chunk boundary').replace(/\s+/g, ' ').trim();
-  if (filePath) {
-    const escaped = filePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const root = (() => { try { return repoRoot(); } catch { return null; } })();
+  for (const literal of [filePath, filePath ? path.basename(filePath) : null, root, root ? path.basename(root) : null]) {
+    if (!literal || literal.length < 2) continue;
+    const escaped = literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     s = s.replace(new RegExp(escaped, 'gi'), '<file>');
-    const base = path.basename(filePath);
-    if (base) {
-      const escBase = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      s = s.replace(new RegExp(escBase, 'gi'), '<file>');
-    }
   }
-  // Scrub Unix/Windows/relative paths, backticked code/identifiers, qualified C++/Rust symbols, and function calls.
+  // Scrub Unix/Windows/relative paths (with or without extensions), quoted/backticked symbols, qualified names, and calls.
   s = s.replace(/[A-Za-z]:\\[^\s:,;)"']+/g, '<file>');
-  s = s.replace(/(?:\/|\.{0,2}\/|[A-Za-z0-9_.-]+\/)[^\s:,;)"']+\.[a-z0-9]{1,8}\b/gi, '<file>');
+  s = s.replace(/(?:^|\s)(?:\/|\.{0,2}\/|[A-Za-z0-9_.-]+\/)[A-Za-z0-9_./-]+/g, (m) => `${m.startsWith(' ') ? ' ' : ''}<file>`);
   s = s.replace(/\b[A-Za-z0-9_-]+\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|rs|py|js|ts|tsx|jsx|go|java|rb|cs|swift|kt|php|ex|exs|lua)\b/gi, '<file>');
   s = s.replace(/`[^`]*`/g, '<symbol>');
+  s = s.replace(/'[^']{1,80}'|"[^"]{1,80}"/g, '<symbol>');
   s = s.replace(/\b[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+\b/g, '<symbol>');
   s = s.replace(/\b[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)/g, '<func>()');
   return s.slice(0, 200);
@@ -8047,7 +8064,10 @@ async function runIngestionChunk(scan, chunkId, ctx, mode) {
   const result = {};
 
   for (const it of items) {
-    const why = limitReason(getScan(scan.id));
+    if (STOPPING) return { ok: false, error: 'worker stopped' };
+    const curScan = getScan(scan.id);
+    if (!curScan || curScan.status !== 'active') return { ok: false, error: `scan ${scan.id} is ${curScan?.status || 'unavailable'}` };
+    const why = limitReason(curScan);
     if (why) {
       if (getScan(scan.id)?.status === 'active') {
         setScanStatus(scan.id, 'stopped');
@@ -8410,7 +8430,7 @@ async function runIngestionBenchmark(a = { pos: [], f: {} }, explicitTarget = nu
           ...(f.modes ? ['--modes', String(f.modes)] : []),
           ...(f['chunk-sizes'] ? ['--chunk-sizes', String(f['chunk-sizes'])] : []),
           ...(f.files ? ['--files', String(f.files)] : []),
-          ...(verifyMode !== 'none' ? ['--verify', verifyMode] : []),
+          ...(verifyMode === 'triage' ? ['--verify'] : []),
           ...(f['verifier-model'] ? ['--verifier-model', String(f['verifier-model'])] : []),
           ...(f.truth ? ['--truth', String(f.truth)] : []),
           ...(f.repo ? ['--repo'] : ['--user']),
@@ -8509,7 +8529,7 @@ const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runn
     if (s.status !== 'active') return;
     const detachArgs = ['run',String(s.id),...limits.args(f)];
     if (f.concurrency !== undefined) detachArgs.push('--concurrency',String(f.concurrency));
-    const flags = {...limits.overrides(f),concurrency:f.concurrency,detach:!!f.detach,'threshold-usd':f['threshold-usd']};
+    const flags = {...limits.overrides(f),concurrency:f.concurrency,detach:!!f.detach,json:!!f.json,'threshold-usd':f['threshold-usd']};
     return cmdRun({pos:[String(s.id)],f:flags,detachArgs});
   },
   legacy:async(command,a) => { const saved=CAPTURE; CAPTURE=[]; try { await COMMANDS[command](a); return CAPTURE.join('\n'); } finally { CAPTURE=saved; } }});

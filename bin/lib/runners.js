@@ -915,6 +915,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
   const baseIngestion = typeof ingestion === 'string' ? ingestion.replace(/@\d+k(?:b)?$/i, '') : ingestion;
   const noTools = !full && ['inline-isolated', 'func-chunks-no-tools'].includes(baseIngestion);
   const isolated = !full && ['inline-isolated', 'func-chunks-no-tools'].includes(baseIngestion);
+  const origCwd = cwd;
   let isolatedDir = null;
   let submissionConfig=null;
   let codexMount = null, promptFile = null, ownDir = null, scratch = null, codexMinInstrFile = null;
@@ -1008,6 +1009,16 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
     if (codexMount) {
       args = args.map((arg) => replacePathVariants(arg, codexMount.origPaths, codexMount.mountDir));
       env = scrubCodexEnv(env, codexMount.origPaths, codexMount.mountDir, cwd);
+    } else if (isolated) {
+      const origPaths = [];
+      if (origCwd) {
+        const resolvedOrig = path.resolve(origCwd);
+        origPaths.push(resolvedOrig);
+        try { const realOrig = fs.realpathSync(resolvedOrig); if (realOrig !== resolvedOrig) origPaths.push(realOrig); } catch { /* ignore */ }
+      }
+      env = origPaths.length ? scrubCodexEnv(env, origPaths, cwd, cwd) : { ...env, PWD: cwd };
+      delete env.OLDPWD;
+      delete env.INIT_CWD;
     }
   } catch (e) {
     cleanup();
