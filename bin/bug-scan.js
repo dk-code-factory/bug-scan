@@ -1163,8 +1163,13 @@ function linguistFlags(commit, paths) {
 }
 
 function shebang(sha) {
-  const r = spawnSync('git', ['cat-file', 'blob', sha], { cwd: repoRoot(), maxBuffer: 1 << 30 });
-  return r.status === 0 && r.stdout.length > 2 && r.stdout[0] === 0x23 && r.stdout[1] === 0x21;
+  const r = spawnSync('git', ['cat-file', 'blob', sha], {
+    cwd: repoRoot(),
+    stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 4096,
+  });
+  const ok = r.status === 0 || r.error?.code === 'ENOBUFS';
+  return ok && Buffer.isBuffer(r.stdout) && r.stdout.length > 2 && r.stdout[0] === 0x23 && r.stdout[1] === 0x21;
 }
 
 /** Latest actual review per path; profile hashes isolate review specs unless explicitly overridden. */
@@ -1183,7 +1188,8 @@ function inventory(scan, opts, profileHash) {
   const only = pathMatcher(opts.only);
   const forced = pathMatcher(opts.forcePath);
   const verdicts = tree.map((t) => ({ t, v: classifyPath(t.path, t.mode, t.size, opts) }));
-  const codePaths = verdicts.filter((x) => x.v.code).map((x) => x.t.path);
+  const scopeExcluded = (p) => (only && !only(p) ? 'out-of-scope' : exc && exc(p) ? 'user-exclude' : null);
+  const codePaths = verdicts.filter((x) => x.v.code && !scopeExcluded(x.t.path)).map((x) => x.t.path);
   const ling = linguistFlags(scan.commit_sha, codePaths);
   const reviewedFile = reviewedLookup(opts, profileHash);
   const performance = isPerf(scan);
@@ -1192,15 +1198,18 @@ function inventory(scan, opts, profileHash) {
   const stats = { code: 0, codeBytes: 0, unchanged: 0, excluded: {}, unknownExt: {} };
   for (const { t, v } of verdicts) {
     let verdict = { ...v };
-    if (verdict.code && ling.has(t.path)) verdict = { code: false, reason: ling.get(t.path) };
-    if (verdict.code && t.mode === '100755' && extOf(t.path) === '' && !shebang(t.sha)) {
-      verdict = { code: false, reason: 'no-ext' };
+    const scopeReason = scopeExcluded(t.path);
+    if (scopeReason) {
+      verdict = { code: false, reason: scopeReason };
+    } else {
+      if (verdict.code && ling.has(t.path)) verdict = { code: false, reason: ling.get(t.path) };
+      if (verdict.code && t.mode === '100755' && extOf(t.path) === '' && !shebang(t.sha)) {
+        verdict = { code: false, reason: 'no-ext' };
+      }
+      if (inc && inc(t.path) && !verdict.code && !['symlink', 'submodule', 'binary'].includes(verdict.reason)) {
+        verdict = { code: true, reason: '', lang: LANG[extOf(t.path)] || extOf(t.path).slice(1) || 'other' };
+      }
     }
-    if (inc && inc(t.path) && !verdict.code && !['symlink', 'submodule', 'binary'].includes(verdict.reason)) {
-      verdict = { code: true, reason: '', lang: LANG[extOf(t.path)] || extOf(t.path).slice(1) || 'other' };
-    }
-    if (exc && exc(t.path)) verdict = { code: false, reason: 'user-exclude' };
-    if (only && !only(t.path)) verdict = { code: false, reason: 'out-of-scope' };
     let state = 'excluded';
     let reuseScan = null;
     if (verdict.code) {
@@ -1259,7 +1268,8 @@ function writeTree(scan) {
   const fmt = (o) => Object.entries(o).sort((x, y) => y[1] - x[1]).slice(0, 4).map(([k, v]) => `${k}:${v}`).join(',');
   const lines = [...agg.keys()].sort().map((k) => {
     const a = agg.get(k);
-    let s = `${k === '.' ? './' : k + '/'}  files=${a.files} code=${a.code}`;
+    const label = k === '.' ? './' : k.endsWith('/**') ? k : `${k}/`;
+    let s = `${label}  files=${a.files} code=${a.code}`;
     if (a.code) s += ` code_kb=${Math.round(a.bytes / 1024)} langs=${fmt(a.langs)}`;
     if (Object.keys(a.excl).length) s += ` excluded=${fmt(a.excl)}`;
     return s;
@@ -1291,6 +1301,16 @@ function stemKey(p) {
   return stem;
 }
 
+function sliceMatches(it, slices) {
+  if (!slices || slices.length < 2) return false;
+  if (!Number.isInteger(it.slice) || it.slice < 0 || it.slice >= slices.length) return false;
+  const s = slices[it.slice];
+  if (!s) return false;
+  if (it.start !== undefined && it.start !== s.start) return false;
+  if (it.end !== undefined && it.end !== s.end) return false;
+  return true;
+}
+
 /** Release abandoned claims, retaining recent claims owned by reviewers still running. */
 function requeueClaims(scanId, keepClaimedSince, replay = false) {
   const d = db();
@@ -1309,9 +1329,15 @@ function requeueClaims(scanId, keepClaimedSince, replay = false) {
     }
     const activeChunks = d.prepare("SELECT items_json FROM chunks WHERE scan_id=? AND state IN ('pending','claimed')").all(scanId);
     const covered = new Set();
+    const coveredPaths = new Set();
     for (const c of activeChunks) {
-      for (const it of JSON.parse(c.items_json)) covered.add(JSON.stringify([it.path, it.slice]));
+      for (const it of JSON.parse(c.items_json)) {
+        covered.add(JSON.stringify([it.path, it.slice]));
+        coveredPaths.add(it.path);
+      }
     }
+    const fileSlices = new Map(d.prepare('SELECT path, slices_json FROM files WHERE scan_id=?').all(scanId)
+      .map((f) => [f.path, f.slices_json ? JSON.parse(f.slices_json) : null]));
     // Revive unresolved items from void chunks (newest first) into fresh pending chunk rows
     // so every reclaimed replay claim gets a distinct identity that rejects stale submissions.
     const toRevive = [];
@@ -1321,7 +1347,14 @@ function requeueClaims(scanId, keepClaimedSince, replay = false) {
       const items = unresolvedChunkItems(scanId, rawItems, d).filter((it) => {
         const key = JSON.stringify([it.path, it.slice]);
         if (covered.has(key) || covered.has(JSON.stringify([it.path, undefined]))) return false;
+        const slices = fileSlices.get(it.path);
+        if (it.slice === undefined) {
+          if (coveredPaths.has(it.path) || (slices && slices.length > 1)) return false;
+        } else if (!sliceMatches(it, slices)) {
+          return false;
+        }
         covered.add(key);
+        coveredPaths.add(it.path);
         return true;
       });
       if (items.length) {
@@ -1337,7 +1370,7 @@ function requeueClaims(scanId, keepClaimedSince, replay = false) {
       if (!keptPaths.has(f.path)) resetReplay.run(scanId, f.path);
     }
   } else {
-    const open = d.prepare("SELECT id, items_json, bytes FROM chunks WHERE scan_id=? AND state IN ('pending','claimed')").all(scanId);
+    const open = d.prepare("SELECT id, ord, unit, items_json, bytes, state, context_json FROM chunks WHERE scan_id=? AND state IN ('pending','claimed')").all(scanId);
     const heldIds = new Set(kept.map((c) => c.id));
     const reservedIds = new Set(heldIds);
     if (kept.length) {
@@ -1357,12 +1390,12 @@ function requeueClaims(scanId, keepClaimedSince, replay = false) {
         c.items = JSON.parse(c.items_json);
         for (const it of c.items) { covered.add(itemKey(it)); if (it.slice === undefined) wholePaths.add(it.path); }
       }
-      // Failed legacy slices become void. Recover only missing slice keys, newest first, without
-      // reviving superseded whole-file chunks or copies already covered by current/completed work.
-      for (const c of d.prepare("SELECT id,items_json,bytes FROM chunks WHERE scan_id=? AND state='void' ORDER BY id DESC").all(scanId)) {
+      // Failed legacy slices become void. Recover only missing slice keys matching the current
+      // slice layout, newest first, without reviving superseded whole-file chunks or duplicates.
+      for (const c of d.prepare("SELECT id, ord, unit, items_json, bytes, context_json FROM chunks WHERE scan_id=? AND state='void' ORDER BY id DESC").all(scanId)) {
         const items = JSON.parse(c.items_json).filter((it) => {
           const f = progress.get(it.path);
-          if (it.slice === undefined || !f || !f.slices || f.slices.length < 2 || wholePaths.has(it.path)
+          if (it.slice === undefined || !f || !sliceMatches(it, f.slices) || wholePaths.has(it.path)
             || !unfinished(it) || covered.has(itemKey(it))) return false;
           covered.add(itemKey(it));
           return true;
@@ -1385,23 +1418,29 @@ function requeueClaims(scanId, keepClaimedSince, replay = false) {
       }
     }
     const queue = d.prepare("UPDATE chunks SET state='pending', claimed_at=NULL, owner=NULL, items_json=?, bytes=? WHERE id=?");
+    const insPending = d.prepare("INSERT INTO chunks(scan_id,ord,unit,items_json,bytes,state,context_json) VALUES(?,?,?,?,?,'pending',?)");
     const discard = d.prepare("UPDATE chunks SET state='void', claimed_at=NULL, owner=NULL WHERE id=?");
     const dropChecks = d.prepare('DELETE FROM discovery_checks WHERE chunk_id=?');
     for (const c of open) {
       if (heldIds.has(c.id)) continue;
       dropChecks.run(c.id);
       if (reservedIds.has(c.id)) {
-        const fileProgress = d.prepare('SELECT state,slices_done FROM files WHERE scan_id=? AND path=?');
-        c.items = c.items.filter((it) => {
-          const f = fileProgress.get(scanId, it.path);
-          return f && f.state !== 'reviewed' && (it.slice === undefined || !JSON.parse(f.slices_done).includes(it.slice));
-        });
-        if (!c.items.length) { discard.run(c.id); continue; }
+        c.items = unresolvedChunkItems(scanId, c.items, d);
+        if (!c.items.length) { if (!c.wasVoid) discard.run(c.id); continue; }
         c.bytes = c.items.reduce((sum, it) => sum + Number(it.bytes || 0), 0);
-        queue.run(JSON.stringify(c.items), c.bytes, c.id);
+        if (c.wasVoid || c.state === 'claimed') {
+          if (!c.wasVoid) discard.run(c.id);
+          const r = insPending.run(scanId, c.ord, c.unit, JSON.stringify(c.items), c.bytes, c.context_json ?? null);
+          c.id = Number(r.lastInsertRowid);
+        } else {
+          queue.run(JSON.stringify(c.items), c.bytes, c.id);
+        }
         retained.push(c);
       } else if (!c.wasVoid) discard.run(c.id);
     }
+    keptPaths.clear();
+    for (const c of kept) for (const it of JSON.parse(c.items_json)) keptPaths.add(it.path);
+    for (const c of retained) for (const it of c.items) keptPaths.add(it.path);
   }
   const resetInProgress = d.prepare("UPDATE files SET state=CASE WHEN slices_done='[]' THEN 'pending' ELSE 'partial' END WHERE scan_id=? AND path=?");
   for (const f of d.prepare("SELECT path, state FROM files WHERE scan_id=? AND state IN ('in_progress','partial')").all(scanId)) {
@@ -1473,8 +1512,9 @@ function packPlan(files, budget, plan) {
     a.items.push(item);
     a.bytes += item.bytes;
   };
+  const dirOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '.');
   for (const f of files) {
-    const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '.';
+    const dir = dirOf(f.path);
     // a file is never split: one file is always reviewed whole by one agent. A file larger than the
     // budget becomes a chunk of its own.
     if (f.bytes > budget) { addAtom(JSON.stringify(['whole', f.path]), f.unit, dir, { path: f.path, bytes: f.bytes }); continue; }
@@ -1482,17 +1522,16 @@ function packPlan(files, budget, plan) {
     const key = gi >= 0 ? JSON.stringify(['group', gi, f.unit]) : JSON.stringify(['stem', dir, stemKey(f.path), f.unit]);
     addAtom(key, f.unit, dir, { path: f.path, bytes: f.bytes });
   }
-  // a same-stem / planner group larger than the budget is reviewed file by file instead
+  // a same-stem / planner group larger than the budget or MAX_FILES_PER_CHUNK is reviewed file by file instead
   for (const [k, a] of [...atoms.entries()]) {
-    if (a.items.length > 1 && a.bytes > budget) {
+    if (a.items.length > 1 && (a.bytes > budget || a.items.length > MAX_FILES_PER_CHUNK)) {
       atoms.delete(k);
-      for (const it of a.items) atoms.set(JSON.stringify(['split', k, it.path]), { unit: a.unit, dir: a.dir, items: [it], bytes: it.bytes });
+      for (const it of a.items) atoms.set(JSON.stringify(['split', k, it.path]), { unit: a.unit, dir: dirOf(it.path), items: [it], bytes: it.bytes });
     }
   }
   const prio = (u) => (unitMeta.get(u) && Number(unitMeta.get(u).priority)) || 0;
   const list = [...atoms.values()].sort((a, b) =>
     prio(b.unit) - prio(a.unit) || String(a.unit).localeCompare(String(b.unit)) || a.dir.localeCompare(b.dir));
-  const parent = (dir) => (dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '.');
   const chunks = [];
   let cur = null;
   for (const a of list) {
@@ -1500,7 +1539,7 @@ function packPlan(files, budget, plan) {
       const sameUnit = cur.unit === a.unit;
       const fits = cur.bytes + a.bytes <= budget && cur.items.length + a.items.length <= MAX_FILES_PER_CHUNK;
       const sameDir = cur.dir === a.dir;
-      const nearDir = parent(cur.dir) === parent(a.dir) || parent(a.dir) === cur.dir || parent(cur.dir) === a.dir;
+      const nearDir = dirOf(cur.dir) === dirOf(a.dir) || dirOf(a.dir) === cur.dir || dirOf(cur.dir) === a.dir;
       if (!sameUnit || !fits || (!sameDir && !(nearDir && cur.bytes < budget / 2))) { chunks.push(cur); cur = null; }
     }
     if (!cur) cur = { unit: a.unit, dir: a.dir, items: [], bytes: 0 };
@@ -2771,7 +2810,7 @@ function cmdSubmit(a) {
     const slices = fr.slices_json ? JSON.parse(fr.slices_json) : null;
     if (slices && slices.length > 1) {
       const k = item.slice;
-      if (!done.includes(k)) done.push(k);
+      if (Number.isInteger(k) && k >= 0 && k < slices.length && !done.includes(k)) done.push(k);
       done.sort((x, y) => x - y);
       if (done.length < slices.length) state = 'partial';
     }

@@ -196,7 +196,7 @@ function aLayout(sampleA, sizeKb) {
     addAtom(JSON.stringify(['stem', dir, stemKey(f.path), f.unit]), f.unit, dir, { path: f.path, bytes: f.bytes });
   }
   for (const [k, a] of [...atoms.entries()]) {
-    if (a.items.length > 1 && a.bytes > budget) {
+    if (a.items.length > 1 && (a.bytes > budget || a.items.length > MAX_FILES_PER_CHUNK)) {
       atoms.delete(k);
       for (const it of a.items) atoms.set(JSON.stringify(['split', k, it.path]), { unit: a.unit, dir: a.dir, items: [it], bytes: it.bytes });
     }

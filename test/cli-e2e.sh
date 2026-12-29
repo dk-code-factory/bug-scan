@@ -379,14 +379,19 @@ JS
   read -r held expired pending < <(legacy_chunks "$live")
   o=$(B claim "$live"); has "$o" "CHUNK $held " && has "$o" 'slice 0' || bad "legacy-claim: $o"
   B stop >/dev/null; o=$(B continue)
+  revived=$(B sql "select id from chunks where scan_id=$live and state='pending' and id!=$pending" | tail -1)
   [ "$(B sql "select state from chunks where id=$held" | tail -1)" = claimed ] \
-    && [ "$(B sql "select count(*) from chunks where id in ($expired,$pending) and state='pending'" | tail -1)" = 2 ] \
+    && [ "$(B sql "select state from chunks where id=$expired" | tail -1)" = void ] \
+    && [ -n "$revived" ] && [ "$revived" != "$expired" ] \
+    && [ "$(B sql "select count(*) from chunks where id in ($revived,$pending) and state='pending'" | tail -1)" = 2 ] \
     && has "$o" 'left in 2 chunks' && ok continue-legacy-siblings || bad "continue-legacy-siblings: $o"
   B submit "$live" "$held" --file src/store/big.c --slice 0 <<<'[]' >/dev/null
   [ "$(B sql "select slices_done from files where scan_id=$live and path='src/store/big.c'" | tail -1)" = '[0]' ] \
     && ok continue-legacy-progress || bad continue-legacy-progress
-  o=$(B claim "$live"); has "$o" "CHUNK $expired " || bad "legacy-expired-claim: $o"
-  B submit "$live" "$expired" --file src/store/big.c --slice 1 <<<'[]' >/dev/null
+  o=$(B claim "$live"); has "$o" "CHUNK $revived " || bad "legacy-expired-claim: $o"
+  ! B submit "$live" "$expired" --file src/store/big.c --slice 1 <<<'[]' >/dev/null 2>&1 \
+    || bad "legacy-expired-old-id-rejected"
+  B submit "$live" "$revived" --file src/store/big.c --slice 1 <<<'[]' >/dev/null
   o=$(B claim "$live"); has "$o" "CHUNK $pending " || bad "legacy-pending-claim: $o"
   B submit "$live" "$pending" --file src/store/big.c --slice 2 <<<'[]' >/dev/null
   has "$(B status --scan "$live")" '\[done\]' \
@@ -403,12 +408,17 @@ JS
   [ "$(B sql "select state from chunks where id=$failed" | tail -1)" = void ] \
     && has "$o" '2 failed agent(s)' && ok legacy-runner-voids-slice || bad "legacy-runner-voids-slice: $o"
   B stop >/dev/null; o=$(B continue)
+  revived=$(B sql "select id from chunks where scan_id=$live and state='pending' and id!=$pending" | tail -1)
   [ "$(B sql "select state from chunks where id=$held" | tail -1)" = claimed ] \
-    && [ "$(B sql "select count(*) from chunks where id in ($failed,$pending) and state='pending'" | tail -1)" = 2 ] \
+    && [ "$(B sql "select state from chunks where id=$failed" | tail -1)" = void ] \
+    && [ -n "$revived" ] && [ "$revived" != "$failed" ] \
+    && [ "$(B sql "select count(*) from chunks where id in ($revived,$pending) and state='pending'" | tail -1)" = 2 ] \
     && ok continue-legacy-failed-sibling || bad "continue-legacy-failed-sibling: $o"
   B submit "$live" "$held" --file src/store/big.c --slice 0 <<<'[]' >/dev/null
-  o=$(B claim "$live"); has "$o" "CHUNK $failed " || bad "legacy-failed-claim: $o"
-  B submit "$live" "$failed" --file src/store/big.c --slice 1 <<<'[]' >/dev/null
+  o=$(B claim "$live"); has "$o" "CHUNK $revived " || bad "legacy-failed-claim: $o"
+  ! B submit "$live" "$failed" --file src/store/big.c --slice 1 <<<'[]' >/dev/null 2>&1 \
+    || bad "legacy-failed-old-id-rejected"
+  B submit "$live" "$revived" --file src/store/big.c --slice 1 <<<'[]' >/dev/null
   o=$(B claim "$live"); has "$o" "CHUNK $pending " || bad "legacy-after-failure-pending: $o"
   B submit "$live" "$pending" --file src/store/big.c --slice 2 <<<'[]' >/dev/null
   has "$(B status --scan "$live")" '\[done\]' && ok continue-legacy-failed-completes || bad continue-legacy-failed-completes
