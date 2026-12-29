@@ -106,10 +106,11 @@ function jsonLines(s) {
   return res;
 }
 function firstJson(s) {
+  const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   const t = String(s).trim();
-  try { return JSON.parse(t); } catch (e) { /* maybe banner text around it */ }
+  try { const parsed = JSON.parse(t); return isObj(parsed) ? parsed : null; } catch (e) { /* maybe banner text around it */ }
   const i = t.indexOf('{'), j = t.lastIndexOf('}');
-  if (i >= 0 && j > i) { try { return JSON.parse(t.slice(i, j + 1)); } catch (e) { /* fall through */ } }
+  if (i >= 0 && j > i) { try { const parsed = JSON.parse(t.slice(i, j + 1)); if (isObj(parsed)) return parsed; } catch (e) { /* fall through */ } }
   return null;
 }
 const num = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
@@ -118,11 +119,11 @@ const num = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
  * Reasoning effort per runner: the levels its CLI accepts (null = any string, passed through) and the
  * arguments that set it. Runners without an entry have no effort control.
  */
-const EFFORT = {
+const EFFORT = Object.assign(Object.create(null), {
   claude: { levels: ['low', 'medium', 'high', 'xhigh', 'max'], args: (e) => ['--effort', e] },
   codex: { levels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'], args: (e) => ['-c', `model_reasoning_effort="${e}"`] },
-  opencode: { levels: null, args: (e, o) => ['-m', `${o.model.split('#')[0]}#${e}`] },
-};
+  opencode: { levels: null, args: (e, o) => (o?.model ? ['-m', `${String(o.model).split('#')[0]}#${e}`] : []) },
+});
 /** Effort levels a codex model supports, from the CLI's own model catalog; null when it is not listed. */
 function codexModelLevels(model) {
   if (!model) return null;
@@ -136,7 +137,7 @@ function codexModelLevels(model) {
 }
 /** Effort levels `runner` accepts, narrowed to what `model` supports when the CLI says (null = any string). */
 function effortLevels(runner, model) {
-  const e = EFFORT[runner];
+  const e = Object.hasOwn(EFFORT, runner) ? EFFORT[runner] : null;
   if (!e || !e.levels) return null;
   const bare = model ? splitModel(model).model : null;
   return (runner === 'codex' && codexModelLevels(bare)) || e.levels;
@@ -144,25 +145,29 @@ function effortLevels(runner, model) {
 /** Error text when `effort` is not usable with `runner` (and `model`, when given), else null. */
 function effortError(runner, effort, model) {
   if (effort === undefined || effort === null || effort === '') return null;
-  const e = EFFORT[runner];
+  const e = Object.hasOwn(EFFORT, runner) ? EFFORT[runner] : null;
   if (!e) return `the ${runner} runner has no reasoning-effort setting (supported: ${Object.keys(EFFORT).join(', ')})`;
   if (!/^[\w-]+$/.test(String(effort))) return `--effort ${effort}: not a level name`;
-  if (runner === 'opencode' && !splitModel(model).model) return 'OpenCode --effort requires an explicit --model provider/model';
+  if (runner === 'opencode') {
+    const bare = splitModel(model).model;
+    const base = bare ? bare.split('#')[0] : '';
+    if (!/^[^/\s#]+(?:\/[^/\s#]+)+$/.test(base)) return 'OpenCode --effort requires an explicit --model provider/model';
+  }
   const lv = effortLevels(runner, model);
   if (lv && !lv.includes(String(effort))) return `--effort ${effort}: ${model ? splitModel(model).model || runner : runner} accepts ${lv.join(', ')}`;
   return null;
 }
-const effortArgs = (runner, o) => (o.effort && EFFORT[runner] ? EFFORT[runner].args(String(o.effort), o) : []);
+const effortArgs = (runner, o) => (o.effort && Object.hasOwn(EFFORT, runner) ? EFFORT[runner].args(String(o.effort), o) : []);
 const reportedTokens = (...values) => values.every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0);
 
-const RUNNERS = {
+const RUNNERS = Object.assign(Object.create(null), {
   claude: {
     bins: ['claude'], vendor: 'anthropic', stdin: true,
     argv: (o) => ['-p', '--output-format', 'json', ...(o.model ? ['--model', o.model] : []), ...effortArgs('claude', o),
       ...(o.full ? ['--dangerously-skip-permissions']
-        : o.noTools && !(o.submissionTools && o.submissionTools.length)
-          ? ['--system-prompt', 'You are a code reviewer. Follow the instructions concisely.', '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '']
-        : o.noTools ? ['--allowedTools', '', '--disallowedTools', 'Edit,Write,NotebookEdit,Read,Grep,Glob,Bash']
+        : o.noTools
+          ? ['--system-prompt', 'You are a code reviewer. Follow the instructions concisely.', '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '',
+            ...(o.submissionTools && o.submissionTools.length ? ['--allowedTools', '', '--disallowedTools', 'Edit,Write,NotebookEdit,Read,Grep,Glob,Bash'] : [])]
         : ['--allowedTools', ['Read', 'Grep', 'Glob', ...RO_CMDS.map((c) => `Bash(${c}:*)`)].join(','),
           '--disallowedTools', 'Edit,Write,NotebookEdit']),
       ...extraArgs('claude', o)],
@@ -175,7 +180,7 @@ const RUNNERS = {
         text: typeof j.structured_output === 'object' && j.structured_output ? JSON.stringify(j.structured_output) : String(j.result ?? ''),
         error: j.is_error ? String(j.result || j.subtype || 'error') : null,
         usage: reportedTokens(u.input_tokens,u.output_tokens) ? { input: num(u.input_tokens), output: num(u.output_tokens), cacheRead: num(u.cache_read_input_tokens), cacheWrite: num(u.cache_creation_input_tokens) } : null,
-        costUsd: typeof j.total_cost_usd === 'number' ? j.total_cost_usd : null,
+        costUsd: Number.isFinite(j.total_cost_usd) ? j.total_cost_usd : null,
         model: models[0] || null,
       };
     },
@@ -185,14 +190,14 @@ const RUNNERS = {
     argv: (o) => {
       const extra = extraArgs('codex', o);
       // codex rejects a repeated --sandbox: a sandbox given in the extra args replaces the read-only default
-      const ownSandbox = extra.some((x) => /^(-s|--sandbox|--sandbox=.*|--dangerously-bypass-approvals-and-sandbox|--yolo)$/.test(x));
+      const ownSandbox = extra.some((x) => /^(-s(?:$|=?(?:read-only|workspace-write|danger-full-access))|--sandbox(?:=.*)?|--dangerously-bypass-approvals-and-sandbox|--yolo)$/.test(x));
       // isolate headless workers from user MCP servers, built-in Codex apps, and plugins while preserving auth routing
       const ownConfig = extra.some((x) => /^(-p.*|--profile(?:=.*)?|--ignore-user-config)$/.test(x));
       const hasFeatureFlag = (feat) => extra.some((x, i) => (x === '--enable' || x === '--disable') && extra[i + 1] === feat)
         || extra.some((x) => x === `--enable=${feat}` || x === `--disable=${feat}`);
       const hasConfigKey = (key) => extra.some((x, i) => (x === '-c' || x === '--config') && String(extra[i + 1] || '').startsWith(`${key}=`))
-        || extra.some((x) => x.startsWith(`--config=${key}=`));
-      const noToolsFeatures = o.noTools && !(o.submissionTools && o.submissionTools.length)
+        || extra.some((x) => x.startsWith(`--config=${key}=`) || x.startsWith(`-c${key}=`) || x.startsWith(`-c=${key}=`));
+      const noToolsFeatures = o.noTools
         ? [
           ...(!hasConfigKey('model_instructions_file') && o.codexMinInstrFile ? ['-c', `model_instructions_file=${JSON.stringify(o.codexMinInstrFile)}`] : []),
           ...['browser_use', 'code_mode', 'shell_tool', 'unified_exec', 'view_image', 'image_generation', 'multi_agent', 'sleep_tool', 'goals', 'hooks', 'workflows']
@@ -221,7 +226,7 @@ const RUNNERS = {
       const validCount = (v) => Number.isSafeInteger(v) && v >= 0;
       for (const e of jsonLines(stdout)) {
         const it = e.item || {};
-        if (/^item\./.test(e.type || '') && (it.type === 'agent_message' || it.item_type === 'agent_message') && it.text) {
+        if (e.type === 'item.completed' && (it.type === 'agent_message' || it.item_type === 'agent_message') && it.text) {
           text = it.text;
           if (it.phase !== 'commentary') trailingErr = null;
         }
@@ -268,7 +273,7 @@ const RUNNERS = {
       const u = j.usage || {};
       return {
         text: typeof j.structured_output === 'object' && j.structured_output ? JSON.stringify(j.structured_output) : String(j.response ?? ''),
-        error: j.status && !/^(ok|success|completed?)$/i.test(j.status) && !j.response ? String(j.status) : null,
+        error: j.status && !/^(ok|success|completed?)$/i.test(j.status) ? String((typeof j.error === 'string' ? j.error : j.error?.message) || j.status) : null,
         usage: reportedTokens(u.input_tokens,u.output_tokens) ? { input: Math.max(0, num(u.input_tokens) - num(u.cache_read_tokens)), output: num(u.output_tokens) + num(u.thinking_tokens), cacheRead: num(u.cache_read_tokens), cacheWrite: 0 } : null,
         costUsd: null, model: null,
       };
@@ -282,13 +287,21 @@ const RUNNERS = {
         : [...RO_CMDS.flatMap((c) => ['--allow-tool', `shell(${c}:*)`]), '--deny-tool', 'write']),
       ...(o.model ? [`--model=${o.model}`] : []), ...extraArgs('copilot', o)],
     parse(stdout) {
-      let text = '';
+      let text = '', terminalErr = null, trailingErr = null;
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
       let sawUsage = false, missingUsage = false;
       const evs = jsonLines(stdout);
       for (const e of evs) {
         const d = e.data || e;
-        if (/assistant\.message/.test(e.type || '') && (d.content || d.text)) text = String(d.content || d.text);
+        if (e.type === 'assistant.message' && (d.content || d.text)) {
+          text = String(d.content || d.text);
+          trailingErr = null;
+        }
+        if (e.type === 'error' || e.type === 'session.error' || e.type === 'turn.failed') {
+          const msg = String(d.message || (typeof d.error === 'string' ? d.error : d.error?.message) || e.message || (typeof e.error === 'string' ? e.error : e.error?.message) || 'error');
+          if (e.type === 'error') trailingErr = msg;
+          else terminalErr = msg;
+        }
         const u = d.usage || e.usage;
         if (u && typeof u === 'object') {
           sawUsage = true;
@@ -299,7 +312,7 @@ const RUNNERS = {
         }
       }
       if (!evs.length) text = stdout;
-      return { text, usage: sawUsage && !missingUsage ? usage : null, costUsd: null, model: null };
+      return { text, error: terminalErr || trailingErr, usage: sawUsage && !missingUsage ? usage : null, costUsd: null, model: null };
     },
   },
   cursor: {
@@ -322,7 +335,7 @@ const RUNNERS = {
     // Explicit titles avoid an auxiliary title-generation model request.
     argv: (o) => ['run', '--format', 'json', '--title', 'bug-scan',
       ...(o.effort ? effortArgs('opencode', o) : o.model ? ['-m', o.model] : []), ...extraArgs('opencode', o),
-      ...(!o.full ? ['--standalone', '--agent', 'bug-scan-review'] : []), o.prompt],
+      ...(!o.full ? ['--standalone', '--agent', 'bug-scan-review'] : []), '--', o.prompt],
     env: (o) => {
       if (o.full) return {};
       // Shell prefix permissions also allow redirections and command substitution.
@@ -331,7 +344,7 @@ const RUNNERS = {
         : { '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow', list: 'allow', external_directory: 'allow', bash: 'deny' };
       // Project agents override global permissions. Skip project config/plugins and select a
       // dedicated agent whose own permissions are supplied after all file-based configuration.
-      const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
+      const config = SUBMISSION_CONFIG.parseOpenCodeConfig(process.env.OPENCODE_CONFIG_CONTENT);
       return { OPENCODE_DISABLE_PROJECT_CONFIG: 'true', OPENCODE_PERMISSION: JSON.stringify(permission),
         OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, lsp: false, agent: { ...config.agent,
           'bug-scan-review': { mode: 'primary', permission } } }) };
@@ -356,7 +369,7 @@ const RUNNERS = {
       return { text, error: err, usage: sawUsage && !missingUsage ? usage : null, costUsd: sawUsage && !missingCost ? cost : null, model: null };
     },
   },
-};
+});
 const ORDER = ['claude', 'codex', 'agy', 'copilot', 'cursor', 'opencode'];
 const REMOVED_RUNNERS = new Map([['gemini', 'use agy:<model> (Antigravity CLI) instead']]);
 function removedRunnerOf(id) {
@@ -384,12 +397,15 @@ function joinModel(runner, model) {
   return runner === 'claude' || !runner ? model : `${runner}:${model}`;
 }
 
+function executableFile(p) {
+  try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile() ? p : null; } catch (e) { return null; }
+}
 function onPath(bin) {
-  if (bin.includes('/')) return fs.existsSync(bin) ? path.resolve(bin) : null;
+  if (bin.includes('/')) return executableFile(path.resolve(bin));
   for (const d of String(process.env.PATH || '').split(path.delimiter)) {
     if (!d) continue;
-    const p = path.resolve(d, bin);
-    try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch (e) { /* next */ }
+    const found = executableFile(path.resolve(d, bin));
+    if (found) return found;
   }
   return null;
 }
@@ -511,7 +527,7 @@ function resolve({ flagRunner, flagModel, storedModel, storedRunner }) {
     if (!RUNNERS[storedRunner]) throw new Error(`unknown stored runner '${storedRunner}' (one of ${ORDER.join(', ')})`);
     const removedStored = removedRunnerOf(storedModel);
     if (removedStored) throw removedRunnerError(removedStored);
-    return { runner: storedRunner, model: storedModel || null, why: 'chosen when the scan started' };
+    return { runner: storedRunner, model: storedModel && splitModel(storedModel).runner === storedRunner ? storedModel : null, why: 'chosen when the scan started' };
   }
   const removedStored = removedRunnerOf(storedModel);
   if (removedStored) throw removedRunnerError(removedStored);
@@ -581,8 +597,8 @@ function findSystemBin(name) {
   const hit = onPath(name);
   if (hit) return hit;
   for (const dir of ['/usr/bin', '/bin', '/usr/local/bin']) {
-    const p = path.join(dir, name);
-    try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch (e) { /* next */ }
+    const found = executableFile(path.join(dir, name));
+    if (found) return found;
   }
   return null;
 }
@@ -977,7 +993,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
       networkScratchDirs.add(scratch);
       cwd = scratch;
     }
-    if (runner === 'codex' && noTools && !submissionConfig) {
+    if (runner === 'codex' && noTools) {
       // Write under isolatedDir (already tracked in networkScratchDirs for exit cleanup) or codexTmpBase()
       // so the path never leaks the repository name and is cleaned up on SIGINT/SIGTERM.
       const base = isolatedDir || codexTmpBase();
@@ -989,19 +1005,19 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
     args = r.argv(o);
     if (runner === 'codex' && !model) model = codexArgumentModel(extraArgs(runner, o));
     if(submissionConfig) {
-      // Keep the positional prompt last for Codex and OpenCode.
+      // Keep the positional prompt last for Codex and OpenCode (before `--` for OpenCode).
       const inject=[...submissionConfig.args];
       if(runner==='claude' && !full) {
         const existing=args.indexOf('--allowedTools'),added=inject.indexOf('--allowedTools');
         if(existing>=0 && added>=0){args[existing+1]=args[existing+1] ? `${args[existing+1]},${inject[added+1]}` : inject[added+1];inject.splice(added,2);}
       }
-      args.splice(runner==='codex' || runner==='opencode' ? args.length-1 : args.length,0,...inject);
+      args.splice(runner==='codex' ? args.length-1 : runner==='opencode' ? args.length-2 : args.length,0,...inject);
     }
     env = { ...process.env, ...(r.env ? r.env(o) : {}) };
     if(submissionConfig) {
       // OpenCode permissions must include both its established read tools and the new tools.
       if(runner==='opencode') {
-        const base=JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}'), added=JSON.parse(submissionConfig.env.OPENCODE_CONFIG_CONTENT);
+        const base=SUBMISSION_CONFIG.parseOpenCodeConfig(env.OPENCODE_CONFIG_CONTENT), added=JSON.parse(submissionConfig.env.OPENCODE_CONFIG_CONTENT);
         const permission={...base.agent?.['bug-scan-review']?.permission,...added.agent['bug-scan-review'].permission};
         Object.assign(env,submissionConfig.env,{OPENCODE_CONFIG_CONTENT:JSON.stringify({...base,mcp:added.mcp,agent:{...base.agent,'bug-scan-review':{...base.agent?.['bug-scan-review'],permission}}}),OPENCODE_PERMISSION:JSON.stringify(permission)});
       } else Object.assign(env,submissionConfig.env);
