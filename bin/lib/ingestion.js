@@ -568,7 +568,7 @@ const BRACE_LANG_EXT = new Set([...CHAR_LITERAL_EXT, ...JS_LANG_EXT, '.php', '.s
 const CONTAINER_KW_RE = /\b(?:namespace|class|struct|union|enum|interface|trait|impl|mod|module|package|extern\s+"[^"]*")\b/;
 const FUNC_CLOSING_PAREN_RE = /\)\s*(?:(?:const|volatile|noexcept(?:\((?:[^()]|\([^()]*\))*\))?|override|final|mutable|async|&&?|throws\b[^{]*|->[^{]*|requires\b[^{]*|where\b[^{]*)\s*)*$/;
 const CHAR_LIT_RE = /^'(?:[^'\\\r\n]|\\(?:x[0-9a-fA-F]{1,4}|u\{[0-9a-fA-F_]{1,6}\}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|.))'/;
-const JS_REGEX_PREFIX_RE = /(?:^|[(\[{},;:?=!&|^~*%<]|=>|(?<!\+)\+|(?<!-)-|(?<![.$#\w])(?:return|throw|case|in|of|typeof|void|delete|yield|await|else|do|new|default))\s*$/;
+const JS_REGEX_PREFIX_RE = /(?:^|[(\[{,;:?=!&|^~*%<]|=>|\}[ \t]*\n|(?<!\+)\+|(?<!-)-|(?<![.$#\w])(?:return|throw|case|in|of|typeof|void|delete|yield|await|else|do|new|default))\s*$/;
 
 function isJsRegexStart(codeTail) {
   if (codeTail.endsWith('<')) return false; // `</tag>` JSX closing tag in .js/.jsx/.ts/.tsx
@@ -616,7 +616,14 @@ function analyzeBraceBoundaries(lines, ext = '') {
   let headerBuf = '';
   let codeTail = ''; // recent non-comment code tokens for JS regex-vs-division disambiguation
   const pushCodeTail = (s) => {
-    codeTail += s;
+    if (!isJs) return;
+    if (s === '\n') {
+      if (codeTail && !codeTail.endsWith('\n')) codeTail += '\n';
+    } else if (/^\s+$/.test(s)) {
+      if (codeTail && !/\s$/.test(codeTail)) codeTail += ' ';
+    } else {
+      codeTail += s;
+    }
     if (codeTail.length > 120) codeTail = codeTail.slice(-64);
   };
   // Snapshot brace stack at C/C++ #if/#ifdef/#ifndef so imbalanced #ifdef/#else
@@ -798,7 +805,7 @@ function analyzeBraceBoundaries(lines, ext = '') {
       }
     }
     if (headerBuf.length && !headerBuf.endsWith(' ')) headerBuf += ' ';
-    if (codeTail && !/\s$/.test(codeTail)) pushCodeTail(' ');
+    if (!inMultiline()) pushCodeTail('\n');
     isCommentLine[i] = (!codeSeen && startsComment) ? 1 : 0;
     funcDepthAfter[i] = funcDepth;
     containerDepthAfter[i] = containerDepth;

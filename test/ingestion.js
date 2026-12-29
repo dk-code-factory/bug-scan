@@ -1176,10 +1176,10 @@ test('chunkFileByFunctions handles JS/TS nested template literals, regex literal
   for (let i = 0; i < 350; i++) reLines.push(`function post${i}(x) { return x + ${i}; } // ${'e'.repeat(50)}`);
   assertNoBlockSplit(reLines, 'sample.js', [{ start: afterReStart, end: afterReEnd }], 'JS regex backtick');
 
-  // 3) Direct boundary lexer assertions for each isolated edge case (non-vacuous)
-  const checkCleanDepth = (lines, ext, insideLine1Based, label) => {
+  // 3) Direct boundary lexer assertions for each isolated edge case (exact depth, non-vacuous)
+  const checkCleanDepth = (lines, ext, insideLine1Based, expectedDepth, label) => {
     const info = INGESTION.analyzeBraceBoundaries(lines, ext);
-    assert.ok(info.funcDepthAfter[insideLine1Based - 1] >= 1, `${label}: expected funcDepth>=1 at line ${insideLine1Based}, got ${info.funcDepthAfter[insideLine1Based - 1]}`);
+    assert.equal(info.funcDepthAfter[insideLine1Based - 1], expectedDepth, `${label}: expected funcDepth=${expectedDepth} at line ${insideLine1Based}, got ${info.funcDepthAfter[insideLine1Based - 1]}`);
     assert.equal(info.inBlockAfter[lines.length - 1], 0, `${label}: multiline state leaked at EOF`);
     assert.equal(info.funcDepthAfter[lines.length - 1], 0, `${label}: funcDepth leaked at EOF`);
   };
@@ -1197,15 +1197,17 @@ test('chunkFileByFunctions handles JS/TS nested template literals, regex literal
   }
 
   // Divisions & JSX that must NOT swallow `{` up to trailing `//`
-  checkCleanDepth(['function f(a, b) {', '  if (', '    a', '    / b > 1) { // div', '    return 1;', '  }', '}'], '.js', 4, 'multiline division');
-  checkCleanDepth(['function f(n) {', '  if (n++ / 2 > 1) { // postfix', '    return 1;', '  }', '}'], '.js', 2, 'postfix ++ division');
-  checkCleanDepth(['function f(m) {', '  if (m.in / 1000 > 1) { // prop', '    return 1;', '  }', '}'], '.js', 2, 'property .in division');
-  checkCleanDepth(['class C { #in = 2; f() {', '  if (this.#in / 2 > 1) { // priv', '    return 1;', '  }', '} }'], '.js', 2, 'private #in division');
-  checkCleanDepth(['function View(items) {', '  return <div><span>T</span>{items.map((x) => { // render', '    return x;', '  })}</div>;', '}'], '.js', 2, 'JSX </span> in .js');
-  checkCleanDepth(['function View(items) {', '  return <div>/{items.map((x) => { // render', '    return x;', '  })}</div>;', '}'], '.js', 2, 'JSX <div>/ in .js');
-  checkCleanDepth(['function View(items) {', '  return <div><span>T</span>{items.map((x) => { // render', '    return x;', '  })}</div>;', '}'], '.jsx', 2, 'JSX </span> in .jsx');
-  checkCleanDepth(['<?php', 'function f($a) {', '  ?><div><span>x</span><?php if ($a) { // ok', '    return $a;', '  }', '}'], '.php', 3, 'PHP closing tag');
-  checkCleanDepth(['.icon { background: url(/a.png); } /* note */', '.panel {', '  color: red;', '}'], '.css', 2, 'CSS url(/path)');
+  checkCleanDepth(['function f(a, b) {', '  if (', '    a', '    / b > 1) { // div', '    return 1;', '  }', '}'], '.js', 4, 2, 'multiline division');
+  checkCleanDepth(['function f(a, b) {', '  if (a', '                                        // indented comment 1', '                                        // indented comment 2', '    / b > 1) { // div after 80+ spaces', '    return 1;', '  }', '}'], '.js', 5, 2, 'multiline division after heavy indentation');
+  checkCleanDepth(['function f(n) {', '  if (n++ / 2 > 1) { // postfix', '    return 1;', '  }', '}'], '.js', 2, 2, 'postfix ++ division');
+  checkCleanDepth(['function f(m) {', '  if (m.in / 1000 > 1) { // prop', '    return 1;', '  }', '}'], '.js', 2, 2, 'property .in division');
+  checkCleanDepth(['class C { #in = 2; f() {', '  if (this.#in / 2 > 1) { // priv', '    return 1;', '  }', '} }'], '.js', 2, 2, 'private #in division');
+  checkCleanDepth(['function View(items) {', '  return <div><span>T</span>{items.map((x) => { // render', '    return x;', '  })}</div>;', '}'], '.js', 2, 3, 'JSX </span> in .js');
+  checkCleanDepth(['function View(items) {', '  return <div>/{items.map((x) => { // render', '    return x;', '  })}</div>;', '}'], '.js', 2, 3, 'JSX <div>/ in .js');
+  checkCleanDepth(['function View(a, b) {', '  return <div>{a}/{b && (', '    <span>x</span>', '  )}</div>;', '}'], '.jsx', 2, 2, 'JSX {a}/{b} in .jsx');
+  checkCleanDepth(['function View(items) {', '  return <div><span>T</span>{items.map((x) => { // render', '    return x;', '  })}</div>;', '}'], '.jsx', 2, 3, 'JSX </span> in .jsx');
+  checkCleanDepth(['<?php', 'function f($a) {', '  ?><div><span>x</span><?php if ($a) { // ok', '    return $a;', '  }', '}'], '.php', 3, 2, 'PHP closing tag');
+  checkCleanDepth(['.icon { background: url(/a.png); } /* note */', '.panel {', '  color: red;', '}'], '.css', 2, 1, 'CSS url(/path)');
 
   // 4) Go raw strings do not treat `${` as interpolation
   const go = makeBlocks(
