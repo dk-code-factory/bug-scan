@@ -21,6 +21,7 @@ const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const { DatabaseSync } = require('node:sqlite');
 const RN = require('./lib/runners');
+const { splitShellArgs } = require('./lib/shell-args');
 const PERF = require('./lib/performance');
 const limits = require('./lib/failure-limits');
 const automation = require('./lib/automation');
@@ -472,6 +473,9 @@ CREATE TABLE IF NOT EXISTS filing_attempts (
 `;
 
 let DB = null;
+function closeDbHandle(handle) {
+  try { handle?.close(); } catch (ignored) { /* already closed */ }
+}
 function db() {
   if (DB) return DB;
   const p = path.join(stateDir(), 'codescan.db');
@@ -489,12 +493,24 @@ function db() {
       }
     }
   } catch (e) {
+    closeDbHandle(DB);
     DB = null;
     if (process.env.CODEX_SANDBOX || process.env.CODEX_SANDBOX_NETWORK_DISABLED) {
       die(`cannot open ${p}: ${e.message} — the Codex sandbox blocks writes there: run bug-scan outside the sandbox (request escalation)`);
     }
     throw e;
   }
+  try {
+    migrateDb(DB);
+  } catch (e) {
+    closeDbHandle(DB);
+    DB = null;
+    throw e;
+  }
+  return DB;
+}
+
+function migrateDb(DB) {
   SUBMISSIONS.migrate(DB);
   DB.exec(`CREATE TABLE IF NOT EXISTS verification_outcomes(id INTEGER PRIMARY KEY,finding_id INTEGER NOT NULL,repository TEXT NOT NULL,commit_sha TEXT NOT NULL,payload_json TEXT NOT NULL,created TEXT NOT NULL);`);
   DB.exec(`CREATE TABLE IF NOT EXISTS verification_publications(
@@ -625,30 +641,46 @@ function db() {
   if (untyped.length) {
     const st = DB.prepare('UPDATE findings SET type=? WHERE id=? AND type IS NULL');
     DB.exec('BEGIN IMMEDIATE');
-    try { for (const r of untyped) st.run(typeFromCategory(r.category, r.title), r.id); DB.exec('COMMIT'); } catch (e) { DB.exec('ROLLBACK'); throw e; }
+    try { for (const r of untyped) st.run(typeFromCategory(r.category, r.title), r.id); DB.exec('COMMIT'); }
+    catch (e) { try { DB.exec('ROLLBACK'); } catch (ignored) { /* already rolled back */ } throw e; }
   }
   if (!process.env.BUGSCAN_HOME && process.env.BUGSCAN_READONLY_REPO !== '1') {
     DB.exec("INSERT OR IGNORE INTO config(key,value) SELECT '_spend_scoped_from', CAST(COALESCE(MAX(id),0)+1 AS TEXT) FROM scans");
   }
-  return DB;
 }
 
 let txDepth = 0;
-/** Run fn in one transaction; nested calls join the outer one (an error anywhere rolls all of it back). */
+let txSeq = 0;
+/** Run fn in one transaction; nested calls use a SAVEPOINT so caught inner errors roll back cleanly. */
 function tx(fn) {
   const d = db();
-  if (txDepth) { txDepth++; try { return fn(d); } finally { txDepth--; } }
+  if (txDepth) {
+    const sp = `bugscan_sp_${++txSeq}`;
+    d.exec(`SAVEPOINT ${sp}`);
+    txDepth++;
+    try {
+      const r = fn(d);
+      d.exec(`RELEASE SAVEPOINT ${sp}`);
+      return r;
+    } catch (e) {
+      try { d.exec(`ROLLBACK TO SAVEPOINT ${sp}`); } catch (ignored) { /* already rolled back */ }
+      try { d.exec(`RELEASE SAVEPOINT ${sp}`); } catch (ignored) { /* already released */ }
+      throw e;
+    } finally {
+      txDepth--;
+    }
+  }
   d.exec('BEGIN IMMEDIATE');
   txDepth = 1;
   try {
     const r = fn(d);
-    txDepth = 0;
     d.exec('COMMIT');
     return r;
   } catch (e) {
-    txDepth = 0;
     try { d.exec('ROLLBACK'); } catch (ignored) { /* already rolled back */ }
     throw e;
+  } finally {
+    txDepth = 0;
   }
 }
 
@@ -674,34 +706,54 @@ function defaultModelChoice(runner = preferredRunner()) {
   return { model, effort: cfgGet(scoped ? `default_effort:${runner}` : 'default_effort') };
 }
 
+function findProfileForRunner(ref, runner) {
+  const s = String(ref || '').trim();
+  const p = findProfile(s);
+  if (!p) return null;
+  if (!RN.REMOVED_RUNNERS.has(p.spec.runner) && (!runner || p.spec.runner === runner)) return { ref: s, p };
+  // If ref is an unpinned bare profile name whose latest version targets another runner,
+  // resolve to the latest version under that name matching this runner (preferring non-retired).
+  if (runner && p.name === s) {
+    const match = db().prepare('SELECT * FROM review_profiles WHERE name=? ORDER BY retired, version DESC')
+      .all(s).map(profileRow)
+      .find((x) => !RN.REMOVED_RUNNERS.has(x.spec.runner) && x.spec.runner === runner);
+    if (match) return { ref: profileLabel(match), p: match };
+  }
+  return null;
+}
+
 function defaultProfileRef() {
   const runner = preferredRunner();
   for (const ref of [runner && cfgGet(`default_profile:${runner}`), cfgGet('default_profile')]) {
-    const p = ref && findProfile(ref);
-    if (p && !RN.REMOVED_RUNNERS.has(p.spec.runner) && (!runner || p.spec.runner === runner)) return ref;
+    const found = ref && findProfileForRunner(ref, runner);
+    if (found) return found.ref;
   }
   return null;
 }
 
 /** Keep choices made before defaults were scoped when another host makes its first pick. */
 function preserveLegacyDefaults() {
-  const model = cfgGet('default_model');
-  const runner = model && RN.splitModel(model).runner;
-  if (runner && !RN.REMOVED_RUNNERS.has(runner) && !cfgGet(`default_model:${runner}`)) {
-    cfgSet(`default_model:${runner}`, model);
-    const effort = cfgGet('default_effort');
-    if (effort) cfgSet(`default_effort:${runner}`, effort);
-  }
-  const ref = cfgGet('default_profile');
-  const p = ref && findProfile(ref);
-  if (p && !RN.REMOVED_RUNNERS.has(p.spec.runner) && !cfgGet(`default_profile:${p.spec.runner}`)) cfgSet(`default_profile:${p.spec.runner}`, profileLabel(p));
+  tx(() => {
+    const model = cfgGet('default_model');
+    const runner = model && RN.splitModel(model).runner;
+    if (runner && !RN.REMOVED_RUNNERS.has(runner) && !cfgGet(`default_model:${runner}`)) {
+      cfgSet(`default_model:${runner}`, model);
+      const effort = cfgGet('default_effort');
+      if (effort) cfgSet(`default_effort:${runner}`, effort);
+    }
+    const ref = cfgGet('default_profile');
+    const p = ref && findProfile(ref);
+    if (p && !RN.REMOVED_RUNNERS.has(p.spec.runner) && !cfgGet(`default_profile:${p.spec.runner}`)) cfgSet(`default_profile:${p.spec.runner}`, profileLabel(p));
+  });
 }
 
 function setDefaultProfile(p, ref, pin = false) {
-  preserveLegacyDefaults();
-  cfgSet('default_profile', ref);
-  // Pin the version: another host can pick a new version under the same profile name.
-  cfgSet(`default_profile:${p.spec.runner}`, pin ? profileLabel(p) : ref);
+  tx(() => {
+    preserveLegacyDefaults();
+    cfgSet('default_profile', ref);
+    // Pin the version: another host can pick a new version under the same profile name.
+    cfgSet(`default_profile:${p.spec.runner}`, pin ? profileLabel(p) : ref);
+  });
 }
 
 function getScan(id) {
@@ -745,7 +797,7 @@ function resolvePrompt(name) {
   if (row) return row;
   const text = builtinPrompt(name);
   if (text === null) die(`unknown prompt '${name}' (see \`prompt list\`)`);
-  return upsertPrompt(name, text);
+  return { name, hash: sha1(text.trim(), 12), text };
 }
 /** Prompt from --prompt-file (saved to the library) or --prompt <name> (--profile kept as an alias for init/calibrate). */
 function promptFromFlags(f, fallbackName = 'default') {
@@ -855,7 +907,11 @@ function specFromFlags(f) {
   const cal = (effort && cfgGet(chunkKey(modelId(r.model), effort))) || cfgGet(chunkKey(modelId(r.model)));
   const effErr = RN.effortError(r.runner, effort, r.model);
   if (effErr) die(effErr);
-  if (f['chunk-kb'] !== undefined && !(Number(f['chunk-kb']) > 0)) die('--chunk-kb must be a positive number (KB)');
+  if (f['chunk-kb'] !== undefined && !(Number.isFinite(Number(f['chunk-kb'])) && Number(f['chunk-kb']) > 0)) die('--chunk-kb must be a positive finite number (KB)');
+  let runnerArgs;
+  try {
+    runnerArgs = f['runner-args'] !== undefined ? splitShellArgs(f['runner-args']) : RN.extraArgs(r.runner);
+  } catch (e) { die(e.message); }
   const spec = {
     v: 1,
     prompt: pr.text.trim(),
@@ -863,7 +919,7 @@ function specFromFlags(f) {
     model: modelId(r.model),
     // absent unless set, so profiles registered without it keep their hash
     effort: effort ? String(effort) : undefined,
-    runnerArgs: f['runner-args'] !== undefined ? String(f['runner-args']).split(/\s+/).filter(Boolean) : RN.extraArgs(r.runner),
+    runnerArgs,
     chunkKb: f['chunk-kb'] !== undefined ? Number(f['chunk-kb']) : cal ? Number(cal) : DEFAULT_CHUNK_KB,
     validationConcurrency: f['validation-concurrency'] !== undefined
       ? parseConcurrency(f['validation-concurrency'], 'validation-concurrency') : undefined,
@@ -872,11 +928,12 @@ function specFromFlags(f) {
     dismissedContext: !f['no-dismissed'],
   };
   if (f.type !== undefined || f.stage !== undefined) {
-    const type = f.type || 'bugs', stage = f.stage || 'scan';
+    const type = f.type || (pr.name === 'performance' && (!f.stage || f.stage === 'scan') ? 'perf' : 'bugs');
+    const stage = f.stage || 'scan';
     if (!['bugs','perf'].includes(type) || !(type === 'perf' ? ['scan','review','alternatives'] : ['scan','triage']).includes(stage)) die('invalid profile --type/--stage combination');
     spec.type = type; spec.stage = stage;
   }
-  if (f.type === 'perf' && (!f.stage || f.stage === 'scan') || f.type === undefined && pr.name === 'performance') {
+  if ((f.type === 'perf' || f.type === undefined && pr.name === 'performance') && (!f.stage || f.stage === 'scan')) {
     spec.performance = PERF.profileSnapshot(f.strategy);
     spec.planner = true;
   } else if (f.strategy) die('--strategy requires a performance scan profile');
@@ -947,9 +1004,11 @@ function pluginInfo() {
   const version = packageVersion();
   const top = spawnSync('git', ['-C', PLUGIN_ROOT, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
   let sha = null, dirty = null;
-  if (top.status === 0 && path.resolve(top.stdout.trim()) === PLUGIN_ROOT) {
-    sha = (spawnSync('git', ['-C', PLUGIN_ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout || '').trim() || null;
-    dirty = (spawnSync('git', ['-C', PLUGIN_ROOT, 'status', '--porcelain', '--', 'bin', 'agents', 'prompts', 'workflows'], { encoding: 'utf8' }).stdout || '').trim() !== '';
+  if (top.status === 0 && !top.error && path.resolve(top.stdout.trim()) === PLUGIN_ROOT) {
+    const head = spawnSync('git', ['-C', PLUGIN_ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
+    if (head.status === 0 && !head.error) sha = (head.stdout || '').trim() || null;
+    const st = spawnSync('git', ['-C', PLUGIN_ROOT, 'status', '--porcelain', '--', 'bin', 'agents', 'prompts', 'workflows'], { encoding: 'utf8' });
+    if (st.status === 0 && !st.error) dirty = (st.stdout || '').trim() !== '';
   }
   return { version, sha, dirty };
 }
@@ -983,9 +1042,19 @@ function scanRunner(scan, spec = scanSpec(scan), so = JSON.parse(scan.options_js
 /** Review-focus text a scan's reviewers get: the profile's frozen copy; calibration rounds use the prompt library. */
 function scanPromptText(scan) {
   const s = scanSpec(scan);
-  if (s && s.prompt) return s.prompt;
-  const r = db().prepare('SELECT text FROM profiles WHERE name=?').get(String(scan.profile_name).replace(/^legacy-/, ''));
-  return r ? r.text.trim() : '';
+  if (s?.prompt) return s.prompt;
+  if (s && !s.promptHash) return '';
+  const base = String(scan.profile_name).replace(/^legacy-/, '');
+  const rowText = db().prepare('SELECT text FROM profiles WHERE name=?').get(base)?.text;
+  const builtinText = builtinPrompt(base);
+  if (s) {
+    for (const text of [rowText, builtinText]) {
+      if (text && sha1(text.trim(), 12) === s.promptHash) return text.trim();
+    }
+    return '';
+  }
+  const text = rowText ?? builtinText;
+  return text ? text.trim() : '';
 }
 
 /**
@@ -1022,19 +1091,27 @@ function openScans() { return db().prepare("SELECT * FROM scans WHERE kind='scan
 function scanBrief(s) { return `${s.id}${s.label ? ` (${s.label})` : ''} ${s.profile_name} @ ${s.commit_sha.slice(0, 12)} [${s.status}]`; }
 
 /** A scan by id, label, or profile (bare name = that lineage, name@N/#id/hash = that version); latest match. */
-function scanByRef(ref, { open = false, done = false } = {}) {
+function scanByRef(ref, { open = false, done = false, allowDeleted = false, allowCal = false } = {}) {
   const d = db();
   const s = String(ref).trim();
+  const notFound = (msg) => { if (API_ACTIVE || SERVICE_ACTIVE) STAGES.fail('not_found', msg); die(msg); };
   const st = open ? " AND status IN ('active','stopped')" : '';
   const order = done ? "ORDER BY (status='done') DESC, id DESC" : 'ORDER BY id DESC';
-  if (/^\d+$/.test(s)) return getScan(s);
+  if (/^\d+$/.test(s)) {
+    const r = d.prepare('SELECT * FROM scans WHERE id=?').get(Number(s));
+    if (!r) notFound(`no scan ${s}`);
+    if (!allowCal && r.kind !== 'scan') notFound(`scan ${r.id} is a calibration round`);
+    if (!allowDeleted && r.status === 'deleted') notFound(`scan ${r.id} is deleted`);
+    if (open && !['active', 'stopped'].includes(r.status)) notFound(`scan ${r.id} is ${r.status}`);
+    return r;
+  }
   let r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND status!='deleted' AND label=?${st} ${order} LIMIT 1`).get(s);
   if (!r && !/[@#]/.test(s)) r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND status!='deleted' AND profile_name=?${st} ${order} LIMIT 1`).get(s);
   if (!r) {
     const p = findProfile(s);
     if (p) r = d.prepare(`SELECT * FROM scans WHERE kind='scan' AND status!='deleted' AND profile_id=?${st} ${order} LIMIT 1`).get(p.id);
   }
-  if (!r) die(`no ${open ? 'open ' : ''}scan matches '${s}' (scan id, label or profile)`);
+  if (!r) notFound(`no ${open ? 'open ' : ''}scan matches '${s}' (scan id, label or profile)`);
   return r;
 }
 
@@ -4333,9 +4410,9 @@ function loadFindings(f, { performanceFilters = false, defaultTriage = ['open', 
   const d = db();
   const where = [];
   const params = [];
-  const scanIds = (v) => (listFlag(v) || []).map((r) => scanByRef(r).id);
+  const scanIds = (v) => (listFlag(v) || []).map((r) => scanByRef(r, { allowDeleted: true }).id);
   const scanRefs = listFlag(f.scan);
-  const selectedScans = scanRefs ? scanRefs.map((r) => scanByRef(r).id) : null;
+  const selectedScans = scanRefs ? scanRefs.map((r) => scanByRef(r, { allowDeleted: true }).id) : null;
   const profileRefs = listFlag(f.profile);
   const selectedProfiles = profileRefs ? profileRefs.flatMap((ref) => !/[@#]/.test(ref) && d.prepare('SELECT 1 FROM review_profiles WHERE name=?').get(ref)
     ? d.prepare('SELECT id FROM review_profiles WHERE name=?').all(ref).map((p) => p.id) : [getProfile(ref).id]) : null;
@@ -4356,7 +4433,7 @@ function loadFindings(f, { performanceFilters = false, defaultTriage = ['open', 
   const cat = listFlag(f.category);
   if (cat) { where.push(`(${cat.map(() => `${observed('category')} LIKE ?`).join(' OR ')})`); params.push(...cat.map((c) => `%${c}%`)); }
   const typ = listFlag(f.type);
-  if (!typ && !f.ids && !(scanRefs && scanRefs.some((ref) => isPerf(scanByRef(ref))))) {
+  if (!typ && !f.ids && !(scanRefs && scanRefs.some((ref) => isPerf(scanByRef(ref, { allowDeleted: true }))))) {
     where.push(`NOT ${PERF_FINDING_SQL('findings')}`);
   }
   if (typ) {
@@ -4742,8 +4819,17 @@ function cmdProfile(a) {
   if (sub === 'register') {
     const name = validProfileName(ref);
     const { spec, chunkSource, promptSource } = specFromFlags(a.f);
-    preserveLegacyDefaults();
-    const { p, created } = registerSpec(name, spec, { promptSource, note: a.f.note || null });
+    let autoDefault = false;
+    const { p, created } = tx(() => {
+      preserveLegacyDefaults();
+      const res = registerSpec(name, spec, { promptSource, note: a.f.note || null });
+      if (!PERF.isPerformance(res.p.spec) && (!res.p.spec.stage || res.p.spec.stage === 'scan') && !cfgGet(`default_profile:${res.p.spec.runner}`)) {
+        if (!cfgGet('default_profile')) cfgSet('default_profile', name);
+        cfgSet(`default_profile:${res.p.spec.runner}`, name);
+        autoDefault = true;
+      }
+      return res;
+    });
     out(`${created ? 'registered' : 'unchanged, already registered as'} ${profileLabel(p)} #${p.id} ${p.hash}`);
     out(`  ${specModel(p.spec)} via ${p.spec.runner}${p.spec.runnerArgs && p.spec.runnerArgs.length ? ` (args: ${p.spec.runnerArgs.join(' ')})` : ''}; chunk ${p.spec.chunkKb}KB (${chunkSource}); ${scopeText(p.spec.scope)}; planner ${p.spec.planner ? 'on' : 'off'}; dismissed context ${p.spec.dismissedContext ? 'on' : 'off'}`);
     out(`  validation concurrency: ${validationConcurrencyText(p.spec)}`);
@@ -4754,11 +4840,7 @@ function cmdProfile(a) {
     }
     if (!RN.binOf(p.spec.runner || 'claude')) out(`  warning: the ${p.spec.runner} CLI is not on PATH here`);
     if (chunkSource.startsWith('default')) out(`  note: ${p.spec.model} has no chunk-size calibration in this repo (\`calibrate start --model ${p.spec.model}\`, then register again)`);
-    if (!PERF.isPerformance(p.spec) && (!p.spec.stage || p.spec.stage === 'scan') && !cfgGet(`default_profile:${p.spec.runner}`)) {
-      if (!cfgGet('default_profile')) cfgSet('default_profile', name);
-      cfgSet(`default_profile:${p.spec.runner}`, name);
-      out(`  default profile for ${p.spec.runner}: ${profileLabel(p)}`);
-    }
+    if (autoDefault) out(`  default profile for ${p.spec.runner}: ${profileLabel(p)}`);
     return;
   }
   if (sub === 'show') {
@@ -4909,7 +4991,7 @@ function cmdScans(a) {
   }
   const ref = a.pos[1];
   if (!ref) die(`usage: scans ${sub} <scan id|label|profile>`);
-  const s = scanByRef(ref);
+  const s = scanByRef(ref, { allowDeleted: sub === 'show' });
   if (sub === 'show') {
     const p = profileById(s.profile_id);
     const o = JSON.parse(s.options_json);
@@ -5818,7 +5900,7 @@ function cmdRender(a) {
   const f = { ...a.f, unreported: true, triage: tri, severity: listFlag(a.f.severity) || [`${minSev}+`] };
   delete f.out;
   const scanRefs = listFlag(f.scan);
-  const scan = scanRefs?.length===1 ? scanByRef(scanRefs[0]) : null;
+  const scan = scanRefs?.length===1 ? scanByRef(scanRefs[0], { allowDeleted: true }) : null;
   let rows = loadFindings(f,{project:r=>stages.displayFinding(r,scan?.id)});
   const hb = headBlobs();
   const stale = rows.filter((r) => hb.get(r.path) !== r.blob_sha);
@@ -6995,7 +7077,7 @@ function killRunner(task) {
 }
 
 async function cmdRun(a, acquire = null) {
-  let scan = a.pos[0] ? scanByRef(a.pos[0]) : pickScan(a.f);
+  let scan = a.pos[0] ? scanByRef(a.pos[0], { allowCal: true }) : pickScan(a.f);
   if (!scan) die('no active scan — `start`, `restart` or `continue` first');
   const spec = scanSpec(scan);
   if (a.f['discovery-only'] && !isPerf(scan)) die('--discovery-only requires a performance scan');

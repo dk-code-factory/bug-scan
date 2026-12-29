@@ -15,6 +15,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { envValue } = require('./identity');
+const { splitShellArgs } = require('./shell-args');
 const SUBMISSION_CONFIG = require('./submission-config');
 const submissionConfigs = new Set();
 function cleanupSubmission(config) {
@@ -93,7 +94,7 @@ function spawnSyncIn(cmd, args, opts = {}) {
 function extraArgs(name, o) {
   if (o && Array.isArray(o.extra)) return o.extra;
   const v = envValue(`${name.toUpperCase()}_ARGS`, process.env);
-  return v ? v.split(/\s+/).filter(Boolean) : [];
+  return v ? splitShellArgs(v) : [];
 }
 
 function jsonLines(s) {
