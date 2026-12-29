@@ -563,11 +563,21 @@ function listAll(db, { env = process.env, includeBuiltin = true } = {}) {
 
 const INDENT_LANG_EXT = new Set(['.py', '.pyi', '.rb', '.ex', '.exs', '.lua', '.coffee', '.nim', '.yaml', '.yml']);
 const CHAR_LITERAL_EXT = new Set(['.c', '.h', '.cc', '.cpp', '.cxx', '.hh', '.hpp', '.hxx', '.m', '.mm', '.rs', '.go', '.java', '.cs', '.kt', '.kts', '.swift', '.zig', '.d']);
-const BRACE_LANG_EXT = new Set([...CHAR_LITERAL_EXT, '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.php', '.scala', '.groovy', '.dart', '.sol', '.css', '.scss', '.less']);
+const JS_LANG_EXT = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx']);
+const JSX_LANG_EXT = new Set(['.jsx', '.tsx']);
+const BRACE_LANG_EXT = new Set([...CHAR_LITERAL_EXT, ...JS_LANG_EXT, '.php', '.scala', '.groovy', '.dart', '.sol', '.css', '.scss', '.less']);
 const CONTAINER_KW_RE = /\b(?:namespace|class|struct|union|enum|interface|trait|impl|mod|module|package|extern\s+"[^"]*")\b/;
 const FUNC_CLOSING_PAREN_RE = /\)\s*(?:(?:const|volatile|noexcept(?:\((?:[^()]|\([^()]*\))*\))?|override|final|mutable|async|&&?|throws\b[^{]*|->[^{]*|requires\b[^{]*|where\b[^{]*)\s*)*$/;
 const CHAR_LIT_RE = /^'(?:[^'\\\r\n]|\\(?:x[0-9a-fA-F]{1,4}|u\{[0-9a-fA-F_]{1,6}\}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|.))'/;
-const JS_REGEX_PREFIX_RE = /(?:^|[(\[{,;:?=!&|^~+\-*%<>]|\b(?:return|throw|case|in|of|typeof|void|delete|yield|await|else|do|new))\s*$/;
+const JS_REGEX_PREFIX_RE = /(?:^|[(\[{,;:?=!&|^~*%<]|=>|(?<!\+)\+|(?<!-)-|(?<![.$\w])(?:return|throw|case|in|of|typeof|void|delete|yield|await|else|do|new))\s*$/;
+const JS_NON_JSX_GT_RE = />\s*$/;
+
+function isJsRegexStart(raw, slashIdx, isJsx) {
+  const before = raw.slice(0, slashIdx);
+  if (!isJsx && JS_NON_JSX_GT_RE.test(before)) return true;
+  if (isJsx && before.endsWith('<')) return false; // `</tag>` JSX closing tag
+  return JS_REGEX_PREFIX_RE.test(before);
+}
 
 function scanJsRegexEnd(raw, startIdx) {
   let inClass = false;
@@ -598,24 +608,26 @@ function analyzeBraceBoundaries(lines, ext = '') {
   const inBlockAfter = new Uint8Array(n);
   const isCommentLine = new Uint8Array(n);
   const strictCharLit = CHAR_LITERAL_EXT.has(ext);
+  const isJs = JS_LANG_EXT.has(ext);
+  const isJsx = JSX_LANG_EXT.has(ext);
   let frameStack = []; // 'container' | 'block'
   let funcDepth = 0;
   let containerDepth = 0;
   let inBlockComment = false;
   let inBacktick = false; // multi-line JS/TS template literal or Go raw string
   const templateExprStack = []; // nested brace depth for each active JS/TS `${...}` interpolation
-  const supportsTemplateExpr = ext !== '.go' && !strictCharLit;
   let rawDelim = null; // C++ R"delim(...)delim" -> end token is `)${delim}"`
   let rustRawEnd = null; // Rust r#"..."# -> end token is `"${'#'.repeat(k)}`
   let headerBuf = '';
   // Snapshot brace stack at C/C++ #if/#ifdef/#ifndef so imbalanced #ifdef/#else
   // opening braces restore cleanly instead of drifting funcDepth for the rest of the file.
   const preprocStack = [];
+  const inMultiline = () => inBlockComment || inBacktick || templateExprStack.length > 0 || rawDelim !== null || rustRawEnd !== null;
 
   for (let i = 0; i < n; i++) {
     const raw = lines[i];
     const trimmed = raw.trim();
-    if (!inBlockComment && !inBacktick && !templateExprStack.length && rawDelim === null && rustRawEnd === null) {
+    if (!inMultiline()) {
       if (/^#\s*(?:if|ifdef|ifndef)\b/.test(trimmed)) {
         preprocStack.push({ frameStack: frameStack.slice(), funcDepth, containerDepth });
       } else if (/^#\s*(?:else|elif)\b/.test(trimmed) && preprocStack.length) {
@@ -659,7 +671,7 @@ function analyzeBraceBoundaries(lines, ext = '') {
       if (inBacktick) {
         if (ext !== '.go' && esc) { esc = false; continue; }
         if (ext !== '.go' && ch === '\\') { esc = true; continue; }
-        if (supportsTemplateExpr && ch === '$' && next === '{') {
+        if (isJs && ch === '$' && next === '{') {
           inBacktick = false;
           templateExprStack.push(0);
           j++;
@@ -676,15 +688,12 @@ function analyzeBraceBoundaries(lines, ext = '') {
       }
       if (ch === '/' && next === '/') break;
       if (ch === '/' && next === '*') { inBlockComment = true; j++; continue; }
-      if (supportsTemplateExpr && ch === '/' && next && next !== '/' && next !== '*') {
-        const before = raw.slice(0, j);
-        if (JS_REGEX_PREFIX_RE.test(before)) {
-          const reEnd = scanJsRegexEnd(raw, j);
-          if (reEnd > j) {
-            j = reEnd;
-            codeSeen = true;
-            continue;
-          }
+      if (isJs && ch === '/' && next && isJsRegexStart(raw, j, isJsx)) {
+        const reEnd = scanJsRegexEnd(raw, j);
+        if (reEnd > j) {
+          j = reEnd;
+          codeSeen = true;
+          continue;
         }
       }
       if (ch === 'R' && next === '"' && /(?:^|[^A-Za-z0-9_])(?:u8|[LuU])?$/.test(raw.slice(0, j))) {
@@ -789,7 +798,7 @@ function analyzeBraceBoundaries(lines, ext = '') {
     isCommentLine[i] = (!codeSeen && startsComment) ? 1 : 0;
     funcDepthAfter[i] = funcDepth;
     containerDepthAfter[i] = containerDepth;
-    inBlockAfter[i] = inBlockComment || inBacktick || templateExprStack.length > 0 || rawDelim !== null || rustRawEnd !== null ? 1 : 0;
+    inBlockAfter[i] = inMultiline() ? 1 : 0;
   }
 
   return { funcDepthAfter, containerDepthAfter, closedBrace, inBlockAfter, isCommentLine };
