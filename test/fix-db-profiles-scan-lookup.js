@@ -10,8 +10,8 @@ const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 
 const CLI = path.resolve(__dirname, '../bin/bug-scan.js');
-const { splitShellArgs } = require('../bin/lib/shell-args');
 const RN = require('../bin/lib/runners');
+const { splitShellArgs } = RN;
 
 function extractBlock(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker);

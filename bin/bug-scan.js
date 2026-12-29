@@ -21,7 +21,6 @@ const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const { DatabaseSync } = require('node:sqlite');
 const RN = require('./lib/runners');
-const { splitShellArgs } = require('./lib/shell-args');
 const PERF = require('./lib/performance');
 const limits = require('./lib/failure-limits');
 const automation = require('./lib/automation');
@@ -910,7 +909,7 @@ function specFromFlags(f) {
   if (f['chunk-kb'] !== undefined && !(Number.isFinite(Number(f['chunk-kb'])) && Number(f['chunk-kb']) > 0)) die('--chunk-kb must be a positive finite number (KB)');
   let runnerArgs;
   try {
-    runnerArgs = f['runner-args'] !== undefined ? splitShellArgs(f['runner-args']) : RN.extraArgs(r.runner);
+    runnerArgs = f['runner-args'] !== undefined ? RN.splitShellArgs(f['runner-args']) : RN.extraArgs(r.runner);
   } catch (e) { die(e.message); }
   const spec = {
     v: 1,
