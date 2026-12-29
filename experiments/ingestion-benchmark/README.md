@@ -126,14 +126,14 @@ against `src/core/memory.cc` isolating **chunking**, **tool access**, and **syst
 
 | Probe (`src/core/memory.cc`) | Tools | Chunked? | SysPrompt | Real / Total | Thinking tokens | Turns (Tools) | Wall time | Cost |
 |---|---|---|---|---:|---:|---:|---:|---:|
-| **`inline-sliced`** (4 × 1,000-line slices) | None | **Yes (4 slices)** | Stripped | **10/14** *(4 slice-boundary FPs in s4)* | 69,793 *(4 turns)* | 8 (0) | 637s seq (~299s par) | $3.86 |
+| **`inline-sliced`** (4 overlapping 1,000-line slices) | None | **Yes (4 slices)** | Stripped | **10/14** *(4 slice-boundary FPs in s4)* | 69,793 *(4 turns)* | 8 (0) | 637s seq (~299s par) | $3.86 |
 | **`path-only`** (rerun) | Yes | **Yes (5 `Read` chunks)** | Full | **8/8** *(orig: 10/10)* | 41,055 *(11 turns)* | 34 (19) | 440s | $3.92 |
 | **`inline-with-tools`** (rerun) | Yes | No (all 2,933L at once) | Full | **7/7** *(orig: 9/9)* | 41,098 *(5 turns)* | 10 (4) | 404s | $3.61 |
 | **`inline-notools-fullsys`** (control) | None | No | Full | **6/6** | 40,612 *(1 turn)* | 2 (0) | 367s | $2.51 |
 | **`inline-isolated`** (rerun) | None | No | Stripped | **5/5** *(orig: 5/5)* | 52,587 *(1 turn)* | 2 (0) | 461s | $2.94 |
 
 **Root cause:** `path-only` did **not** win because hiding code helps — it won because:
-1. Claude Code's `Read` tool forced Fable to ingest `memory.cc` in **five 430–700 line chunks**
+1. Claude Code's `Read` tool forced Fable to ingest `memory.cc` in **five 426–700 line chunks**
    (`1–700`, `700–1349`, `1349–1949`, `1949–2508`, `2508–2933`) with a dedicated thinking pass after
    each chunk, whereas monolithic inline dumped all 2,933 lines into one turn (where Fable burned
    41k–53k thinking tokens on a few bugs in the back half and reported **zero bugs in lines 1–1159**).
@@ -216,9 +216,9 @@ the file and external headers/callers) across all 5 models:
    On the exact same Codex CLI harness:
    - `gpt-6.3-astra` (med) had strong recall in Modes A/B and a steep recall drop in Modes C/D.
    - `gpt-6.2-sol` (high) stayed consistent across Modes A–D with **97.5% strict `REAL_BUG`
-     precision (79/81)** across all 8 runs, zero hygiene fluff, and Mode D matching or beating
-     Mode A in unique real bugs while uncovering deep allocator and TLS protocol defects missed by
-     every other run.
+     precision (79/81)** across all 8 runs, near-zero hygiene fluff (1 `REAL_MINOR` in 81 items),
+     and Mode D matching or beating Mode A in unique real bugs while uncovering deep allocator and
+     TLS protocol defects missed by every other run.
 
 5. **Harness transport and permission edge cases directly affect reliability.**
    - **`codex exec -`** accepts large prompts on stdin without Bash tool-output truncation, so
