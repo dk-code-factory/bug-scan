@@ -151,7 +151,7 @@ both **`func-chunks-no-tools`** (file path known, empty cwd, no tools, stripped 
 **`func-chunks-with-tools`** (focus on chunk lines `X-Y`, read-only tools allowed for the rest of
 the file and external headers/callers) across all 5 models:
 
-- **~24 KB chunks (4 chunks/file, 80 runs total):** `memory.cc` (2,933 lines: `1–705`, `706–1424`, `1425–2079`, `2080–2933`; `23.5–25.4 KB` / `23.0–24.8 KiB` each) and `tls_openssl.cc` (2,493 lines: `1–732`, `733–1386`, `1387–1893`, `1894–2493`; `20.6–29.9 KB` / `20.1–29.2 KiB` each). **80/80 succeeded**, 673 emitted findings blindly verified, **137 distinct real bugs** uncovered.
+- **~24 KB chunks (4 chunks/file, 80 runs total):** `memory.cc` (2,933 lines: `1–705`, `706–1424`, `1425–2079`, `2080–2933`; `23.6–25.4 KB` / `23.0–24.8 KiB` each) and `tls_openssl.cc` (2,493 lines: `1–732`, `733–1386`, `1387–1893`, `1894–2493`; `20.6–29.9 KB` / `20.1–29.2 KiB` each). **80/80 succeeded**, 673 emitted findings blindly verified, **137 distinct real bugs** uncovered.
 - **~48 KB chunks (2 chunks/file, 40 runs total):** `memory.cc` (`1–1468` 50.9 KB / 49.7 KiB, `1469–2933` 45.7 KB / 44.6 KiB) and `tls_openssl.cc` (`1–1283` 51.3 KB / 50.1 KiB, `1284–2493` 50.7 KB / 49.5 KiB). **38/40 succeeded** (2 `gpt-6.2-sol` `with-tools` chunks hit OpenAI's cyber filter twice in a row), 423 emitted findings blindly verified.
 
 ### Verified chunk-size curve (`unique_real / total` across `memory.cc` + `tls_openssl.cc`)
