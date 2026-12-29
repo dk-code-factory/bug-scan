@@ -570,8 +570,9 @@ const FUNC_CLOSING_PAREN_RE = /\)\s*(?:(?:const|volatile|noexcept(?:\((?:[^()]|\
 const CHAR_LIT_RE = /^'(?:[^'\\\r\n]|\\(?:x[0-9a-fA-F]{1,4}|u\{[0-9a-fA-F_]{1,6}\}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|.))'/;
 const JS_REGEX_PREFIX_RE = /(?:^|[(\[{,;:?=!&|^~*%<]|=>|\}[ \t]*\n|(?<!\+)\+|(?<!-)-|(?<![.$#\w])(?:return|throw|case|in|of|typeof|void|delete|yield|await|else|do|new|default))\s*$/;
 
-function isJsRegexStart(codeTail) {
+function isJsRegexStart(codeTail, next = '') {
   if (codeTail.endsWith('<')) return false; // `</tag>` JSX closing tag in .js/.jsx/.ts/.tsx
+  if (next === '>' && /\}[ \t]*\n\s*$/.test(codeTail)) return false; // multiline self-closing JSX `<C a={1}\n/>`
   return JS_REGEX_PREFIX_RE.test(codeTail);
 }
 
@@ -696,7 +697,7 @@ function analyzeBraceBoundaries(lines, ext = '') {
       }
       if (ch === '/' && next === '/') break;
       if (ch === '/' && next === '*') { inBlockComment = true; j++; continue; }
-      if (isJs && ch === '/' && next && isJsRegexStart(codeTail)) {
+      if (isJs && ch === '/' && next && isJsRegexStart(codeTail, next)) {
         const reEnd = scanJsRegexEnd(raw, j);
         if (reEnd > j) {
           j = reEnd;
@@ -805,7 +806,7 @@ function analyzeBraceBoundaries(lines, ext = '') {
       }
     }
     if (headerBuf.length && !headerBuf.endsWith(' ')) headerBuf += ' ';
-    if (!inMultiline()) pushCodeTail('\n');
+    if (!inBlockComment && !inBacktick) pushCodeTail('\n');
     isCommentLine[i] = (!codeSeen && startsComment) ? 1 : 0;
     funcDepthAfter[i] = funcDepth;
     containerDepthAfter[i] = containerDepth;

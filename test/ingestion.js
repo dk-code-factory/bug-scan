@@ -1190,6 +1190,7 @@ test('chunkFileByFunctions handles JS/TS nested template literals, regex literal
     ['export default regex', ['export default /[`\'"{}]/g;', 'function f() {', '  return 1;', '}']],
     ['regex after multiline block comment', ['function f(s) {', '  return /*', '    strip', '  */ /[`\'"]/g.test(s);', '}']],
     ['regex after string containing /*', ['function f(s) {', '  const a = "/*"; return /* c */ /[`\'"]/g.test(s);', '}']],
+    ['multiline ${...} regex after } and unindented return', ['const s = `${(() => {', 'if (ok) { f(); }', '/[`\'"]/g.test(x);', 'x', 'return /[`\'"]/g.test(x);', '})()}`;']],
   ]) {
     const info = INGESTION.analyzeBraceBoundaries(lines, '.js');
     assert.equal(info.inBlockAfter[lines.length - 1], 0, `${label}: backtick/block state leaked at EOF`);
@@ -1205,6 +1206,7 @@ test('chunkFileByFunctions handles JS/TS nested template literals, regex literal
   checkCleanDepth(['function View(items) {', '  return <div><span>T</span>{items.map((x) => { // render', '    return x;', '  })}</div>;', '}'], '.js', 2, 3, 'JSX </span> in .js');
   checkCleanDepth(['function View(items) {', '  return <div>/{items.map((x) => { // render', '    return x;', '  })}</div>;', '}'], '.js', 2, 3, 'JSX <div>/ in .js');
   checkCleanDepth(['function View(a, b) {', '  return <div>{a}/{b && (', '    <span>x</span>', '  )}</div>;', '}'], '.jsx', 2, 2, 'JSX {a}/{b} in .jsx');
+  checkCleanDepth(['function View(items) {', '  return <div><Icon', '    size={16}', '  />{items.map((x) => { // render', '    return x;', '  })}</div>;', '}'], '.jsx', 4, 3, 'multiline self-closing JSX /> after }');
   checkCleanDepth(['function View(items) {', '  return <div><span>T</span>{items.map((x) => { // render', '    return x;', '  })}</div>;', '}'], '.jsx', 2, 3, 'JSX </span> in .jsx');
   checkCleanDepth(['<?php', 'function f($a) {', '  ?><div><span>x</span><?php if ($a) { // ok', '    return $a;', '  }', '}'], '.php', 3, 2, 'PHP closing tag');
   checkCleanDepth(['.icon { background: url(/a.png); } /* note */', '.panel {', '  color: red;', '}'], '.css', 2, 1, 'CSS url(/path)');
