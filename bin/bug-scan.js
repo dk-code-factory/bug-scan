@@ -618,7 +618,8 @@ function preferredRunner() {
 function defaultModelChoice(runner = preferredRunner()) {
   const scoped = runner && cfgGet(`default_model:${runner}`);
   const model = scoped || cfgGet('default_model');
-  if (!model || (runner && RN.splitModel(model).runner !== runner)) return { model: null, effort: null };
+  const modelRunner = model && RN.splitModel(model).runner;
+  if (!model || RN.REMOVED_RUNNERS.has(modelRunner) || (runner && modelRunner !== runner)) return { model: null, effort: null };
   return { model, effort: cfgGet(scoped ? `default_effort:${runner}` : 'default_effort') };
 }
 
@@ -626,7 +627,7 @@ function defaultProfileRef() {
   const runner = preferredRunner();
   for (const ref of [runner && cfgGet(`default_profile:${runner}`), cfgGet('default_profile')]) {
     const p = ref && findProfile(ref);
-    if (p && (!runner || p.spec.runner === runner)) return ref;
+    if (p && !RN.REMOVED_RUNNERS.has(p.spec.runner) && (!runner || p.spec.runner === runner)) return ref;
   }
   return null;
 }
@@ -635,14 +636,14 @@ function defaultProfileRef() {
 function preserveLegacyDefaults() {
   const model = cfgGet('default_model');
   const runner = model && RN.splitModel(model).runner;
-  if (runner && !cfgGet(`default_model:${runner}`)) {
+  if (runner && !RN.REMOVED_RUNNERS.has(runner) && !cfgGet(`default_model:${runner}`)) {
     cfgSet(`default_model:${runner}`, model);
     const effort = cfgGet('default_effort');
     if (effort) cfgSet(`default_effort:${runner}`, effort);
   }
   const ref = cfgGet('default_profile');
   const p = ref && findProfile(ref);
-  if (p && !cfgGet(`default_profile:${p.spec.runner}`)) cfgSet(`default_profile:${p.spec.runner}`, profileLabel(p));
+  if (p && !RN.REMOVED_RUNNERS.has(p.spec.runner) && !cfgGet(`default_profile:${p.spec.runner}`)) cfgSet(`default_profile:${p.spec.runner}`, profileLabel(p));
 }
 
 function setDefaultProfile(p, ref, pin = false) {
@@ -3296,6 +3297,7 @@ function cmdInit(a) {
     const cals = initCals(initId);
     if (!cals.length) die(`no init ${initId}`);
     if (!cals[0].init_opts) die(`init ${initId} predates staged init — \`calibrate next <id>\` per model, or \`init start\` again`);
+    for (const c of cals.filter((x) => x.status === 'running')) assertModelSupported(c.model);
     const { run, notes, waiting = [] } = initNext(initId);
     for (const n of notes) out(n);
     if (run.length) {
@@ -3489,6 +3491,7 @@ function advanceCalibration(cal, last) {
   const d = db();
   if (cal.init_opts) die(`calibration ${cal.id} is a candidate of init ${cal.init_id} — \`init next ${cal.init_id}\``);
   if (cal.status !== 'running') { out(`DONE chunk_kb=${cal.result_kb} (${cal.status})`); return; }
+  assertModelSupported(cal.model);
   if (last && last.status !== 'done') {
     if (hasClaimedChunks(last.id)) { out(`WAIT calibration ${cal.id}: reviewers still hold chunks in scan ${last.id}`); return; }
     // round did not finish (agents failed): retry the rest of it once, then give up on it
@@ -3736,7 +3739,7 @@ const PRICE_MAX = [10, 50, 0.1];
 const VENDOR_OF = [['claude-', 'anthropic'], ['gpt-', 'openai'], ['o3', 'openai'], ['o4', 'openai'], ['codex', 'openai'], ['gemini-', 'google']];
 
 /** Bare model name (no runner, no provider/ prefix) of a stored model id. */
-function bareModel(m) { return String(RN.splitModel(m).model || '').replace(/^gemini:/, '').replace(/^.*\//, ''); }
+function bareModel(m) { return String(RN.splitModel(m).model || '').replace(/^.*\//, ''); }
 function rowPrice(row, at = Date.now()) {
   let p = row[1];
   for (const ch of row.slice(2)) if (at >= Date.parse(ch[0])) p = ch[1];
@@ -6930,6 +6933,7 @@ async function cmdCalibrateRun(a) {
   if (!cal) die('no running calibration — `calibrate start --model <m>` first');
   if (cal.init_opts) die(`calibration ${cal.id} is a candidate of init ${cal.init_id} — \`init run ${cal.init_id}\``);
   if (cal.status !== 'running') die(`calibration ${cal.id} is ${cal.status}`);
+  assertModelSupported(cal.model);
   costs.ensure(cal.init_id ? `init-${cal.init_id}` : `calibration-${cal.id}`, cal.init_id ? 'benchmark' : 'calibration', { flag:a.f['threshold-usd'], start:!a.f.detach });
   const lanes = a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : 10;
   const ownerKey = `calibration_runner:${cal.id}`;
@@ -6955,9 +6959,9 @@ async function cmdInitRun(a) {
   const all = initId ? initCals(initId) : [];
   const cals = all.filter((c) => c.status === 'running');
   if (!cals.length) die(initId ? `init ${initId} has nothing running — \`init report\`` : 'no init yet — `init start`');
+  for (const c of cals) assertModelSupported(c.model);
   costs.ensure(`init-${initId}`, 'benchmark', { flag:a.f['threshold-usd'], start:!a.f.detach });
   const lanes = a.f.concurrency !== undefined ? parseConcurrency(a.f.concurrency) : 12;
-  for (const c of cals) assertModelSupported(c.model);
   const missing = [...new Set(cals.map((c) => RN.splitModel(c.model).runner).filter((r) => !RN.binOf(r)))];
   if (missing.length) die(`not on PATH: ${missing.join(', ')} — install them or start init without those models`);
   const ownerKey = `init_runner:${initId}`;

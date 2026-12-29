@@ -4056,6 +4056,7 @@ test('reviewLanes tolerates Codex Daybreak failures below 30% and stops cleanly 
 });
 
 test('removed gemini CLI runner is rejected cleanly without rerouting to claude while legacy gemini: pricing replays accurately', async (t) => {
+  assert.deepEqual(RN.splitModel('gemini:gemini-3.1-pro-preview'), { runner: 'gemini', model: 'gemini-3.1-pro-preview' });
   assert.throws(() => RN.resolve({ flagRunner: 'gemini' }), /runner 'gemini' has been removed.*agy:/);
   assert.throws(() => RN.resolve({ flagModel: 'gemini:gemini-3.1-pro-preview' }), /runner 'gemini' has been removed.*agy:/);
   assert.throws(() => RN.resolve({ storedRunner: 'gemini', storedModel: 'gemini:gemini-3.1-pro-preview' }), /runner 'gemini' has been removed.*agy:/);
@@ -4074,12 +4075,37 @@ test('removed gemini CLI runner is rejected cleanly without rerouting to claude 
     assert.notEqual(r.status, 0, args.join(' '));
     assert.match(r.stderr + r.stdout, /runner 'gemini' has been removed/);
   }
-  // Legacy stored gemini profile and scan must fail explicitly rather than rerouting to claude.
+  // Legacy stored gemini profile, default_model, calibrations, and init fail explicitly without poisoning claude.
   f.profile('leg');
   f.exec("UPDATE review_profiles SET spec_json=json_set(spec_json,'$.runner','gemini','$.model','gemini:gemini-3.1-pro-preview') WHERE name='leg'");
   const startRes = f.cmd(['start', '--profile', 'leg']);
   assert.notEqual(startRes.status, 0);
   assert.match(startRes.stderr + startRes.stdout, /runner 'gemini' has been removed/);
+
+  f.exec("INSERT OR REPLACE INTO config VALUES('default_model','gemini:gemini-3.1-pro-preview')");
+  const runnersOut = f.run(['runners'], undefined, { CLAUDECODE: '1' });
+  assert.doesNotMatch(runnersOut, /gemini:gemini-3\.1-pro-preview/);
+  assert.equal(f.sql("SELECT value FROM config WHERE key='default_model:claude'").length, 0);
+
+  // Stored running gemini calibration & init fail before advancing or detaching.
+  f.run(['calibrate', 'start', '--model', 'opus', '--medium', '8', '--sample-kb', '200']);
+  const calId = f.sql("SELECT id FROM calibrations WHERE init_opts IS NULL ORDER BY id DESC LIMIT 1")[0]?.id;
+  if (calId) {
+    f.exec(`UPDATE calibrations SET model='gemini:gemini-3.1-pro-preview', status='running' WHERE id=${calId}`);
+    for (const args of [['calibrate', 'next', calId], ['calibrate', 'run', calId, '--detach']]) {
+      const r = f.cmd(args);
+      assert.notEqual(r.status, 0, args.join(' '));
+      assert.match(r.stderr + r.stdout, /runner 'gemini' has been removed/);
+    }
+  }
+  f.run(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8']);
+  const initId = f.sql('SELECT MAX(init_id) id FROM calibrations')[0].id;
+  f.exec(`UPDATE calibrations SET model='gemini:gemini-3.1-pro-preview', status='running' WHERE init_id=${initId}`);
+  for (const args of [['init', 'next', initId], ['init', 'run', initId, '--detach']]) {
+    const r = f.cmd(args);
+    assert.notEqual(r.status, 0, args.join(' '));
+    assert.match(r.stderr + r.stdout, /runner 'gemini' has been removed/);
+  }
 
   // Legacy gemini:<model> cost replay prices using Google Gemini rates (not PRICE_MAX).
   const src = fs.readFileSync(CLI, 'utf8');

@@ -355,7 +355,8 @@ function splitModel(id) {
   if (!id) return { runner: null, model: null };
   const s = String(id);
   const i = s.indexOf(':');
-  if (i > 0 && RUNNERS[s.slice(0, i)]) return { runner: s.slice(0, i), model: s.slice(i + 1) || null };
+  const prefix = i > 0 ? s.slice(0, i) : null;
+  if (prefix && (RUNNERS[prefix] || REMOVED_RUNNERS.has(prefix))) return { runner: prefix, model: s.slice(i + 1) || null };
   return { runner: 'claude', model: s };
 }
 /** Stored model id: claude models stay bare (existing configs), others carry their runner. */
