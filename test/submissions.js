@@ -416,6 +416,67 @@ test('map tool schema permits correcting only unresolved files and application c
   const corrected=f.submit(s,{b:{value:'corrected'}});assert.equal(corrected.accepted,true);
   assert.deepEqual(f.service.status(s.id).tasks.map(r=>r.attempts),[1,2]);
 });
+test('map format switches schema and prompt to [{taskId,result}] for dot-prefixed or special file paths while accepting both shapes',async t=>{
+  assert.equal(S.isSafeMapKey('src/net/buf.c'),true);
+  assert.equal(S.isSafeMapKey('dist/systemd/foo.service.d/bar.conf'),true);
+  for(const unsafe of ['.github/workflows/ci.yaml','pkg/.eslintrc.json','src/big.c#0','dir with space/a.js','app/[id]/page.tsx','__proto__','constructor','toString'])
+    assert.equal(S.isSafeMapKey(unsafe),false,unsafe);
+  assert.equal(S.canonical({b:1,a:undefined,c:[1,undefined,2]}),JSON.stringify({b:1,c:[1,null,2]}));
+
+  const f=fixture(t),paths=['.github/workflows/ci.yaml','.github/workflows/release.yaml'];
+  const s=f.open(paths.map(p=>({...f.task(p),schema:{type:'object',required:['value'],properties:{value:{type:'string'},unused:undefined}}})),'map');
+  const schema=f.service.request(s.id,s.token,'describe').tools[0].inputSchema.properties.result;
+  assert.equal(schema.type,'array');
+  assert.deepEqual(schema.items.properties.taskId,{type:'string',enum:paths});
+  assert.deepEqual(schema.items.properties.result,{type:'object',required:['value'],properties:{value:{type:'string'},unused:undefined}});
+  assert.deepEqual(schema.items.required,['taskId','result']);
+  assert.equal(schema.items.additionalProperties,false);
+
+  // Reject malformed entry shapes (null, primitive, missing fields, extra fields) and duplicate/unassigned taskIds cleanly.
+  assert.equal(f.submit(s,[null]).error.code,'invalid_request');
+  assert.equal(f.submit(s,['str']).error.code,'invalid_request');
+  assert.equal(f.submit(s,[{value:'missing-task-id'}]).error.code,'invalid_request');
+  assert.equal(f.submit(s,[{taskId:paths[0],result:{value:'ok'},extra:true}]).error.code,'invalid_request');
+  const sErr=f.open(paths.map(p=>f.task(p)),'map');
+  const unassigned=f.submit(sErr,[{taskId:'".github/workflows/ci.yaml"',result:{value:'quoted'}}]);
+  assert.equal(unassigned.error.code,'wrong_task');
+  assert.match(unassigned.error.explanation,/unassigned files:/);
+  const dup=f.submit(sErr,[{taskId:paths[0],result:{value:'a'}},{taskId:paths[0],result:{value:'b'}}]);
+  assert.equal(dup.error.code,'wrong_task');
+  assert.match(dup.error.explanation,/duplicate files:/);
+
+  // Empty array marks unresolved tasks missing_task and increments attempts.
+  const sEmpty=f.open(paths.map(p=>f.task(p)),'map');
+  const emptyRes=f.submit(sEmpty,[]);
+  assert.equal(emptyRes.accepted,false);
+  assert.deepEqual(emptyRes.unresolved,paths);
+  assert.equal(emptyRes.outcomes[0].error.code,'missing_task');
+  assert.equal(emptyRes.outcomes[0].error.location,'result');
+
+  // Partial entry-array submission + sibling correction works end to end and tracks attempt counts.
+  const s2=f.open(paths.map(p=>f.task(p)),'map');
+  const partial=f.submit(s2,[{taskId:paths[0],result:{value:'ok'}}]);
+  assert.equal(partial.accepted,false);
+  assert.deepEqual(partial.unresolved,[paths[1]]);
+  const done=f.submit(s2,[{taskId:paths[1],result:{value:'fixed'}}]);
+  assert.equal(done.accepted,true);
+  assert.deepEqual(f.service.status(s2.id).tasks.map(r=>r.attempts),[1,2]);
+  assert.equal(f.d.prepare('SELECT COUNT(*) n FROM results').get().n,2);
+
+  // Backward compatibility: plain map object keyed by path is still accepted.
+  const s3=f.open([f.task('.github/workflows/check-upstream.yaml')],'map');
+  assert.equal(f.submit(s3,{'.github/workflows/check-upstream.yaml':{value:'legacy-map'}}).accepted,true);
+
+  // Prompt instructions match the schema choice for safe vs unsafe map keys.
+  const seen=[];
+  const agentCall=agentCallHarness({d:f.d,service:f.service,getScan:()=>({id:1,commit_sha:'base',status:'active'}),
+    perf:{sourceDirectory:()=>os.tmpdir()},limitReason:()=>null,
+    runner:{runAgent:async({prompt})=>{seen.push(prompt);return {ok:true,exit:0,text:''};}}});
+  await agentCall({ctx:{runner:'agy',scanId:1},prompt:'review',kind:'review',submission:{tasks:[f.task('src/a.js')],format:'map'}});
+  await agentCall({ctx:{runner:'agy',scanId:1},prompt:'review',kind:'review',submission:{tasks:[f.task('.github/workflows/ci.yaml')],format:'map'}});
+  assert.match(seen[0],/Submit an object keyed by assigned file paths/);
+  assert.match(seen[1],/Submit an array of \{taskId,result\} where each taskId is an assigned file key/);
+});
 
 test('malformed requests persist exact per-task exhaustion diagnostics and ignore accepted siblings',t=>{
   for(const partial of [false,true]) {

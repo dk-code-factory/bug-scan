@@ -2,6 +2,9 @@
 
 Analysis workers use the `bug_scan_submission` stdio MCP server. `submit_result({result})`
 validates and persists the payload; `submission_status()` reads receipts and unresolved tasks.
+For multi-file `map` review sessions, chunks containing dot-prefixed, sliced (`path#N`), or
+other non-identifier-safe keys advertise an entry-array schema `[{taskId, result}]` while
+continuing to accept plain `{[path]: findings}` objects for backward compatibility.
 Combined assessments also expose `report_progress({phase:"alternatives"})`. Progress cannot
 complete a task or change its verdict. Final prose and runner exit status do not record results.
 
