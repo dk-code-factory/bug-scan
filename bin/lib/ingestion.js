@@ -564,23 +564,15 @@ function listAll(db, { env = process.env, includeBuiltin = true } = {}) {
 const INDENT_LANG_EXT = new Set(['.py', '.pyi', '.rb', '.ex', '.exs', '.lua', '.coffee', '.nim', '.yaml', '.yml']);
 const CHAR_LITERAL_EXT = new Set(['.c', '.h', '.cc', '.cpp', '.cxx', '.hh', '.hpp', '.hxx', '.m', '.mm', '.rs', '.go', '.java', '.cs', '.kt', '.kts', '.swift', '.zig', '.d']);
 const JS_LANG_EXT = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx']);
-const JSX_LANG_EXT = new Set(['.jsx', '.tsx']);
 const BRACE_LANG_EXT = new Set([...CHAR_LITERAL_EXT, ...JS_LANG_EXT, '.php', '.scala', '.groovy', '.dart', '.sol', '.css', '.scss', '.less']);
 const CONTAINER_KW_RE = /\b(?:namespace|class|struct|union|enum|interface|trait|impl|mod|module|package|extern\s+"[^"]*")\b/;
 const FUNC_CLOSING_PAREN_RE = /\)\s*(?:(?:const|volatile|noexcept(?:\((?:[^()]|\([^()]*\))*\))?|override|final|mutable|async|&&?|throws\b[^{]*|->[^{]*|requires\b[^{]*|where\b[^{]*)\s*)*$/;
 const CHAR_LIT_RE = /^'(?:[^'\\\r\n]|\\(?:x[0-9a-fA-F]{1,4}|u\{[0-9a-fA-F_]{1,6}\}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|.))'/;
-const JS_REGEX_PREFIX_RE = /(?:^|[(\[{,;:?=!&|^~*%<]|=>|(?<!\+)\+|(?<!-)-|(?<![.$#\w])(?:return|throw|case|in|of|typeof|void|delete|yield|await|else|do|new|default))\s*$/;
-const JS_NON_JSX_GT_RE = />\s*$/;
+const JS_REGEX_PREFIX_RE = /(?:^|[(\[{},;:?=!&|^~*%<]|=>|(?<!\+)\+|(?<!-)-|(?<![.$#\w])(?:return|throw|case|in|of|typeof|void|delete|yield|await|else|do|new|default))\s*$/;
 
-function isJsRegexStart(raw, slashIdx, isJsx, prevCodeTail = '') {
-  let before = raw.slice(0, slashIdx).replace(/\/\*[\s\S]*?\*\//g, ' ');
-  if (/^\s*$/.test(before)) {
-    if (!prevCodeTail) return true;
-    before = prevCodeTail;
-  }
-  if (before.endsWith('<')) return false; // `</tag>` JSX closing tag in .js/.jsx/.ts/.tsx
-  if (!isJsx && JS_NON_JSX_GT_RE.test(before)) return true;
-  return JS_REGEX_PREFIX_RE.test(before);
+function isJsRegexStart(codeTail) {
+  if (codeTail.endsWith('<')) return false; // `</tag>` JSX closing tag in .js/.jsx/.ts/.tsx
+  return JS_REGEX_PREFIX_RE.test(codeTail);
 }
 
 function scanJsRegexEnd(raw, startIdx) {
@@ -613,7 +605,6 @@ function analyzeBraceBoundaries(lines, ext = '') {
   const isCommentLine = new Uint8Array(n);
   const strictCharLit = CHAR_LITERAL_EXT.has(ext);
   const isJs = JS_LANG_EXT.has(ext);
-  const isJsx = JSX_LANG_EXT.has(ext);
   let frameStack = []; // 'container' | 'block'
   let funcDepth = 0;
   let containerDepth = 0;
@@ -623,7 +614,11 @@ function analyzeBraceBoundaries(lines, ext = '') {
   let rawDelim = null; // C++ R"delim(...)delim" -> end token is `)${delim}"`
   let rustRawEnd = null; // Rust r#"..."# -> end token is `"${'#'.repeat(k)}`
   let headerBuf = '';
-  let prevCodeTail = '';
+  let codeTail = ''; // recent non-comment code tokens for JS regex-vs-division disambiguation
+  const pushCodeTail = (s) => {
+    codeTail += s;
+    if (codeTail.length > 120) codeTail = codeTail.slice(-64);
+  };
   // Snapshot brace stack at C/C++ #if/#ifdef/#ifndef so imbalanced #ifdef/#else
   // opening braces restore cleanly instead of drifting funcDepth for the rest of the file.
   const preprocStack = [];
@@ -647,7 +642,6 @@ function analyzeBraceBoundaries(lines, ext = '') {
     }
     const startsComment = inBlockComment || trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*');
     let codeSeen = false;
-    let lineCodeTail = '';
     let inStr = null; // '"' | "'" (single-line)
     let esc = false;
 
@@ -671,7 +665,7 @@ function analyzeBraceBoundaries(lines, ext = '') {
         continue;
       }
       if (inBlockComment) {
-        if (ch === '*' && next === '/') { inBlockComment = false; j++; }
+        if (ch === '*' && next === '/') { inBlockComment = false; j++; if (codeTail && !/\s$/.test(codeTail)) pushCodeTail(' '); }
         continue;
       }
       if (inBacktick) {
@@ -680,26 +674,27 @@ function analyzeBraceBoundaries(lines, ext = '') {
         if (isJs && ch === '$' && next === '{') {
           inBacktick = false;
           templateExprStack.push(0);
+          pushCodeTail(' {');
           j++;
           continue;
         }
-        if (ch === '`') inBacktick = false;
+        if (ch === '`') { inBacktick = false; pushCodeTail(' s'); }
         continue;
       }
       if (inStr) {
         if (esc) { esc = false; continue; }
         if (ch === '\\') { esc = true; continue; }
-        if (ch === inStr) inStr = null;
+        if (ch === inStr) { inStr = null; pushCodeTail(' s'); }
         continue;
       }
       if (ch === '/' && next === '/') break;
       if (ch === '/' && next === '*') { inBlockComment = true; j++; continue; }
-      if (isJs && ch === '/' && next && isJsRegexStart(raw, j, isJsx, prevCodeTail)) {
+      if (isJs && ch === '/' && next && isJsRegexStart(codeTail)) {
         const reEnd = scanJsRegexEnd(raw, j);
         if (reEnd > j) {
           j = reEnd;
           codeSeen = true;
-          lineCodeTail += ' /re/';
+          pushCodeTail(' r');
           continue;
         }
       }
@@ -761,8 +756,7 @@ function analyzeBraceBoundaries(lines, ext = '') {
         continue;
       }
       if (!/\s/.test(ch)) codeSeen = true;
-      lineCodeTail += ch;
-      if (lineCodeTail.length > 120) lineCodeTail = lineCodeTail.slice(-80);
+      pushCodeTail(ch);
 
       if (ch === '{') {
         if (templateExprStack.length) {
@@ -804,10 +798,7 @@ function analyzeBraceBoundaries(lines, ext = '') {
       }
     }
     if (headerBuf.length && !headerBuf.endsWith(' ')) headerBuf += ' ';
-    if (codeSeen && !inMultiline()) {
-      const trimmedTail = lineCodeTail.trimEnd();
-      if (trimmedTail) prevCodeTail = trimmedTail.slice(-64);
-    }
+    if (codeTail && !/\s$/.test(codeTail)) pushCodeTail(' ');
     isCommentLine[i] = (!codeSeen && startsComment) ? 1 : 0;
     funcDepthAfter[i] = funcDepth;
     containerDepthAfter[i] = containerDepth;
@@ -1396,6 +1387,7 @@ module.exports = {
   parsePlace,
   parseChunkSplitError,
   parseBenchmarkFindings,
+  analyzeBraceBoundaries,
   chunkFileByFunctions,
   clusterTrialFindings,
   applyTruthVerdicts,
