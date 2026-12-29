@@ -659,6 +659,26 @@ The medium default (40KB) comes from a calibration of claude-opus-5-5 on gocql (
 the driver's Go code): 80KB → 0.46, 40KB → 0.71, 20KB → 0.56. Calibration cost there: 29 agents,
 ~1.3M subagent tokens, ~3.5 minutes.
 
+## Ingestion benchmark
+
+How code is delivered to a reviewer — inline text vs. file path, isolated directory vs. repository
+working directory, whole-file vs. function-boundary chunks, and single-turn reading vs. multi-turn
+tool inspection — strongly affects both recall and false-positive rate, especially on large files
+that exceed the 24KB `INLINE_MAX_CHARS` threshold. See
+[experiments/ingestion-benchmark/README.md](experiments/ingestion-benchmark/README.md) for the
+benchmark protocol and verified `REAL_BUG / total` results across 5 models and 3 harnesses: `codex`
+(`gpt-6.3-astra`, `gpt-6.2-sol`), `agy` (`gemini-helium-high`), and `claude` (`claude-opus-5-6`,
+`claude-fable-5-2`), including the 120-run 24 KB vs. 48 KB function-boundary chunking scaling study
+where 24 KB chunks won 10/10 `(model × tool-mode)` pairs.
+
+Key takeaway: ingestion behavior varies sharply across both **harnesses** (e.g. shell-based `sed`
+skimming vs. native paginated `read_file`, stdin vs. argv limits, headless permission handling) and
+**models** (e.g. whether multi-turn repo inspection triggers aggressive top-N output pruning or
+keeps high recall). At the ingestion/discovery stage, the number of false positives does not play a
+significant role because downstream independent triage filters them out — what matters is how many
+real findings the reviewer can uncover. **Every new model and/or CLI harness needs an ingestion
+assessment** before choosing its default delivery strategy in `bug-scan`.
+
 Tests: `test/cli-e2e.sh` (no LLM; simulated reviewers, fake `gh`) and `test/runners-e2e.sh` (every runner,
 with `test/fake-runners/fake-agent.js` standing in for each agent CLI).
 
