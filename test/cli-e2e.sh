@@ -72,7 +72,7 @@ has "$o" 'NEXT {' && has "$o" 'profile=base@1' && ok start || bad "start: $o"
 st=$(B files)
 has "$st" 'excluded	vendor/v.c' && has "$st" 'excluded	tests/test_x.py' && ! has "$st" untracked && ok classification || bad classification
 big=$(B sql "select count(*) || ' ' || max(json_array_length(items_json)) from chunks where scan_id=1 and state='pending' and items_json like '%src/store/big.c%'" | tail -1)
-[ "$big" = "1 1" ] && ! has "$(B sql "select items_json from chunks where scan_id=1" )" '"slice"' && ok whole-file-own-chunk || bad "whole-file-own-chunk: $big"
+has "$(B sql "select items_json from chunks where scan_id=1" )" '"slice"' && [ "$(echo "$big" | awk '{print $2}')" = "1" ] && ok whole-file-own-chunk || bad "whole-file-own-chunk: $big"
 check "start refuses when open" bash -c "! node '$HERE/bin/bug-scan.js' start"
 
 # --- planner apply
@@ -310,7 +310,7 @@ fresh; B restart --profile net40 --force >/dev/null; sid=$(sidof)
 o=$(B claim --inline "$sid"); c=$(sed -n 's/^CHUNK \([0-9]*\).*/\1/p' <<<"$o")
 has "$o" '=== src/net/buf.c' && grep -qP '^\s+1\t' <<<"$o" && ok claim-inline || bad "claim-inline: $o"
 fresh; B restart --profile big40 --force >/dev/null; sid2=$(sidof)
-o2=$(B claim --inline "$sid2"); has "$o2" 'in ONE turn' && has "$o2" "Read $W/repo/src/store/big.c offset=1001 limit=1000" && ok claim-large-lists-files || bad "claim-large-lists-files: $(head -c 400 <<<"$o2")"
+o2=$(B claim --inline "$sid2"); has "$o2" '=== src/store/big.c' && has "$o2" 'Target file:' && ok claim-large-lists-files || bad "claim-large-lists-files: $(head -c 400 <<<"$o2")"
 fresh; B restart --profile net40 --force >/dev/null; sid=$(sidof)
 o=$(B claim --inline "$sid"); c=$(sed -n 's/^CHUNK \([0-9]*\).*/\1/p' <<<"$o")
 v=$(B submit "$sid" "$c" <<<'{"src/nope.c": []}' 2>&1); has "$v" 'not in chunk' && ok batch-rejects-unknown || bad "batch-rejects-unknown: $v"

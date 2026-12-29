@@ -34,6 +34,7 @@ const SCHEMAS = require('./lib/submission-schemas');
 const DISCOVERY = require('./lib/discovery-checklist');
 const DUPLICATES = require('./lib/discovery-duplicates');
 const MEMO = require('./lib/memo');
+const INGESTION = require('./lib/ingestion');
 let SERVICE_ACTIVE = false;
 const DIAGNOSTICS = require('./lib/diagnostics');
 function packageVersion() {
@@ -118,9 +119,10 @@ const FILE_STATES = ['pending', 'in_progress', 'partial', 'reviewed', 'excluded'
 const MAX_CODE_BYTES = 512 * 1024;
 const STDOUT_ROWS = 50;
 const RATE_LIMIT_MAX_AGE_MIN = 15;
-// Chunk size for a model that has not been calibrated on this repo. Picked by running the
-// calibration below on real code (see README "Chunk size"); calibration starts from it.
-const DEFAULT_CHUNK_KB = 40;
+// Default chunk size (KB) for uncalibrated models and function-boundary chunking.
+// Verified across 5 models × 3 harnesses on Seastar: 24KB beat 48KB on 10/10 (model × tool-mode)
+// pairs and was faster in parallel wall time (see README "Ingestion assessment" / "Chunk size").
+const DEFAULT_CHUNK_KB = 24;
 const MIN_CHUNK_KB = 8;
 const CAL_SAMPLE_KB = 200;
 const CAL_DELTA = 0.15;
@@ -326,9 +328,9 @@ function pathMatcher(spec) {
 const BOOL_FLAGS = new Set(['fallback', 'reclaim', 'close', 'no-dismissed', 'all-versions', 'retired', 'include-tests', 'force', 'no-plan', 'replan', 'now', 'all',
   'partial', 'latest', 'stale', 'no-stale', 'reported', 'unreported', 'primary-only', 'new',
   'ambiguous', 'dry-run', 'json', 'help', 'include-reported', 'include-stale', 'gone', 'include-gone', 'reset-scope', 'inline', 'rules', 'recheck',
-  'all-ready', 'rerun', 'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'full', 'uninstall', 'user', 'auto', 'list-other', 'matrix', 'allow-unsearched', 'reassess', 'no-preflight']);
+  'all-ready', 'rerun', 'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'full', 'uninstall', 'user', 'auto', 'list-other', 'matrix', 'allow-unsearched', 'reassess', 'no-preflight', 'require-ingestion', 'verify', 'no-verify']);
 const MULTI_FLAGS = new Set(['include', 'exclude', 'only', 'force-path', 'path', 'severity',
-  'category', 'triage', 'confirmation', 'sort', 'label', 'jira']);
+  'category', 'triage', 'confirmation', 'sort', 'label', 'jira', 'files', 'modes']);
 
 function parseArgs(argv, command) {
   const pos = [];
@@ -341,7 +343,7 @@ function parseArgs(argv, command) {
       let val;
       const eq = name.indexOf('=');
       if (eq >= 0) { val = name.slice(eq + 1); name = name.slice(0, eq); }
-      if (BOOL_FLAGS.has(name) || name === 'project' && ['install','uninstall'].includes(command) || name === 'group' && command === 'job' || name === 'repo' && ['cost-config','config'].includes(command)) { f[name] = val === undefined ? true : val !== 'false'; continue; }
+      if (BOOL_FLAGS.has(name) || name === 'project' && ['install','uninstall'].includes(command) || name === 'group' && command === 'job' || name === 'repo' && ['cost-config','config','ingestion'].includes(command)) { f[name] = val === undefined ? true : val !== 'false'; continue; }
       if (val === undefined) {
         if (i + 1 >= argv.length) die(`--${name} needs a value`);
         val = argv[++i];
@@ -549,6 +551,7 @@ function db() {
   if(DB.prepare(`SELECT 1 FROM submission_sessions WHERE scan_id IS NULL AND ${recoveredScan} IS NOT NULL LIMIT 1`).get())
     DB.exec(`UPDATE submission_sessions SET scan_id=${recoveredScan} WHERE scan_id IS NULL AND ${recoveredScan} IS NOT NULL`);
   DIAGNOSTICS.migrate(DB);
+  INGESTION.migrate(DB);
   addCols('scans', [['profile_id', 'INTEGER'], ['label', 'TEXT'], ['run_json', 'TEXT']]);
   addCols('findings', [['sync_triage', 'TEXT'], ['manual_duplicate_of', 'INTEGER']]);
   DB.exec(`CREATE TRIGGER IF NOT EXISTS findings_clear_duplicate AFTER UPDATE OF triage ON findings
@@ -864,6 +867,20 @@ function optsFromProfile(p, f, base = {}) {
     die('--incremental-from must be same-profile or any-profile');
   }
   if (PERF.isPerformance(s) && o.incrementalFrom !== 'same-profile') die('performance reviews require matching profile and discovery context; any-profile reuse is unavailable');
+  const ingFlag = f.ingestion !== undefined
+    ? f.ingestion
+    : (base.ingestion?.explicit ? (base.ingestion.chunkKb ? `${base.ingestion.method}@${base.ingestion.chunkKb}kb` : base.ingestion.method) : undefined);
+  const ing = INGESTION.resolve(db, { runner: o.runner, model: o.model, effort: s.effort || null, flag: ingFlag });
+  o.ingestion = {
+    method: ing.method,
+    ...(ing.chunkKb ? { chunkKb: ing.chunkKb } : {}),
+    source: ing.source,
+    assessed: ing.assessed,
+    assessment_required: ing.assessment_required,
+    key: ing.key,
+    advisory: ing.advisory,
+    ...(ing.explicit ? { explicit: true } : {}),
+  };
   return o;
 }
 
@@ -1258,26 +1275,58 @@ function requeueClaims(scanId, keepClaimedSince, replay = false) {
       } else if (!c.wasVoid) discard.run(c.id);
     }
   }
-  const reset = d.prepare("UPDATE files SET state='pending', slices_done='[]' WHERE scan_id=? AND path=?");
-  for (const f of d.prepare("SELECT path FROM files WHERE scan_id=? AND state IN ('in_progress','partial')").all(scanId)) {
-    if (!replay && !keptPaths.has(f.path)) reset.run(scanId, f.path);
+  const resetInProgress = d.prepare("UPDATE files SET state=CASE WHEN slices_done='[]' THEN 'pending' ELSE 'partial' END WHERE scan_id=? AND path=?");
+  for (const f of d.prepare("SELECT path, state FROM files WHERE scan_id=? AND state IN ('in_progress','partial')").all(scanId)) {
+    if (!replay && !keptPaths.has(f.path) && f.state === 'in_progress') resetInProgress.run(scanId, f.path);
   }
   return { keptClaims: kept.length, keptPaths, retained };
 }
 
 function pack(scan, { keepClaimedSince = null } = {}) {
   const opts = JSON.parse(scan.options_json);
+  const scanRunner = opts.runner || (opts.model ? RN.splitModel(opts.model).runner : null);
+  const ingMethod = opts.ingestion?.method || 'default';
+  const effMethod = (!isPerf(scan) && scan.kind === 'scan') ? INGESTION.effectiveMethod(ingMethod, scanRunner) : ingMethod;
+  const useFuncChunks = !isPerf(scan) && scan.kind === 'scan' && INGESTION.CHUNKED_METHODS.has(effMethod);
+  const funcChunkKb = Math.max(MIN_CHUNK_KB, Number((opts.ingestion?.assessed || opts.ingestion?.explicit) ? (opts.ingestion?.chunkKb || opts.chunkKb || INGESTION.DEFAULT_FUNC_CHUNK_KB) : (opts.chunkKb || opts.ingestion?.chunkKb || INGESTION.DEFAULT_FUNC_CHUNK_KB)));
   const budget = Math.max(MIN_CHUNK_KB, Number(opts.chunkKb || DEFAULT_CHUNK_KB)) * 1024;
+  const funcBudget = funcChunkKb * 1024;
   const plan = scan.plan_json ? JSON.parse(scan.plan_json) : null;
   if (isPerf(scan) && perf.state(scan.id)?.discovery_state !== 'done') return { chunks: 0, files: 0, bytes: 0, keptClaims: 0 };
   const d = db();
   const { keptClaims, keptPaths, retained } = requeueClaims(scan.id, keepClaimedSince);
   const files = d.prepare("SELECT * FROM files WHERE scan_id=? AND state IN ('pending','partial') ORDER BY path").all(scan.id)
     .filter((f) => !keptPaths.has(f.path));
-  // a file is never split (older state may carry slice bookkeeping; drop it)
-  const setSlices = d.prepare('UPDATE files SET slices_json=? WHERE scan_id=? AND path=?');
-  for (const f of files) if (f.slices_json) setSlices.run(null, scan.id, f.path);
-  const chunks = packPlan(files, budget, plan);
+  const setSlicesReset = d.prepare("UPDATE files SET slices_json=?, slices_done='[]', state='pending' WHERE scan_id=? AND path=?");
+  const wholeFiles = [];
+  const funcChunks = [];
+  const splitThreshold = Math.round(funcBudget * 1.35);
+  for (const f of files) {
+    if (useFuncChunks && f.bytes > splitThreshold) {
+      const split = INGESTION.chunkFileByFunctions(blobLines(f.blob_sha), { chunkKb: funcChunkKb, filePath: f.path });
+      if (split.length > 1) {
+        const metaJson = JSON.stringify(split.map((c) => ({ start: c.start, end: c.end, bytes: c.bytes })));
+        const unchanged = f.slices_json === metaJson;
+        if (!unchanged) setSlicesReset.run(metaJson, scan.id, f.path);
+        const done = unchanged ? new Set(JSON.parse(f.slices_done || '[]')) : new Set();
+        for (const c of split) {
+          if (done.has(c.index)) continue;
+          funcChunks.push({
+            unit: f.unit,
+            items: [{ path: f.path, slice: c.index, start: c.start, end: c.end, bytes: c.bytes }],
+            bytes: c.bytes,
+          });
+        }
+        continue;
+      }
+    }
+    if (f.slices_json || f.state === 'partial') setSlicesReset.run(null, scan.id, f.path);
+    wholeFiles.push(f);
+  }
+  const unitMeta = new Map((plan && plan.units || []).map((u) => [u.name, u]));
+  const prio = (u) => (unitMeta.get(u) && Number(unitMeta.get(u).priority)) || 0;
+  const chunks = [...funcChunks, ...packPlan(wholeFiles, budget, plan)]
+    .sort((a, b) => prio(b.unit) - prio(a.unit));
   const ins = d.prepare("INSERT INTO chunks(scan_id,ord,unit,items_json,bytes,state) VALUES(?,?,?,?,?,'pending')");
   chunks.forEach((c, i) => ins.run(scan.id, i, c.unit, JSON.stringify(c.items), c.bytes));
   const queuedPaths = new Set([...files.map((f) => f.path), ...retained.flatMap((c) => c.items.map((it) => it.path))]);
@@ -1795,6 +1844,7 @@ function cmdRepeat(a) {
   opts.incrementalFrom = so.incrementalFrom || 'same-profile';
   opts.repeatOf = src.id;
   if (so.operatingMemo) opts.operatingMemo = so.operatingMemo;
+  if (a.f.ingestion === undefined && so.ingestion) opts.ingestion = so.ingestion;
   const commit = !a.f.commit || a.f.commit === 'same' ? src.commit_sha : git(['rev-parse', a.f.commit]).trim();
   const label = (listFlag(a.f.label) || [])[0] || null;
   const srcRun = src.run_json ? JSON.parse(src.run_json) : null;
@@ -2153,6 +2203,7 @@ function renderClaim(a, { scan, c, items }, codex) {
     }
   }
   if (dismissedText) emitL(dismissedText);
+  const claimIngestion = INGESTION.parseMethod(a.f.ingestion || so.ingestion?.method || 'default');
   if (a.f.rules) {
     // the default agent (fallback when the plugin agent type is not loaded) has no reviewer instructions;
     // a headless runner agent (--reply) gets the variant that answers instead of submitting. A registered
@@ -2160,6 +2211,13 @@ function renderClaim(a, { scan, c, items }, codex) {
     const frozen = spec && spec.reviewer ? (a.f.reply ? spec.reviewer.reply : spec.reviewer.agent) : null;
     let text = frozen || pluginText(a.f.reply ? 'prompts/reviewer.md' : 'agents/reviewer.md');
     if (text && codex && !performance) text = text.replace(/,\s*type\s*\(one of the[\s\S]*?fixed types[^)]*\)/i, '');
+    if (text && INGESTION.NO_TOOLS_METHODS.has(claimIngestion)) {
+      text = text
+        .replace(/Look up other code with[\s\S]*?never run bug-scan commands\./i,
+          'Analyze only the provided code; do not run shell commands or inspect external files. Do not drop plausible defects solely because external callers or headers are omitted — downstream triage verifies cross-file context.')
+        .replace(/drop what you cannot confirm\./i,
+          'report concrete defects visible in the provided code (downstream triage verifies cross-file contracts).');
+    }
     if (text) { emitL('== REVIEWER INSTRUCTIONS =='); emitL(text); }
   }
   renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emitL, codex, performance });
@@ -2193,17 +2251,44 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
       emitL(typeAndCategory);
     };
     const texts = items.map((it) => {
-      const lines = catBlob(blobs.get(it.path)).split('\n');
-      if (lines[lines.length - 1] === '') lines.pop();
-      return { it, lines };
+      const all = catBlob(blobs.get(it.path)).split('\n');
+      if (all[all.length - 1] === '') all.pop();
+      const start = it.start || 1;
+      const end = it.end ? Math.min(it.end, all.length) : all.length;
+      const lines = (it.slice !== undefined && it.start && it.end) ? all.slice(start - 1, end) : all;
+      return { it, lines, start: (it.slice !== undefined && it.start) ? start : 1, end: (it.slice !== undefined && it.end) ? end : all.length, total: all.length };
     });
-    const numbered = texts.map(({ it, lines }) => `=== ${it.path} (${lines.length} lines)\n` +
-      lines.map((l, i) => `${String(i + 1).padStart(6)}\t${l}`).join('\n')).join('\n');
+    const scanOpts = JSON.parse(scan.options_json || '{}');
+    const scanRunner = scanOpts.runner || (scanOpts.model ? RN.splitModel(scanOpts.model).runner : null);
+    const rawIngestionMethod = INGESTION.parseMethod(a.f.ingestion || scanOpts.ingestion?.method || 'default');
+    const ingestionMethod = (!performance && scan.kind === 'scan') ? INGESTION.effectiveMethod(rawIngestionMethod, scanRunner) : rawIngestionMethod;
+    const hidePath = INGESTION.HIDE_PATH_METHODS.has(ingestionMethod);
+    const hasSplitChunk = texts.some(({ it, start, end, total }) => it.slice !== undefined && (start > 1 || end < total));
+    const numbered = texts.map(({ it, lines, start, end, total }) => {
+      const hdr = it.slice !== undefined && it.start && it.end
+        ? `=== ${hidePath ? 'CODE' : it.path} (lines ${start}-${end} of ${total})`
+        : `=== ${hidePath ? 'CODE' : it.path} (${lines.length} lines)`;
+      return `${hdr}\n` + lines.map((l, i) => `${String(start + i).padStart(6)}\t${l}`).join('\n');
+    }).join('\n');
+    const forceInline = INGESTION.INLINE_METHODS.has(ingestionMethod);
     // Bash results over ~30KB are cut off and saved to a file the agent must page through, which
-    // costs turns; inline only what fits, otherwise hand over paths for parallel Read calls.
-    if (numbered.length + dismissedText.length <= INLINE_MAX_CHARS) {
+    // costs turns; inline only what fits in default mode, or follow the assessed ingestion mode.
+    if (forceInline || (numbered.length + dismissedText.length <= INLINE_MAX_CHARS)) {
       emitL('== CODE TO REVIEW (scanned commit; numbers are real file lines) ==');
+      if (ingestionMethod === 'inline-with-tools' || ingestionMethod === 'func-chunks-with-tools') {
+        for (const { it } of texts) emitL(`Target file: ${path.join(repoRoot(), it.path)}`);
+      }
+      if (hasSplitChunk && INGESTION.CHUNKED_METHODS.has(ingestionMethod)) {
+        emitL(INGESTION.CHUNK_SPLIT_ERROR_INSTRUCTION);
+      }
       emitL(numbered);
+      if (ingestionMethod === 'inline-with-tools' || ingestionMethod === 'func-chunks-with-tools') {
+        emitL(`== INGESTION MODE: ${ingestionMethod} ==`);
+        emitL('The provided target code is already shown above — do NOT re-read, cat, head, tail, or sed it. Use read-only tools ONLY to inspect external files (headers, callers, definitions) or other parts of the file outside the shown range.');
+      } else if (INGESTION.NO_TOOLS_METHODS.has(ingestionMethod)) {
+        emitL(`== INGESTION MODE: ${ingestionMethod} ==`);
+        emitL('Analyze ONLY the code provided above. Do not run shell commands or inspect external files; use only the required submission tool if configured.');
+      }
     } else {
       emitL('== FILES TO REVIEW — issue ALL these Read calls in ONE turn (parallel); use the offset/limit shown ==');
       for (const { it, lines } of texts) {
@@ -4760,6 +4845,7 @@ function cmdScans(a) {
     out(`commit: ${s.commit_sha}`);
     const rt = [o.lanes ? `lanes ${o.lanes}` : null, o.maxUsd ? `max $${o.maxUsd}` : null, o.max5hPct ? `max 5h ${o.max5hPct}%` : null, o.force ? 'forced (ledger ignored)' : null,
       !o.force ? `incremental from ${o.incrementalFrom || 'same-profile'}` : null,
+      o.ingestion ? `ingestion ${o.ingestion.method} (${o.ingestion.source}${o.ingestion.assessed ? '' : ', unassessed'})` : null,
       o.forcePath ? `forced paths ${[].concat(o.forcePath).join(',')}` : null, o.repeatOf ? `repeat of scan ${o.repeatOf}` : null,
       o.planFrom ? `plan from scan ${o.planFrom}${o.planAdopted ? '' : ' (not adopted yet)'}` : null].filter(Boolean);
     if (rt.length) out(`run-time: ${rt.join('; ')}`);
@@ -6497,7 +6583,8 @@ async function agentCall({ ctx, prompt, kind, unit, full = false, submission = n
   let r;
   try {
     const sourceDirectories=[...(ctx.sourceDirectories || [])];
-    if (RN.needsSourceMirror(ctx.runner) && ctx.scanId) sourceDirectories.push(path.resolve(perf.sourceDirectory(getScan(ctx.scanId))));
+    const reviewIngestion = kind === 'review' ? (ctx.ingestion || null) : null;
+    if (RN.needsSourceMirror(ctx.runner) && ctx.scanId && !INGESTION.ISOLATED_METHODS.has(reviewIngestion)) sourceDirectories.push(path.resolve(perf.sourceDirectory(getScan(ctx.scanId))));
     if(submission) {
       const scan=ctx.scanId ? getScan(ctx.scanId) : null;
       const endpoint=await submissions.listen();
@@ -6532,7 +6619,7 @@ Do not finish until accepted or attempts are exhausted. If required tools fail t
     };
     const admit = () => {
       const error=admissionError(); if(error) return {error};
-      const pending = RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, extra: ctx.extra,
+      const pending = RN.runAgent({ runner: ctx.runner, model: ctx.model ? RN.splitModel(ctx.model).model : null, effort: ctx.effort, prompt, cwd: repoRoot(), full, network: !!ctx.network, ingestion: reviewIngestion, extra: ctx.extra,
         mountCodexRepo: ctx.runner !== 'codex' || !isOwnedRepo(),
         sourceDirectories,
         tmpDir: path.join(stateDir(), 'prompts'), onSpawn: (p) => { pid = p; }, onOutput: ctx.onOutput, submission:submissionSession,
@@ -6610,7 +6697,28 @@ async function askAndSubmit({ ctx, prompt, kind, unit, submitArgs, produce = nul
     tasks=ids.map((id)=>({id,schema:{type:'object'},submit:(payload)=>submitCommand([...submitArgs,'--partial'],[payload])}));
   }
   const r=await agentCall({ctx,prompt,kind,unit,submission:{owner,tasks,format}});
-  if(!r.ok) return {ok:false,error:r.error,text:r.text,stderrTail:r.stderrTail,invalidReply:!!r.submission,exhausted:r.submission?.tasks.some((t)=>!t.accepted && t.attempts>=3),daybreak:isCodexDaybreakFailure(ctx.runner, r)};
+  if(!r.ok) {
+    const splitErr = submitArgs[0] === 'submit' ? INGESTION.parseChunkSplitError(r.text) : null;
+    let chunkSplitError = null;
+    if (splitErr) {
+      const chunk = db().prepare('SELECT items_json FROM chunks WHERE id=?').get(Number(unit));
+      const firstIt = JSON.parse(chunk?.items_json || '[]').find((it) => it.slice !== undefined) || JSON.parse(chunk?.items_json || '[]')[0];
+      const fileRow = firstIt && db().prepare('SELECT blob_sha FROM files WHERE scan_id=? AND path=?').get(ctx.scanId, firstIt.path);
+      const scanOpts = JSON.parse(getScan(ctx.scanId)?.options_json || '{}');
+      chunkSplitError = {
+        file: firstIt?.path || 'unknown',
+        ext: path.extname(firstIt?.path || '') || '(none)',
+        start: firstIt?.start || 1,
+        end: firstIt?.end || (fileRow ? blobLines(fileRow.blob_sha).length : 0),
+        totalLines: fileRow ? blobLines(fileRow.blob_sha).length : 0,
+        chunkKb: Number(scanOpts.ingestion?.chunkKb || scanOpts.chunkKb || INGESTION.DEFAULT_FUNC_CHUNK_KB),
+        mode: ctx.ingestion || 'default',
+        boundary: splitErr.boundary,
+        reason: splitErr.reason,
+      };
+    }
+    return {ok:false,error:r.error,text:r.text,stderrTail:r.stderrTail,invalidReply:!!r.submission,exhausted:r.submission?.tasks.some((t)=>!t.accepted && t.attempts>=3),daybreak:isCodexDaybreakFailure(ctx.runner, r),...(chunkSplitError?{errorCode:'chunk_split_mid_function',chunkSplitError}:{})};
+  }
   const json=format==='map'?Object.fromEntries(r.submitted.map((t)=>[t.taskId,t.result.payload])):r.submitted.flatMap((t)=>t.result.payload);
   return {ok:true,json,out:r.submitted.map((t)=>t.result.output).join('\n')};
 }
@@ -6670,7 +6778,7 @@ async function reviewLanes(scanId, ctx, lanes, flags) {
   const config = limits.resolve(db,flags);
   const limit = config['max-consecutive-failures'].value;
   const daybreakPct = config['daybreak-max-pct'].value;
-  const res = { chunks: 0, findings: 0, failed: 0, daybreak: 0, daybreakStopped: false, daybreakStopReason: null };
+  const res = { chunks: 0, findings: 0, failed: 0, daybreak: 0, daybreakStopped: false, daybreakStopReason: null, chunkSplitError: null, chunkSplitStopped: false };
   const at = costs.parent({ ...ctx, scanId }, 'review');
   costs.ensure(at.operation, at.stage);
   const initialPending = pendingChunks(scanId);
@@ -6679,7 +6787,12 @@ async function reviewLanes(scanId, ctx, lanes, flags) {
   log(`reviewing ${initialPending} chunk(s) in ${lanes} lane(s)`);
   const attempts = new Map();
   let started = 0;
-  const c0 = { ...ctx, scanId };
+  const scanRow = getScan(scanId);
+  const scanIngestion = JSON.parse(scanRow.options_json || '{}').ingestion?.method || 'default';
+  const effectiveIngestion = (!isPerf(scanRow) && scanRow.kind === 'scan')
+    ? INGESTION.effectiveMethod(scanIngestion, ctx.runner)
+    : scanIngestion;
+  const c0 = { ...ctx, scanId, ingestion: effectiveIngestion };
   const checkDaybreakThreshold = () => {
     if (daybreakPct === null || res.daybreakStopped || !res.daybreak) return false;
     const total = res.chunks + res.failed;
@@ -6697,22 +6810,24 @@ async function reviewLanes(scanId, ctx, lanes, flags) {
   };
   await Promise.all(Array.from({ length: laneCount }, async () => {
     let failures = 0;
-    while (started < MAX_WORKERS_PER_RUN && !STOPPING && !res.daybreakStopped) {
+    while (started < MAX_WORKERS_PER_RUN && !STOPPING && !res.daybreakStopped && !res.chunkSplitStopped) {
       started++;
       const owner = `${runnerTask()}:review:${scanId}:${started}`;
-      const c = self(['claim', '--inline', '--rules', '--reply', String(scanId), '--owner', owner]);
+      const c = self(['claim', '--inline', '--rules', '--reply', '--ingestion', effectiveIngestion, String(scanId), '--owner', owner]);
       if (!c.ok) { log(`claim failed: ${c.err}`); if (laneStopped(++failures, limit)) break; continue; }
       if (/^NONE/.test(c.out.trim())) { const why = c.out.trim().match(/^NONE \((.*)\)/); if (why) log(`no more chunks: ${why[1]}`); break; }
       const chunkId = Number((c.out.match(/^CHUNK (\d+)/m) || [])[1]);
-      if (res.daybreakStopped) {
+      if (res.daybreakStopped || res.chunkSplitStopped) {
         if (!STOPPING) releaseChunk(scanId, chunkId, new Map(), owner);
         break;
       }
       INFLIGHT.chunks.set(chunkId, { scanId, owner });
       const keys = unresolvedChunkItems(scanId,JSON.parse(db().prepare('SELECT items_json FROM chunks WHERE id=?').get(chunkId).items_json)).map((it)=>it.path+(it.slice!==undefined?'#'+it.slice:''));
       const scan = getScan(scanId), ensemble = isPerf(scan) && scanSpec(scan).performance.strategy === 'ensemble';
+      const useIngestionVariant = !isPerf(scan) && scan.kind === 'scan' && scanIngestion !== 'default';
       const r = await askAndSubmit({ ctx: c0, prompt: c.out, kind: 'review', unit: chunkId, submitArgs: ['submit', String(scanId), String(chunkId), '--owner', owner],
-        produce: ensemble ? () => perf.reviewChunk(scan, chunkId, c0, c.out, keys) : null });
+        produce: ensemble ? () => perf.reviewChunk(scan, chunkId, c0, c.out, keys)
+          : useIngestionVariant ? () => runIngestionChunk(scan, chunkId, c0, scanIngestion) : null });
       INFLIGHT.chunks.delete(chunkId);
       if (r.ok) {
         failures = 0;
@@ -6722,7 +6837,18 @@ async function reviewLanes(scanId, ctx, lanes, flags) {
         log(`chunk ${chunkId}: ${keys.length} file(s), ${n} finding(s)`);
         if (checkDaybreakThreshold()) break;
       } else {
-        if (res.daybreakStopped && /^scan \d+ is stopped\b/.test(String(r.error || ''))) {
+        if ((res.daybreakStopped || res.chunkSplitStopped) && /^scan \d+ is stopped\b/.test(String(r.error || ''))) {
+          if (!STOPPING) releaseChunk(scanId, chunkId, new Map(), owner);
+          break;
+        }
+        if (r.chunkSplitError) {
+          res.failed++;
+          res.chunkSplitStopped = true;
+          if (!res.chunkSplitError) res.chunkSplitError = r.chunkSplitError;
+          const reason = `mid-function chunk split detected (${r.chunkSplitError.boundary} boundary at lines ${r.chunkSplitError.start}-${r.chunkSplitError.end} of ${r.chunkSplitError.totalLines}): ${r.chunkSplitError.reason}`;
+          if (getScan(scanId)?.status === 'active') setScanStatus(scanId, 'stopped');
+          cfgSet(`stop_reason:${scanId}`, reason);
+          log(`stopped: ${reason}`);
           if (!STOPPING) releaseChunk(scanId, chunkId, new Map(), owner);
           break;
         }
@@ -6839,7 +6965,9 @@ async function cmdRun(a, acquire = null) {
     return;
   }
   onStopSignals();
-  log(`scan ${scan.id}: runner ${ctx.runner}${ctx.model ? ` model ${ctx.model}` : ' (default model)'} — ${ctx.why}`);
+  const ingInfo = so.ingestion || INGESTION.resolve(db, { runner: ctx.runner, model: ctx.model, effort: ctx.effort || null });
+  log(`scan ${scan.id}: runner ${ctx.runner}${ctx.model ? ` model ${ctx.model}` : ' (default model)'} — ${ctx.why}; ingestion ${ingInfo.method} (${ingInfo.source})`);
+  if (ingInfo.assessment_required) log(`advisory: ${ingInfo.advisory}`);
   if (isPerf(scan)) {
     ctx.discoveryOnly = !!a.f['discovery-only'];
     if (acquire) ctx.acquire = acquire;
@@ -6899,6 +7027,15 @@ async function cmdRun(a, acquire = null) {
   log(`done: ${r.chunks} chunk(s) reviewed, ${r.findings} finding(s), ${r.failed} failed agent(s)${dbk}`);
   scanSummary(getScan(scan.id)).forEach((l) => out(l));
   limitLines(getScan(scan.id)).forEach((l) => out(l));
+  if (r.chunkSplitError) {
+    const defect = await handleChunkSplitDefect(r.chunkSplitError, {
+      scanId: scan.id,
+      phase: 'review',
+      interactive: !a.f.json && !a.f.detach,
+      json: !!a.f.json,
+    });
+    STAGES.fail('chunk_split_mid_function', defect.message, defect);
+  }
   if (r.daybreakStopped) { process.exitCode = 1; return; }
   if (pendingChunks(scan.id) && getScan(scan.id).status === 'active') out('chunks remain — `continue` then `run` again');
 }
@@ -7307,6 +7444,7 @@ config:    config show [--json]; config set|unset cost.approval-threshold-usd [N
 profiles:  profile register NAME --type bugs|perf --stage scan|triage|review|alternatives --prompt P --model M
            --validation-concurrency N (1-32, default ${STAGES.DEFAULT_VALIDATION_CONCURRENCY}) sets the follow-up worker limit for advance
 benchmark: benchmark models start|status|resume|report|pick; calibrate start|status|resume|report|set
+ingestion: ingestion check|show|list|set <method>|unset|benchmark [start|status|resume|report|pick|export] [--profile REF|--runner R --model M] [--user|--repo] [--json]
 memo:      memo show | create-if-missing|regenerate [--profile REF] [--commit REV|--scan N] | edit --if-version N --file PATH [--commit REV] [--json]
 workers:   job batch|batch-status|plan|claim|submit|release job-N (structured native Workflow API; --owner on claim/submit)
            Full contract: skills/bugs/references/api.md
@@ -7510,7 +7648,860 @@ const stages = STAGES.create({memo:()=>operatingMemo.read(),db,tx,getScan,scanSp
   forecast:(d) => costs.forecast(d),costConfig:(op,flag) => costs.config(op,flag),notice:(s) => process.stderr.write(s+'\n'),
   lsTree,catBlob,normTitle,repoRoot,stateDir,agentCall,submissions,perfContext:(s,items) => perf.reviewContext(s,items),perfView:(s,r)=>perf.findingView(r,perf.details(r.id,s.id)),
   severities:SEVERITIES,types:TYPES,nativeRows:nativeStageRows,runnerTask,pidAlive,killRunner,detachSelf,onStopSignals,stopping:() => STOPPING});
+function resolveIngestionTarget(f = {}) {
+  let runner = f.runner || null;
+  let model = f.model || null;
+  let effort = f.effort || null;
+  if (f.profile) {
+    const p = getProfile(f.profile);
+    if (!runner) runner = p.spec.runner || null;
+    if (!model) model = p.spec.model || null;
+    if (effort === null && p.spec.effort) effort = p.spec.effort;
+  } else if (f.scan) {
+    const s = scanByRef(f.scan);
+    if (!s || s.status === 'deleted') STAGES.fail('not_found', `unknown scan ${f.scan}`);
+    const sp = scanSpec(s) || {};
+    const so = JSON.parse(s.options_json || '{}');
+    if (!runner) runner = sp.runner || so.runner || null;
+    if (!model) model = sp.model || so.model || null;
+    if (effort === null && sp.effort) effort = sp.effort;
+  } else if (!runner && !model) {
+    const def = defaultProfileRef();
+    if (def) {
+      const p = getProfile(def);
+      runner = p.spec.runner || null;
+      model = p.spec.model || null;
+      if (effort === null && p.spec.effort) effort = p.spec.effort;
+    } else {
+      const r = preferredRunner();
+      const choice = defaultModelChoice(r);
+      runner = r || null;
+      model = choice.model || (r && RN.defaultModel(r) ? RN.joinModel(r, RN.defaultModel(r)) : null);
+      if (effort === null && choice.effort) effort = choice.effort;
+    }
+  }
+  return INGESTION.normalizeTarget({ runner, model, effort });
+}
+
+function selectIngestionSampleFiles(commit, explicitFiles, maxFiles = 2) {
+  const tree = lsTree(commit);
+  const byPath = new Map(tree.map((t) => [t.path, t]));
+  const requested = listFlag(explicitFiles);
+  if (requested && requested.length) {
+    return requested.map((raw) => {
+      const p = String(raw).replace(/^\.\//, '');
+      const row = byPath.get(p);
+      if (!row) STAGES.fail('not_found', `file ${p} is not tracked at ${commit.slice(0, 12)}`);
+      return { path: row.path, bytes: row.size, sha: row.sha };
+    });
+  }
+  const candidates = tree
+    .filter((t) => t.size > 0 && classifyPath(t.path, t.mode, t.size, { includeTests: false }).code)
+    .sort((a, b) => b.size - a.size || a.path.localeCompare(b.path));
+  const large = candidates.filter((t) => t.size > INLINE_MAX_CHARS);
+  const pool = large.length ? large : candidates;
+  return pool.slice(0, Math.max(1, Number(maxFiles || 2))).map((t) => ({ path: t.path, bytes: t.size, sha: t.sha }));
+}
+
+function buildIngestionVariantPrompt(file, mode, commit, { chunk = null } = {}) {
+  const allLines = blobLines(file.sha);
+  const parts = ['Find problems in this code.'];
+  const isSplitChunk = !!(chunk && (chunk.start > 1 || chunk.end < allLines.length));
+  if (mode === 'func-chunks-with-tools' && chunk) {
+    let p = path.join(repoRoot(), file.path);
+    if (!worktreeMatches(file.path, file.sha)) {
+      const dir = path.join(stateDir(), 'ingestion-bench', commit.slice(0, 12));
+      p = path.join(dir, file.path);
+      if (!fs.existsSync(p)) {
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(p, catBlob(file.sha));
+      }
+    }
+    const numbered = chunk.lines.map((l, i) => `${chunk.start + i}: ${l}`).join('\n');
+    parts.push(`Target file: ${p} (focus on lines ${chunk.start}-${chunk.end} of ${allLines.length})`);
+    parts.push(
+      `Lines ${chunk.start}-${chunk.end} of the target file are already provided below (line numbers are real 1-based file lines) — do NOT re-read lines ${chunk.start}-${chunk.end}. Focus your review and reported findings on lines ${chunk.start}-${chunk.end}. You may use read-only tools to inspect other parts of this file (outside lines ${chunk.start}-${chunk.end}) or external files (headers, callers, definitions) to verify bugs in lines ${chunk.start}-${chunk.end}.`
+    );
+    if (isSplitChunk) parts.push(INGESTION.CHUNK_SPLIT_ERROR_INSTRUCTION);
+    parts.push(`=== ${file.path} (lines ${chunk.start}-${chunk.end} of ${allLines.length}) ===\n${numbered}`);
+  } else if (mode === 'func-chunks-no-tools' && chunk) {
+    const numbered = chunk.lines.map((l, i) => `${chunk.start + i}: ${l}`).join('\n');
+    parts.push('Analyze only the code below (line numbers are real 1-based file lines).');
+    if (isSplitChunk) parts.push(INGESTION.CHUNK_SPLIT_ERROR_INSTRUCTION);
+    parts.push(`=== CODE (lines ${chunk.start}-${chunk.end} of ${allLines.length}) ===\n${numbered}`);
+  } else if (mode === 'inline-isolated') {
+    const numbered = allLines.map((l, i) => `${i + 1}: ${l}`).join('\n');
+    parts.push('Analyze only the code below.');
+    parts.push(`=== CODE ===\n${numbered}`);
+  } else {
+    // inline-with-tools
+    const numbered = allLines.map((l, i) => `${i + 1}: ${l}`).join('\n');
+    parts.push(`Target file: ${path.join(repoRoot(), file.path)}`);
+    parts.push('The complete target file is already provided below — do NOT re-read, cat, head, tail, or sed it. Use read-only tools ONLY to inspect external files (headers, callers, definitions).');
+    parts.push(`=== ${file.path} ===\n${numbered}`);
+  }
+  parts.push(INGESTION.BENCHMARK_REPORT_PROMPT);
+  return parts.join('\n\n');
+}
+
+function parseBenchmarkFindings(text, filePath, lineCount) {
+  return INGESTION.parseBenchmarkFindings(text, filePath, lineCount, { dedupe: sameBug });
+}
+
+/**
+ * Canonical single-file execution path shared identically by both `ingestion benchmark`
+ * and production stage-1 `scan` (`reviewLanes`) for every assessed ingestion variant.
+ */
+async function runIngestionReviewForFile(target, file, modeSpec, commit, { onRun = null, chunkConcurrency = 4, chunkKb = null, preChunk = null } = {}) {
+  const spec = INGESTION.parseVariantSpec(modeSpec, { allowDefault: true });
+  const mode = spec.mode;
+  const effChunkKb = chunkKb ?? spec.chunkKb ?? INGESTION.DEFAULT_FUNC_CHUNK_KB;
+  const lineCount = blobLines(file.sha).length;
+  let ok = false, rawText = '', mergedFindings = [], totalCount = 0, ms = 0, usd = 0, usageAcc = null, errMsg = null, lastRun = null, chunkSplitError = null;
+
+  const invoke = async (prompt) => {
+    const started = now();
+    const bareModel = target.model ? RN.splitModel(target.model).model : null;
+    const r = await RN.runAgent({
+      runner: target.runner,
+      model: bareModel,
+      effort: target.effort,
+      extra: target.extra,
+      prompt,
+      cwd: repoRoot(),
+      ingestion: mode,
+      mountCodexRepo: target.runner !== 'codex' || !isOwnedRepo(),
+      tmpDir: path.join(stateDir(), 'prompts'),
+    });
+    const priced = typeof r.costUsd === 'number'
+      ? { usd: r.costUsd, estimated: false, source: 'reported' }
+      : usageUsd(r.model || target.model, target.runner, r.usage);
+    if (onRun) onRun({ started, r, priced });
+    return { r, priced };
+  };
+
+  if (INGESTION.CHUNKED_METHODS.has(mode)) {
+    const chunks = preChunk
+      ? [preChunk]
+      : INGESTION.chunkFileByFunctions(blobLines(file.sha), { chunkKb: effChunkKb, filePath: file.path });
+    const results = new Array(chunks.length);
+    const workers = Math.max(1, Math.min(Number(chunkConcurrency || 4), chunks.length));
+    let nextIdx = 0;
+    const t0 = Date.now();
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (true) {
+        const i = nextIdx++;
+        if (i >= chunks.length) return;
+        const ch = chunks[i];
+        const prompt = buildIngestionVariantPrompt(file, mode, commit, { chunk: ch });
+        const { r, priced } = await invoke(prompt);
+        const splitErr = r.ok ? INGESTION.parseChunkSplitError(r.text) : null;
+        const parsed = r.ok && !splitErr ? parseBenchmarkFindings(r.text, file.path, lineCount) : null;
+        results[i] = { ch, r, priced, parsed, splitErr };
+      }
+    }));
+    ms = Date.now() - t0;
+    const allRaw = [];
+    let allOk = true;
+    for (const res of results) {
+      const { ch, r, priced, parsed, splitErr } = res;
+      lastRun = r;
+      usd += priced.usd || 0;
+      if (r.usage) {
+        if (!usageAcc) usageAcc = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        usageAcc.input += r.usage.input || 0;
+        usageAcc.output += r.usage.output || 0;
+        usageAcc.cacheRead += r.usage.cacheRead || 0;
+        usageAcc.cacheWrite += r.usage.cacheWrite || 0;
+      }
+      allRaw.push(`--- chunk ${ch.index + 1} (${ch.start}-${ch.end}) ---\n${r.text || ''}`);
+      if (splitErr) {
+        allOk = false;
+        if (!chunkSplitError) {
+          chunkSplitError = {
+            file: file.path,
+            ext: path.extname(file.path) || '(none)',
+            start: ch.start,
+            end: ch.end,
+            totalLines: lineCount,
+            chunkKb: effChunkKb,
+            mode,
+            boundary: splitErr.boundary,
+            reason: splitErr.reason,
+          };
+        }
+        errMsg = `chunk split in the middle of a function (${splitErr.boundary} boundary at lines ${ch.start}-${ch.end} of ${lineCount}): ${splitErr.reason}`;
+        continue;
+      }
+      if (!r.ok || !parsed) {
+        allOk = false;
+        if (!errMsg) errMsg = r.error || 'could not parse findings';
+        continue;
+      }
+      const inRange = parsed.findings.filter((item) => item.line >= ch.start && item.line <= ch.end);
+      totalCount += inRange.length;
+      for (const item of inRange) {
+        if (!mergedFindings.some((e) => sameBug(e, item))) mergedFindings.push(item);
+      }
+    }
+    ok = allOk;
+    rawText = allRaw.join('\n');
+  } else {
+    const prompt = buildIngestionVariantPrompt(file, mode, commit);
+    const { r, priced } = await invoke(prompt);
+    lastRun = r;
+    ms = r.ms || 0;
+    usd = priced.usd || 0;
+    usageAcc = r.usage || null;
+    rawText = r.text || '';
+    const parsed = r.ok ? parseBenchmarkFindings(r.text, file.path, lineCount) : null;
+    if (r.ok && parsed) {
+      ok = true;
+      totalCount = parsed.total;
+      mergedFindings = parsed.findings;
+    } else {
+      errMsg = r.error || 'could not parse findings';
+    }
+  }
+
+  return {
+    ok,
+    rawText,
+    findings: mergedFindings,
+    totalCount,
+    distinctCount: mergedFindings.length,
+    ms,
+    usd: Number(usd.toFixed(4)),
+    usage: usageAcc,
+    error: errMsg,
+    ...(chunkSplitError ? { errorCode: 'chunk_split_mid_function', chunkSplitError } : {}),
+    text: lastRun?.text,
+    stderrTail: lastRun?.stderrTail,
+  };
+}
+
+function sanitizeSplitReason(raw, filePath) {
+  let s = String(raw || 'function body cut across chunk boundary').replace(/\s+/g, ' ').trim();
+  if (filePath) {
+    const escaped = filePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    s = s.replace(new RegExp(escaped, 'gi'), '<file>');
+    const base = path.basename(filePath);
+    if (base) {
+      const escBase = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      s = s.replace(new RegExp(escBase, 'gi'), '<file>');
+    }
+  }
+  // Scrub Unix/Windows/relative paths, backticked code/identifiers, qualified C++/Rust symbols, and function calls.
+  s = s.replace(/[A-Za-z]:\\[^\s:,;)"']+/g, '<file>');
+  s = s.replace(/(?:\/|\.{0,2}\/|[A-Za-z0-9_.-]+\/)[^\s:,;)"']+\.[a-z0-9]{1,8}\b/gi, '<file>');
+  s = s.replace(/\b[A-Za-z0-9_-]+\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|rs|py|js|ts|tsx|jsx|go|java|rb|cs|swift|kt|php|ex|exs|lua)\b/gi, '<file>');
+  s = s.replace(/`[^`]*`/g, '<symbol>');
+  s = s.replace(/\b[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+\b/g, '<symbol>');
+  s = s.replace(/\b[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)/g, '<func>()');
+  return s.slice(0, 200);
+}
+
+/**
+ * Record a mid-function chunk split as a confirmed bug-scan plugin defect, check
+ * dk-code-factory/bug-scan for duplicate open/closed issues or PRs, and either surface
+ * existing matches or ask the user to file the sanitized bug report.
+ */
+async function handleChunkSplitDefect(defect, { scanId = null, phase = 'review', interactive = false, json = false } = {}) {
+  const ext = String(defect.ext || path.extname(defect.file || '') || 'unknown').toLowerCase();
+  const langKey = ext.replace(/^\./, '').replace(/[^a-z0-9]+/g, '') || 'unknown';
+  const boundary = defect.boundary || 'unknown';
+  const cause = `chunk-split-mid-function-${langKey}`;
+  const cleanReason = sanitizeSplitReason(defect.reason, defect.file);
+  const version = packageVersion() || 'unknown';
+
+  const title = `chunkFileByFunctions split mid-function on ${ext} file (${boundary} boundary)`;
+  const body = [
+    '### Summary',
+    `A reviewer agent aborted because \`chunkFileByFunctions\` split a \`${ext}\` source file in the middle of a function body at the **${boundary}** chunk boundary.`,
+    '',
+    '### Environment',
+    `- bug-scan version: \`${version}\``,
+    `- Node.js: \`${process.version}\``,
+    `- OS: \`${process.platform} ${process.arch}\``,
+    `- Phase: \`${phase}\``,
+    `- Ingestion mode: \`${defect.mode || 'func-chunks'}\` (\`chunkKb=${defect.chunkKb || INGESTION.DEFAULT_FUNC_CHUNK_KB}\`)`,
+    '',
+    '### Observed Boundary',
+    `- Chunk line range: \`${defect.start}-${defect.end}\` of \`${defect.totalLines}\` lines`,
+    `- Boundary side: \`${boundary}\``,
+    `- Agent report (sanitized): ${cleanReason}`,
+    '',
+    '### Expected Behavior',
+    '`chunkFileByFunctions` in `bin/lib/ingestion.js` should keep function/method bodies intact and only split on top-level/container boundaries (or widen up to its max budget before splitting inside a function).',
+  ].join('\n');
+
+  const queries = [
+    'chunkFileByFunctions mid-function',
+    `chunk-split-mid-function-${langKey}`,
+    `mid-function split ${ext}`,
+  ];
+
+  const signature = diagnostics.record({
+    key: `chunk-split:${phase}:${scanId || 'bench'}:${langKey}:${boundary}:${defect.start}-${defect.end}`,
+    phase,
+    code: 'chunk_split_mid_function',
+    message: `mid-function chunk split on ${ext} (${boundary} boundary, lines ${defect.start}-${defect.end}/${defect.totalLines}, chunkKb=${defect.chunkKb}): ${cleanReason}`,
+    scanId,
+  });
+
+  diagnostics.assess(signature, {
+    classification: 'plugin_defect',
+    cause,
+    sanitized: true,
+    rationale: `Reviewer agent detected mid-function split at ${boundary} boundary (${ext}, chunkKb=${defect.chunkKb}) produced by chunkFileByFunctions.`,
+    report: { title, body, queries },
+  });
+
+  const searchRes = await diagnostics.search(signature);
+  const candidates = searchRes.status === 'searched' ? (searchRes.candidates || []) : [];
+  const existingIssues = candidates.map((c) => ({ url: c.url, title: c.title, state: c.state, kind: c.kind }));
+  const duplicateFound = searchRes.status === 'searched' && existingIssues.length > 0;
+  const askUserToFileBug = searchRes.status === 'searched' && existingIssues.length === 0;
+  const searchId = searchRes.searchId || null;
+
+  const resolveRationale = duplicateFound
+    ? 'Matched existing mid-function chunk split issue in dk-code-factory/bug-scan.'
+    : 'Checked dk-code-factory/bug-scan for duplicates; none matched and user authorized filing.';
+
+  const nextActions = askUserToFileBug && searchId
+    ? [{ command: 'diagnostics', args: ['resolve', signature, '--match', 'none', '--search-id', searchId, '--rationale', resolveRationale, '--json'], requiresUserApproval: true, approvalFlag: '--authorized true' }]
+    : duplicateFound && searchId
+      ? [{ command: 'diagnostics', args: ['resolve', signature, '--match', existingIssues[0].url, '--search-id', searchId, '--rationale', resolveRationale, '--json'] }]
+      : [{ command: 'diagnostics', args: ['search', signature, '--json'] }];
+
+  let filed = null;
+  if (interactive && !json && process.stdin.isTTY && process.stdout.isTTY) {
+    process.stderr.write(`\n[bug-scan] Chunking integrity failure: ${title}\n`);
+    process.stderr.write(`  Detail: lines ${defect.start}-${defect.end}/${defect.totalLines} (${cleanReason})\n`);
+    if (duplicateFound) {
+      process.stderr.write('  Duplicate check on dk-code-factory/bug-scan found existing report(s):\n');
+      for (const it of existingIssues) process.stderr.write(`    - [${it.state}] ${it.title}: ${it.url}\n`);
+      process.stderr.write('  Skipping new issue creation to avoid duplicates.\n');
+    } else if (askUserToFileBug && searchId) {
+      process.stderr.write('  Checked dk-code-factory/bug-scan: no duplicate issue found.\n');
+      const readline = require('node:readline');
+      const approved = await new Promise((resolve) => {
+        const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+        rl.question('  File this sanitized bug report in dk-code-factory/bug-scan? [y/N]: ', (ans) => {
+          rl.close();
+          resolve(/^y(?:es)?$/i.test(String(ans || '').trim()));
+        });
+      });
+      if (approved) {
+        filed = await diagnostics.resolve(signature, {
+          match: 'none',
+          searchId,
+          authorized: true,
+          rationale: resolveRationale,
+        });
+        if (filed?.issue) process.stderr.write(`  Filed issue: ${filed.issue}\n`);
+        else process.stderr.write(`  Issue resolution status: ${filed?.status || 'unknown'}\n`);
+      } else {
+        process.stderr.write(`  Draft kept locally (signature ${signature}).\n`);
+      }
+    } else {
+      process.stderr.write('  Duplicate search on dk-code-factory/bug-scan failed; draft kept locally without filing.\n');
+    }
+  }
+
+  const promptToUser = duplicateFound
+    ? `bug-scan split a ${ext} file in the middle of a function, but matching issue(s) already exist in dk-code-factory/bug-scan: ${existingIssues.map((i) => i.url).join(', ')}. Do not file a duplicate.`
+    : askUserToFileBug
+      ? `bug-scan split a ${ext} file in the middle of a function (${boundary} boundary). Checked dk-code-factory/bug-scan and found no duplicate issue. Ask the user if they want to file this sanitized bug report in dk-code-factory/bug-scan.`
+      : `bug-scan split a ${ext} file in the middle of a function, and duplicate search on dk-code-factory/bug-scan failed. Retain the draft and search manually before filing.`;
+
+  return {
+    message: `Agent aborted: chunk split in the middle of a function (${boundary} boundary at lines ${defect.start}-${defect.end}/${defect.totalLines}): ${cleanReason}`,
+    destination: 'dk-code-factory/bug-scan',
+    signature,
+    cause,
+    defect: { ext, boundary, start: defect.start, end: defect.end, totalLines: defect.totalLines, chunkKb: defect.chunkKb, mode: defect.mode, reason: cleanReason },
+    searchStatus: searchRes.status,
+    searchId,
+    duplicateFound,
+    existingIssues,
+    askUserToFileBug: filed?.issue ? false : askUserToFileBug,
+    ...(filed ? { resolution: filed } : {}),
+    draft: { title, body },
+    promptToUser,
+    nextActions: filed?.issue ? [] : nextActions,
+  };
+}
+
+/**
+ * Production stage-1 chunk reviewer using the exact same `runIngestionReviewForFile` path
+ * as `ingestion benchmark`, recording `agent_runs` accounting and formatting results for `submit`.
+ */
+async function runIngestionChunk(scan, chunkId, ctx, mode) {
+  const chunk = db().prepare('SELECT items_json FROM chunks WHERE id=?').get(Number(chunkId));
+  const items = unresolvedChunkItems(scan.id, JSON.parse(chunk.items_json));
+  const blobs = new Map(db().prepare('SELECT path, blob_sha FROM files WHERE scan_id=?').all(scan.id).map((r) => [r.path, r.blob_sha]));
+  const scanOpts = JSON.parse(scan.options_json || '{}');
+  const effChunkKb = Number(scanOpts.ingestion?.chunkKb || INGESTION.DEFAULT_FUNC_CHUNK_KB);
+  const attribution = costs.parent(ctx, 'review');
+  const result = {};
+
+  for (const it of items) {
+    const why = limitReason(getScan(scan.id));
+    if (why) {
+      if (getScan(scan.id)?.status === 'active') {
+        setScanStatus(scan.id, 'stopped');
+        cfgSet(`stop_reason:${scan.id}`, why);
+      }
+      return { ok: false, error: why };
+    }
+    const sha = blobs.get(it.path);
+    const key = it.slice !== undefined ? `${it.path}#${it.slice}` : it.path;
+    const preChunk = (it.slice !== undefined && it.start && it.end && INGESTION.CHUNKED_METHODS.has(INGESTION.parseVariantSpec(mode, { allowDefault: true }).mode))
+      ? { index: it.slice, start: it.start, end: it.end, lines: blobLines(sha).slice(it.start - 1, it.end) }
+      : null;
+    const out = await runIngestionReviewForFile(
+      { runner: ctx.runner, model: ctx.model, effort: ctx.effort, extra: ctx.extra },
+      { path: it.path, sha },
+      mode,
+      scan.commit_sha,
+      {
+        chunkKb: effChunkKb,
+        preChunk,
+        onRun: ({ started, r, priced }) => {
+          const u = r.usage || {};
+          db().prepare(`INSERT INTO agent_runs(scan_id,triage_run_id,kind,runner,model,unit,pid,started,ended,exit_code,ok,input_tokens,output_tokens,
+            cache_read,cache_write,usd,usd_estimated,error,cost_operation,cost_stage,submission_session_id,submission_outcome,usd_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+            scan.id, null, 'review', ctx.runner, r.model || ctx.model || null, String(chunkId), r.pid ?? null, started, now(),
+            r.exit ?? null, r.ok ? 1 : 0, r.usage ? u.input || 0 : null, r.usage ? u.output || 0 : null,
+            r.usage ? u.cacheRead || 0 : null, r.usage ? u.cacheWrite || 0 : null,
+            priced.usd, priced.estimated ? 1 : 0, r.error ? String(r.error).slice(0, 1000) : null,
+            attribution.operation, attribution.stage, null, null, priced.source,
+          );
+        },
+      },
+    );
+    if (!out.ok) {
+      return { ok: false, error: out.error, ...(out.chunkSplitError ? { errorCode: out.errorCode, chunkSplitError: out.chunkSplitError } : {}), text: out.text, stderrTail: out.stderrTail };
+    }
+    const scopedFindings = (it.slice !== undefined && it.start && it.end)
+      ? out.findings.filter((f) => !f.line || (f.line >= it.start && f.line <= it.end))
+      : out.findings;
+    result[key] = scopedFindings.map((f) => ({
+      line: f.line || it.start || 1,
+      end_line: f.end_line || f.line || it.start || 1,
+      severity: f.severity || 'medium',
+      category: f.category || 'correctness',
+      title: f.title,
+      detail: f.title,
+      evidence: `${f.path}:${f.line || it.start || 1}`,
+      confidence: 0.75,
+    }));
+  }
+  return { ok: true, result };
+}
+
+function loadIngestionBenchmark(ref) {
+  const d = db();
+  const row = ref
+    ? d.prepare('SELECT * FROM ingestion_benchmarks WHERE id=?').get(Number(ref))
+    : d.prepare('SELECT * FROM ingestion_benchmarks ORDER BY id DESC LIMIT 1').get();
+  if (!row) STAGES.fail('not_found', ref ? `unknown ingestion benchmark ${ref}` : 'no ingestion benchmarks recorded');
+  return row;
+}
+
+function summarizeIngestionBenchmark(bench) {
+  const d = db();
+  const modes = JSON.parse(bench.modes_json);
+  const files = JSON.parse(bench.files_json);
+  const trials = d.prepare('SELECT * FROM ingestion_trials WHERE benchmark_id=? ORDER BY id').all(bench.id);
+  const clusters = d.prepare('SELECT * FROM ingestion_clusters WHERE benchmark_id=? ORDER BY id').all(bench.id).map((c) => ({
+    ...c,
+    modes: JSON.parse(c.modes_json),
+    members: JSON.parse(c.members_json),
+  }));
+  const hasVerified = clusters.some((c) => c.verdict === 'real' || c.verdict === 'false_positive');
+  const modeResults = {};
+  for (const mode of modes) {
+    const mTrials = trials.filter((t) => t.mode === mode);
+    const done = mTrials.filter((t) => t.state === 'done');
+    const failed = mTrials.filter((t) => t.state === 'failed');
+    const pending = mTrials.filter((t) => t.state === 'pending' || t.state === 'running');
+    const totalFindings = done.reduce((s, t) => s + (t.total_count || 0), 0);
+    const distinctFindings = done.reduce((s, t) => s + (t.distinct_count || 0), 0);
+    const ms = mTrials.reduce((s, t) => s + (t.ms || 0), 0);
+    const usd = Number(mTrials.reduce((s, t) => s + (t.usd || 0), 0).toFixed(4));
+    const errors = failed.map((t) => `${t.file_path}: ${t.error || 'failed'}`);
+    const realFindings = hasVerified
+      ? clusters.filter((c) => c.verdict === 'real' && c.modes.includes(mode)).length
+      : null;
+    modeResults[mode] = {
+      ok: done.length > 0 && failed.length === 0 && pending.length === 0,
+      completedFiles: done.length,
+      failedFiles: failed.length,
+      pendingFiles: pending.length,
+      totalFindings,
+      distinctFindings,
+      ...(realFindings !== null ? { realFindings } : {}),
+      ms,
+      usd,
+      ...(errors.length ? { errors } : {}),
+    };
+  }
+  const pick = INGESTION.pickBestMode(modeResults);
+  return {
+    benchmarkId: bench.id,
+    status: bench.status,
+    commit: bench.commit_sha,
+    runner: bench.runner,
+    runnerVersion: bench.runner_version,
+    model: bench.model,
+    effort: bench.effort,
+    key: INGESTION.normalizeTarget({ runner: bench.runner, model: bench.model, effort: bench.effort }).exactKey,
+    promptVersion: bench.prompt_version,
+    verifyMode: bench.verify_mode,
+    verifierModel: bench.verifier_model,
+    verified: hasVerified,
+    winner: bench.winner || pick.winner,
+    criterion: pick.criterion,
+    reason: pick.reason,
+    sampleFiles: files.map((s) => ({ path: s.path, bytes: s.bytes })),
+    modes: modeResults,
+    ranking: pick.ranking,
+    clusterCount: clusters.length,
+    realClusterCount: hasVerified ? clusters.filter((c) => c.verdict === 'real').length : null,
+    clusters: clusters.map((c) => ({ id: c.id, file: c.file_path, line: c.line, end_line: c.end_line, severity: c.severity, title: c.title, modes: c.modes, verdict: c.verdict, verified_by: c.verified_by })),
+  };
+}
+
+async function executeIngestionBenchmark(benchId, { truthFile = null, autoPick = true, userScope = true, json = false } = {}) {
+  const d = db();
+  const bench = loadIngestionBenchmark(benchId);
+  const files = JSON.parse(bench.files_json);
+  const fileMap = new Map(files.map((x) => [x.path, x]));
+  const trials = d.prepare("SELECT * FROM ingestion_trials WHERE benchmark_id=? AND state IN ('pending','failed','running') ORDER BY id").all(bench.id);
+  if (trials.length && !RN.binOf(bench.runner)) STAGES.fail('runner_unavailable', `${bench.runner} CLI not found on PATH`);
+
+  for (const tr of trials) {
+    const file = fileMap.get(tr.file_path);
+    d.prepare("UPDATE ingestion_trials SET state='running', attempts=attempts+1, updated=? WHERE id=?").run(now(), tr.id);
+    const out = await runIngestionReviewForFile(
+      { runner: bench.runner, model: bench.model, effort: bench.effort },
+      file,
+      tr.mode,
+      bench.commit_sha,
+    );
+    d.prepare(`UPDATE ingestion_trials SET state=?, raw_text=?, findings_json=?, parse_ok=?, total_count=?, distinct_count=?,
+      ms=?, usage_json=?, usd=?, error=?, updated=? WHERE id=?`).run(
+      out.ok ? 'done' : 'failed', out.rawText, JSON.stringify(out.findings), out.ok ? 1 : 0,
+      out.totalCount, out.distinctCount, out.ms, out.usage ? JSON.stringify(out.usage) : null,
+      out.usd, out.error, now(), tr.id,
+    );
+    if (out.chunkSplitError) {
+      d.prepare("UPDATE ingestion_benchmarks SET status='failed', updated=? WHERE id=?").run(now(), bench.id);
+      const defect = await handleChunkSplitDefect(out.chunkSplitError, {
+        scanId: null,
+        phase: 'ingestion_benchmark',
+        interactive: !json,
+        json,
+      });
+      STAGES.fail('chunk_split_mid_function', defect.message, defect);
+    }
+  }
+
+  // Pool & cluster findings across all completed trials
+  const doneTrials = d.prepare("SELECT * FROM ingestion_trials WHERE benchmark_id=? AND state='done' ORDER BY id").all(bench.id).map((t) => ({
+    ...t,
+    findings: JSON.parse(t.findings_json || '[]'),
+  }));
+  const clusters = INGESTION.clusterTrialFindings(doneTrials, { sameBug });
+
+  if (truthFile) {
+    const truthRows = JSON.parse(fs.readFileSync(path.resolve(truthFile), 'utf8'));
+    INGESTION.applyTruthVerdicts(clusters, truthRows, { sameBug });
+  } else if (bench.verify_mode === 'triage' && clusters.length) {
+    const vTarget = bench.verifier_model
+      ? INGESTION.normalizeTarget({ model: bench.verifier_model })
+      : { runner: bench.runner, model: bench.model, effort: bench.effort };
+    if (!RN.binOf(vTarget.runner)) STAGES.fail('runner_unavailable', `verifier runner ${vTarget.runner} CLI not found on PATH`);
+    const byFile = new Map();
+    for (const c of clusters) {
+      if (!byFile.has(c.file_path)) byFile.set(c.file_path, []);
+      byFile.get(c.file_path).push(c);
+    }
+    for (const [filePath, list] of byFile.entries()) {
+      const file = fileMap.get(filePath);
+      const vPrompt = INGESTION.buildBlindedVerifyPrompt(filePath, blobLines(file.sha), list);
+      const vr = await RN.runAgent({
+        runner: vTarget.runner, model: vTarget.model, effort: vTarget.effort, prompt: vPrompt,
+        cwd: repoRoot(), ingestion: 'inline-with-tools', mountCodexRepo: vTarget.runner !== 'codex' || !isOwnedRepo(),
+        tmpDir: path.join(stateDir(), 'prompts'),
+      });
+      const parsed = vr.ok ? INGESTION.parseVerifyVerdicts(vr.text) : new Map();
+      list.forEach((c, i) => {
+        const hit = parsed.get(`C${i + 1}`);
+        c.verdict = hit ? hit.verdict : 'inconclusive';
+        c.verdict_note = hit ? hit.note : (vr.error || 'verifier returned no verdict');
+        c.verified_by = 'triage';
+      });
+    }
+  }
+
+  tx(() => {
+    d.prepare('DELETE FROM ingestion_clusters WHERE benchmark_id=?').run(bench.id);
+    const ins = d.prepare(`INSERT INTO ingestion_clusters(benchmark_id,file_path,line,end_line,severity,title,modes_json,members_json,verdict,verdict_note,verified_by)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`);
+    for (const c of clusters) {
+      ins.run(bench.id, c.file_path, c.line, c.end_line, c.severity, c.title,
+        JSON.stringify(c.modes), JSON.stringify(c.members), c.verdict, c.verdict_note, c.verified_by);
+    }
+  });
+
+  const summary = summarizeIngestionBenchmark(loadIngestionBenchmark(bench.id));
+  if (!summary.winner) {
+    d.prepare("UPDATE ingestion_benchmarks SET status='failed', summary_json=?, updated=? WHERE id=?")
+      .run(JSON.stringify(summary), now(), bench.id);
+    STAGES.fail('benchmark_failed', `ingestion benchmark #${bench.id} failed for ${summary.key}: no mode completed successfully`, { benchmarkId: bench.id, modes: summary.modes });
+  }
+  d.prepare("UPDATE ingestion_benchmarks SET status='done', winner=?, summary_json=?, updated=? WHERE id=?")
+    .run(summary.winner, JSON.stringify(summary), now(), bench.id);
+
+  let saved = null;
+  const winSpec = summary.winner ? INGESTION.parseVariantSpec(summary.winner, { allowDefault: true }) : null;
+  if (autoPick && winSpec) {
+    const target = { runner: bench.runner, model: bench.model, effort: bench.effort };
+    saved = INGESTION.save(db, target, {
+      method: winSpec.mode,
+      ...(winSpec.chunkKb !== null ? { chunkKb: winSpec.chunkKb } : {}),
+      status: 'assessed',
+      criterion: summary.criterion,
+      promptVersion: bench.prompt_version,
+      runnerVersion: bench.runner_version,
+      commit: bench.commit_sha,
+      benchmarkId: bench.id,
+      summary: { sampleFiles: summary.sampleFiles, modes: summary.modes, ranking: summary.ranking, verified: summary.verified },
+      note: summary.reason,
+    }, { user: userScope });
+  }
+  return {
+    ...summary,
+    status: 'assessed',
+    assessed: true,
+    method: winSpec ? winSpec.mode : summary.winner,
+    ...(winSpec && winSpec.chunkKb !== null ? { chunkKb: winSpec.chunkKb } : {}),
+    ...(saved ? { scope: saved.scope, assessment: saved.entry } : {}),
+  };
+}
+
+async function runIngestionBenchmark(a = { pos: [], f: {} }, explicitTarget = null) {
+  const f = a.f || {};
+  const sub = a.pos && a.pos[1] && ['start', 'status', 'resume', 'report', 'pick', 'export'].includes(a.pos[1]) ? a.pos[1] : 'start';
+  const argRef = a.pos && a.pos[1] === sub ? a.pos[2] : a.pos && a.pos[1];
+  const argExtra = a.pos && a.pos[1] === sub ? a.pos[3] : null;
+
+  if (sub === 'status') {
+    return summarizeIngestionBenchmark(loadIngestionBenchmark(argRef));
+  }
+  if (sub === 'report') {
+    const bench = loadIngestionBenchmark(argRef);
+    if (f.truth) {
+      const d = db();
+      const clusters = d.prepare('SELECT * FROM ingestion_clusters WHERE benchmark_id=? ORDER BY id').all(bench.id).map((c) => ({
+        ...c, modes: JSON.parse(c.modes_json), members: JSON.parse(c.members_json),
+      }));
+      const truthRows = JSON.parse(fs.readFileSync(path.resolve(f.truth), 'utf8'));
+      INGESTION.applyTruthVerdicts(clusters, truthRows, { sameBug });
+      tx(() => {
+        const upd = d.prepare('UPDATE ingestion_clusters SET verdict=?, verdict_note=?, verified_by=? WHERE id=?');
+        for (const c of clusters) upd.run(c.verdict, c.verdict_note, c.verified_by, c.id);
+      });
+    }
+    const summary = summarizeIngestionBenchmark(loadIngestionBenchmark(bench.id));
+    if (summary.winner) {
+      db().prepare('UPDATE ingestion_benchmarks SET winner=?, summary_json=?, updated=? WHERE id=?')
+        .run(summary.winner, JSON.stringify(summary), now(), bench.id);
+    }
+    return summary;
+  }
+  if (sub === 'export') {
+    const summary = summarizeIngestionBenchmark(loadIngestionBenchmark(argRef));
+    const winSpec = summary.winner ? INGESTION.parseVariantSpec(summary.winner, { allowDefault: true }) : null;
+    const metrics = {};
+    for (const [mode, m] of Object.entries(summary.modes)) {
+      metrics[mode] = summary.verified
+        ? { real: m.realFindings, total: m.totalFindings }
+        : { distinct: m.distinctFindings, total: m.totalFindings };
+    }
+    return {
+      key: summary.key,
+      entry: {
+        runner: summary.runner,
+        model: summary.model,
+        effort: summary.effort,
+        method: winSpec ? winSpec.mode : summary.winner,
+        ...(winSpec && winSpec.chunkKb !== null ? { chunkKb: winSpec.chunkKb } : {}),
+        status: 'assessed',
+        criterion: summary.criterion,
+        promptVersion: summary.promptVersion,
+        ...(summary.runnerVersion ? { runnerVersion: summary.runnerVersion } : {}),
+        note: summary.reason,
+        metrics,
+      },
+    };
+  }
+  if (sub === 'pick') {
+    if (f.user && f.repo) STAGES.fail('invalid_configuration', 'choose --user or --repo, not both');
+    const summary = summarizeIngestionBenchmark(loadIngestionBenchmark(argRef));
+    const chosen = argExtra || summary.winner;
+    if (!chosen) STAGES.fail('invalid_configuration', 'benchmark has no winning mode; pass an explicit method');
+    const chosenSpec = INGESTION.parseVariantSpec(chosen, { allowDefault: true });
+    const saved = INGESTION.save(db, { runner: summary.runner, model: summary.model, effort: summary.effort }, {
+      method: chosenSpec.mode,
+      chunkKb: f['chunk-kb'] !== undefined ? Number(f['chunk-kb']) : chosenSpec.chunkKb,
+      status: chosenSpec.mode === 'default' ? 'default_accepted' : 'assessed',
+      criterion: summary.criterion,
+      promptVersion: summary.promptVersion,
+      runnerVersion: summary.runnerVersion,
+      commit: summary.commit,
+      benchmarkId: summary.benchmarkId,
+      summary: { sampleFiles: summary.sampleFiles, modes: summary.modes, ranking: summary.ranking, verified: summary.verified },
+      note: f.note || summary.reason,
+    }, { user: !f.repo });
+    return { status: saved.entry.status, assessed: saved.entry.status === 'assessed', key: saved.key, scope: saved.scope, method: saved.entry.method, ...(saved.entry.chunkKb !== undefined ? { chunkKb: saved.entry.chunkKb } : {}), benchmarkId: summary.benchmarkId, assessment: saved.entry };
+  }
+  if (sub === 'resume') {
+    const bench = loadIngestionBenchmark(argRef);
+    return executeIngestionBenchmark(bench.id, { truthFile: f.truth || null, autoPick: true, userScope: !f.repo, json: !!f.json });
+  }
+
+  // start (default)
+  const target = explicitTarget ? INGESTION.normalizeTarget(explicitTarget) : resolveIngestionTarget(f);
+  if (!target.runner) STAGES.fail('configuration_required', 'specify --profile or --runner/--model for ingestion benchmark');
+  const effortErr = RN.effortError(target.runner, target.effort, target.model ? RN.joinModel(target.runner, target.model) : null);
+  if (effortErr) STAGES.fail('invalid_configuration', effortErr);
+  const commit = git(['rev-parse', '--verify', `${f.commit || 'HEAD'}^{commit}`]).trim();
+  const modes = INGESTION.parseBenchmarkModes(f.modes, { chunkSizes: f['chunk-sizes'] });
+  const sampleFiles = selectIngestionSampleFiles(commit, f.files, f.limit || 2);
+  if (!sampleFiles.length) STAGES.fail('invalid_request', `no code files found at ${commit.slice(0, 12)} to benchmark`);
+  const useUserScope = !f.repo;
+  const verifyMode = f.truth ? 'truth' : (f.verify && !f['no-verify'] ? 'triage' : 'none');
+
+  if (f['dry-run']) {
+    return {
+      status: 'preview',
+      key: target.exactKey,
+      runner: target.runner,
+      model: target.model,
+      effort: target.effort,
+      scope: useUserScope ? 'user' : 'repo',
+      commit,
+      modes,
+      verifyMode,
+      verifierModel: f['verifier-model'] || null,
+      sampleFiles: sampleFiles.map((s) => ({ path: s.path, bytes: s.bytes })),
+      criterion: 'max_real_findings',
+      note: 'At the ingestion stage, false positives do not play a significant role (downstream triage filters them); selection maximizes real/distinct findings uncovered.',
+      nextActions: [{
+        command: 'ingestion',
+        args: [
+          'benchmark', 'start',
+          ...INGESTION.targetArgs(target),
+          '--commit', commit,
+          ...(f.modes ? ['--modes', String(f.modes)] : []),
+          ...(f['chunk-sizes'] ? ['--chunk-sizes', String(f['chunk-sizes'])] : []),
+          ...(f.files ? ['--files', String(f.files)] : []),
+          ...(verifyMode !== 'none' ? ['--verify', verifyMode] : []),
+          ...(f['verifier-model'] ? ['--verifier-model', String(f['verifier-model'])] : []),
+          ...(f.truth ? ['--truth', String(f.truth)] : []),
+          ...(f.repo ? ['--repo'] : ['--user']),
+          '--json',
+        ],
+      }],
+    };
+  }
+
+  const ts = now();
+  const runnerVer = RN.version(target.runner);
+  const benchId = tx(() => {
+    const d = db();
+    const res = d.prepare(`INSERT INTO ingestion_benchmarks(commit_sha,runner,runner_version,model,effort,prompt_version,modes_json,files_json,verify_mode,verifier_model,status,created,updated)
+      VALUES(?,?,?,?,?,?,?,?,?,?,'active',?,?)`).run(
+      commit, target.runner, runnerVer, target.model, target.effort, INGESTION.PROMPT_VERSION,
+      JSON.stringify(modes), JSON.stringify(sampleFiles), verifyMode, f['verifier-model'] || null, ts, ts,
+    );
+    const id = Number(res.lastInsertRowid);
+    const ins = d.prepare("INSERT INTO ingestion_trials(benchmark_id,mode,file_path,repeat_idx,state,updated) VALUES(?,?,?,1,'pending',?)");
+    for (const mode of modes) for (const file of sampleFiles) ins.run(id, mode, file.path, ts);
+    return id;
+  });
+
+  if (f.prepare) {
+    const summary = summarizeIngestionBenchmark(loadIngestionBenchmark(benchId));
+    return {
+      ...summary,
+      status: 'prepared',
+      nextActions: [{ command: 'ingestion', args: ['benchmark', 'resume', String(benchId), '--json'] }],
+    };
+  }
+  return executeIngestionBenchmark(benchId, { truthFile: f.truth || null, autoPick: true, userScope: useUserScope, json: !!f.json });
+}
+
+function promptIngestionChoice(ing) {
+  const readline = require('node:readline');
+  return new Promise((resolve) => {
+    process.stderr.write(`\n${ing.advisory}\n`);
+    process.stderr.write(`  [1] Run ingestion benchmark for ${ing.key || ing.runner} (recommended)\n`);
+    process.stderr.write('  [2] Use default ingestion (may be suboptimal)\n');
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    rl.question('Choose [1/2] (default 2): ', (answer) => {
+      rl.close();
+      const trimmed = String(answer || '').trim();
+      resolve(trimmed === '1' ? 'run_benchmark' : 'use_default');
+    });
+  });
+}
+
+async function ingestionCommand(a) {
+  const [sub = 'check', arg1] = a.pos;
+  const f = a.f || {};
+  if (sub === 'list') {
+    return { results: INGESTION.listAll(db) };
+  }
+  if (sub === 'check' || sub === 'show') {
+    const target = resolveIngestionTarget(f);
+    return INGESTION.resolve(db, {
+      ...target,
+      flag: f.ingestion,
+      currentRunnerVersion: target.runner ? RN.version(target.runner) : null,
+    });
+  }
+  if (sub === 'set') {
+    if (!arg1) STAGES.fail('invalid_configuration', `ingestion set requires a method (${INGESTION.METHODS.join('|')})`);
+    if (f.user && f.repo) STAGES.fail('invalid_configuration', 'choose --user or --repo, not both');
+    const target = resolveIngestionTarget(f);
+    const spec = INGESTION.parseVariantSpec(arg1, { allowDefault: true });
+    const saved = INGESTION.save(db, target, {
+      method: spec.mode,
+      chunkKb: f['chunk-kb'] !== undefined ? Number(f['chunk-kb']) : spec.chunkKb,
+      status: spec.mode === 'default' ? 'default_accepted' : 'assessed',
+      note: f.note || undefined,
+    }, { user: !f.repo });
+    return { status: saved.entry.status, assessed: saved.entry.status === 'assessed', key: saved.key, scope: saved.scope, method: saved.entry.method, ...(saved.entry.chunkKb !== undefined ? { chunkKb: saved.entry.chunkKb } : {}), assessment: saved.entry };
+  }
+  if (sub === 'unset') {
+    if (f.user && f.repo) STAGES.fail('invalid_configuration', 'choose --user or --repo, not both');
+    const target = resolveIngestionTarget(f);
+    const removed = INGESTION.remove(db, target, { user: !f.repo });
+    return { status: removed.removed ? 'removed' : 'not_found', ...removed };
+  }
+  if (sub === 'benchmark') {
+    return runIngestionBenchmark(a);
+  }
+  STAGES.fail('invalid_command', 'ingestion check|show|list|set <method>|unset|benchmark');
+}
+
 const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runnableProfile,defaultProfileRef,specFromFlags,registerSpec,
+  ingestion:INGESTION, ingestionCommand, runIngestionBenchmark, promptIngestionChoice,
   hostModel:() => { const runner=preferredRunner(), choice=defaultModelChoice(runner); return { model:choice.model || (runner && RN.defaultModel(runner) ? RN.joinModel(runner,RN.defaultModel(runner)) : null),effort:choice.effort }; },
   git,optsFromProfile,listFlag,createScan,loadFindings,now,pidAlive,rejectSpecFlags,submissions,
   repeatScan:(s,f) => { const previous=CAPTURE; CAPTURE=[]; try { return cmdRepeat({pos:[String(s.id)],f:{...f,commit:'same'}}); } finally { CAPTURE=previous; } },
@@ -7572,6 +8563,7 @@ const operatingMemo = MEMO.create({
 
 const COMMANDS = {
   memo:operatingMemo.command,
+  ingestion:ingestionCommand,
   submission:(a)=>{
     if(!['status','export'].includes(a.pos[0])) die('submission status|export [--session ID|--operation OP] [--out FILE]');
     const result=submissions.inspect({session:a.f.session,operation:a.f.operation},a.pos[0]==='export');
@@ -7617,7 +8609,7 @@ function main() {
   const cmd = argv[0];
   if (!cmd || cmd === 'help' || cmd === '--help') { out(HELP); return; }
   if (cmd === 'star-prompt') return cmdStarPrompt(argv.slice(1));
-  const canonical = ['scan','advance','resume','findings','config','job','benchmark','report','verify','doctor','uninstall'];
+  const canonical = ['scan','advance','resume','findings','config','job','benchmark','report','verify','doctor','uninstall','ingestion'];
   API_ACTIVE = canonical.includes(cmd) || cmd === 'memo';
   const parsed = parseArgs(argv.slice(1),cmd);
   for (const name of limits.names) limits.parse(name,parsed.f[name]);
@@ -7649,7 +8641,9 @@ function fatal(e) {
   if (!importingCache && !invocation.phase.startsWith('diagnostics')) {
     try {
       const scanId=e.details?.scanId || invocation.scanId || (invocation.jobId?stages.job(invocation.jobId).scan_id:null);
-      diagnostics.record({key:`cli:${process.pid}:${crypto.randomUUID()}`,...invocation,scanId,code:e.code || 'internal_error',message:e.message || String(e)});
+      if (e.code !== 'chunk_split_mid_function') {
+        diagnostics.record({key:`cli:${process.pid}:${crypto.randomUUID()}`,...invocation,scanId,code:e.code || 'internal_error',message:e.message || String(e)});
+      }
       failureDiagnostics=diagnostics.list({scanId:invocation.jobId?null:scanId,jobId:invocation.jobId});
     } catch { /* Diagnosis must never replace the original failure. */ }
   }

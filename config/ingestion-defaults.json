@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-28",
+  "promptVersion": "minimal-3field-v3",
+  "entries": {
+    "codex:gpt-6.3-astra": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "medium",
+      "method": "func-chunks-no-tools",
+      "chunkKb": 24,
+      "status": "assessed",
+      "criterion": "max_real_findings",
+      "promptVersion": "minimal-3field-v3",
+      "source": "experiments/ingestion-benchmark/README.md",
+      "note": "Verified Seastar benchmark: func-chunks-no-tools@24kb uncovered 48/64 unique real bugs in 27s parallel with zero cyber-filter triggers vs. 46/51 (func-chunks-with-tools@24kb, 0 FP), 45/57 (inline-isolated), 44/53 (func-chunks-no-tools@48kb), 38/41 (func-chunks-with-tools@48kb), and 38/45 (inline-with-tools).",
+      "metrics": {
+        "inline-isolated": { "real": 45, "total": 57 },
+        "inline-with-tools": { "real": 38, "total": 45 },
+        "func-chunks-no-tools@24kb": { "real": 48, "total": 64 },
+        "func-chunks-no-tools@48kb": { "real": 44, "total": 53 },
+        "func-chunks-with-tools@24kb": { "real": 46, "total": 51 },
+        "func-chunks-with-tools@48kb": { "real": 38, "total": 41 }
+      }
+    },
+    "codex:gpt-6.2-sol": {
+      "runner": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "high",
+      "method": "func-chunks-with-tools",
+      "chunkKb": 24,
+      "status": "assessed",
+      "criterion": "max_real_findings",
+      "promptVersion": "minimal-3field-v3",
+      "source": "experiments/ingestion-benchmark/README.md",
+      "note": "Verified Seastar benchmark (high effort): func-chunks-with-tools@24kb uncovered 78/91 unique real bugs (+86% over whole-file; only 1 FP) vs. 62/72 (func-chunks-no-tools@24kb), 54/59 (func-chunks-no-tools@48kb), 42/44 (inline-with-tools), and 40/43 (inline-isolated). At 48kb, func-chunks-with-tools hit OpenAI cyber-filter blocks on 2/4 chunks.",
+      "metrics": {
+        "inline-isolated": { "real": 40, "total": 43 },
+        "inline-with-tools": { "real": 42, "total": 44 },
+        "func-chunks-no-tools@24kb": { "real": 62, "total": 72 },
+        "func-chunks-no-tools@48kb": { "real": 54, "total": 59 },
+        "func-chunks-with-tools@24kb": { "real": 78, "total": 91 },
+        "func-chunks-with-tools@48kb": { "real": 31, "total": 32, "failedChunks": 2 }
+      }
+    },
+    "agy:gemini-helium-high": {
+      "runner": "agy",
+      "model": "gemini-helium-high",
+      "effort": null,
+      "method": "func-chunks-no-tools",
+      "chunkKb": 24,
+      "status": "assessed",
+      "criterion": "max_real_findings",
+      "promptVersion": "minimal-3field-v3",
+      "source": "experiments/ingestion-benchmark/README.md",
+      "note": "Verified Seastar benchmark under runners.js: func-chunks-no-tools@24kb uncovered 80/110 unique real bugs (+90% over whole-file, +45% over 48kb) vs. 72/89 (func-chunks-with-tools@24kb), 55/66 (func-chunks-no-tools@48kb), 45/55 (func-chunks-with-tools@48kb), 42/53 (inline-isolated), and 37/44 (inline-with-tools).",
+      "metrics": {
+        "inline-isolated": { "real": 42, "total": 53 },
+        "inline-with-tools": { "real": 37, "total": 44 },
+        "func-chunks-no-tools@24kb": { "real": 80, "total": 110 },
+        "func-chunks-no-tools@48kb": { "real": 55, "total": 66 },
+        "func-chunks-with-tools@24kb": { "real": 72, "total": 89 },
+        "func-chunks-with-tools@48kb": { "real": 45, "total": 55 }
+      }
+    },
+    "claude:claude-opus-5-6": {
+      "runner": "claude",
+      "model": "claude-opus-5-6",
+      "effort": "high",
+      "method": "func-chunks-with-tools",
+      "chunkKb": 24,
+      "status": "assessed",
+      "criterion": "max_real_findings",
+      "promptVersion": "minimal-3field-v3",
+      "runnerVersion": "2.1.358 (Claude Code)",
+      "source": "experiments/ingestion-benchmark/README.md",
+      "note": "Verified Seastar benchmark (high effort): func-chunks-with-tools@24kb uncovered 40/49 unique real bugs (1 FP) vs. 35/36 (inline-with-tools, $1.85), 34/35 (func-chunks-with-tools@48kb, $3.82), 31/36 (func-chunks-no-tools@24kb), 31/33 (inline-isolated), and 28/30 (func-chunks-no-tools@48kb).",
+      "metrics": {
+        "inline-isolated": { "real": 31, "total": 33, "usd": 0.55 },
+        "inline-with-tools": { "real": 35, "total": 36, "usd": 1.85 },
+        "func-chunks-no-tools@24kb": { "real": 31, "total": 36, "usd": 1.69 },
+        "func-chunks-no-tools@48kb": { "real": 28, "total": 30, "usd": 1.44 },
+        "func-chunks-with-tools@24kb": { "real": 40, "total": 49, "usd": 6.89 },
+        "func-chunks-with-tools@48kb": { "real": 34, "total": 35, "usd": 3.82 }
+      }
+    },
+    "claude:claude-fable-5-2": {
+      "runner": "claude",
+      "model": "claude-fable-5-2",
+      "effort": "high",
+      "method": "func-chunks-with-tools",
+      "chunkKb": 24,
+      "status": "assessed",
+      "criterion": "max_real_findings",
+      "promptVersion": "minimal-3field-v3",
+      "runnerVersion": "2.1.358 (Claude Code)",
+      "source": "experiments/ingestion-benchmark/README.md",
+      "note": "Verified Seastar benchmark (high effort): func-chunks-with-tools@24kb uncovered 57/67 unique real bugs (+97% over 48kb 29/32, +128% over whole-file inline-with-tools 25/25) vs. 32/44 (func-chunks-no-tools@24kb), 29/32 (func-chunks-with-tools@48kb), 17/20 (func-chunks-no-tools@48kb), and 16/17 (inline-isolated).",
+      "metrics": {
+        "inline-isolated": { "real": 16, "total": 17, "usd": 4.01 },
+        "inline-with-tools": { "real": 25, "total": 25, "usd": 6.43 },
+        "func-chunks-no-tools@24kb": { "real": 32, "total": 44, "usd": 5.97 },
+        "func-chunks-no-tools@48kb": { "real": 17, "total": 20, "usd": 4.91 },
+        "func-chunks-with-tools@24kb": { "real": 57, "total": 67, "usd": 16.85 },
+        "func-chunks-with-tools@48kb": { "real": 29, "total": 32, "usd": 11.36 }
+      }
+    }
+  }
+}

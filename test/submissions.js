@@ -31,6 +31,7 @@ function agentCallHarness({d,service,runner=RN,tx=fn=>fn(),...overrides}) {
   // Exercise the executor function with bounded in-process dependencies.
   return vm.runInNewContext(`(${source.slice(start,end)})`,{
     recovery:require('../bin/lib/stage-recovery'),
+    INGESTION:require('../bin/lib/ingestion'),
     costs:{parent:()=>({operation:'scan-1',stage:'assessment'}),ensure(){}},PERF:{SOURCE_ONLY:'Read source only.'},
     RN:{needsSourceMirror:RN.needsSourceMirror,...runner},submissions:service,tx,repoRoot:()=>'/repo',isOwnedRepo:()=>false,stateDir:()=>os.tmpdir(),path,
     now:()=>new Date().toISOString(),runnerTask:()=>`pid:${process.pid}`,crypto:require('node:crypto'),
