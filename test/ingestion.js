@@ -1102,6 +1102,13 @@ test('non-Claude production scan strips runner prefix, default ingestion chunks 
     const badModeKb = fx.runJson(['ingestion', 'set', 'inline-isolated', '--chunk-kb', '24', '--runner', 'codex', '--model', 'gpt-6.3-astra', '--user', '--json']);
     assert.notEqual(badModeKb.status, 0);
 
+    // Perf scans must NOT inherit bug-scan no-tools/path-hiding ingestion modes (even on assessed codex:gpt-6.3-astra)
+    const regPerf = fx.run(['profile', 'register', 'p-perf-codex', '--type', 'perf', '--prompt', 'performance', '--model', 'codex:gpt-6.3-astra']);
+    assert.equal(regPerf.status, 0, regPerf.stderr);
+    const perfPrev = fx.runJson(['scan', '--type', 'perf', '--profile', 'p-perf-codex', '--dry-run', '--json']);
+    assert.equal(perfPrev.status, 0, perfPrev.stderr);
+    assert.equal(perfPrev.json.ingestion, undefined, 'perf scans must not attach bug-scan ingestion assessment');
+
     // Interrupted benchmark trial left in state='running' resumes and finishes
     const bPrep = fx.runJson(['ingestion', 'benchmark', 'start', '--profile', 'p-codex', '--files', 'src/large.c', '--modes', 'inline-isolated', '--prepare', '--json']);
     assert.equal(bPrep.status, 0, bPrep.stderr);

@@ -57,19 +57,22 @@ function create(h) {
     if ((!!p.spec.performance !== (type==='perf')) || (p.spec.stage && p.spec.stage !== 'scan')) fail('invalid_profile',`profile is not a ${type} scan profile`);
     const commit=h.git(['rev-parse','--verify',`${a.f.commit || 'HEAD'}^{commit}`]).trim();
     const extraScanArgs = ['--type', type, ...(p.id ? ['--profile', `#${p.id}`] : [])];
-    let ing = h.ingestion.resolve(db, { runner: p.spec.runner, model: p.spec.model, effort: p.spec.effort || null, flag: a.f.ingestion, extraScanArgs });
-    if (ing.assessment_required) {
-      if (a.f['require-ingestion']) {
-        fail('ingestion_assessment_required', ing.advisory, { ingestion: ing, choices: ing.choices, nextActions: ing.nextActions });
-      }
-      if (!a.f.json && !a.f['dry-run'] && !a.f.prepare && process.stdin.isTTY && process.stdout.isTTY) {
-        const choice = await h.promptIngestionChoice(ing);
-        if (choice === 'run_benchmark') {
-          await h.runIngestionBenchmark({ pos: ['benchmark'], f: { commit, user: true } }, { runner: p.spec.runner, model: p.spec.model, effort: p.spec.effort || null });
-          ing = h.ingestion.resolve(db, { runner: p.spec.runner, model: p.spec.model, effort: p.spec.effort || null, extraScanArgs });
-        } else {
-          a = { ...a, f: { ...a.f, ingestion: 'default' } };
-          ing = h.ingestion.resolve(db, { runner: p.spec.runner, model: p.spec.model, effort: p.spec.effort || null, flag: 'default', extraScanArgs });
+    let ing = null;
+    if (type === 'bugs') {
+      ing = h.ingestion.resolve(db, { runner: p.spec.runner, model: p.spec.model, effort: p.spec.effort || null, flag: a.f.ingestion, extraScanArgs });
+      if (ing.assessment_required) {
+        if (a.f['require-ingestion']) {
+          fail('ingestion_assessment_required', ing.advisory, { ingestion: ing, choices: ing.choices, nextActions: ing.nextActions });
+        }
+        if (!a.f.json && !a.f['dry-run'] && !a.f.prepare && process.stdin.isTTY && process.stdout.isTTY) {
+          const choice = await h.promptIngestionChoice(ing);
+          if (choice === 'run_benchmark') {
+            await h.runIngestionBenchmark({ pos: ['benchmark'], f: { commit, user: true } }, { runner: p.spec.runner, model: p.spec.model, effort: p.spec.effort || null });
+            ing = h.ingestion.resolve(db, { runner: p.spec.runner, model: p.spec.model, effort: p.spec.effort || null, extraScanArgs });
+          } else {
+            a = { ...a, f: { ...a.f, ingestion: 'default' } };
+            ing = h.ingestion.resolve(db, { runner: p.spec.runner, model: p.spec.model, effort: p.spec.effort || null, flag: 'default', extraScanArgs });
+          }
         }
       }
     }
@@ -83,7 +86,7 @@ function create(h) {
         for (const value of [].concat(a.f[key] ?? [])) args.push(key==='threshold-usd'?'--approval-threshold-usd':`--${key}`,String(value));
       }
       for (const key of ['force','replan','prepare','detach','json','require-ingestion']) if (a.f[key]) args.push(`--${key}`);
-      return {type,commit,profile:p.name,status:'preview',ingestion:ing,nextActions:[{command:'scan',args},...(ing.assessment_required?ing.nextActions:[])]};
+      return {type,commit,profile:p.name,status:'preview',...(ing?{ingestion:ing}:{}),nextActions:[{command:'scan',args},...(ing?.assessment_required?ing.nextActions:[])]};
     }
     let created;
     h.tx(() => {

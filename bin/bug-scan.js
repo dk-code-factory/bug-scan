@@ -867,22 +867,24 @@ function optsFromProfile(p, f, base = {}) {
     die('--incremental-from must be same-profile or any-profile');
   }
   if (PERF.isPerformance(s) && o.incrementalFrom !== 'same-profile') die('performance reviews require matching profile and discovery context; any-profile reuse is unavailable');
-  const ingFlag = f.ingestion !== undefined
-    ? f.ingestion
-    : (base.ingestion?.explicit
-      ? (INGESTION.CHUNKED_METHODS.has(base.ingestion.method) && base.ingestion.chunkKb ? `${base.ingestion.method}@${base.ingestion.chunkKb}kb` : base.ingestion.method)
-      : undefined);
-  const ing = INGESTION.resolve(db, { runner: o.runner, model: o.model, effort: s.effort || null, flag: ingFlag });
-  o.ingestion = {
-    method: ing.method,
-    ...(ing.chunkKb ? { chunkKb: ing.chunkKb } : {}),
-    source: ing.source,
-    assessed: ing.assessed,
-    assessment_required: ing.assessment_required,
-    key: ing.key,
-    advisory: ing.advisory,
-    ...(ing.explicit ? { explicit: true } : {}),
-  };
+  if (!PERF.isPerformance(s)) {
+    const ingFlag = f.ingestion !== undefined
+      ? f.ingestion
+      : (base.ingestion?.explicit
+        ? (INGESTION.CHUNKED_METHODS.has(base.ingestion.method) && base.ingestion.chunkKb ? `${base.ingestion.method}@${base.ingestion.chunkKb}kb` : base.ingestion.method)
+        : undefined);
+    const ing = INGESTION.resolve(db, { runner: o.runner, model: o.model, effort: s.effort || null, flag: ingFlag });
+    o.ingestion = {
+      method: ing.method,
+      ...(ing.chunkKb ? { chunkKb: ing.chunkKb } : {}),
+      source: ing.source,
+      assessed: ing.assessed,
+      assessment_required: ing.assessment_required,
+      key: ing.key,
+      advisory: ing.advisory,
+      ...(ing.explicit ? { explicit: true } : {}),
+    };
+  }
   return o;
 }
 
@@ -2170,8 +2172,8 @@ function renderClaim(a, { scan, c, items }, codex) {
   const blobs = new Map(db().prepare(`SELECT path,blob_sha FROM files WHERE scan_id=? AND path IN (${items.map(() => '?').join(',')})`)
     .all(scanId, ...items.map((i) => i.path)).map((r) => [r.path, r.blob_sha]));
   const scanRunner = so.runner || (so.model ? RN.splitModel(so.model).runner : null);
-  const rawClaimIngestion = INGESTION.parseMethod(a.f.ingestion || so.ingestion?.method || 'default');
-  const claimIngestion = (!performance && scan.kind === 'scan') ? INGESTION.effectiveMethod(rawClaimIngestion, scanRunner) : rawClaimIngestion;
+  const rawClaimIngestion = (!performance && scan.kind === 'scan') ? INGESTION.parseMethod(a.f.ingestion || so.ingestion?.method || 'default') : 'default';
+  const claimIngestion = (!performance && scan.kind === 'scan') ? INGESTION.effectiveMethod(rawClaimIngestion, scanRunner) : 'default';
   const hidePath = !!a.f.inline && INGESTION.HIDE_PATH_METHODS.has(claimIngestion);
   emitL(hidePath
     ? `CHUNK ${c.id} (scan ${scanId}, ${kb(c.bytes)})`
@@ -2248,8 +2250,8 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
   if (a.f.inline) {
     const scanOpts = JSON.parse(scan.options_json || '{}');
     const scanRunner = scanOpts.runner || (scanOpts.model ? RN.splitModel(scanOpts.model).runner : null);
-    const rawIngestionMethod = INGESTION.parseMethod(a.f.ingestion || scanOpts.ingestion?.method || 'default');
-    const ingestionMethod = (!performance && scan.kind === 'scan') ? INGESTION.effectiveMethod(rawIngestionMethod, scanRunner) : rawIngestionMethod;
+    const rawIngestionMethod = (!performance && scan.kind === 'scan') ? INGESTION.parseMethod(a.f.ingestion || scanOpts.ingestion?.method || 'default') : 'default';
+    const ingestionMethod = (!performance && scan.kind === 'scan') ? INGESTION.effectiveMethod(rawIngestionMethod, scanRunner) : 'default';
     const hidePath = INGESTION.HIDE_PATH_METHODS.has(ingestionMethod);
     const useOpaqueKeys = hidePath && !!a.f.reply;
     const keyOf = (it, idx) => (useOpaqueKeys ? `item-${idx}` : (it.slice !== undefined ? `${it.path}#${it.slice}` : it.path));
@@ -6809,10 +6811,10 @@ async function reviewLanes(scanId, ctx, lanes, flags) {
   const attempts = new Map();
   let started = 0;
   const scanRow = getScan(scanId);
-  const scanIngestion = JSON.parse(scanRow.options_json || '{}').ingestion?.method || 'default';
+  const scanIngestion = (!isPerf(scanRow) && scanRow.kind === 'scan') ? (JSON.parse(scanRow.options_json || '{}').ingestion?.method || 'default') : 'default';
   const effectiveIngestion = (!isPerf(scanRow) && scanRow.kind === 'scan')
     ? INGESTION.effectiveMethod(scanIngestion, ctx.runner)
-    : scanIngestion;
+    : 'default';
   const c0 = { ...ctx, scanId, ingestion: effectiveIngestion };
   const checkDaybreakThreshold = () => {
     if (daybreakPct === null || res.daybreakStopped || !res.daybreak) return false;
@@ -7724,20 +7726,26 @@ function selectIngestionSampleFiles(commit, explicitFiles, maxFiles = 2) {
   return pool.slice(0, Math.max(1, Number(maxFiles || 2))).map((t) => ({ path: t.path, bytes: t.size, sha: t.sha }));
 }
 
-function buildIngestionVariantPrompt(file, mode, commit, { chunk = null } = {}) {
+function materializePinnedFile(file, commit) {
+  const direct = path.join(repoRoot(), file.path);
+  if (worktreeMatches(file.path, file.sha)) return direct;
+  const dir = path.join(stateDir(), 'ingestion-bench', commit.slice(0, 12));
+  const p = path.join(dir, file.path);
+  if (!fs.existsSync(p)) {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const tmp = `${p}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    fs.writeFileSync(tmp, catBlob(file.sha));
+    fs.renameSync(tmp, p);
+  }
+  return p;
+}
+
+function buildIngestionVariantPrompt(file, mode, commit, { chunk = null, targetPath = null } = {}) {
   const allLines = blobLines(file.sha);
   const parts = ['Find problems in this code.'];
   const isSplitChunk = !!(chunk && (chunk.start > 1 || chunk.end < allLines.length));
   if (mode === 'func-chunks-with-tools' && chunk) {
-    let p = path.join(repoRoot(), file.path);
-    if (!worktreeMatches(file.path, file.sha)) {
-      const dir = path.join(stateDir(), 'ingestion-bench', commit.slice(0, 12));
-      p = path.join(dir, file.path);
-      if (!fs.existsSync(p)) {
-        fs.mkdirSync(path.dirname(p), { recursive: true });
-        fs.writeFileSync(p, catBlob(file.sha));
-      }
-    }
+    const p = targetPath || materializePinnedFile(file, commit);
     const numbered = chunk.lines.map((l, i) => `${chunk.start + i}: ${l}`).join('\n');
     parts.push(`Target file: ${p} (focus on lines ${chunk.start}-${chunk.end} of ${allLines.length})`);
     parts.push(
@@ -7756,8 +7764,9 @@ function buildIngestionVariantPrompt(file, mode, commit, { chunk = null } = {}) 
     parts.push(`=== CODE ===\n${numbered}`);
   } else {
     // inline-with-tools
+    const p = targetPath || materializePinnedFile(file, commit);
     const numbered = allLines.map((l, i) => `${i + 1}: ${l}`).join('\n');
-    parts.push(`Target file: ${path.join(repoRoot(), file.path)}`);
+    parts.push(`Target file: ${p}`);
     parts.push('The complete target file is already provided below — do NOT re-read, cat, head, tail, or sed it. Use read-only tools ONLY to inspect external files (headers, callers, definitions).');
     parts.push(`=== ${file.path} ===\n${numbered}`);
   }
@@ -7801,6 +7810,8 @@ async function runIngestionReviewForFile(target, file, modeSpec, commit, { onRun
     return { r, priced };
   };
 
+  const targetPath = (mode === 'func-chunks-with-tools' || mode === 'inline-with-tools') ? materializePinnedFile(file, commit) : null;
+
   if (INGESTION.CHUNKED_METHODS.has(mode)) {
     const chunks = preChunk
       ? [preChunk]
@@ -7814,7 +7825,7 @@ async function runIngestionReviewForFile(target, file, modeSpec, commit, { onRun
         const i = nextIdx++;
         if (i >= chunks.length) return;
         const ch = chunks[i];
-        const prompt = buildIngestionVariantPrompt(file, mode, commit, { chunk: ch });
+        const prompt = buildIngestionVariantPrompt(file, mode, commit, { chunk: ch, targetPath });
         const { r, priced } = await invoke(prompt);
         const splitErr = r.ok ? INGESTION.parseChunkSplitError(r.text) : null;
         const parsed = r.ok && !splitErr ? parseBenchmarkFindings(r.text, file.path, lineCount) : null;
@@ -7868,7 +7879,7 @@ async function runIngestionReviewForFile(target, file, modeSpec, commit, { onRun
     ok = allOk;
     rawText = allRaw.join('\n');
   } else {
-    const prompt = buildIngestionVariantPrompt(file, mode, commit);
+    const prompt = buildIngestionVariantPrompt(file, mode, commit, { targetPath });
     const { r, priced } = await invoke(prompt);
     lastRun = r;
     ms = r.ms || 0;
