@@ -23,6 +23,7 @@ const { DatabaseSync } = require('node:sqlite');
 const RN = require('./lib/runners');
 const PERF = require('./lib/performance');
 const limits = require('./lib/failure-limits');
+const automation = require('./lib/automation');
 const COST = require('./lib/cost');
 const COST_CONTEXT = require('./lib/cost-context');
 const COST_WORKFLOW = require('./lib/cost-workflow');
@@ -7058,6 +7059,7 @@ async function cmdRun(a, acquire = null) {
       phase: 'review',
       interactive: !a.f.json && !a.f.detach,
       json: !!a.f.json,
+      flags: a.f,
     });
     STAGES.fail('chunk_split_mid_function', defect.message, defect);
   }
@@ -7283,7 +7285,8 @@ async function cmdRunPrompt(a) {
     if(!Number.isSafeInteger(bound.findingId) || !/^[\w.-]+\/[\w.-]+$/.test(bound.repo || '') || !/^[a-f0-9]{40,64}$/.test(bound.base || '')) die('invalid verification descriptor');
     const performance=isPerfFinding(db(), bound.findingId);
     if(performance) {ctx.sourceOnly=true;ctx.network=true;}
-    const publish=performance && a.f.full===true;
+    const autoPublish = automation.resolve(db, a.f)['publish-findings'].value;
+    const publish=performance && (a.f.full===true || (a.f.full===undefined && autoPublish));
     const previous=db().prepare(`SELECT r.result_json,s.commit_sha,d.details_json FROM submission_receipts r JOIN submission_sessions s ON s.id=r.session_id
       JOIN submission_descriptors d ON d.session_id=s.id WHERE s.operation=? AND s.stage='verification' AND r.task_id=? AND d.kind='verification'
       ORDER BY r.created DESC LIMIT 1`).get(ctx.costOperation,String(bound.findingId));
@@ -7298,7 +7301,7 @@ async function cmdRunPrompt(a) {
       if(!a.f.operation) db().prepare('DELETE FROM config WHERE key=?').run(verificationKey);
       out(JSON.stringify(output)); return;
     }
-    if (!a.f.full) {
+    if (!a.f.full && !publish) {
       prompt+='\nVerification only. This overrides instructions to create or draft issues or run tests. Inspect source read-only. Never publish anything. For a new confirmed report submit issue:null.';
     } else if (publish && ['opencode','cursor'].includes(ctx.runner)) {
       prompt+='\nShell search is unavailable. Do not submit a new report without checking existing issues and pull requests. If you cannot search, stop and report the failure.';
@@ -7464,7 +7467,11 @@ findings:  findings list --scan N [--ready-for triage|review|alternatives] [filt
 cost API:  cost estimate --scan N (--ids ...|filters|--all-ready) [--to end|stage] [--json]
            cost status --scan N|--job job-N [--json]; cost approve job-N [stage]
 config:    config show [--json]; config set|unset cost.approval-threshold-usd [N|off] --user|--repo
+           config set|unset run.(max-consecutive-failures|max-stage-failures|daybreak-max-pct) [N|off] --user|--repo
+           config set|unset auto.(report-infra-issues|publish-findings) [on|off] --user|--repo
+           config set|unset auto.advance [off|next|end|on] --user|--repo
            runtime --approval-threshold-usd N|off|inherit (alias --threshold-usd); --max-usd is separate
+           runtime --auto-report-infra-issues on|off|inherit; --auto-publish-findings on|off|inherit; --auto-advance off|next|end|on|inherit
            star-prompt status|record (local user preference for the bug-scan star offer)
 profiles:  profile register NAME --type bugs|perf --stage scan|triage|review|alternatives --prompt P --model M
            --validation-concurrency N (1-32, default ${STAGES.DEFAULT_VALIDATION_CONCURRENCY}) sets the follow-up worker limit for advance
@@ -7616,7 +7623,10 @@ function cmdCostConfig(a) {
   const repo = inRepo ? cfgGet('cost_threshold_usd') : null, user = COST.readUser();
   const effective = a.f.operation ? costs.config(a.f.operation) : COST.effective(undefined,repo === null ? undefined : JSON.parse(repo),user);
   const result = { ...effective, user:user === undefined ? 'inherit' : user, repo:repo === null ? 'inherit' : JSON.parse(repo), userFile:COST.userFile() };
-  if (a.includeLimits) result.failureLimits = limits.resolve(inRepo ? db : null, a.f);
+  if (a.includeLimits) {
+    result.failureLimits = limits.resolve(inRepo ? db : null, a.f);
+    result.automation = automation.resolve(inRepo ? db : null, a.f);
+  }
   out(a.f.json ? JSON.stringify(result) : `cost threshold: ${effective.thresholdUsd === null ? 'off' : '$' + effective.thresholdUsd} (${effective.source}); user=${result.user}, repo=${result.repo}`);
 }
 function cmdCost(a) {
@@ -7938,7 +7948,7 @@ function sanitizeSplitReason(raw, filePath) {
  * dk-code-factory/bug-scan for duplicate open/closed issues or PRs, and either surface
  * existing matches or ask the user to file the sanitized bug report.
  */
-async function handleChunkSplitDefect(defect, { scanId = null, phase = 'review', interactive = false, json = false } = {}) {
+async function handleChunkSplitDefect(defect, { scanId = null, phase = 'review', interactive = false, json = false, flags = {} } = {}) {
   const ext = String(defect.ext || path.extname(defect.file || '') || 'unknown').toLowerCase();
   const langKey = ext.replace(/^\./, '').replace(/[^a-z0-9]+/g, '') || 'unknown';
   const boundary = defect.boundary || 'unknown';
@@ -8006,8 +8016,22 @@ async function handleChunkSplitDefect(defect, { scanId = null, phase = 'review',
       ? [{ command: 'diagnostics', args: ['resolve', signature, '--match', existingIssues[0].url, '--search-id', searchId, '--rationale', resolveRationale, '--json'] }]
       : [{ command: 'diagnostics', args: ['search', signature, '--json'] }];
 
+  const autoReport = automation.resolve(db, flags)['report-infra-issues'].value;
   let filed = null;
-  if (interactive && !json && process.stdin.isTTY && process.stdout.isTTY) {
+  if (autoReport && askUserToFileBug && searchId) {
+    filed = await diagnostics.resolve(signature, {
+      match: 'none',
+      searchId,
+      authorized: true,
+      rationale: resolveRationale,
+    });
+    if (interactive && !json && process.stderr.isTTY) {
+      process.stderr.write(`\n[bug-scan] Chunking integrity failure: ${title}\n`);
+      process.stderr.write(`  Detail: lines ${defect.start}-${defect.end}/${defect.totalLines} (${cleanReason})\n`);
+      if (filed?.issue) process.stderr.write(`  Auto-filed issue (auto.report-infra-issues=on): ${filed.issue}\n`);
+      else process.stderr.write(`  Auto-file status (auto.report-infra-issues=on): ${filed?.status || 'unknown'}\n`);
+    }
+  } else if (interactive && !json && process.stdin.isTTY && process.stdout.isTTY) {
     process.stderr.write(`\n[bug-scan] Chunking integrity failure: ${title}\n`);
     process.stderr.write(`  Detail: lines ${defect.start}-${defect.end}/${defect.totalLines} (${cleanReason})\n`);
     if (duplicateFound) {
@@ -8041,11 +8065,13 @@ async function handleChunkSplitDefect(defect, { scanId = null, phase = 'review',
     }
   }
 
-  const promptToUser = duplicateFound
-    ? `bug-scan split a ${ext} file in the middle of a function, but matching issue(s) already exist in dk-code-factory/bug-scan: ${existingIssues.map((i) => i.url).join(', ')}. Do not file a duplicate.`
-    : askUserToFileBug
-      ? `bug-scan split a ${ext} file in the middle of a function (${boundary} boundary). Checked dk-code-factory/bug-scan and found no duplicate issue. Ask the user if they want to file this sanitized bug report in dk-code-factory/bug-scan.`
-      : `bug-scan split a ${ext} file in the middle of a function, and duplicate search on dk-code-factory/bug-scan failed. Retain the draft and search manually before filing.`;
+  const promptToUser = filed?.issue
+    ? `bug-scan split a ${ext} file in the middle of a function (${boundary} boundary) and filed the sanitized defect report in dk-code-factory/bug-scan: ${filed.issue}.`
+    : duplicateFound
+      ? `bug-scan split a ${ext} file in the middle of a function, but matching issue(s) already exist in dk-code-factory/bug-scan: ${existingIssues.map((i) => i.url).join(', ')}. Do not file a duplicate.`
+      : askUserToFileBug
+        ? `bug-scan split a ${ext} file in the middle of a function (${boundary} boundary). Checked dk-code-factory/bug-scan and found no duplicate issue. Ask the user if they want to file this sanitized bug report in dk-code-factory/bug-scan.`
+        : `bug-scan split a ${ext} file in the middle of a function, and duplicate search on dk-code-factory/bug-scan failed. Retain the draft and search manually before filing.`;
 
   return {
     message: `Agent aborted: chunk split in the middle of a function (${boundary} boundary at lines ${defect.start}-${defect.end}/${defect.totalLines}): ${cleanReason}`,
@@ -8058,6 +8084,7 @@ async function handleChunkSplitDefect(defect, { scanId = null, phase = 'review',
     duplicateFound,
     existingIssues,
     askUserToFileBug: filed?.issue ? false : askUserToFileBug,
+    ...(autoReport && filed?.issue ? { autoFiled: true } : {}),
     ...(filed ? { resolution: filed } : {}),
     draft: { title, body },
     promptToUser,
@@ -8209,7 +8236,7 @@ function summarizeIngestionBenchmark(bench) {
   };
 }
 
-async function executeIngestionBenchmark(benchId, { truthFile = null, autoPick = true, userScope = true, json = false } = {}) {
+async function executeIngestionBenchmark(benchId, { truthFile = null, autoPick = true, userScope = true, json = false, flags = {} } = {}) {
   const d = db();
   const bench = loadIngestionBenchmark(benchId);
   const files = JSON.parse(bench.files_json);
@@ -8239,6 +8266,7 @@ async function executeIngestionBenchmark(benchId, { truthFile = null, autoPick =
         phase: 'ingestion_benchmark',
         interactive: !json,
         json,
+        flags,
       });
       STAGES.fail('chunk_split_mid_function', defect.message, defect);
     }
@@ -8406,7 +8434,7 @@ async function runIngestionBenchmark(a = { pos: [], f: {} }, explicitTarget = nu
   }
   if (sub === 'resume') {
     const bench = loadIngestionBenchmark(argRef);
-    return executeIngestionBenchmark(bench.id, { truthFile: f.truth || null, autoPick: true, userScope: !f.repo, json: !!f.json });
+    return executeIngestionBenchmark(bench.id, { truthFile: f.truth || null, autoPick: true, userScope: !f.repo, json: !!f.json, flags: f });
   }
 
   // start (default)
@@ -8478,7 +8506,7 @@ async function runIngestionBenchmark(a = { pos: [], f: {} }, explicitTarget = nu
       nextActions: [{ command: 'ingestion', args: ['benchmark', 'resume', String(benchId), '--json'] }],
     };
   }
-  return executeIngestionBenchmark(benchId, { truthFile: f.truth || null, autoPick: true, userScope: useUserScope, json: !!f.json });
+  return executeIngestionBenchmark(benchId, { truthFile: f.truth || null, autoPick: true, userScope: useUserScope, json: !!f.json, flags: f });
 }
 
 function promptIngestionChoice(ing) {
@@ -8536,15 +8564,16 @@ async function ingestionCommand(a) {
 }
 
 const api = API.create({db,tx,stages,perf,getScan,isPerf,scanSpec,scanByRef,runnableProfile,defaultProfileRef,specFromFlags,registerSpec,
+  cfgGet, lastManifest,
   ingestion:INGESTION, ingestionCommand, runIngestionBenchmark, promptIngestionChoice,
   hostModel:() => { const runner=preferredRunner(), choice=defaultModelChoice(runner); return { model:choice.model || (runner && RN.defaultModel(runner) ? RN.joinModel(runner,RN.defaultModel(runner)) : null),effort:choice.effort }; },
   git,optsFromProfile,listFlag,createScan,loadFindings,now,pidAlive,rejectSpecFlags,submissions,
   repeatScan:(s,f) => { const previous=CAPTURE; CAPTURE=[]; try { return cmdRepeat({pos:[String(s.id)],f:{...f,commit:'same'}}); } finally { CAPTURE=previous; } },
   runScan:async(s,f) => {
     if (s.status !== 'active') return;
-    const detachArgs = ['run',String(s.id),...limits.args(f)];
+    const detachArgs = ['run',String(s.id),...limits.args(f),...automation.args(f)];
     if (f.concurrency !== undefined) detachArgs.push('--concurrency',String(f.concurrency));
-    const flags = {...limits.overrides(f),concurrency:f.concurrency,detach:!!f.detach,json:!!f.json,'threshold-usd':f['threshold-usd']};
+    const flags = {...limits.overrides(f),...automation.overrides(f),concurrency:f.concurrency,detach:!!f.detach,json:!!f.json,'threshold-usd':f['threshold-usd']};
     return cmdRun({pos:[String(s.id)],f:flags,detachArgs});
   },
   legacy:async(command,a) => { const saved=CAPTURE; CAPTURE=[]; try { await COMMANDS[command](a); return CAPTURE.join('\n'); } finally { CAPTURE=saved; } }});
@@ -8620,7 +8649,11 @@ const COMMANDS = {
     else if (sub==='inspect') result=diagnostics.inspect(id);
     else if (sub==='assess') result=diagnostics.assess(id,JSON.parse(fs.readFileSync(a.f.file || 0,'utf8')));
     else if (sub==='search') result=await diagnostics.search(id);
-    else if (sub==='resolve') result=await diagnostics.resolve(id,{match:a.f.match,searchId:a.f['search-id'],fix:a.f.fix,authorized:a.f.authorized==='true',rationale:a.f.rationale});
+    else if (sub==='resolve') {
+      const autoReport = automation.resolve(db, a.f)['report-infra-issues'].value;
+      const authorized = a.f.authorized !== undefined ? a.f.authorized === 'true' : autoReport;
+      result = await diagnostics.resolve(id, { match: a.f.match, searchId: a.f['search-id'], fix: a.f.fix, authorized, rationale: a.f.rationale });
+    }
     else STAGES.fail('invalid_request','diagnostics list|inspect|assess|search|resolve');
     process.stdout.write(JSON.stringify({apiVersion:1,results:result},null,2)+'\n');
   },
@@ -8657,6 +8690,7 @@ function main() {
   API_ACTIVE = canonical.includes(cmd) || cmd === 'memo';
   const parsed = parseArgs(argv.slice(1),cmd);
   for (const name of limits.names) limits.parse(name,parsed.f[name]);
+  for (const name of automation.names) automation.parse(name,parsed.f[automation.flagName(name)]);
   invocation={phase:cmd+(parsed.pos[0]?`:${parsed.pos[0]}`:''),scanId:parsed.f.scan?Number(parsed.f.scan):null,jobId:parsed.f.job || (cmd==='job'?parsed.pos[1]:null)};
   if (parsed.f.help) { API_ACTIVE=false;out(HELP);return; }
   const useApi = canonical.includes(cmd) || ['restart','repeat'].includes(cmd) && parsed.f.scan || cmd === 'profile' && (parsed.f.stage || ['bugs','perf'].includes(parsed.f.type)) || cmd === 'scans' && parsed.pos[0] === 'remove' || cmd === 'prompt' && parsed.pos[0] === 'remove' || cmd === 'compare' && parsed.f.scans || cmd === 'calibrate' && parsed.pos[0] === 'resume' || ['status','stop'].includes(cmd) && (parsed.f.json || parsed.f.job) || cmd === 'cost' && (['estimate'].includes(parsed.pos[0]) || parsed.f.scan || parsed.f.job || /^job-/.test(parsed.pos[1] || ''));

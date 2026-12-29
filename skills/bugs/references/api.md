@@ -21,7 +21,9 @@ to `{"answer":"no"}` or answer yes with `of` copied from a supplied match refere
 and an `explanation` of the shared cause. Scan status lists duplicate links under
 `duplicates`. See `documentation/submissions.md` for the submission contract.
 
-A scan always stops at candidates. It never requests triage, independent review or alternatives.
+A scan stops at candidates by default. When `auto.advance` is configured (`next` or `end`) at
+CLI, repository, or user scope, a completed `scan` (or `resume --scan` with no existing jobs)
+automatically advances ready findings (`next` → one stage; `end` → all remaining stages).
 Model benchmarking and chunk calibration are optional operations, never automatic prerequisites.
 
 `advance` defaults to one next stage **per finding**. It resolves mixed states automatically:
@@ -143,6 +145,10 @@ config set run.max-consecutive-failures N|off --user|--repo [--json]
 config set run.max-stage-failures 0..9|off --user|--repo [--json]
 config set run.daybreak-max-pct 1..100|off --user|--repo [--json]
 config unset run.KEY --user|--repo [--json]
+config set auto.report-infra-issues on|off --user|--repo [--json]
+config set auto.publish-findings on|off --user|--repo [--json]
+config set auto.advance off|next|end|on --user|--repo [--json]
+config unset auto.KEY --user|--repo [--json]
 config set cost.approval-threshold-usd N|off --user|--repo [--json]
 config unset cost.approval-threshold-usd --user|--repo [--json]
 ```
@@ -153,6 +159,22 @@ Stage jobs use `--max-stage-failures` (default 3 per ten calls). Each flag accep
 to disable its rule for this invocation or `inherit` to follow repository, user, then default
 settings. Pass flags again on resume. Inspect `results.failureLimits` by flag name without
 leading dashes. JSON null means off. Retry and spending limits still apply.
+
+Automation and pre-authorization settings follow the same precedence (CLI flag → repository →
+user `$XDG_CONFIG_HOME/bug-scan/automation.json` → default `off`) and appear under
+`results.automation` in `config show --json`:
+- `auto.report-infra-issues` (`--auto-report-infra-issues on|off|inherit`): when `on`, `diagnostics resolve`
+  defaults `authorized` to `true` (unless `--authorized false` is passed) and `chunk_split_mid_function`
+  automatically files sanitized defect reports to `dk-code-factory/bug-scan` after a clean duplicate search
+  with zero matches.
+- `auto.publish-findings` (`--auto-publish-findings on|off|inherit`): when `on`, completed bug triage jobs
+  auto-render and publish eligible duplicate-checked findings to a configured `gh:` target (skipping if no
+  target is set; reporting `agent_required` for `jira:` targets), performance `verify` enables CLI
+  publication, and `report`/`verify` skills skip confirmation prompts while keeping duplicate and
+  uncertain-write safeguards.
+- `auto.advance` (`--auto-advance off|next|end|on|inherit`, `on` aliases `end`): when `next` or `end`,
+  completed `scan` / `resume --scan` runs automatically prepare and run follow-up stages on ready findings
+  (including configured dedupe trackers when `auto.publish-findings` is also `on`).
 
 The runtime cost flag is `--approval-threshold-usd`; `--threshold-usd` remains an alias.
 Precedence is operation override, repository, user, default $50. `inherit` removes the operation

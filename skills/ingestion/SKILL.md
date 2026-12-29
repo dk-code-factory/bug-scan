@@ -59,7 +59,7 @@ Chunked reviewers (`func-chunks-no-tools`, `func-chunks-with-tools`) are instruc
 
 * `bug-scan` fails the scan or benchmark with `error.code: "chunk_split_mid_function"`, records a sanitized `plugin_defect` diagnostic, and **automatically checks `dk-code-factory/bug-scan` for duplicate open/closed issues and PRs**.
 * If `duplicateFound: true`: show the user the matching `existingIssues` URL(s) and **do not file a duplicate**.
-* If `askUserToFileBug: true` (`duplicateFound: false`): show the user the sanitized `draft` and **ask whether to file it in `dk-code-factory/bug-scan`**; ONLY after explicit user approval, run the returned `diagnostics resolve` command with `--authorized true` added (`diagnostics resolve <signature> --match none --search-id <searchId> --authorized true --rationale "..." --json`).
+* If `askUserToFileBug: true` (`duplicateFound: false`): show the user the sanitized `draft` and **ask whether to file it in `dk-code-factory/bug-scan`**; ONLY after explicit user approval, run the returned `diagnostics resolve` command with `--authorized true` added (`diagnostics resolve <signature> --match none --search-id <searchId> --authorized true --rationale "..." --json`). When `auto.report-infra-issues` is `on` (`config set auto.report-infra-issues on --user|--repo`), `bug-scan` automatically files the sanitized report after a clean duplicate search and returns `autoFiled: true` with `resolution.issue`.
 * If `searchStatus: "search_failed"`: keep the draft and tell the user duplicate search failed; do not auto-file.
 
 ## Manual management & references

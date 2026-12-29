@@ -11,6 +11,7 @@ const VIEW = require('./performance-findings');
 const SCHEMAS=require('./submission-schemas');
 const checklist = require('./triage-checklist');
 const limits = require('./failure-limits');
+const automation = require('./automation');
 const recovery = require('./stage-recovery');
 const MEMO = require('./memo');
 const VERSION = 3;
@@ -924,7 +925,7 @@ function create(h) {
         try { admittedStage(j); }
         catch (e) { if (e.code === 'approval_required') { approvalError = e; return; } throw e; }
         db().prepare("UPDATE stage_tasks SET state='queued',owner=NULL WHERE job_id=? AND state='running'").run(j.id);
-        const pid = h.detachSelf(path.join(h.stateDir(),'jobs',`job-${j.id}.log`),['resume','--job',`job-${j.id}`,'--json',...limits.args(f),...(f.reclaim ? ['--reclaim'] : [])]);
+        const pid = h.detachSelf(path.join(h.stateDir(),'jobs',`job-${j.id}.log`),['resume','--job',`job-${j.id}`,'--json',...limits.args(f),...automation.args(f),...(f.reclaim ? ['--reclaim'] : [])]);
         db().prepare("UPDATE stage_jobs SET status='queued',runner_task=?,updated=? WHERE id=?").run(h.runnerTask(pid),now(),j.id);
       });
       if (approvalError) throw approvalError;

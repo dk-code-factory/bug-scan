@@ -57,10 +57,13 @@ assume the issue is new. Coalesce repeated occurrences from parallel workers int
 
 ## Publish and return
 
-Use existing user authorization for reporting bug-scan infrastructure defects. Authorization to scan
-code or file findings in the scanned repository does not by itself authorize this separate report.
-If authorization is missing, return the finished draft and fixed destination to the supervisor so it
-can obtain approval. Do not ask again when the current session already authorizes this report.
+Use existing user authorization for reporting bug-scan infrastructure defects, or check
+`config show --json` (`results.automation['report-infra-issues'].value === true`, set via
+`config set auto.report-infra-issues on --user|--repo`). Authorization to scan code or file
+findings in the scanned repository does not by itself authorize this separate report.
+If neither session authorization nor `auto.report-infra-issues` is enabled, return the finished
+draft and fixed destination to the supervisor so it can obtain approval. Do not ask again when
+the current session or `auto.report-infra-issues` already authorizes this report.
 
 When authorized and no matching report exists, use `diagnostics resolve` as described above. The
 supervisor owns publication through this CLI; do not bypass its persistent claim with a direct GitHub

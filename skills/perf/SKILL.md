@@ -40,7 +40,7 @@ Resume an unfinished matching job with `resume --job job-N --json`; preserve its
 
 Keep workers source-only: no builds, tests, profiling, benchmarks, reproductions or source edits. Estimates and static work reduction are not measured speedups. Native Workflow entry: `${CLAUDE_PLUGIN_ROOT}/workflows/perf.js` with the prepared descriptor returned by a direct supervising-host `$CS job batch job-N --json` call (batchVersion 2). Models, selection, target and configuration come from the persisted job.
 
-A scan request authorizes candidate detection only. Follow-up stages require an explicit user request and a selection. An explicit request to finish processing the selected findings authorizes `advance --to end`. Cost settings do not authorize additional stages.
+A scan request authorizes candidate detection only unless `auto.advance` (`next` or `end`, checked via `config show --json` → `results.automation.advance`) is configured at user, repository, or CLI scope (`next` runs `review`; `end` runs `review` then `alternatives` for confirmed findings once candidate detection finishes). Otherwise follow-up stages require an explicit user request and a selection. An explicit request to finish processing the selected findings authorizes `advance --to end`. Cost settings do not authorize additional stages.
 
 If a stage awaits cost approval, show its saved estimate and request approval for that exact job and stage. After approval, run `cost approve job-N <stage>` and `resume --job job-N --json`. Do not approve on the user's behalf. Default threshold is $50; a prior explicit threshold/approval remains in effect. `off` disables cost gates, not stage selection. `--max-usd` is a separate runtime spending limit.
 
