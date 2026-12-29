@@ -350,6 +350,7 @@ projects are anonymous. `npm run site:check` checks the public data schema and f
 - `/bug-scan:memo` — show, edit or regenerate the shared repository operating memo (deployment, usage,
   recovery and severity context).
 - `/bug-scan:calibrate` — optionally calibrate review chunk size when explicitly requested.
+- `/bug-scan:ingestion` — check, benchmark, or configure how code is delivered to reviewers for a `(model, harness)` pair (`inline-isolated`, `inline-with-tools`, `func-chunks-no-tools`, `func-chunks-with-tools`, or `default`).
 - `/bug-scan:dupes` — duplicate groups and matching against existing GitHub/Jira issues.
 - `/bug-scan:verify` — double-check one finding (or each of several) in a fresh agent against the upstream
   default branch: reproduce, search for existing reports, file only if real and new, record the outcome.
@@ -382,6 +383,69 @@ across conversations and scanned repositories. The AI also skips the offer if yo
 GitHub account has already starred the repository. Starring requires an explicit yes or a
 submitted **Star repo** choice. Ignoring the dialog leaves the choice open for a later conversation.
 If the host has no permitted dialog, the AI provides the repository link.
+
+## Ingestion assessment
+
+How code is delivered to a review agent (inline text vs. file path, isolated directory vs. repository
+read-only tools) can change real-bug recall dramatically across models and harnesses, especially on
+large files (>24 KB). At the ingestion/discovery stage, false positives do not play a significant
+role because downstream independent triage filters them out; what matters is how many real findings
+a delivery mode uncovers.
+
+`bug-scan` tracks ingestion assessments per `(harness/runner, model[, effort])` pair via the
+`/bug-scan:ingestion` skill and CLI:
+
+```sh
+bug-scan ingestion check --profile my-profile --json
+bug-scan ingestion list --json
+bug-scan ingestion benchmark start --runner codex --model gpt-6.3-astra --chunk-sizes 24,48 --verify --user --json
+bug-scan ingestion benchmark status 1 --json
+bug-scan ingestion benchmark report 1 --truth truth.json --json
+bug-scan ingestion benchmark pick 1 --user --json
+bug-scan ingestion benchmark export 1 --json
+bug-scan ingestion set func-chunks-no-tools --chunk-kb 24 --runner codex --model gpt-6.3-astra --user
+bug-scan scan --type bugs --profile my-profile --require-ingestion --json
+```
+
+Supported methods (2×2 orthogonal matrix + `default`): `inline-isolated` (whole file inline, zero path/filename/cwd/tools),
+`inline-with-tools` (whole file inline + external repo tools), `func-chunks-no-tools` (byte-budgeted function-boundary
+chunks, zero path/filename/cwd/tools), `func-chunks-with-tools` (byte-budgeted function-boundary chunks in repo
+with read-only tools for the rest of the file & headers), and `default` (unassessed fallback: `func-chunks-no-tools@24kb`
+on `agy`, `func-chunks-with-tools@24kb` on all other harnesses).
+By default, `ingestion benchmark` sweeps chunk sizes (`24 KB` and `48 KB` alongside whole-file, customizable via
+`--chunk-sizes`) and persists both the winning `method` and `chunkKb`.
+
+Verified chunk-size findings across 5 models × 3 harnesses on Seastar (`src/core/memory.cc` 96.6 KB + `src/net/tls_openssl.cc` 102.0 KB;
+`unique_real / total`, blinded source verification):
+
+| Model + Harness | Whole file (~99 KB avg) | 48 KB (~1,350L, 2 chunks) | 24 KB (~680L, 4 chunks) | Winner |
+|---|---:|---:|---:|---|
+| `agy` · `gemini-helium-high` | 42/53 (`iso`) · 37/44 (`tools`) | 55/66 (`no-tools`) · 45/55 (`tools`) | **80/110** (`no-tools`) · 72/89 (`tools`) | `func-chunks-no-tools@24kb` |
+| `codex` · `gpt-6.2-sol` (high) | 40/43 (`iso`) · 42/44 (`tools`) | 54/59 (`no-tools`) · *2/4 cyber-blocked* | 62/72 (`no-tools`) · **78/91** (`tools`, 1 FP) | `func-chunks-with-tools@24kb` |
+| `claude` · `claude-fable-5-2` (high) | 16/17 (`iso`) · 25/25 (`tools`) | 17/20 (`no-tools`) · 29/32 (`tools`) | 32/44 (`no-tools`) · **57/67** (`tools`) | `func-chunks-with-tools@24kb` |
+| `codex` · `gpt-6.3-astra` (med) | 45/57 (`iso`) · 38/45 (`tools`) | 44/53 (`no-tools`) · 38/41 (`tools`) | **48/64** (`no-tools`) · 46/51 (`tools`, 0 FP) | `func-chunks-no-tools@24kb` |
+| `claude` · `claude-opus-5-6` (high) | 31/33 (`iso`) · 35/36 (`tools`) | 28/30 (`no-tools`) · 34/35 (`tools`) | 31/36 (`no-tools`) · **40/49** (`tools`, 1 FP) | `func-chunks-with-tools@24kb` |
+
+Function-boundary chunking at **24 KB** beat 48 KB on **10/10** `(model × tool-mode)` pairs and beat every whole-file mode
+(including `path-only`) on **5/5** models while finishing faster in parallel wall time. Accordingly, **`DEFAULT_CHUNK_KB` is `24` KB**.
+
+When an assessment exists (resolution order: explicit `--ingestion` override → repository store →
+user store at `$XDG_CONFIG_HOME/bug-scan/ingestion-assessments.json` → shipped registry at
+[config/ingestion-defaults.json](config/ingestion-defaults.json)), `bug-scan` automatically splits large files
+at function boundaries right inside `pack()` (at `chunkKb`, default `24 KB`) and runs
+review workers through the exact same executor used by `ingestion benchmark`. When a `(model, harness)`
+pair has not been assessed yet, interactive scans and supervising skills ask whether to run an
+ingestion benchmark for that pair or proceed with `default`, advising that `default` may be
+suboptimal on large files.
+
+Benchmarks persist trials and pooled cross-mode candidate clusters in SQLite (`ingestion_benchmarks`,
+`ingestion_trials`, `ingestion_clusters`), use a minimal 3-field discovery prompt (`<place> | <severity> | <short description>`,
+with canonical filepath attached from run metadata), and support blinded pooled verification
+(`--verify`) or ground-truth matching (`--truth`).
+
+See [documentation/harness-system-prompts.md](documentation/harness-system-prompts.md) for
+per-harness system-prompt overhead measurements and flags for stripping tools and system prompts
+(Claude Code, Codex CLI, Antigravity, OpenCode, Copilot CLI, and Cursor CLI).
 
 ## Review profiles
 
@@ -648,9 +712,13 @@ every size at which batch A packs the same way. `--efforts` fixes the effort lis
 effort level and prunes nothing, `--sizes` replaces the search with fixed sizes (`--matrix --sizes …` is
 the full grid).
 
-The medium default (40KB) comes from a calibration of claude-opus-5-5 on gocql (202KB sample of
-the driver's Go code): 80KB → 0.46, 40KB → 0.71, 20KB → 0.56. Calibration cost there: 29 agents,
-~1.3M subagent tokens, ~3.5 minutes.
+The default chunk size is **24 KB** (`DEFAULT_CHUNK_KB = 24`), chosen from the 5-model × 3-harness
+function-boundary chunk-size benchmark on Seastar where 24 KB beat 48 KB on 10/10 `(model × tool-mode)`
+pairs and beat whole-file delivery on 5/5 models (e.g. `claude-fable-5-2`: `57` vs `29` at 48 KB vs `25`
+whole-file; `gemini-helium-high`: `80` vs `55` vs `42`; `gpt-6.2-sol`: `78` vs `54` vs `42`), while also
+finishing faster in parallel wall time and avoiding the 48 KB Codex cyber-filter blocks and Claude single-turn
+attention saturation. (Earlier gocql calibration of `claude-opus-5-5` without function-boundary file splitting
+had used 40 KB.)
 
 ## Ingestion benchmark
 
@@ -690,8 +758,9 @@ scan. The rest is reviewers, and two things dominate their non-productive spend:
 
 Measured on the same 109–118KB of gocql (4–5 agents): 988k → 379k raw tokens, 2,958 → 2,174
 price-weighted units per KB reviewed, 6.8 → 5.0 turns per reviewer, preamble share 18–40% → 7%,
-with the same bugs found. Files are never split: a file larger than the chunk size is reviewed
-alone by one agent.
+with the same bugs found. In `func-chunks-*` and default ingestion modes, files exceeding `1.35 × chunkKb` are split
+cleanly at function/class boundaries right inside `pack()` (zero mid-function cuts); in whole-file modes
+(`inline-isolated`, `inline-with-tools`), each file stays in one chunk.
 
 ### Performance areas and tradeoff scores
 

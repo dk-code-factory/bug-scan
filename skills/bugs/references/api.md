@@ -57,6 +57,7 @@ those files or force fresh triage for a finding marked duplicate.
 
 ```text
 scan [--type bugs|perf] [--profile REF] [--commit REV] [--label NAME]
+     [--ingestion METHOD] [--require-ingestion]
      [--force] [--force-path GLOB] [--concurrency N] [--max-usd N]
      [--approval-threshold-usd N|off|inherit] [--prepare|--detach|--dry-run] [--json]
 advance --scan REF (--ids ID,ID | FILTERS | --all-ready)
@@ -178,6 +179,7 @@ No estimator agents run. Estimates report tokens, dollars, range and historical/
 | `scans list|show|label|remove` | Stored scan management (`rm` remains supported). Scans with stage jobs are retained for history. |
 | `compare --scans A,B` | Compare stored scans; old positional syntax remains. |
 | `benchmark models start|status|resume|report|pick` | Optional model benchmark (`init` remains supported). Resume executes retained model/chunk rounds. |
+| `ingestion check|show|list|set|unset|benchmark` | Code ingestion assessment per `(model, harness)`: inspect, benchmark, or set the preferred ingestion method. |
 | `calibrate start|status|resume|report|set` | Optional chunk calibration (`run` remains supported). |
 | `verify --scan N --ids ... --repo OWNER/REPO --base SHA --worktree DIR` | Prepare independent upstream verification prompts, without executing or changing stage history. The verify skill runs fresh verification agents. |
 | `report prepare|show|publish` | Prepare drafts, inspect drafts, explicitly publish GitHub drafts (`render`, `drafts`, `file-gh` aliases). Jira publication uses the existing report skill/tools. |
@@ -256,7 +258,7 @@ See `documentation/submissions.md` for persistence tables, transport and recover
 ## Skill entries
 
 `bugs` and `perf` own their respective pipelines. `findings`, `status`, `compare`, `profiles`,
-`benchmark`, `calibrate`, `config`, `cost`, `memo`, `verify` and `report` cover supporting operations.
+`benchmark`, `calibrate`, `ingestion`, `config`, `cost`, `memo`, `verify` and `report` cover supporting operations.
 `findings` owns manual disposition, confirmation and type updates; `dupes` manages duplicate groups
 and tracker matching. Independent bug triage belongs to `bugs`; performance review and alternatives
 belong to `perf`. Settings belong to `config`. There are no compatibility skill entries. No skill
@@ -286,3 +288,42 @@ memo edit --if-version N --file PATH [--commit REV] --json
 Show returns ready or missing. `create-if-missing` reuses the saved memo or creates the first one. `regenerate` runs a new agent even when a memo exists. A concurrent writer yields busy during generation. Retry `memo create-if-missing` after the writer finishes. Results include apiVersion, status, memo, questions, jobs and nextActions. A memo contains version, commit, updated, text, bytes and reviewers. The source commit records provenance and does not expire the memo. Generation uses a single read-only worker, charged under verification. Profile and cost threshold overrides apply to generation.
 
 Edit replaces the Markdown using the last observed version (0 for first import). Use `--file -` for stdin. Read again on conflict. Without --commit the previous source revision is preserved. New scans freeze memos up to 3200 UTF-8 bytes. New bug triage jobs freeze memos up to 6400 bytes. These limits approximate 1000 and 2000 tokens without a tokenizer dependency. Grouped workers see one copy. Old jobs and repeated scans retain their snapshots. A new version prevents sharing or reusing triage across versions. It does not schedule work or clear incremental file history. Use an explicit forced scan to reassess unchanged files. Keep only sanitized operational facts suitable for sharing with the configured model.
+
+## Ingestion assessment
+
+```text
+ingestion check [--profile REF | --runner R --model M [--effort E]] [--ingestion METHOD[@Nkb]] --json
+ingestion list --json
+ingestion set <method[@Nkb]> [--chunk-kb N] [--profile REF | --runner R --model M [--effort E]] [--user|--repo] [--note TEXT] --json
+ingestion unset [--profile REF | --runner R --model M [--effort E]] [--user|--repo] --json
+ingestion benchmark [start] [--profile REF | --runner R --model M [--effort E]]
+                    [--files f1,f2] [--modes core|all|sizes|m1,m2] [--chunk-sizes 24,48] [--commit REV]
+                    [--verify|--no-verify] [--verifier-model M] [--truth FILE]
+                    [--user|--repo] [--dry-run|--prepare] --json
+ingestion benchmark status|resume|report|pick|export [ID] [METHOD[@Nkb]] [--chunk-kb N] [--truth FILE] [--user|--repo] --json
+```
+
+Supported methods are a 2×2 orthogonal matrix — `inline-isolated`, `inline-with-tools`,
+`func-chunks-no-tools`, and `func-chunks-with-tools` — plus the unassessed `default` fallback.
+Precedence is explicit `--ingestion` override -> repository store (`config` table) -> user store
+(`$XDG_CONFIG_HOME/bug-scan/ingestion-assessments.json`) -> shipped registry (`config/ingestion-defaults.json`)
+-> unassessed (`status: "assessment_required"`, `assessment_required: true`, `method: "default"`).
+`ingestion check` also surfaces non-blocking `stale: true` when `runnerVersion` or `promptVersion` changes.
+
+When an assessment exists for a `(model, harness)` pair, `scan` automatically runs the exact same
+stage-1 variant executor as `ingestion benchmark` (identical prompt, function-boundary chunker,
+harness tool/system-prompt stripping, isolated cwd with zero path/filename leakage in `inline-isolated`
+and `func-chunks-no-tools`, and minimal 3-field parser). When no assessment exists, `scan --require-ingestion`
+fails with `error.code: "ingestion_assessment_required"` plus structured `choices` and `nextActions`;
+interactive TTY scans prompt the user to either run `ingestion benchmark` or proceed with `default`
+(`func-chunks-no-tools@24kb` on `agy`, `func-chunks-with-tools@24kb` on other harnesses; still advises
+benchmarking). Benchmark runs persist trials and pooled cross-mode candidate clusters in SQLite
+(`ingestion_benchmarks`, `ingestion_trials`, `ingestion_clusters`), optionally verify pooled clusters
+via blinded `--verify` or `--truth`, and select the mode maximizing real/distinct findings uncovered
+rather than minimizing false positives.
+
+If a chunked reviewer reports a mid-function cut (`CHUNK_SPLIT_ERROR | <start|end|both> | <reason>`),
+the scan or benchmark aborts with `error.code: "chunk_split_mid_function"`, records a sanitized
+`plugin_defect` diagnostic, checks `dk-code-factory/bug-scan` for duplicate open/closed issues and
+PRs, and returns `duplicateFound`, `existingIssues`, `askUserToFileBug`, `draft`, `promptToUser`,
+and `nextActions` (adding `--authorized true` only after explicit user approval).

@@ -160,6 +160,9 @@ const RUNNERS = {
     bins: ['claude'], vendor: 'anthropic', stdin: true,
     argv: (o) => ['-p', '--output-format', 'json', ...(o.model ? ['--model', o.model] : []), ...effortArgs('claude', o),
       ...(o.full ? ['--dangerously-skip-permissions']
+        : o.noTools && !(o.submissionTools && o.submissionTools.length)
+          ? ['--system-prompt', 'You are a code reviewer. Follow the instructions concisely.', '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '']
+        : o.noTools ? ['--allowedTools', '', '--disallowedTools', 'Edit,Write,NotebookEdit,Read,Grep,Glob,Bash']
         : ['--allowedTools', ['Read', 'Grep', 'Glob', ...RO_CMDS.map((c) => `Bash(${c}:*)`)].join(','),
           '--disallowedTools', 'Edit,Write,NotebookEdit']),
       ...extraArgs('claude', o)],
@@ -187,10 +190,20 @@ const RUNNERS = {
       const ownConfig = extra.some((x) => /^(-p.*|--profile(?:=.*)?|--ignore-user-config)$/.test(x));
       const hasFeatureFlag = (feat) => extra.some((x, i) => (x === '--enable' || x === '--disable') && extra[i + 1] === feat)
         || extra.some((x) => x === `--enable=${feat}` || x === `--disable=${feat}`);
+      const hasConfigKey = (key) => extra.some((x, i) => (x === '-c' || x === '--config') && String(extra[i + 1] || '').startsWith(`${key}=`))
+        || extra.some((x) => x.startsWith(`--config=${key}=`));
+      const noToolsFeatures = o.noTools && !(o.submissionTools && o.submissionTools.length)
+        ? [
+          ...(!hasConfigKey('model_instructions_file') && o.codexMinInstrFile ? ['-c', `model_instructions_file=${JSON.stringify(o.codexMinInstrFile)}`] : []),
+          ...['browser_use', 'code_mode', 'shell_tool', 'unified_exec', 'view_image', 'image_generation', 'multi_agent', 'sleep_tool', 'goals', 'hooks', 'workflows']
+            .flatMap((feat) => (hasFeatureFlag(feat) ? [] : ['--disable', feat])),
+        ]
+        : [];
       const cleanProfile = [
         ...(ownConfig ? [] : ['--ignore-user-config']),
         ...(hasFeatureFlag('apps') ? [] : ['--disable', 'apps']),
         ...(hasFeatureFlag('plugins') ? [] : ['--disable', 'plugins']),
+        ...noToolsFeatures,
       ];
       // read-only has no network; agents that must search issues (o.network) get workspace-write with network on,
       // run from scratch (runAgent), excluding other configured/temp roots so even /tmp checkouts stay read-only
@@ -243,8 +256,10 @@ const RUNNERS = {
     bins: ['agy'], vendor: 'google', stdin: false,
     argv: (o) => ['-p', o.prompt, '--output-format', 'json', ...(o.full ? ['--dangerously-skip-permissions']
       : ['--settings', JSON.stringify({ agentMode: '', toolPermission: 'request-review', permissions: {
-        allow: [...RO_NATIVE_TOOLS.agy.map((tool) => `${tool}(*)`), ...RO_CMDS.map((c) => `command(${c})`),
-          ...(o.submissionTools || []).map((tool) => `mcp(${SUBMISSION_CONFIG.NAME}/${tool})`)], deny: ['write_file(*)'],
+        allow: [
+          ...(o.noTools ? (o.allowPromptFileRead ? ['read_file(*)'] : []) : [...RO_NATIVE_TOOLS.agy.map((tool) => `${tool}(*)`), ...RO_CMDS.map((c) => `command(${c})`)]),
+          ...(o.submissionTools || []).map((tool) => `mcp(${SUBMISSION_CONFIG.NAME}/${tool})`),
+        ], deny: ['write_file(*)'],
       } })]),
       ...(o.model ? ['--model', o.model] : []), ...extraArgs('agy', o)],
     parse(stdout) {
@@ -262,7 +277,9 @@ const RUNNERS = {
   copilot: {
     bins: ['copilot'], vendor: null, stdin: false,
     argv: (o) => ['-p', o.prompt, '-s', '--no-ask-user', '--output-format=json',
-      ...(o.full ? ['--allow-all-tools'] : [...RO_CMDS.flatMap((c) => ['--allow-tool', `shell(${c}:*)`]), '--deny-tool', 'write']),
+      ...(o.full ? ['--allow-all-tools']
+        : o.noTools ? ['--deny-tool', 'write']
+        : [...RO_CMDS.flatMap((c) => ['--allow-tool', `shell(${c}:*)`]), '--deny-tool', 'write']),
       ...(o.model ? [`--model=${o.model}`] : []), ...extraArgs('copilot', o)],
     parse(stdout) {
       let text = '';
@@ -309,7 +326,9 @@ const RUNNERS = {
     env: (o) => {
       if (o.full) return {};
       // Shell prefix permissions also allow redirections and command substitution.
-      const permission = { '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow', list: 'allow', external_directory: 'allow', bash: 'deny' };
+      const permission = o.noTools
+        ? (o.allowPromptFileRead ? { '*': 'deny', read: 'allow', external_directory: 'allow', bash: 'deny' } : { '*': 'deny', bash: 'deny' })
+        : { '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow', list: 'allow', external_directory: 'allow', bash: 'deny' };
       // Project agents override global permissions. Skip project config/plugins and select a
       // dedicated agent whose own permissions are supplied after all file-based configuration.
       const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
@@ -888,32 +907,53 @@ function streamMeter() {
  * Submission workers initialize their required bridge before the final admission check and spawn.
  * Optional spawnTransaction synchronously wraps that check and fork in the executor's lock.
  */
-async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories = [], mountCodexRepo = true, full = false, network = false, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput, beforeSpawn, spawnTransaction, submission }) {
+async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories = [], mountCodexRepo = true, full = false, network = false, ingestion = null, extra, timeoutMs = 45 * 60 * 1000, maxOutputBytes = 64 * 1024 * 1024, tmpDir, onSpawn, onOutput, beforeSpawn, spawnTransaction, submission }) {
   const r = RUNNERS[runner];
   if (!r) return Promise.resolve({ ok: false, error: REMOVED_RUNNERS.has(runner) ? removedRunnerError(runner).message : `unknown runner '${runner}' (one of ${ORDER.join(', ')})`, exit: null, ms: 0 });
   const bin = binOf(runner);
   if (!bin) return Promise.resolve({ ok: false, error: `${runner} CLI not found`, exit: null, ms: 0 });
+  const baseIngestion = typeof ingestion === 'string' ? ingestion.replace(/@\d+k(?:b)?$/i, '') : ingestion;
+  const noTools = !full && ['inline-isolated', 'func-chunks-no-tools'].includes(baseIngestion);
+  const isolated = !full && ['inline-isolated', 'func-chunks-no-tools'].includes(baseIngestion);
+  const origCwd = cwd;
+  let isolatedDir = null;
   let submissionConfig=null;
-  try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
-  catch(e) { if(submissionConfig){cleanupSubmission(submissionConfig);} return {ok:false,submissionProbe:{status:'failed'},error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
-  let codexMount = null, promptFile = null, ownDir = null, scratch = null;
+  let codexMount = null, promptFile = null, ownDir = null, scratch = null, codexMinInstrFile = null;
   const cleanup = () => {
     if (submissionConfig) { cleanupSubmission(submissionConfig); }
     if (codexMount) { try { codexMount.unmount(); } catch (e) { /* best effort */ } }
+    if (isolatedDir) { try { fs.rmSync(isolatedDir, { recursive: true, force: true }); networkScratchDirs.delete(isolatedDir); } catch (e) { /* retry at exit */ } }
     if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true }); networkScratchDirs.delete(scratch); } catch (e) { /* retry at exit */ } }
+    if (codexMinInstrFile) { try { fs.unlinkSync(codexMinInstrFile); } catch (e) { /* already gone */ } }
     if (promptFile) { try { fs.unlinkSync(promptFile); } catch (e) { /* already gone */ } }
     if (ownDir) { try { fs.rmSync(ownDir, { recursive: true, force: true }); promptDirs.delete(ownDir); } catch (e) { /* retry at exit */ } }
   };
+  if (isolated) {
+    try {
+      isolatedDir = fs.mkdtempSync(path.join(runner === 'codex' ? codexTmpBase() : os.tmpdir(), 'bug-scan-iso-'));
+      networkScratchDirs.add(isolatedDir);
+      cwd = isolatedDir;
+      sourceDirectories = [];
+      mountCodexRepo = false;
+    } catch (e) {
+      cleanup();
+      return { ok: false, error: `isolated workspace setup failed: ${e.message}`, exit: null, ms: 0 };
+    }
+  }
+  try { if (submission) { submissionConfig=SUBMISSION_CONFIG.prepare(runner,submission); submissionConfigs.add(submissionConfig); await SUBMISSION_CONFIG.probe(submissionConfig); } }
+  catch(e) { cleanup(); return {ok:false,submissionProbe:{status:'failed'},error:`required submission MCP initialization failed: ${e.message}`,exit:null,ms:0}; }
   let args, env;
   try {
-    if (runner==='opencode' && sourceDirectories.length) {
+    if (!noTools && runner==='opencode' && sourceDirectories.length) {
       prompt+='\nPinned-source directories supplied by the supervisor: '+JSON.stringify(sourceDirectories)+'. Use native read/glob/grep there. The repository checkout may have moved.';
     }
     if(submissionConfig?.cwd) {
-      prompt+=`\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`;
+      if (!noTools) {
+        prompt+=`\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`;
+      }
       cwd=submissionConfig.cwd;
     }
-    prompt = readOnlyPrompt(runner, prompt, full);
+    if (!noTools) prompt = readOnlyPrompt(runner, prompt, full);
     if (runner === 'codex' && mountCodexRepo) {
       codexMount = codexRepoMount(cwd, { writable: !!full });
       cwd = codexMount.mountDir;
@@ -921,8 +961,9 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
     }
     let p = prompt;
     if (!r.stdin && Buffer.byteLength(p) > ARG_PROMPT_MAX) {
-      // too long for one argv string: hand it over as a file the agent reads first
-      const base = path.resolve(tmpDir || os.tmpdir());
+      // too long for one argv string: hand it over as a file the agent reads first.
+      // In isolated modes, never place the prompt file under stateDir() (which embeds the repo name).
+      const base = isolated ? (isolatedDir || os.tmpdir()) : path.resolve(tmpDir || os.tmpdir());
       fs.mkdirSync(base, { recursive: true, mode: 0o700 });
       const dir = ownDir = fs.mkdtempSync(path.join(base, 'bug-scan-prompt-'));
       promptDirs.add(dir);
@@ -936,7 +977,15 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
       networkScratchDirs.add(scratch);
       cwd = scratch;
     }
-    const o = { prompt: p, model, effort, cwd, full, network, extra, submissionTools: submissionConfig?.tools };
+    if (runner === 'codex' && noTools && !submissionConfig) {
+      // Write under isolatedDir (already tracked in networkScratchDirs for exit cleanup) or codexTmpBase()
+      // so the path never leaks the repository name and is cleaned up on SIGINT/SIGTERM.
+      const base = isolatedDir || codexTmpBase();
+      fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+      codexMinInstrFile = path.join(base, `codex-min-instr-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`);
+      fs.writeFileSync(codexMinInstrFile, 'You are a code reviewer. Follow the instructions concisely.\n', { mode: 0o600 });
+    }
+    const o = { prompt: p, model, effort, cwd, full, network, noTools, allowPromptFileRead: !!promptFile, codexMinInstrFile, extra, submissionTools: submissionConfig?.tools };
     args = r.argv(o);
     if (runner === 'codex' && !model) model = codexArgumentModel(extraArgs(runner, o));
     if(submissionConfig) {
@@ -944,7 +993,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
       const inject=[...submissionConfig.args];
       if(runner==='claude' && !full) {
         const existing=args.indexOf('--allowedTools'),added=inject.indexOf('--allowedTools');
-        if(existing>=0 && added>=0){args[existing+1]+=','+inject[added+1];inject.splice(added,2);}
+        if(existing>=0 && added>=0){args[existing+1]=args[existing+1] ? `${args[existing+1]},${inject[added+1]}` : inject[added+1];inject.splice(added,2);}
       }
       args.splice(runner==='codex' || runner==='opencode' ? args.length-1 : args.length,0,...inject);
     }
@@ -960,6 +1009,16 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
     if (codexMount) {
       args = args.map((arg) => replacePathVariants(arg, codexMount.origPaths, codexMount.mountDir));
       env = scrubCodexEnv(env, codexMount.origPaths, codexMount.mountDir, cwd);
+    } else if (isolated) {
+      const origPaths = [];
+      if (origCwd) {
+        const resolvedOrig = path.resolve(origCwd);
+        origPaths.push(resolvedOrig);
+        try { const realOrig = fs.realpathSync(resolvedOrig); if (realOrig !== resolvedOrig) origPaths.push(realOrig); } catch { /* ignore */ }
+      }
+      env = origPaths.length ? scrubCodexEnv(env, origPaths, cwd, cwd) : { ...env, PWD: cwd };
+      delete env.OLDPWD;
+      delete env.INIT_CWD;
     }
   } catch (e) {
     cleanup();

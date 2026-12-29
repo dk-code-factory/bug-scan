@@ -12,6 +12,7 @@ const [runner, ...args] = process.argv.slice(2);
 if (args.includes('--version')) { console.log(`fake-${runner} 1.0.0`); process.exit(0); }
 if (process.env.FAKE_FAIL) { console.error(process.env.FAKE_FAIL); process.exit(1); }
 if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, `${runner} ${args.filter((a) => a.length < 200).join(' ')}\n`);
+if (process.env.FAKE_CWD_LOG) fs.appendFileSync(process.env.FAKE_CWD_LOG, `${runner}\t${process.cwd()}\n`);
 
 function promptText() {
   if (['claude', 'codex'].includes(runner)) return fs.readFileSync(0, 'utf8');
@@ -25,6 +26,11 @@ if (indirect) prompt = fs.readFileSync(indirect[1], 'utf8');
 if (prompt.startsWith(`Read-only ${runner} worker permissions:\n`)) {
   prompt = prompt.slice(prompt.indexOf('\n\n') + 2);
 }
+if (process.env.FAKE_PROMPT_DIR) {
+  fs.mkdirSync(process.env.FAKE_PROMPT_DIR, { recursive: true });
+  const n = fs.readdirSync(process.env.FAKE_PROMPT_DIR).length + 1;
+  fs.writeFileSync(path.join(process.env.FAKE_PROMPT_DIR, `${String(n).padStart(3, '0')}-${process.pid}-${Math.random().toString(36).slice(2, 6)}-${runner}.txt`), prompt);
+}
 
 function answer() {
   if (prompt.startsWith('Repository operating memo at ')) return JSON.stringify({text:'One scheduled worker',questions:['Any overrides?']});
@@ -33,6 +39,48 @@ function answer() {
   if (/^PING/.test(prompt)) return 'PONG';
   if (/^BUGSCAN_VERIFICATION /.test(prompt)) return process.env.FAKE_VERIFICATION || JSON.stringify({verdict:'false_positive',note:'Pinned source checked',issue:null});
   if (prompt.includes('DIRECTORY DIGEST')) return 'Here is the plan:\n```json\n{"units": [{"name": "net", "globs": ["src/net/"], "priority": 10, "hint": "buffers"}]}\n```';
+  if (prompt.startsWith('INGESTION BENCHMARK VERIFY ')) {
+    const realMatch = process.env.FAKE_INGESTION_VERIFY_REAL || 'alpha_1';
+    const re = new RegExp(realMatch);
+    const outLines = [];
+    for (const line of prompt.split(/\r?\n/)) {
+      const m = line.match(/^(C\d+)\s*\|/);
+      if (!m) continue;
+      const isReal = re.test(line);
+      outLines.push(`${m[1]} | ${isReal ? 'real' : 'false_positive'} | ${isReal ? 'verified defect' : 'safe code'}`);
+    }
+    return outLines.join('\n');
+  }
+  if (prompt.startsWith('Find problems in this code.\n') && prompt.includes('<place> | <severity> | <short description>')) {
+    const chunkMatch = prompt.match(/=== .+ \(lines (\d+)-(\d+) of \d+\) ===/);
+    if (chunkMatch && process.env.FAKE_CHUNK_SPLIT_ERROR) {
+      return `CHUNK_SPLIT_ERROR | ${process.env.FAKE_CHUNK_SPLIT_ERROR}`;
+    }
+    const hasTarget = /^Target file:\s*([^\s(]+)/m.exec(prompt);
+    const hasFile = /^File:\s*([^\s(]+)/m.exec(prompt);
+    const mode = chunkMatch && hasTarget ? 'func-chunks-with-tools'
+      : chunkMatch ? 'func-chunks-no-tools'
+      : hasTarget ? 'inline-with-tools'
+      : 'inline-isolated';
+    const counts = process.env.FAKE_INGESTION_MODE_COUNTS ? JSON.parse(process.env.FAKE_INGESTION_MODE_COUNTS) : null;
+    const n = counts && Object.hasOwn(counts, mode) ? Number(counts[mode]) : 1;
+    const placeFile = hasTarget ? hasTarget[1].trim() : hasFile ? hasFile[1].trim() : 'code';
+    const offset = process.env.FAKE_INGESTION_MODE_OFFSETS ? Number(JSON.parse(process.env.FAKE_INGESTION_MODE_OFFSETS)[mode] || 0) : 0;
+    const chunkStart = chunkMatch ? Number(chunkMatch[1]) : 1;
+    const chunkEnd = chunkMatch ? Number(chunkMatch[2]) : Infinity;
+    const baseLine = chunkStart + offset;
+    const prefix = process.env.FAKE_INGESTION_MODE_PREFIXES ? (JSON.parse(process.env.FAKE_INGESTION_MODE_PREFIXES)[mode] || 'alpha') : 'alpha';
+    const words = ['overflow', 'underflow', 'leak', 'uaf', 'race', 'nullref', 'deadlock', 'truncation', 'bypass', 'stale', 'corrupt', 'doublefree', 'oom', 'timeout', 'mismatch', 'uninit'];
+    const chunkTag = words[Math.floor(chunkStart / 100) % words.length];
+    const outLines = [];
+    for (let i = 0; i < n; i++) {
+      const line = Math.min(chunkEnd, baseLine + i * 20);
+      const endLine = Math.min(chunkEnd, line + 4);
+      const place = i % 2 === 0 ? `${placeFile}:${line}` : `${placeFile}:${line}-${endLine}`;
+      outLines.push(`${place} | high | ${prefix}_${chunkTag}_${words[(i + 3) % words.length]} at line ${line}`);
+    }
+    return outLines.join('\n');
+  }
   const objKeys = prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m);
   if (objKeys) {
     const keys = Object.keys(JSON.parse(objKeys[1].replace(/\[ \]/g, '[]')));
@@ -41,7 +89,8 @@ function answer() {
     if (bad) fs.writeFileSync(path.join(process.env.FAKE_BAD_ONCE, 'done'), '1');
     const o = process.env.FAKE_REVIEW_REFUSAL ? {error:'No review was performed.'} : {};
     for (const k of keys) {
-      o[k] = k.endsWith('buf.c') ? [{ line: 1, severity: bad ? 'bad' : 'high', type: 'memory-safety', category: 'use-after-free',
+      const opaqueBuf = /^item-\d+$/.test(k) && new RegExp(`=== CODE \\(${k};[^\\n]*\\n(?:(?!=== )[\\s\\S])*?free\\(b\\); b\\[0\\]=1;`).test(prompt);
+      o[k] = (k.endsWith('buf.c') || opaqueBuf) ? [{ line: 1, severity: bad ? 'bad' : 'high', type: 'memory-safety', category: 'use-after-free',
         severity_justification:'A normal request writes to released memory.', title: 'write after free in f', detail: 'b freed then written', evidence: 'buf.c:1', confidence: 0.9 }] : [];
     }
     return `Reviewed.\n${JSON.stringify(o)}`;

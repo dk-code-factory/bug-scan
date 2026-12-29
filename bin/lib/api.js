@@ -21,7 +21,9 @@ function create(h) {
       .all(`scan-${scan.id}`).map(r=>({command:'cost',args:['approve',r.operation,r.stage]}));
     const jobs=stages.list(scan);
     const jobApprovals=jobs.flatMap((j) => j.nextActions.filter((a) => a.command==='cost'));
+    const opts = JSON.parse(scan.options_json || '{}');
     return {scanId:scan.id,type:isPerf(scan)?'perf':'bugs',commit:scan.commit_sha,status:scan.status,
+      ...(opts.ingestion ? {ingestion:opts.ingestion} : {}),
       submissions:h.submissions.inspect({operation:`scan-${scan.id}`}),profile:scan.profile_name,files:db().prepare('SELECT state,COUNT(*) count FROM files WHERE scan_id=? GROUP BY state').all(scan.id),
       ...(isPerf(scan) ? {performance:h.perf.areas(scan)} : {
         duplicates:db().prepare(`SELECT x.finding_id findingId,COALESCE(f.manual_duplicate_of,json_extract(o.payload_json,'$.discovery.duplicate_of')) duplicate_of
@@ -54,17 +56,37 @@ function create(h) {
     }
     if ((!!p.spec.performance !== (type==='perf')) || (p.spec.stage && p.spec.stage !== 'scan')) fail('invalid_profile',`profile is not a ${type} scan profile`);
     const commit=h.git(['rev-parse','--verify',`${a.f.commit || 'HEAD'}^{commit}`]).trim();
+    const extraScanArgs = ['--type', type, ...(p.id ? ['--profile', `#${p.id}`] : [])];
+    let ing = null;
+    if (type === 'bugs') {
+      ing = h.ingestion.resolve(db, { runner: p.spec.runner, model: p.spec.model, effort: p.spec.effort || null, flag: a.f.ingestion, extraScanArgs });
+      if (ing.assessment_required) {
+        if (a.f['require-ingestion']) {
+          fail('ingestion_assessment_required', ing.advisory, { ingestion: ing, choices: ing.choices, nextActions: ing.nextActions });
+        }
+        if (!a.f.json && !a.f['dry-run'] && !a.f.prepare && process.stdin.isTTY && process.stdout.isTTY) {
+          const choice = await h.promptIngestionChoice(ing);
+          if (choice === 'run_benchmark') {
+            await h.runIngestionBenchmark({ pos: ['benchmark'], f: { commit, user: true } }, { runner: p.spec.runner, model: p.spec.model, effort: p.spec.effort || null });
+            ing = h.ingestion.resolve(db, { runner: p.spec.runner, model: p.spec.model, effort: p.spec.effort || null, extraScanArgs });
+          } else {
+            a = { ...a, f: { ...a.f, ingestion: 'default' } };
+            ing = h.ingestion.resolve(db, { runner: p.spec.runner, model: p.spec.model, effort: p.spec.effort || null, flag: 'default', extraScanArgs });
+          }
+        }
+      }
+    }
     const opts=h.optsFromProfile(p,a.f);
     if (a.f['dry-run']) {
       // Keep these replay flags in sync with optsFromProfile, createScan and
       // runScan. The action substitutes pinned identifiers and omits --dry-run.
       const args=['--type',type,'--commit',commit];
       if (p.id) args.push('--profile',`#${p.id}`);
-      for (const key of ['label','force-path','incremental-from','hot-paths','concurrency','max-usd','max-5h-pct','threshold-usd',...limits.names]) {
+      for (const key of ['label','force-path','incremental-from','hot-paths','concurrency','max-usd','max-5h-pct','threshold-usd','ingestion',...limits.names]) {
         for (const value of [].concat(a.f[key] ?? [])) args.push(key==='threshold-usd'?'--approval-threshold-usd':`--${key}`,String(value));
       }
-      for (const key of ['force','replan','prepare','detach','json']) if (a.f[key]) args.push(`--${key}`);
-      return {type,commit,profile:p.name,status:'preview',nextActions:[{command:'scan',args}]};
+      for (const key of ['force','replan','prepare','detach','json','require-ingestion']) if (a.f[key]) args.push(`--${key}`);
+      return {type,commit,profile:p.name,status:'preview',...(ing?{ingestion:ing}:{}),nextActions:[{command:'scan',args},...(ing?.assessment_required?ing.nextActions:[])]};
     }
     let created;
     h.tx(() => {
@@ -73,7 +95,7 @@ function create(h) {
       created=h.createScan(a.f,opts,p,{commit,label});
     });
     const s=created.scan;
-    if (!a.f.prepare && s.status==='active') { try { await h.runScan(s,a.f); } catch(e) { e.details={scanId:s.id,nextActions:[{command:'resume',args:['--scan',String(s.id)]}]}; throw e; } }
+    if (!a.f.prepare && s.status==='active') { try { await h.runScan(s,a.f); } catch(e) { e.details={...(e.details || {}),scanId:s.id,nextActions:[...(e.details?.nextActions || []),{command:'resume',args:['--scan',String(s.id)]}]}; throw e; } }
     return scanStatus(getScan(s.id));
   }
   async function copyScan(command,a) {
@@ -227,6 +249,7 @@ function create(h) {
     else if (command==='findings') result=await findings(a);
     else if (command==='config') result=await config(a);
     else if (command==='cost') result=await cost(a);
+    else if (command==='ingestion') result=await h.ingestionCommand(a);
     else if (command==='job') {
       const [sub,ref]=a.pos;
       if(sub==='batch') result=stages.batch(ref);
