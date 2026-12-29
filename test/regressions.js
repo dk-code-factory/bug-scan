@@ -4065,7 +4065,10 @@ test('removed gemini CLI runner is rejected cleanly without rerouting to claude 
   assert.equal(runRes.ok, false);
   assert.match(runRes.error, /runner 'gemini' has been removed/);
 
-  const f = fixture(t);
+  const f = fixture(t, {
+    'src/a.js': 'function a(){return 1;}\n'.repeat(400),
+    'src/b.js': 'function b(){return 2;}\n'.repeat(400),
+  });
   for (const args of [
     ['profile', 'register', 'g', '--prompt', 'default', '--model', 'gemini:gemini-3.1-pro-preview'],
     ['calibrate', 'start', '--model', 'gemini:gemini-3.1-pro-preview'],
@@ -4085,10 +4088,17 @@ test('removed gemini CLI runner is rejected cleanly without rerouting to claude 
   assert.notEqual(defRes.status, 0);
   assert.match(defRes.stderr + defRes.stdout, /runner 'gemini' has been removed/);
 
-  // Legacy gemini scan cannot advance without a supported stage profile; legacy gemini stage job fails before detach.
+  // Legacy gemini stage job fails before detach, and legacy gemini scan cannot advance without a supported stage profile.
   f.profile('okp');
   const sid = f.start('okp');
   f.drain(sid, [bug]);
+  const prepJob = JSON.parse(f.run(['advance', '--scan', sid, '--all-ready', '--prepare', '--json']));
+  const jobId = prepJob.jobs[0].jobId;
+  f.exec("UPDATE stage_tasks SET config_json=json_set(config_json,'$.runner','gemini','$.model','gemini:gemini-3.1-pro-preview')");
+  const resumeJobRes = f.cmd(['resume', '--job', jobId, '--detach', '--json']);
+  assert.notEqual(resumeJobRes.status, 0);
+  assert.match(resumeJobRes.stderr + resumeJobRes.stdout, /runner 'gemini' has been removed/);
+
   f.exec(`UPDATE scans SET options_json=json_set(options_json,'$.runner','gemini','$.model','gemini:gemini-3.1-pro-preview'), profile_id=NULL WHERE id=${sid}`);
   const advRes = f.cmd(['advance', '--scan', sid, '--all-ready', '--prepare', '--json']);
   assert.notEqual(advRes.status, 0);
@@ -4102,13 +4112,12 @@ test('removed gemini CLI runner is rejected cleanly without rerouting to claude 
   // Stored running gemini calibration & init fail before advancing or detaching.
   f.run(['calibrate', 'start', '--model', 'opus', '--medium', '8', '--sample-kb', '200']);
   const calId = f.sql("SELECT id FROM calibrations WHERE init_opts IS NULL ORDER BY id DESC LIMIT 1")[0]?.id;
-  if (calId) {
-    f.exec(`UPDATE calibrations SET model='gemini:gemini-3.1-pro-preview', status='running' WHERE id=${calId}`);
-    for (const args of [['calibrate', 'next', calId], ['calibrate', 'run', calId, '--detach']]) {
-      const r = f.cmd(args);
-      assert.notEqual(r.status, 0, args.join(' '));
-      assert.match(r.stderr + r.stdout, /runner 'gemini' has been removed/);
-    }
+  assert.ok(calId, 'calibrate start should create a calibration row on >=16KB fixture');
+  f.exec(`UPDATE calibrations SET model='gemini:gemini-3.1-pro-preview', status='running' WHERE id=${calId}`);
+  for (const args of [['calibrate', 'next', calId], ['calibrate', 'run', calId, '--detach']]) {
+    const r = f.cmd(args);
+    assert.notEqual(r.status, 0, args.join(' '));
+    assert.match(r.stderr + r.stdout, /runner 'gemini' has been removed/);
   }
   f.run(['init', 'start', '--models', 'opus', '--efforts', 'low', '--sizes', '8']);
   const initId = f.sql('SELECT MAX(init_id) id FROM calibrations')[0].id;
