@@ -1125,3 +1125,71 @@ test('non-Claude production scan strips runner prefix, default ingestion chunks 
     fx.cleanup();
   }
 });
+
+test('chunkFileByFunctions handles JS/TS nested template literals, regex literals, and Go raw strings', () => {
+  // 1) JS nested template literal inside ${...} and object braces inside ${...}
+  const jsLines = [];
+  for (let i = 0; i < 420; i++) jsLines.push(`function helper${i}(x) { return x + ${i}; } // ${'a'.repeat(50)}`);
+  const tmplStart = jsLines.length + 1;
+  jsLines.push('const buildMsg = (flag, name) => `');
+  jsLines.push('Header line');
+  jsLines.push('${flag ? ({ a: 1, b: 2 }).a : `nested \\`${name}\\` ${flag ? `deep` : "ok"}`}');
+  for (let i = 0; i < 100; i++) jsLines.push(`body line ${i} ${'b'.repeat(50)}`);
+  jsLines.push('`;');
+  const tmplEnd = jsLines.length;
+  for (let i = 0; i < 300; i++) jsLines.push(`function after${i}(x) { return x * ${i}; } // ${'c'.repeat(50)}`);
+
+  const jsChunks = INGESTION.chunkFileByFunctions(jsLines, { chunkKb: 24, filePath: 'sample.js' });
+  assert.ok(jsChunks.length >= 2);
+  for (const c of jsChunks) {
+    assert.ok(!(c.end >= tmplStart && c.end < tmplEnd), `chunk ${c.index} split inside template literal at line ${c.end} (${tmplStart}-${tmplEnd})`);
+    assert.ok(!(c.start > tmplStart && c.start <= tmplEnd), `chunk ${c.index} started inside template literal at line ${c.start} (${tmplStart}-${tmplEnd})`);
+  }
+
+  // 2) JS regex literal containing backtick/quotes/braces must not invert template tracking
+  const reLines = [];
+  for (let i = 0; i < 360; i++) reLines.push(`function pre${i}(x) { return x / 2 / 3 + ${i}; } // ${'a'.repeat(50)}`);
+  reLines.push("function normTitle(t) { return String(t).replace(/[`'\"{}]/g, '').trim(); }");
+  const afterReStart = reLines.length + 1;
+  reLines.push('function buildSql(v) {');
+  reLines.push('  const q = `SELECT *');
+  for (let i = 0; i < 60; i++) reLines.push(`  -- line ${i} ${'d'.repeat(50)}`);
+  reLines.push('  FROM tbl`;');
+  reLines.push('  return q + v;');
+  reLines.push('}');
+  const afterReEnd = reLines.length;
+  for (let i = 0; i < 350; i++) reLines.push(`function post${i}(x) { return x + ${i}; } // ${'e'.repeat(50)}`);
+
+  const reChunks = INGESTION.chunkFileByFunctions(reLines, { chunkKb: 24, filePath: 'sample.js' });
+  assert.ok(reChunks.length >= 2);
+  for (const c of reChunks) {
+    assert.ok(!(c.end >= afterReStart && c.end < afterReEnd), `regex backtick inverted chunking at line ${c.end} inside ${afterReStart}-${afterReEnd}`);
+  }
+
+  // 3) Go raw strings do not treat `${` as interpolation
+  const goLines = [];
+  for (let i = 0; i < 400; i++) goLines.push(`func helper${i}(x int) int { return x + ${i} } // ${'a'.repeat(50)}`);
+  const goStart = goLines.length + 1;
+  goLines.push('func rawTemplate() string {');
+  goLines.push('  return `literal ${notAnExpr` + "`still ok`"');
+  goLines.push('}');
+  const goEnd = goLines.length;
+  for (let i = 0; i < 400; i++) goLines.push(`func after${i}(x int) int { return x + ${i} } // ${'b'.repeat(50)}`);
+
+  const goChunks = INGESTION.chunkFileByFunctions(goLines, { chunkKb: 24, filePath: 'sample.go' });
+  for (const c of goChunks) {
+    assert.ok(!(c.end >= goStart && c.end < goEnd), `Go raw string broke chunking at line ${c.end}`);
+  }
+
+  // 4) Smoke check on bug-scan's own CLI file: every chunk boundary stays outside function bodies
+  const cliLines = fs.readFileSync(path.resolve(__dirname, '../bin/bug-scan.js'), 'utf8').split('\n');
+  const cliChunks = INGESTION.chunkFileByFunctions(cliLines, { chunkKb: 24, filePath: 'bin/bug-scan.js' });
+  assert.ok(cliChunks.length >= 10);
+  for (const c of cliChunks.slice(0, -1)) {
+    const endLine = cliLines[c.end - 1].trim();
+    assert.ok(
+      endLine === '' || endLine.endsWith('}') || endLine.endsWith('});') || endLine.endsWith(';') || endLine.startsWith('//'),
+      `bin/bug-scan.js chunk ${c.index} ended mid-statement at line ${c.end}: ${endLine}`,
+    );
+  }
+});

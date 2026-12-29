@@ -567,6 +567,28 @@ const BRACE_LANG_EXT = new Set([...CHAR_LITERAL_EXT, '.js', '.mjs', '.cjs', '.js
 const CONTAINER_KW_RE = /\b(?:namespace|class|struct|union|enum|interface|trait|impl|mod|module|package|extern\s+"[^"]*")\b/;
 const FUNC_CLOSING_PAREN_RE = /\)\s*(?:(?:const|volatile|noexcept(?:\((?:[^()]|\([^()]*\))*\))?|override|final|mutable|async|&&?|throws\b[^{]*|->[^{]*|requires\b[^{]*|where\b[^{]*)\s*)*$/;
 const CHAR_LIT_RE = /^'(?:[^'\\\r\n]|\\(?:x[0-9a-fA-F]{1,4}|u\{[0-9a-fA-F_]{1,6}\}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|.))'/;
+const JS_REGEX_PREFIX_RE = /(?:^|[(\[{,;:?=!&|^~+\-*%<>]|\b(?:return|throw|case|in|of|typeof|void|delete|yield|await|else|do|new))\s*$/;
+
+function scanJsRegexEnd(raw, startIdx) {
+  let inClass = false;
+  let esc = false;
+  for (let k = startIdx + 1; k < raw.length; k++) {
+    const c = raw[k];
+    if (esc) { esc = false; continue; }
+    if (c === '\\') { esc = true; continue; }
+    if (inClass) {
+      if (c === ']') inClass = false;
+      continue;
+    }
+    if (c === '[') { inClass = true; continue; }
+    if (c === '/') {
+      let end = k;
+      while (end + 1 < raw.length && /[a-z]/i.test(raw[end + 1])) end++;
+      return end;
+    }
+  }
+  return -1;
+}
 
 function analyzeBraceBoundaries(lines, ext = '') {
   const n = lines.length;
@@ -581,6 +603,8 @@ function analyzeBraceBoundaries(lines, ext = '') {
   let containerDepth = 0;
   let inBlockComment = false;
   let inBacktick = false; // multi-line JS/TS template literal or Go raw string
+  const templateExprStack = []; // nested brace depth for each active JS/TS `${...}` interpolation
+  const supportsTemplateExpr = ext !== '.go' && !strictCharLit;
   let rawDelim = null; // C++ R"delim(...)delim" -> end token is `)${delim}"`
   let rustRawEnd = null; // Rust r#"..."# -> end token is `"${'#'.repeat(k)}`
   let headerBuf = '';
@@ -591,7 +615,7 @@ function analyzeBraceBoundaries(lines, ext = '') {
   for (let i = 0; i < n; i++) {
     const raw = lines[i];
     const trimmed = raw.trim();
-    if (!inBlockComment && !inBacktick && rawDelim === null && rustRawEnd === null) {
+    if (!inBlockComment && !inBacktick && !templateExprStack.length && rawDelim === null && rustRawEnd === null) {
       if (/^#\s*(?:if|ifdef|ifndef)\b/.test(trimmed)) {
         preprocStack.push({ frameStack: frameStack.slice(), funcDepth, containerDepth });
       } else if (/^#\s*(?:else|elif)\b/.test(trimmed) && preprocStack.length) {
@@ -635,6 +659,12 @@ function analyzeBraceBoundaries(lines, ext = '') {
       if (inBacktick) {
         if (ext !== '.go' && esc) { esc = false; continue; }
         if (ext !== '.go' && ch === '\\') { esc = true; continue; }
+        if (supportsTemplateExpr && ch === '$' && next === '{') {
+          inBacktick = false;
+          templateExprStack.push(0);
+          j++;
+          continue;
+        }
         if (ch === '`') inBacktick = false;
         continue;
       }
@@ -646,6 +676,17 @@ function analyzeBraceBoundaries(lines, ext = '') {
       }
       if (ch === '/' && next === '/') break;
       if (ch === '/' && next === '*') { inBlockComment = true; j++; continue; }
+      if (supportsTemplateExpr && ch === '/' && next && next !== '/' && next !== '*') {
+        const before = raw.slice(0, j);
+        if (JS_REGEX_PREFIX_RE.test(before)) {
+          const reEnd = scanJsRegexEnd(raw, j);
+          if (reEnd > j) {
+            j = reEnd;
+            codeSeen = true;
+            continue;
+          }
+        }
+      }
       if (ch === 'R' && next === '"' && /(?:^|[^A-Za-z0-9_])(?:u8|[LuU])?$/.test(raw.slice(0, j))) {
         const m = raw.slice(j + 2).match(/^([^\s()\\]{0,16})\(/);
         if (m) {
@@ -706,6 +747,10 @@ function analyzeBraceBoundaries(lines, ext = '') {
       if (!/\s/.test(ch)) codeSeen = true;
 
       if (ch === '{') {
+        if (templateExprStack.length) {
+          templateExprStack[templateExprStack.length - 1]++;
+          continue;
+        }
         const hdr = headerBuf.trim();
         const isContainer = funcDepth === 0 && CONTAINER_KW_RE.test(hdr) && !FUNC_CLOSING_PAREN_RE.test(hdr);
         if (isContainer) {
@@ -717,6 +762,17 @@ function analyzeBraceBoundaries(lines, ext = '') {
         }
         headerBuf = '';
       } else if (ch === '}') {
+        if (templateExprStack.length) {
+          const top = templateExprStack[templateExprStack.length - 1];
+          if (top === 0) {
+            templateExprStack.pop();
+            inBacktick = true;
+            esc = false;
+          } else {
+            templateExprStack[templateExprStack.length - 1] = top - 1;
+          }
+          continue;
+        }
         closedBrace[i] = 1;
         const popped = frameStack.pop();
         if (popped === 'container') containerDepth = Math.max(0, containerDepth - 1);
@@ -733,7 +789,7 @@ function analyzeBraceBoundaries(lines, ext = '') {
     isCommentLine[i] = (!codeSeen && startsComment) ? 1 : 0;
     funcDepthAfter[i] = funcDepth;
     containerDepthAfter[i] = containerDepth;
-    inBlockAfter[i] = inBlockComment || inBacktick || rawDelim !== null || rustRawEnd !== null ? 1 : 0;
+    inBlockAfter[i] = inBlockComment || inBacktick || templateExprStack.length > 0 || rawDelim !== null || rustRawEnd !== null ? 1 : 0;
   }
 
   return { funcDepthAfter, containerDepthAfter, closedBrace, inBlockAfter, isCommentLine };
