@@ -198,8 +198,9 @@ the file and external headers/callers) across all 5 models:
    Comparing Mode B (`-C repo`, no tools) vs. Mode D (`-C repo`, full text + tools) shows that
    `-C repo` alone did **not** hurt recall on `gpt-6.3-astra` (17 and 18 findings in B). Once tools
    were enabled (C and D), `gpt-6.3-astra` inspected repo review skills and headers, queried ~15
-   candidates, and then pruned its final answer to a compact 6–7 item summary — raising precision
-   to 100% while dropping confirmed bugs it had already noticed. `gemini-helium-high` did **not**
+   candidates, and then pruned its final answer to a compact 5–7 item summary — reaching 0 FP
+   (100% `all_real` precision; 100% `REAL_BUG` in Mode D) while dropping confirmed bugs it had
+   already noticed. `gemini-helium-high` did **not**
    exhibit this pruning behavior in the initial freeform 2×2 run (Mode D reached 53 combined unique
    real bugs — 29 on `memory.cc` and 24 on `tls_openssl.cc` — vs. 51 in Mode A with lower FP rates
    than Mode B; later minimal-prompt and chunked runs showed `inline-isolated` and especially
