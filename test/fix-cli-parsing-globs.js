@@ -87,6 +87,15 @@ test('#489 #490 #491 #500 globRe, splitSpecs, and pathMatcher handle mid-segment
   assert.ok(nestedBraces.some((l) => l.includes('src/foo/bar.js')));
   assert.ok(!nestedBraces.some((l) => l.includes('src/foobar.js')));
 
+  // #490: brace branch with `/` does not anchor sibling branch without `/` ({src/foo/bar.js,one.js})
+  const mixedAnchor = files(['--path', '{src/foo/bar.js,one.js}']);
+  assert.ok(mixedAnchor.some((l) => l.includes('src/foo/bar.js')));
+  assert.ok(mixedAnchor.some((l) => l.includes('src/a/one.js')));
+
+  // #489/#490: `**/` immediately after brace ending in `/` (`src/{foo/,b/}**/bar.js`) matches 0 intermediate dirs
+  const postBraceStar = files(['--path', 'src/{foo/,b/}**/bar.js']);
+  assert.ok(postBraceStar.some((l) => l.includes('src/foo/bar.js')));
+
   // #491: unclosed `{` in comma-separated list does not swallow following specs
   const unclosed = files(['--path', 'unclosed{a,src/foo/bar.js']);
   assert.ok(unclosed.some((l) => l.includes('src/foo/bar.js')), `unclosed brace swallowed next spec: ${unclosed}`);
@@ -116,10 +125,15 @@ test('#502 listFlag treats comma/whitespace-only filters as unset without SQL sy
   f.run(['profile', 'register', 'p', '--type', 'bugs', '--stage', 'scan', '--prompt', 'default', '--model', 'codex:m1', '--no-plan']);
   const s = JSON.parse(f.run(['scan', '--type', 'bugs', '--profile', 'p', '--prepare', '--json']));
 
-  // Empty/comma-only category, confirmation, severity, triage, sort, profile, status must not crash or fail SQL
-  assert.equal(f.cmd(['query', '--category', ' , ', '--confirmation', ' , ', '--severity', ' , ', '--triage', ' , ', '--sort', ' , ', '--json']).status, 0);
-  assert.equal(f.cmd(['findings', 'list', '--scan', String(s.scanId), '--category', ' , ', '--confirmation', ' , ', '--triage', ' , ', '--sort', ' , ', '--json']).status, 0);
+  // Empty/comma-only category, confirmation, severity, triage, sort, profile, status, recommendation, benefit-evidence must not crash or fail SQL
+  assert.equal(f.cmd(['query', '--category', ' , ', '--confirmation', ' , ', '--severity', ' , ', '--triage', ' , ', '--sort', ' , ', '--type', ' , ', '--json']).status, 0);
+  assert.equal(f.cmd(['findings', 'list', '--scan', String(s.scanId), '--category', ' , ', '--confirmation', ' , ', '--triage', ' , ', '--sort', ' , ', '--recommendation', ' , ', '--benefit-evidence', ' , ', '--json']).status, 0);
   assert.equal(f.cmd(['scans', 'list', '--profile', ' , ', '--status', ' , ', '--json']).status, 0);
+
+  // Empty plan.groups entry ([[]]) must not throw TypeError in packPlan
+  const planFile = path.join(f.dir, 'plan.json');
+  fs.writeFileSync(planFile, JSON.stringify({ units: [{ name: 'src', globs: ['src/'] }], groups: [[]] }));
+  assert.equal(f.cmd(['apply-plan', String(s.scanId), '--file', planFile]).status, 0);
 });
 
 test('#487 isOwnedRepo matches ssh:// GitHub URLs with explicit port, userinfo, and ssh.github.com', (t) => {
@@ -135,6 +149,7 @@ test('#487 isOwnedRepo matches ssh:// GitHub URLs with explicit port, userinfo, 
     ['ssh://deploy@github.com:2222/acme/widget', true],
     ['ssh://git@ssh.github.com:443/acme/widget.git', true],
     ['ssh://git@evil-github.com:22/acme/widget.git', false],
+    ['attacker.com:foo@github.com:acme/widget.git', false],
   ]) {
     f.git('remote', 'set-url', 'origin', origin);
     const out = f.run(['claim', String(s.scanId), '--inline', '--owner', 'w1']);

@@ -243,7 +243,7 @@ function isOwnedRepo() {
     die(`${file} must contain a JSON array of owner/repo globs using * or ?`);
   }
   const origin = git(['remote', 'get-url', 'origin'], { allowFail: true })?.trim();
-  const match = origin?.match(/^(?:https?:\/\/(?:[^/@\s]+@)?github\.com\/|ssh:\/\/(?:[^/@\s]+@)?(?:ssh\.)?github\.com(?::\d+)?\/|(?:[^/@\s]+@)?github\.com:)([\w-]+\/[\w.-]+?)(?:\.git)?\/?$/i);
+  const match = origin?.match(/^(?:https?:\/\/(?:[^/@\s]+@)?github\.com\/|ssh:\/\/(?:[^/@\s]+@)?(?:ssh\.)?github\.com(?::\d+)?\/|(?:[^/:@\s]+@)?github\.com:)([\w-]+\/[\w.-]+?)(?:\.git)?\/?$/i);
   ownedRepo = !!match && patterns.some(p => globRe(p.toLowerCase()).test(match[1].toLowerCase()));
   return ownedRepo;
 }
@@ -275,39 +275,53 @@ function stateDir() {
   return d;
 }
 
-function compileGlob(s, prevChar = '/') {
+function findMatchingBrace(s, openIdx) {
+  let depth = 1;
+  for (let j = openIdx + 1; j < s.length; j++) {
+    if (s[j] === '{') depth++;
+    else if (s[j] === '}' && --depth === 0) return j;
+  }
+  return -1;
+}
+
+function compileGlob(s, prevEndedSlash = true) {
   let re = '';
+  let endedSlash = prevEndedSlash;
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (c === '*') {
       if (s[i + 1] === '*') {
-        const atSegStart = i === 0 ? prevChar === '/' : s[i - 1] === '/';
         i++;
-        if (atSegStart && s[i + 1] === '/') { i++; re += '(?:.*/)?'; } else re += '.*';
-      } else re += '[^/]*';
-    } else if (c === '?') re += '[^/]';
+        if (endedSlash && s[i + 1] === '/') { i++; re += '(?:.*/)?'; endedSlash = true; }
+        else { re += '.*'; endedSlash = false; }
+      } else { re += '[^/]*'; endedSlash = false; }
+    } else if (c === '?') { re += '[^/]'; endedSlash = false; }
     else if (c === '{') {
-      let depth = 1, j = i + 1;
-      for (; j < s.length && depth > 0; j++) {
-        if (s[j] === '{') depth++;
-        else if (s[j] === '}') depth--;
-      }
-      if (depth !== 0) { re += '\\{'; continue; }
-      const inner = s.slice(i + 1, j - 1);
-      const branchPrev = i === 0 ? prevChar : s[i - 1];
-      re += '(?:' + splitSpecs(inner).map((b) => compileGlob(b, branchPrev)).join('|') + ')';
-      i = j - 1;
-    } else re += escRe(c);
+      const close = findMatchingBrace(s, i);
+      if (close < 0) { re += '\\{'; endedSlash = false; continue; }
+      const branches = splitSpecs(s.slice(i + 1, close));
+      const compiled = branches.map((b) => compileGlob(b, endedSlash));
+      re += '(?:' + compiled.map((x) => x.re).join('|') + ')';
+      endedSlash = compiled.length > 0 && compiled.every((x) => x.endedSlash);
+      i = close;
+    } else {
+      re += escRe(c);
+      endedSlash = c === '/';
+    }
   }
-  return re;
+  return { re, endedSlash };
 }
 
 function globRe(g) {
   let s = g.trim();
   if (s.startsWith('./')) s = s.slice(2);
+  if (s.startsWith('{') && findMatchingBrace(s, 0) === s.length - 1) {
+    const branches = splitSpecs(s.slice(1, -1));
+    return new RegExp('^(?:' + branches.map((b) => globRe(b).source.slice(1, -1)).join('|') + ')$');
+  }
   if (s.endsWith('/')) s += '**';
   const anchored = s.includes('/');
-  return new RegExp('^' + (anchored ? '' : '(?:.*/)?') + compileGlob(s, '/') + '$');
+  return new RegExp('^' + (anchored ? '' : '(?:.*/)?') + compileGlob(s, true).re + '$');
 }
 function escRe(s) { return s.replace(/[.+^$()|[\]\\{}*?]/g, '\\$&'); }
 
@@ -1375,7 +1389,7 @@ function pack(scan, { keepClaimedSince = null } = {}) {
 /** Chunks for `files` ({path, bytes, unit}, sorted by path) at `budget` bytes: pure, no database. */
 function packPlan(files, budget, plan) {
   const unitMeta = new Map((plan && plan.units || []).map((u) => [u.name, u]));
-  const groups = (plan && plan.groups || []).map((g) => pathMatcher(g));
+  const groups = (plan && plan.groups || []).map((g) => pathMatcher(g)).filter(Boolean);
   const atoms = new Map();
   const addAtom = (key, unit, dir, item) => {
     let a = atoms.get(key);
@@ -1721,12 +1735,13 @@ function cmdRestart(a) {
   tx((d) => {
     const latestOf = (name) => d.prepare("SELECT * FROM scans WHERE kind='scan' AND profile_name=? AND status!='deleted' ORDER BY (status IN ('active','stopped')) DESC, id DESC LIMIT 1").get(name);
     let pairs;
+    const profileRefs = listFlag(a.f.profile);
     if (a.f.all) {
       const names = [...new Set(openScans().map((s) => s.profile_name))];
       if (!names.length) die('no open scans to restart');
       pairs = names.map((n) => ({ prev: latestOf(n), prof: runnableProfile(n) }));
-    } else if (a.f.profile) {
-      pairs = (listFlag(a.f.profile) || []).map((ref) => { const prof = runnableProfile(ref); return { prev: latestOf(prof.name), prof }; });
+    } else if (profileRefs) {
+      pairs = profileRefs.map((ref) => { const prof = runnableProfile(ref); return { prev: latestOf(prof.name), prof }; });
     } else {
       const prev = pickScan(a.f) || latestScan(false);
       if (!prev) die('no scan to restart — `start --profile <name>`');
@@ -4340,10 +4355,10 @@ function loadFindings(f, { performanceFilters = false, defaultTriage = ['open', 
   }
   const cat = listFlag(f.category);
   if (cat) { where.push(`(${cat.map(() => `${observed('category')} LIKE ?`).join(' OR ')})`); params.push(...cat.map((c) => `%${c}%`)); }
-  if (!f.type && !f.ids && !(scanRefs && scanRefs.some((ref) => isPerf(scanByRef(ref))))) {
+  const typ = listFlag(f.type);
+  if (!typ && !f.ids && !(scanRefs && scanRefs.some((ref) => isPerf(scanByRef(ref))))) {
     where.push(`NOT ${PERF_FINDING_SQL('findings')}`);
   }
-  const typ = listFlag(f.type);
   if (typ) {
     const bad = typ.filter((t) => !TYPES.includes(t));
     if (bad.length) die(`unknown type ${bad.join(', ')}; types: ${TYPES.join(', ')}`);
@@ -5099,7 +5114,7 @@ function severityFilter(v) {
     if (s.endsWith('+')) { const r = SEV_RANK[s.slice(0, -1)]; if (!r) die(`unknown severity ${s}`); SEVERITIES.filter((k) => SEV_RANK[k] >= r).forEach((k) => out_.add(k)); }
     else if (SEVERITIES.includes(s)) out_.add(s); else die(`unknown severity ${s}`);
   }
-  return [...out_];
+  return out_.size ? [...out_] : null;
 }
 function clusterLine(c, scans) {
   const h = c.head;
@@ -5796,11 +5811,11 @@ function cmdRender(a) {
   if (!target) die('no report target — `report-config set target gh:owner/repo|jira:PROJ` (or pass --target)');
   const isJira = target.startsWith('jira:');
   const minSev = a.f['min-severity'] || cfgGet('min_severity', 'high');
-  let tri = listFlag(a.f.triage) || listFlag(cfgGet('require_triage', 'confirmed'));
+  let tri = listFlag(a.f.triage) || listFlag(cfgGet('require_triage', 'confirmed')) || ['confirmed'];
   if (tri.includes('any')) tri = ['open', 'confirmed'];
   const groupBy = a.f['group-by'] || cfgGet('group_by', 'dupe-group');
   const max = Number(a.f.max || cfgGet('max_per_run', '20'));
-  const f = { ...a.f, unreported: true, triage: tri, severity: a.f.severity || [`${minSev}+`] };
+  const f = { ...a.f, unreported: true, triage: tri, severity: listFlag(a.f.severity) || [`${minSev}+`] };
   delete f.out;
   const scanRefs = listFlag(f.scan);
   const scan = scanRefs?.length===1 ? scanByRef(scanRefs[0]) : null;

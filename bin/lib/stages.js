@@ -326,14 +326,15 @@ function create(h) {
   }
   function filter(scan, rows, f, triageConfig) {
     const categories=h.listFlag(f.category), categoryMatch=categories && db().prepare('SELECT ? LIKE ? AS matches');
+    const selected=h.listFlag(f.severity), ranks={low:1,medium:2,high:3,critical:4};
+    const confFilter=h.listFlag(f.confirmation);
+    const triageFilter=h.listFlag(f.triage);
     rows=rows.filter((r) => {
       const original=observe(scan,r.id), stages=isPerf(scan) ? state(scan,r.id) : {triage:projectedTriage.get(r) || scanTriage(scan,r.id)}, triage=stages.triage?.result;
       const confirmation=stages.review?.result?.confirmation || (triage ? triage.verdict==='real'?'confirmed':triage.verdict==='unsure'?'unchecked':'not_confirmed' : 'unchecked');
       const tri=triage && r.triage !== 'duplicate' ? ({real:'confirmed',false_positive:'false_positive',wontfix:'wontfix',unsure:'open'})[triage.verdict] : r.triage;
       const severity=isPerf(scan) ? r.severity : triage?.severity || original.severity;
-      const selected=h.listFlag(f.severity), ranks={low:1,medium:2,high:3,critical:4};
       if (selected && !selected.some((s) => s.endsWith('+') ? ranks[severity]>=ranks[s.slice(0,-1)] : severity===s)) return false;
-      const confFilter = h.listFlag(f.confirmation);
       if (confFilter) {
         // Combined benchmark assessments have a verdict without a standalone review task.
         const verdict = stages.review?.status === 'not_requested' ? h.perfView(scan,r).confirmation : confirmation;
@@ -344,7 +345,6 @@ function create(h) {
       if (f['min-confidence'] && !((original.confidence ?? 1) >= Number(f['min-confidence']))) return false;
       if (f.unit && original.unit !== f.unit) return false;
       if (f.text && !containsText([original.title,original.detail,original.evidence,stages.triage?.result,stages.review?.result,stages.alternatives?.result],String(f.text).toLowerCase())) return false;
-      const triageFilter = h.listFlag(f.triage);
       if (triageFilter && !triageFilter.some((t) => t==='all' || t===tri)) return false;
       return true;
     });
@@ -356,8 +356,8 @@ function create(h) {
       }
     }
     const recommendations=h.listFlag(f.recommendation), benefits=h.listFlag(f['benefit-evidence']);
-    if (f.recommendation || f['min-loc'] !== undefined || f['max-loc'] !== undefined || f['benefit-evidence']) rows = rows.filter((r) => {
-      if (!isPerf(scan)) return recommendations?.includes('pending') && f['min-loc'] === undefined && f['max-loc'] === undefined && !f['benefit-evidence'];
+    if (recommendations || f['min-loc'] !== undefined || f['max-loc'] !== undefined || benefits) rows = rows.filter((r) => {
+      if (!isPerf(scan)) return recommendations?.includes('pending') && f['min-loc'] === undefined && f['max-loc'] === undefined && !benefits;
       // Use the public projection for both combined trials and follow-up stages.
       const view = h.perfView(scan,r);
       if (recommendations && !recommendations.includes(view.recommendation.status)) return false;
