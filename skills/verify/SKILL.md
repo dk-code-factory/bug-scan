@@ -56,12 +56,15 @@ For each finding id the user gives (one agent per finding, never batched into on
    no inherited context. Several findings → one agent per finding, started together.
    - For verification only, run `$CS run-prompt <scratchpad>/verify-<id>.md` without `--full`.
      This requests read-only source inspection and records the verdict without publishing an issue.
-   - Add `--full` only when the user explicitly authorized public filing for that finding and repository.
-     Cost approval alone never authorizes publication. Before starting, tell the user that full bug
-     verification runs unattended with full access. Performance workers stay source-only and the CLI
-     publishes their drafts after successful duplicate checks. Choose a runner with GitHub search
-     access using `--runner`. If a filing is uncertain, check GitHub and link any existing issue
-     before retrying. The CLI blocks a second automatic creation after an ambiguous write.
+   - Add `--full` only when the user explicitly authorized public filing for that finding and repository,
+     or when `$CS config show --json` reports `results.automation['publish-findings'].value === true`
+     (which also enables CLI publication for source-only performance verification automatically).
+     Cost approval alone never authorizes publication. Before starting full bug verification without
+     `auto.publish-findings`, tell the user that full bug verification runs unattended with full access.
+     Performance workers stay source-only and the CLI publishes their drafts after successful duplicate
+     checks. Choose a runner with GitHub search access using `--runner`. If a filing is uncertain, check
+     GitHub and link any existing issue before retrying. The CLI blocks a second automatic creation after
+     an ambiguous write.
    - Use the same command on every host, including Claude Code. Run it in the background if available.
      The CLI records usage and retains the operation across approval requests and failures. Handle
      any stage cost approval before launch.

@@ -56,12 +56,13 @@ module.exports = (prompt) => {
     if (process.env.FAKE_PERF_NO_RESOURCES) alternatives[0].resources=null;
     return JSON.stringify({alternatives,preferred,selection_rationale,measurement,current,retained_current});
   }
+  const issueSearch = process.env.FAKE_TRIAGE_ISSUE_SEARCH ? JSON.parse(process.env.FAKE_TRIAGE_ISSUE_SEARCH) : {};
   if (prompt.startsWith('BUG TRIAGE GROUP')) {
     if (process.env.FAKE_TRIAGE_REPLY) return fs.readFileSync(process.env.FAKE_TRIAGE_REPLY, 'utf8');
-    return JSON.stringify([...prompt.matchAll(/^== TASK (\d+) ==$/gm)].map((m) => ({taskId:String(m[1]),result:{verdict:'real',severity:process.env.FAKE_TRIAGE_SEVERITY || 'low',severity_justification:'Verified fixture impact.',revised_title:'Copy skips a value',revised_detail:'Copying an unsupported input omits that value.',type:'logic',fix_loc:2,note:'source checked',evidence:[{path:'src/a.js',line:2,quote:process.env.FAKE_TRIAGE_BAD_TASK===m[1]?'invented':'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]}})));
+    return JSON.stringify([...prompt.matchAll(/^== TASK (\d+) ==$/gm)].map((m) => ({taskId:String(m[1]),result:{verdict:'real',severity:process.env.FAKE_TRIAGE_SEVERITY || 'low',severity_justification:'Verified fixture impact.',revised_title:'Copy skips a value',revised_detail:'Copying an unsupported input omits that value.',type:'logic',fix_loc:2,note:'source checked',evidence:[{path:'src/a.js',line:2,quote:process.env.FAKE_TRIAGE_BAD_TASK===m[1]?'invented':'JSON.parse(JSON.stringify(value))'}],issue_search:issueSearch,issues:[]}})));
   }
   if (prompt.startsWith('BUG TRIAGE')) return JSON.stringify({verdict:'real',severity:process.env.FAKE_TRIAGE_SEVERITY || 'low',severity_justification:'Verified fixture impact.',revised_title:'Copy skips a value',revised_detail:'Copying an unsupported input omits that value.',type:'logic',fix_loc:2,note:'source checked',
-    evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:{},issues:[]});
+    evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:issueSearch,issues:[]});
   if (prompt.startsWith('PERFORMANCE ASSESSMENT')) {
     if (prompt.includes('Previous attempt failed validation:')) {
       if (process.env.FAKE_PERF_ASSESSMENT_CORRECTION_FAIL) {

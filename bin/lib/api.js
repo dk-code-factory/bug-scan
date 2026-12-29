@@ -1,5 +1,6 @@
 'use strict';
 const limits = require('./failure-limits');
+const automation = require('./automation');
 const fs = require('node:fs');
 const SUBMISSIONS = require('./submissions');
 const VIEW = require('./performance-findings');
@@ -16,6 +17,75 @@ function create(h) {
     if (labels.some((l) => /^\d+$/.test(l))) fail('invalid_label','--label: a label cannot be a number (numbers are scan ids)');
     return labels[0] || null;
   };
+  async function maybeAutoAdvance(s, f) {
+    if (f.prepare || f.detach || f['dry-run'] || s.status !== 'done') return null;
+    const auto = automation.resolve(db, f);
+    const mode = auto.advance.value;
+    if (mode === 'off') return null;
+    if (stages.list(s).length > 0) return null;
+    const trackers = f.trackers || (!isPerf(s) && auto['publish-findings'].value ? (h.cfgGet?.('dedupe_trackers') || h.cfgGet?.('target') || undefined) : undefined);
+    const advFlags = {
+      ...limits.overrides(f),
+      ...automation.overrides(f),
+      'all-ready': true,
+      to: isPerf(s) ? (mode === 'end' ? 'end' : 'review') : (mode === 'end' ? 'end' : 'triage'),
+      ...(f.concurrency !== undefined ? { concurrency: f.concurrency } : {}),
+      ...(f['max-usd'] !== undefined ? { 'max-usd': f['max-usd'] } : {}),
+      ...(f['threshold-usd'] !== undefined ? { 'threshold-usd': f['threshold-usd'] } : {}),
+      ...(trackers ? { trackers } : {}),
+    };
+    let prepared;
+    try {
+      prepared = stages.prepare(s, advFlags);
+    } catch (e) {
+      if (['invalid_selection', 'selection_required'].includes(e.code)) {
+        return { status: 'skipped', mode, reason: 'no_ready_findings' };
+      }
+      throw e;
+    }
+    if (prepared.status === 'completed') return { status: 'completed', mode, jobId: prepared.jobId, job: prepared };
+    try {
+      const ran = await stages.run(prepared.jobId, advFlags);
+      return { status: ran.status, mode, jobId: ran.jobId, job: ran };
+    } catch (e) {
+      if (e.code === 'approval_required') {
+        return { status: 'awaiting_approval', mode, jobId: prepared.jobId, stage: e.details?.stage || null };
+      }
+      if (e.code === 'budget_exhausted') {
+        return { status: 'stopped', mode, jobId: prepared.jobId, reason: 'budget_exhausted' };
+      }
+      throw e;
+    }
+  }
+  async function maybeAutoPublish(s, jobs, f) {
+    if (f.prepare || f.detach || f['dry-run'] || isPerf(s)) return null;
+    if (!automation.resolve(db, f)['publish-findings'].value) return null;
+    const doneJobs = (jobs || []).filter((j) => j && j.status === 'completed');
+    if (!doneJobs.length) return null;
+    const target = h.cfgGet?.('target');
+    if (!target) return { status: 'skipped', reason: 'no_target' };
+    const ids = [...new Set(doneJobs.flatMap((j) => (j.selection || []).map((x) => x.findingId)))];
+    if (!ids.length) return { status: 'skipped', reason: 'no_findings' };
+    try {
+      const rendered = await legacy('render', { pos: [], f: { scan: String(s.id), ids: ids.join(',') } });
+      const manifest = h.lastManifest({});
+      if (!manifest.drafts.length) {
+        return { status: 'skipped', reason: 'no_eligible_drafts', target: manifest.target, output: rendered.output };
+      }
+      if (!manifest.target.startsWith('gh:')) {
+        return { status: 'agent_required', authorized: true, target: manifest.target, drafts: manifest.drafts.length, output: rendered.output };
+      }
+      const filed = await legacy('file-gh', { pos: [], f: {} });
+      return { status: 'published', target: manifest.target, drafts: manifest.drafts.length, output: filed.output };
+    } catch (e) {
+      return { status: 'failed', target, error: e.message || String(e) };
+    }
+  }
+  function summarizeAutoAdvance(r) {
+    if (!r) return undefined;
+    const { job: _omit, ...rest } = r;
+    return rest;
+  }
   function scanStatus(scan) {
     const approvals=db().prepare("SELECT operation,stage FROM cost_stages WHERE operation=? AND status='pending' ORDER BY created")
       .all(`scan-${scan.id}`).map(r=>({command:'cost',args:['approve',r.operation,r.stage]}));
@@ -82,7 +152,7 @@ function create(h) {
       // runScan. The action substitutes pinned identifiers and omits --dry-run.
       const args=['--type',type,'--commit',commit];
       if (p.id) args.push('--profile',`#${p.id}`);
-      for (const key of ['label','force-path','incremental-from','hot-paths','concurrency','max-usd','max-5h-pct','threshold-usd','ingestion',...limits.names]) {
+      for (const key of ['label','force-path','incremental-from','hot-paths','concurrency','max-usd','max-5h-pct','threshold-usd','ingestion',...limits.names,...automation.flagNames]) {
         for (const value of [].concat(a.f[key] ?? [])) args.push(key==='threshold-usd'?'--approval-threshold-usd':`--${key}`,String(value));
       }
       for (const key of ['force','replan','prepare','detach','json','require-ingestion']) if (a.f[key]) args.push(`--${key}`);
@@ -96,7 +166,14 @@ function create(h) {
     });
     const s=created.scan;
     if (!a.f.prepare && s.status==='active') { try { await h.runScan(s,a.f); } catch(e) { e.details={...(e.details || {}),scanId:s.id,nextActions:[...(e.details?.nextActions || []),{command:'resume',args:['--scan',String(s.id)]}]}; throw e; } }
-    return scanStatus(getScan(s.id));
+    const current = getScan(s.id);
+    const autoAdv = await maybeAutoAdvance(current, a.f);
+    const autoPub = autoAdv?.job ? await maybeAutoPublish(current, [autoAdv.job], a.f) : null;
+    return {
+      ...scanStatus(getScan(s.id)),
+      ...(autoAdv ? { autoAdvance: summarizeAutoAdvance(autoAdv) } : {}),
+      ...(autoPub ? { autoPublish: autoPub } : {}),
+    };
   }
   async function copyScan(command,a) {
     const label = scanLabel(a.f);
@@ -122,16 +199,19 @@ function create(h) {
     const s=scanOf(a.f), result=stages.prepare(s,a.f);
     if (a.f['dry-run']) return result;
     const j=(!a.f.prepare && result.status!=='completed') ? await stages.run(result.jobId,a.f) : result;
-    return {scanId:s.id,selection:j.selection,jobs:[j],nextActions:j.nextActions};
+    const autoPub = await maybeAutoPublish(s, [j], a.f);
+    return {scanId:s.id,selection:j.selection,jobs:[j],nextActions:j.nextActions,...(autoPub ? { autoPublish: autoPub } : {})};
   }
   async function control(command,a) {
     if (!!a.f.job === !!a.f.scan) fail('target_required',`use ${command} --job job-N or --scan N`);
     if (a.f.job) {
       const j=command==='status'?stages.status(a.f.job):command==='stop'?stages.stop(a.f.job,!!a.f.now):await stages.run(a.f.job,a.f);
-      return {scanId:j.scanId,jobs:[j],nextActions:j.nextActions};
+      const autoPub = command==='resume' ? await maybeAutoPublish(getScan(j.scanId), [j], a.f) : null;
+      return {scanId:j.scanId,jobs:[j],nextActions:j.nextActions,...(autoPub ? { autoPublish: autoPub } : {})};
     }
     let s=scanOf(a.f);
     if (command==='resume' && isPerf(s) && a.f['hot-paths']) { h.perf.selectAreas(s,a.f['hot-paths']); s=getScan(s.id); }
+    let autoAdv = null, autoPub = null;
     if (command==='stop') {
       await h.legacy('stop',{...a,pos:[]});
     } else if (command==='resume') {
@@ -141,10 +221,12 @@ function create(h) {
         if (!a.f.prepare) { await h.runScan(getScan(s.id),a.f); launched=true; }
       }
       const blocked=[];
+      const completedJobs=[];
       for (const j of stages.list(s)) if (j.status!=='completed' && j.status!=='running') {
         try {
           const res=await stages.run(j.jobId,a.f);
           if (!a.f.detach || ['queued','running','completed'].includes(res.status)) launched=true;
+          if (res.status==='completed') completedJobs.push(res);
         } catch (e) {
           if (e.code !== 'approval_required') throw e;
           blocked.push(e);
@@ -158,8 +240,16 @@ function create(h) {
           nextActions:[...actions,{command:'resume',args:['--scan',String(s.id)]}]
         });
       }
+      const latest = getScan(s.id);
+      autoAdv = await maybeAutoAdvance(latest, a.f);
+      if (autoAdv?.job?.status === 'completed') completedJobs.push(autoAdv.job);
+      if (completedJobs.length) autoPub = await maybeAutoPublish(latest, completedJobs, a.f);
     }
-    return scanStatus(getScan(s.id));
+    return {
+      ...scanStatus(getScan(s.id)),
+      ...(autoAdv ? { autoAdvance: summarizeAutoAdvance(autoAdv) } : {}),
+      ...(autoPub ? { autoPublish: autoPub } : {}),
+    };
   }
   async function findings(a) {
     const [sub='list',id]=a.pos;
@@ -198,16 +288,18 @@ function create(h) {
   function config(a) {
     const [sub='show',key,value]=a.pos;
     if (!['show','set','unset'].includes(sub)) fail('invalid_command','config show|set|unset');
-    const flags = {json:true};
+    const flags = {json:true,...limits.overrides(a.f),...automation.overrides(a.f)};
     if (sub!=='show') {
       if (!!a.f.user===!!a.f.repo) fail('invalid_configuration','choose --user or --repo');
       if (a.pos.length !== (sub==='set'?3:2)) fail('invalid_configuration','config set requires a key and value, unset requires a key');
       const setting = sub==='unset'?'inherit':value;
       if (key==='cost.approval-threshold-usd') Object.assign(flags,{user:a.f.user,repo:a.f.repo,'threshold-usd':setting});
-      else {
-        const name = limits.names.find(name => key==='run.'+name);
-        if (!name) fail('invalid_configuration','supported keys: cost.approval-threshold-usd, '+limits.names.map(n=>'run.'+n).join(', '));
-        limits.set(db,name,setting,a.f.user);
+      else if (limits.names.some(name => key==='run.'+name)) {
+        limits.set(db,key.slice(4),setting,a.f.user);
+      } else if (automation.names.some(name => key==='auto.'+name)) {
+        automation.set(db,key.slice(5),setting,a.f.user);
+      } else {
+        fail('invalid_configuration','supported keys: cost.approval-threshold-usd, '+[...limits.names.map(n=>'run.'+n),...automation.names.map(n=>'auto.'+n)].join(', '));
       }
     }
     return legacy('cost-config',{pos:[],f:flags,includeLimits:true});
@@ -282,6 +374,7 @@ function create(h) {
       const map={prepare:'render',show:'drafts',publish:'file-gh'};
       if (!map[sub]) fail('invalid_command','report prepare|show|publish');
       result=await legacy(map[sub],{pos:rest,f:a.f});
+      if (sub==='prepare') result.autoPublish = automation.resolve(db, a.f)['publish-findings'].value;
     } else if (command==='verify') {
       const s=scanOf(a.f), rows=stages.selection(s,a.f);
       // This script API prepares fresh upstream verification; the skill supplies the independent agents.

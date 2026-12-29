@@ -244,6 +244,21 @@ CLI overrides apply to one invocation, including detached workers. Repository se
 override user settings. Use `inherit` on the CLI to follow saved settings. Disabling
 a rule leaves failed work visible and preserves retry, worker and spending limits.
 
+**Automation and approval controls** opt out of interactive confirmation prompts at CLI, repository, or user scope (`$XDG_CONFIG_HOME/bug-scan/automation.json`). All three default to `off`.
+
+| CLI flag | Config key | Values / effect |
+| --- | --- | --- |
+| `--auto-report-infra-issues` | `auto.report-infra-issues` | `on \| off` (default `off`). Pre-authorizes filing confirmed, sanitized `bug-scan` plugin defects to `dk-code-factory/bug-scan` after a clean duplicate search (including `diagnostics resolve` and `chunk_split_mid_function`). |
+| `--auto-publish-findings` | `auto.publish-findings` | `on \| off` (default `off`). Pre-authorizes publishing eligible duplicate-checked findings without a confirmation prompt (auto-renders and files configured `gh:` targets after bug triage completes, enables CLI publication for performance `verify`, and authorizes agent Jira/GitHub publishing). |
+| `--auto-advance` | `auto.advance` | `off \| next \| end \| on` (default `off`; `on` aliases `end`). Automatically advances ready findings after `scan` (or `resume --scan`) completes (`next`: one stage; `end`: all remaining stages). |
+
+```sh
+bug-scan config set auto.report-infra-issues on --user
+bug-scan config set auto.publish-findings on --user
+bug-scan config set auto.advance end --user
+bug-scan config unset auto.advance --user
+```
+
 `auto-triage run`, `calibrate run`, `init run` and `run-prompt <file>` (one isolated agent, used by verify
 outside Claude Code; `--full` gives it the host's unattended full-access mode) work the same way. `init`
 can compare models across vendors: `init start --models sonnet,codex:gpt-6.2-sol,agy:gemini-helium-high`.

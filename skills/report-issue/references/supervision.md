@@ -32,10 +32,12 @@ Do not resume/reclaim live work, change permissions, approve costs or install up
 5. Keep the `searchId` from the exact successful search you reviewed. If resolution returns
    `needs_assessment` with a new `searchId`, review the returned draft and candidates again
    before using it. Run `diagnostics resolve SIGNATURE --search-id SEARCH_ID --match URL --rationale 'trigger comparison' --json` for an
-   existing matching issue/PR. For a confirmed new defect use `--match none`; add `--authorized true`
-   **only when this session already authorizes reports about bug-scan infrastructure**. Scan/finding
-   authorization alone does not authorize this separate report. If authorization is missing, retain
-   the finished draft for approval. The command rechecks candidates under a persistent publication
+   existing matching issue/PR. For a confirmed new defect use `--match none`; pass `--authorized true`
+   **only when this session already authorizes reports about bug-scan infrastructure** or omit it when
+   `config show --json` reports `results.automation['report-infra-issues'].value === true` (which
+   automatically supplies authorization after duplicate checking). Scan/finding authorization alone
+   does not authorize this separate report. If authorization is missing, retain the finished draft
+   for approval. The command rechecks candidates under a persistent publication
    claim; changed results require another assessment. A recorded create intent is never retried.
    After uncertain creation, rerun resolve to reconcile the signature marker; if it is still unknown,
    report uncertainty and retain the draft. Never bypass this ledger with a manual create request.

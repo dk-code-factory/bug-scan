@@ -18,7 +18,7 @@ If a bug-scan failure points to a defect in the plugin's infrastructure, read
 supervising agent. This path permits inspecting bug-scan's own code and minimal diagnostics; keep
 scanned source, findings, and worker transcripts out of the report and preserve worker permissions.
 
-Filing issues is outward-facing: always show what will be filed and get an explicit yes first.
+Filing issues is outward-facing: unless `auto.publish-findings` is `on` (check `$CS config show --json` → `results.automation['publish-findings'].value`), always show what will be filed and get an explicit yes first.
 Never add Claude/Anthropic attribution to issue titles or bodies.
 
 ## Configure (once per repo; ask only for what is missing)
@@ -42,9 +42,9 @@ One-off overrides on render: `--target`, `--group-by`, `--min-severity`, `--tria
    user; permalinks need it on the remote) and a manifest path. HELD findings: re-triage them with the command
    it prints; never pass `--allow-unsearched` unless the user explicitly says to file without a duplicate check.
    0 drafts → say why (no confirmed findings? request independent triage through `/bug-scan:bugs`; manual annotations belong to `/bug-scan:findings`).
-3. `$CS drafts` and show the user: target, the draft list (titles), and the full body of the first
-   draft (read that one body file only). Ask for confirmation — every time, even if the user asked earlier
-   to "publish" or "file": filing is public and hard to undo, and the drafts are what they approve.
+3. `$CS drafts` and check `$CS config show --json` (`results.automation['publish-findings'].value`).
+   - When `publish-findings` is `false` (default): show the user the target, the draft list (titles), and the full body of the first draft (read that one body file only). Ask for confirmation — every time, even if the user asked earlier to "publish" or "file": filing is public and hard to undo, and the drafts are what they approve.
+   - When `publish-findings` is `true`: publication of eligible duplicate-checked drafts is pre-authorized; proceed directly to step 4 without pausing for confirmation (never bypass `HELD` unsearched findings or uncertain-attempt blocks).
 4. On yes:
    - GitHub: `$CS file-gh` (or `--drafts d-..,d-..` for a subset). It creates the issues and records them.
    - Jira: for each draft in the manifest, create the issue with the Atlassian MCP create-issue
