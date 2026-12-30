@@ -28,18 +28,17 @@ function ensembleReview() {
   return { version: 1, windowLines: 240,
     checks: ['copies', 'materialization', 'reuse', 'guards', 'concurrency', 'algorithms', 'io', 'retention'],
     perspectives: Object.fromEntries(STRATEGIES.map((s) => [s, `${DIRECTIONS[s]} Review complete owned files and helpers. Report every independently supported bottleneck; there is no top-N limit. Do not stop after the first obvious candidate or assume another pass covers a branch.`])),
-    instructions: `Independently review EVERY supplied source region of EVERY owned file, including helpers outside selected functions. The discovery paths establish starting context, not the inspection boundary. Do not assume other reviewers found anything; no other candidates are supplied.
-Walk each region and trace its repeated operations and callers. Then check these cost families across the whole file:
-copies: owning parameters, captures, adapters and temporaries whose ownership can be borrowed or transferred safely;
-materialization: decoding, encoding, linearization, intermediate collections and result representations, including work whose output is immediately discarded;
-reuse: repeated stable preparation, metadata construction or lookups within loops, batches, cache hits and repeated operations;
-guards: work before a disabled-feature, no-op, eligibility, filter or failure guard; check the order of expensive work and its consumers;
-concurrency: serialized independent awaits or small operations that can be bounded, batched or pipelined without changing consistency, ordering or lifetimes;
-algorithms: repeated scans, sorting, prefix removal, fanout and data-dependent amplification;
-io: transfer/request granularity, retry amplification and work continuing after its result cannot be used;
-retention: unnecessary ownership, delayed cleanup and repeated background work after the last consumer.
-For every supplied region, record all check names, a concrete inspection note, and a literal source quote inside that region. Declarations and comments may explain why a region contains no executable work. This ledger records inspection, not proof that no finding exists. Trace across region boundaries as needed; functions are not split into separate ownership units.
-Report ALL source-supported independent bottlenecks, including secondary work in a function with an obvious primary cost. Keep distinct costs separate, retain workload/guard assumptions and omit unsupported speculation. No count quota or minimum impact score. Evidence is static; never invent runtime speedups. ${SOURCE_ONLY}` };
+    instructions: `Review every supplied region of every owned file, including helpers outside the discovery starting points (no top-N cap; do not assume other passes cover a branch).
+Check these 8 cost families:
+- copies: avoidable owned params, clones, or temporaries
+- materialization: unnecessary encode/decode, intermediate collections, or discarded work
+- reuse: repeated setup, metadata builds, or lookups in loops/batches/cache hits
+- guards: expensive work done before a no-op/filter/disabled/error guard
+- concurrency: serialized independent awaits or operations that can be batched/pipelined safely
+- algorithms: repeated scans, sorts, or data-dependent amplification
+- io: chatty I/O, retry amplification, or work after the consumer cancels
+- retention: prolonged ownership, delayed cleanup, or background work without consumers
+Report all source-supported bottlenecks separately (keep workload/guard assumptions; never invent runtime speedups). For each required region, record every frozen check name, a brief inspection note, and a short literal quote inside that region.` };
 }
 const DISCOVERY = `Read only the pinned Git commit (\`git cat-file -p COMMIT:path\` or the supplied pinned-source mirror).
 Find repeated foreground and background operations. Select full function line ranges as targets (use \`selected:false\` for context-only forwarders) and trace complete call paths.
@@ -708,7 +707,7 @@ function create(h) {
       const origin = component && t.origins?.find((o) => o.strategy === component);
       return origin ? { ...t, ...origin, id: t.id } : t;
     });
-    return `== PERFORMANCE STARTING POINTS AND COMPLETE CALL PATHS ==\n${JSON.stringify({ targets, paths, areas:plan.areas || [], selected_area_ids:plan.selected_area_ids || null })}\n${sourceMirror(scan)}\n${SOURCE_ONLY}\nInspect complete owned files and other relevant code, always at pinned commit ${scan.commit_sha} (git show or pinned-source mirror). Submit only findings in files owned by this chunk. One finding per bottleneck. type=performance; severity=high|medium|low is potential impact, confidence is separate. Any fix suggestions go in provisional (an array); these have NOT been independently assessed.`;
+    return `== PERFORMANCE STARTING POINTS AND COMPLETE CALL PATHS ==\n${JSON.stringify({ targets, paths, areas:plan.areas || [], selected_area_ids:plan.selected_area_ids || null })}\n${sourceMirror(scan)}\nInspect owned files and needed callers at pinned commit ${scan.commit_sha} (\`git cat-file -p\` or the pinned-source mirror). Report one \`type=performance\` candidate per bottleneck in owned files (\`severity=high|medium|low\` is potential impact; optional fix ideas go in \`provisional:[]\`).`;
   }
   const CLAIM_LIVE_MS = 60 * 60 * 1000;
   const RUNNER_ASSESSMENT_OWNER = /^(pid:\d+(?::(?:[a-f0-9]{20}|unknown))?):assessment:/;
@@ -934,12 +933,12 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndepende
       || typeof protocol.instructions !== 'string' || !protocol.instructions.trim()
       || STRATEGIES.some((s) => typeof protocol.perspectives?.[s] !== 'string' || !protocol.perspectives[s].trim()))) throw new Error('invalid frozen ensemble review protocol');
     const passes=reviewComponents(components, plan, items).map((c) => ({ strategy: c.strategy, trackAttempts:!!protocol,
-      prompt: prompt.replace(original, reviewContext(scan, items, c.strategy)) + `\nIndependent ${c.strategy} review. ${protocol ? protocol.perspectives[c.strategy] : DIRECTIONS[c.strategy]} Review all owned source, including lifecycle, error and background branches; do not assume other passes will find an issue. No other pass's candidates are supplied. ${SOURCE_ONLY}` }));
+      prompt: prompt.replace(original, reviewContext(scan, items, c.strategy)) + `\nIndependent ${c.strategy} review: ${protocol ? protocol.perspectives[c.strategy] : DIRECTIONS[c.strategy]} Check all owned code including error and background paths.` }));
     if (protocol) {
       const read=readAt(scan), units=coverageUnits(items, read, protocol.windowLines);
       const keys=Object.fromEntries(items.map((it) => [it.path,[]]));
       passes.push({ strategy:'coverage', units, checks:protocol.checks, read, trackAttempts:true,
-        prompt: `${prompt}\n== PERFORMANCE COVERAGE REVIEW ==\n${protocol.instructions}\nRequired source regions: ${JSON.stringify(units)}\nFrozen check names: ${JSON.stringify(protocol.checks)}\n== COVERAGE REPLY FORMAT (replaces the earlier bare-file reply format) ==\nReturn exactly one JSON object with findings and coverage. findings has exactly the earlier owned-file keys and ordinary candidate arrays. coverage has one row per required region, with its id, checked (every frozen check name), a concrete note, and literal evidence inside that region. Example shape:\n${JSON.stringify({ findings:keys, coverage:[{id:'w1',checked:protocol.checks,note:'Describe actual source inspection and constraints',evidence:{path:items[0].path,line:1,end_line:1,quote:'literal source'}}] })}\nAccount for EVERY required region, not only the example w1. Do not include previous finding descriptions or any results from other passes.` });
+        prompt: `${prompt}\n== PERFORMANCE COVERAGE REVIEW ==\n${protocol.instructions}\nRequired source regions: ${JSON.stringify(units)}\nFrozen check names: ${JSON.stringify(protocol.checks)}\nSubmit {findings, coverage}: findings has the owned-file keys; coverage has one row per required region with {id, checked: <all frozen check names>, note, evidence: {path, line, end_line, quote}} inside that region. Example:\n${JSON.stringify({ findings:keys, coverage:[{id:'w1',checked:protocol.checks,note:'Inspection note',evidence:{path:items[0].path,line:1,end_line:1,quote:'literal source'}}] })}` });
     }
     return passes;
   }
