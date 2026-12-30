@@ -27,18 +27,17 @@ function reviewComponents(components, plan, items) {
 function ensembleReview() {
   return { version: 1, windowLines: 240,
     checks: ['copies', 'materialization', 'reuse', 'guards', 'concurrency', 'algorithms', 'io', 'retention'],
-    perspectives: Object.fromEntries(STRATEGIES.map((s) => [s, `${DIRECTIONS[s]} Review complete owned files and helpers. Report every independently supported bottleneck; there is no top-N limit. Do not stop after the first obvious candidate or assume another pass covers a branch.`])),
-    instructions: `Review every supplied region of every owned file, including helpers outside the discovery starting points (no top-N cap; do not assume other passes cover a branch).
-Check these 8 cost families:
-- copies: avoidable owned params, clones, or temporaries
-- materialization: unnecessary encode/decode, intermediate collections, or discarded work
+    perspectives: Object.fromEntries(STRATEGIES.map((s) => [s, `${DIRECTIONS[s]} Review all owned files/helpers; report every source-supported bottleneck (no top-N cap; do not assume another pass covers a branch).`])),
+    instructions: `Review every required region (including helpers outside starting points; no top-N cap). Check all 8 cost families:
+- copies: avoidable owned params, clones, temporaries
+- materialization: unnecessary encode/decode, intermediate collections, discarded work
 - reuse: repeated setup, metadata builds, or lookups in loops/batches/cache hits
-- guards: expensive work done before a no-op/filter/disabled/error guard
-- concurrency: serialized independent awaits or operations that can be batched/pipelined safely
+- guards: expensive work before a no-op/filter/disabled/error guard
+- concurrency: serialized independent awaits or unbatched/unpipelined work
 - algorithms: repeated scans, sorts, or data-dependent amplification
-- io: chatty I/O, retry amplification, or work after the consumer cancels
-- retention: prolonged ownership, delayed cleanup, or background work without consumers
-Report all source-supported bottlenecks separately (keep workload/guard assumptions; never invent runtime speedups). For each required region, record every frozen check name, a brief inspection note, and a short literal quote inside that region.` };
+- io: chatty I/O, retry amplification, or work after cancellation
+- retention: prolonged ownership, delayed cleanup, or unconsumed background work
+Report all bottlenecks separately with assumptions (never invent speedups). For each required region, record every frozen check name, a brief note, and a literal quote inside that region.` };
 }
 const DISCOVERY = `Read only the pinned Git commit (\`git cat-file -p COMMIT:path\` or the supplied pinned-source mirror).
 Find repeated foreground and background operations. Select full function line ranges as targets (use \`selected:false\` for context-only forwarders) and trace complete call paths.
@@ -133,18 +132,30 @@ function coverageUnits(items, read, windowLines) {
 }
 function validateCoverage(reply, units, checks, read, keys) {
   const findings = mergeCandidates([reply?.findings], keys);
-  if (!Array.isArray(reply.coverage) || reply.coverage.length !== units.length) throw new Error('coverage review must account for every source region');
+  if (!Array.isArray(reply.coverage)) throw new Error(`coverage review must account for every source region (missing: ${units.map((u) => u.id).join(', ')})`);
   const seen = new Set(), expected = new Map(units.map((u) => [u.id,u]));
+  const checkLookup = new Map(checks.map((c) => [c.toLowerCase(), c]));
   for (const row of reply.coverage) {
     const unit=expected.get(row?.id);
-    if (!unit || seen.has(row.id)) throw new Error('coverage region is unknown or repeated');
+    if (!unit || seen.has(row.id)) throw new Error(`coverage region is unknown or repeated: ${JSON.stringify(row?.id ?? null)}`);
     seen.add(row.id); requireText(row.note, 'coverage inspection note');
-    if (!Array.isArray(row.checked) || row.checked.length !== checks.length || new Set(row.checked).size !== checks.length || checks.some((c) => !row.checked.includes(c))) throw new Error('coverage review must record every frozen cost check');
-    if (row.evidence?.path !== unit.path) throw new Error('coverage evidence must belong to its owned source region');
+    if (!Array.isArray(row.checked)) throw new Error(`coverage review must record every frozen cost check for ${unit.id}`);
+    const normalized = row.checked.map((c) => (typeof c === 'string' ? (checkLookup.get(c.trim().toLowerCase()) ?? c) : c));
+    const missingChecks = checks.filter((c) => !normalized.includes(c));
+    if (normalized.length !== checks.length || new Set(normalized).size !== checks.length || missingChecks.length) {
+      throw new Error(`coverage review must record every frozen cost check for ${unit.id} (missing: ${missingChecks.join(', ') || 'duplicate/unknown entries'})`);
+    }
+    row.checked = normalized;
+    if (row.evidence && typeof row.evidence === 'object' && !Array.isArray(row.evidence) && row.evidence.path === undefined) {
+      row.evidence.path = unit.path;
+    }
+    if (row.evidence?.path !== unit.path) throw new Error(`coverage evidence must belong to its owned source region (${unit.path})`);
     locateAssessmentEvidence({ evidence:[row.evidence] }, read);
     sourceEvidence(row.evidence, read);
-    if (row.evidence.line < unit.start || (row.evidence.end_line ?? row.evidence.line) > unit.end) throw new Error('coverage evidence is outside its source region');
+    if (row.evidence.line < unit.start || (row.evidence.end_line ?? row.evidence.line) > unit.end) throw new Error(`coverage evidence for ${unit.id} is outside its source region (${unit.start}-${unit.end})`);
   }
+  const missingUnits = units.filter((u) => !seen.has(u.id)).map((u) => u.id);
+  if (missingUnits.length) throw new Error(`coverage review must account for every source region (missing: ${missingUnits.join(', ')})`);
   return findings;
 }
 function validateEnsemble(plan) {
@@ -889,7 +900,7 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nFix the i
       const read=readAt(scan), units=coverageUnits(items, read, protocol.windowLines);
       const keys=Object.fromEntries(items.map((it) => [it.path,[]]));
       passes.push({ strategy:'coverage', units, checks:protocol.checks, read, trackAttempts:true,
-        prompt: `${prompt}\n== PERFORMANCE COVERAGE REVIEW ==\n${protocol.instructions}\nRequired source regions: ${JSON.stringify(units)}\nFrozen check names: ${JSON.stringify(protocol.checks)}\nSubmit {findings, coverage}: findings has the owned-file keys; coverage has one row per required region with {id, checked: <all frozen check names>, note, evidence: {path, line, end_line, quote}} inside that region. Example:\n${JSON.stringify({ findings:keys, coverage:[{id:'w1',checked:protocol.checks,note:'Inspection note',evidence:{path:items[0].path,line:1,end_line:1,quote:'literal source'}}] })}` });
+        prompt: `${prompt}\n== PERFORMANCE COVERAGE REVIEW ==\n${protocol.instructions}\nRequired source regions: ${JSON.stringify(units)}\nFrozen check names: ${JSON.stringify(protocol.checks)}\nOverride submission shape for this coverage pass — submit {findings, coverage} (findings maps each owned file to its bottlenecks; coverage has one entry per region with {id, checked, note, evidence:{path,line,end_line,quote}}):\n${JSON.stringify({ findings:keys, coverage:[{id:units[0]?.id || 'w1',checked:protocol.checks,note:'Inspection note',evidence:{path:items[0].path,line:units[0]?.start || 1,end_line:units[0]?.start || 1,quote:'literal source'}}] })}` });
     }
     return passes;
   }
