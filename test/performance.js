@@ -189,6 +189,10 @@ test('discovery validates ranges, quotes, connectivity, explicit dispatch and ov
   for (const kind of ['branch', 'async', 'recursion']) { const x = plan(); x.paths[0].edges[0].kind = kind; P.validateDiscovery(x, read, new Set(['src/a.js'])); }
   const unresolved = plan(); unresolved.paths[0].edges.push({ from: 'entry', to: null, kind: 'unresolved', reason: 'dynamic callback', evidence: { path: 'src/a.js', line: 1, quote: 'items.map(cost)' } });
   P.validateDiscovery(unresolved, read, new Set(['src/a.js']));
+  const derived = plan(); delete derived.paths[0].nodes; delete derived.areas[0].related_paths;
+  P.validateDiscovery(derived, read, new Set(['src/a.js']));
+  assert.deepEqual(derived.paths[0].nodes, ['entry', 'cost']);
+  assert.deepEqual(derived.areas[0].related_paths, []);
   P.validateDiscovery({ targets: [], paths: [], reason: 'none' }, read, new Set());
 });
 

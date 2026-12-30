@@ -41,19 +41,13 @@ retention: unnecessary ownership, delayed cleanup and repeated background work a
 For every supplied region, record all check names, a concrete inspection note, and a literal source quote inside that region. Declarations and comments may explain why a region contains no executable work. This ledger records inspection, not proof that no finding exists. Trace across region boundaries as needed; functions are not split into separate ownership units.
 Report ALL source-supported independent bottlenecks, including secondary work in a function with an obvious primary cost. Keep distinct costs separate, retain workload/guard assumptions and omit unsupported speculation. No count quota or minimum impact score. Evidence is static; never invent runtime speedups. ${SOURCE_ONLY}` };
 }
-const DISCOVERY = `Analyze only the pinned Git commit, using git show COMMIT:path or the supplied pinned-source mirror for every source read.
-Cover repeated foreground AND background operations. Select qualified functions and their full line
-regions as review starting points, with hotness rationale and confidence. Inspect callers and callees.
-Every edge needs a literal source quote at the caller location. Represent branch, async, recursion and
-unresolved dispatch explicitly. Edge kind is exactly call|branch|async|recursion|unresolved.
-An unresolved destination is null with a reason; never invent an edge.
-All nodes in a path must be reachable from its first node. Include complete relevant paths, retaining
-overlapping paths. Context-only functions may use selected:false. No profiling evidence is supplied;
-static hotness is a hypothesis. Do not claim runtime measurements. Never build, run tests, profile,
-edit target files or invoke bug-scan commands. Return empty targets/paths with a reason if none qualify.
-Reply with one JSON object:
+const DISCOVERY = `Read only the pinned Git commit (\`git cat-file -p COMMIT:path\` or the supplied pinned-source mirror).
+Find repeated foreground and background operations. Select full function line ranges as targets (use \`selected:false\` for context-only forwarders) and trace complete call paths.
+Every edge needs a literal source quote inside the caller's line range; edge kind is \`call|branch|async|recursion|unresolved\` (for \`unresolved\`, set \`to:null\` and explain \`reason\`).
+All path nodes must be reachable from the first node; retain overlapping paths. Static hotness is a hypothesis — do not claim runtime measurements. Return empty targets/paths with a reason if none qualify.
+Submit one JSON object:
 {"targets":[{"id":"f1","path":"src/file.rs","function":"module::function","start":1,"end":10,"hotness":"why repeated","confidence":0.8,"selected":true}],
- "paths":[{"id":"p1","operation":"product operation","frequency":"workload/repetition rationale","kind":"foreground","nodes":["f1"],"edges":[{"from":"f1","to":null,"kind":"unresolved","reason":"dynamic dispatch","evidence":{"path":"src/file.rs","line":3,"end_line":3,"quote":"literal source"}}]}],"reason":"discovery rationale"}`;
+ "paths":[{"id":"p1","operation":"product operation","frequency":"workload rationale","kind":"foreground","nodes":["f1"],"edges":[{"from":"f1","to":null,"kind":"unresolved","reason":"dynamic dispatch","evidence":{"path":"src/file.rs","line":3,"end_line":3,"quote":"literal source"}}]}],"reason":"discovery rationale"}`;
 const ASSESSMENT = `You independently assess ONE performance candidate. Inspect source at the pinned
 commit and the supplied call paths. First confirm the triggering operation, repeated work, and an
 avoidable cost. Reject unsupported findings immediately, without developing solutions. For confirmed
@@ -118,7 +112,7 @@ asserting unsupported impact. Provisional suggestions are not assessed recommend
 Do not generate a separate next_action: the preferred proposal or measurement defines the action.`;
 function profileSnapshot(strategy) {
   const base = snapshot(strategy);
-  const catalog = `\nAREA CATALOG v1: Also return areas:[{id,name,description,component,paths:[path IDs],related_paths:[{path_id,relationship,evidence:{path,line,end_line,quote}}]}]. Use stable repository-specific IDs and human names (for example Happy path query execution). Cover every discovered operation. Group by runtime component, preserving auxiliary/proxy components. Retain preparation, maintenance, recovery and shared-resource contention connected to each area, with source-backed related_paths. This is the COMPLETE catalog before user selection; do not prune it.`;
+  const catalog = `\nAREA CATALOG v1: Also return areas:[{id,name,description,component,paths:[path IDs],related_paths:[{path_id,relationship,evidence:{path,line,end_line,quote}}]}]. Group discovered paths into distinct, human-named areas per functional group and runtime component (keep auxiliary services, maintenance, recovery, and contention connected via source-backed related_paths; do not collapse unrelated operations or prune).`;
   return { ...base, areaVersion: 1, instructions: base.instructions + catalog,
     ...(base.components ? {components:base.components.map((c)=>({...c,instructions:c.instructions+catalog}))} : {}),
     assessmentVersion: 2, assessment: ASSESSMENT_V2 };
@@ -314,6 +308,14 @@ function validateDiscovery(plan, read, eligible) {
     if (ids.has(p.id)) throw new Error(`duplicate path ${p.id}`);
     ids.add(p.id);
     if (!['foreground', 'background'].includes(p.kind)) throw new Error('path kind must be foreground|background');
+    if (p.nodes === undefined && Array.isArray(p.edges) && p.edges.length) {
+      const derived = [];
+      for (const e of p.edges) {
+        if (e?.from && !derived.includes(e.from)) derived.push(e.from);
+        if (e?.to && !derived.includes(e.to)) derived.push(e.to);
+      }
+      p.nodes = derived;
+    }
     if (!Array.isArray(p.nodes) || !p.nodes.length || !Array.isArray(p.edges)) throw new Error('path requires nodes and edges');
     if (new Set(p.nodes).size !== p.nodes.length || p.nodes.some((n) => !targets.has(n))) throw new Error('path has duplicate or unknown nodes');
     for (const e of p.edges) {
@@ -340,6 +342,7 @@ function validateDiscovery(plan, read, eligible) {
       if (areaIds.has(a.id)) throw Error('duplicate area id'); areaIds.add(a.id);
       if (!Array.isArray(a.paths) || !a.paths.length || new Set(a.paths).size !== a.paths.length || a.paths.some((id)=>!ids.has(id))) throw Error('area requires unique known paths');
       a.paths.forEach((id)=>coveredPaths.add(id));
+      if (a.related_paths === undefined) a.related_paths = [];
       if (!Array.isArray(a.related_paths)) throw Error('area requires related_paths array');
       for (const r of a.related_paths) { if (!ids.has(r.path_id)) throw Error('unknown related path'); requireText(r.relationship,'related path relationship'); sourceEvidence(r.evidence,read); }
     }
