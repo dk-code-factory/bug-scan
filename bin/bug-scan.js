@@ -2373,7 +2373,7 @@ function renderClaim(a, { scan, c, items }, codex) {
     let text = frozen || pluginText(a.f.reply ? 'prompts/reviewer.md' : 'agents/reviewer.md');
     if (text && codex && !performance) text = text.replace(/,\s*type\s*\(one of the[\s\S]*?fixed types[^)]*\)/i, '');
     if (text && INGESTION.NO_TOOLS_METHODS.has(claimIngestion)) {
-      text = 'Analyze only the code provided below (no shell commands or external files). Report concrete defects visible here — downstream triage verifies external callers. Submit every listed key ([] if clean) using the fields shown below.';
+      text = 'Analyze only the code provided below (no shell commands or external files). Report concrete defects visible here — downstream triage verifies cross-file context. Submit every listed key ([] if clean) using the fields shown below.';
     }
     if (text) { emitL('== REVIEWER INSTRUCTIONS =='); emitL(text); }
   }
