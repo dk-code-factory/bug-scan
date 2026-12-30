@@ -1423,12 +1423,13 @@ ${detail.error ? `Previous attempt failed validation: ${detail.error}\nFix the i
   async function auditPaths(b, trial, scan) {
     const s = scanSpec(scan);
     const ctx = { scanId: scan.id, runner: s.runner, model: s.model, effort: s.effort, extra: s.runnerArgs };
-    const prompt = `PERFORMANCE PATH AUDIT\nIndependently validate each discovered call path at pinned commit ${scan.commit_sha} in repository ${h.repoRoot()}.\nCheck source edges, actual dispatch, repeated product operation and hotness assumptions. Unresolved edges must remain unresolved.\nValidate every edge independently so unresolved side branches do not erase supported core reachability. Include each edge's zero-based index, status and source-supported reason. Validate the root operation too. A path is validated only if all edges are validated; unsupported if its root or an edge is unsupported, otherwise unresolved.\nNever build, test, profile or edit files. Reply with JSON {"paths":[{"id":"path id","status":"validated|unsupported|unresolved","reason":"source facts","root_validated":true,"edges":[{"index":0,"status":"validated|unsupported|unresolved","reason":"source facts"}]}]}, one entry per path.\nDiscovery: ${scan.plan_json}`;
+    const prompt = `PERFORMANCE PATH AUDIT\nValidate each discovered call path at pinned commit ${scan.commit_sha} in ${h.repoRoot()}.\nCheck each path's root operation (root_validated) and every edge independently by zero-based index (unresolved edges stay unresolved; path status is derived automatically).\nSubmit {"paths":[{"id":"path id","reason":"source facts","root_validated":true,"edges":[{"index":0,"status":"validated|unsupported|unresolved","reason":"source facts"}]}]}, one entry per path.\nDiscovery: ${scan.plan_json}`;
     const r=await agentCall({ctx,prompt,kind:'path-audit',unit:`benchmark-${b.id}`,submission:{tasks:[{id:`audit-${scan.id}`,schema:SCHEMAS.audit,submit:(audit)=>{
       const plan=JSON.parse(scan.plan_json);
     const ids = new Set(Array.isArray(audit?.paths) ? audit.paths.map((p) => p.id) : []);
     if (!Array.isArray(audit?.paths) || ids.size !== plan.paths.length || audit.paths.length !== plan.paths.length
-      || plan.paths.some((p) => !ids.has(p.id)) || audit.paths.some((p) => !['validated', 'unsupported', 'unresolved'].includes(p.status) || !p.reason)) {
+      || plan.paths.some((p) => !ids.has(p.id))
+      || audit.paths.some((p) => (p.status !== undefined && !['validated', 'unsupported', 'unresolved'].includes(p.status)) || !p.reason)) {
       throw Error('path audit requires a disposition for every path');
     }
     for (const p of plan.paths) {
