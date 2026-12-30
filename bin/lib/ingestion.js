@@ -61,7 +61,7 @@ const CHUNK_SPLIT_ERROR_INSTRUCTION = [
 function chunkSplitInstruction({ startMidFunc = false, endMidFunc = false } = {}) {
   if (!startMidFunc && !endMidFunc) return CHUNK_SPLIT_ERROR_INSTRUCTION;
   if (startMidFunc && endMidFunc) {
-    return 'CHUNKING NOTE: This slice intentionally spans part of a single oversized function exceeding the maximum chunk budget, so both the start and end boundaries are inside that function. Review the shown lines normally and do NOT emit CHUNK_SPLIT_ERROR.';
+    return 'CHUNKING NOTE: This slice intentionally spans part of a single oversized function exceeding the maximum chunk budget, so both the start and end boundaries are inside that function. Review the shown lines normally.';
   }
   const intentional = startMidFunc ? 'start' : 'end';
   const checked = startMidFunc ? 'end' : 'start';
@@ -577,11 +577,12 @@ function listAll(db, { env = process.env, includeBuiltin = true } = {}) {
 
 const INDENT_LANG_EXT = new Set(['.py', '.pyi', '.rb', '.ex', '.exs', '.lua', '.coffee', '.nim', '.yaml', '.yml']);
 const GRAMMAR_LANG_EXT = new Set(['.g', '.g4', '.y', '.yy']);
-const CHAR_LITERAL_EXT = new Set(['.c', '.h', '.cc', '.cpp', '.cxx', '.hh', '.hpp', '.hxx', '.m', '.mm', '.rs', '.go', '.java', '.cs', '.kt', '.kts', '.swift', '.zig', '.d']);
+const CPP_LANG_EXT = new Set(['.c', '.h', '.cc', '.cpp', '.cxx', '.hh', '.hpp', '.hxx', '.m', '.mm']);
+const CHAR_LITERAL_EXT = new Set([...CPP_LANG_EXT, '.rs', '.go', '.java', '.cs', '.kt', '.kts', '.swift', '.zig', '.d']);
 const JS_LANG_EXT = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx']);
 const BRACE_LANG_EXT = new Set([...CHAR_LITERAL_EXT, ...JS_LANG_EXT, '.php', '.scala', '.groovy', '.dart', '.sol', '.css', '.scss', '.less']);
 const CONTAINER_KW_RE = /\b(?:namespace|class|struct|union|enum|interface|trait|impl|mod|module|package|extern\s+"[^"]*")\b/;
-const FUNC_CLOSING_PAREN_RE = /\)\s*(?:(?:const|volatile|noexcept(?:\((?:[^()]|\([^()]*\))*\))?|override|final|mutable|async|&&?|throws\b[^{]*|->[^{]*|requires\b[^{]*|where\b[^{]*)\s*)*$/;
+const FUNC_CLOSING_PAREN_RE = /\)\s*(?:(?:const|volatile|noexcept(?:\((?:[^()]|\([^()]*\))*\))?|override|final|mutable|async|try|&&?|throws\b[^{]*|->[^{]*|requires\b[^{]*|where\b[^{]*)\s*)*$/;
 const CHAR_LIT_RE = /^'(?:[^'\\\r\n]|\\(?:x[0-9a-fA-F]{1,4}|u\{[0-9a-fA-F_]{1,6}\}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|.))'/;
 const JS_REGEX_PREFIX_RE = /(?:^|[(\[{,;:?=!&|^~*%<]|=>|\}[ \t]*\n|(?<!\+)\+|(?<!-)-|(?<![.$#\w])(?:return|throw|case|in|of|typeof|void|delete|yield|await|else|do|new|default))\s*$/;
 
@@ -619,11 +620,16 @@ function analyzeBraceBoundaries(lines, ext = '') {
   const closedBrace = new Uint8Array(n);
   const inBlockAfter = new Uint8Array(n);
   const isCommentLine = new Uint8Array(n);
+  const isCpp = CPP_LANG_EXT.has(ext);
   const strictCharLit = CHAR_LITERAL_EXT.has(ext);
   const isJs = JS_LANG_EXT.has(ext);
   let frameStack = []; // 'container' | 'block'
   let funcDepth = 0;
   let containerDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let inInitList = false; // C++ constructor member-initializer list (`Foo(...) : a(...), b{...} {`)
+  let lastSigChar = '';
   let inBlockComment = false;
   let inBacktick = false; // multi-line JS/TS template literal or Go raw string
   const templateExprStack = []; // nested brace depth for each active JS/TS `${...}` interpolation
@@ -652,12 +658,16 @@ function analyzeBraceBoundaries(lines, ext = '') {
     const trimmed = raw.trim();
     if (!inMultiline()) {
       if (/^#\s*(?:if|ifdef|ifndef)\b/.test(trimmed)) {
-        preprocStack.push({ frameStack: frameStack.slice(), funcDepth, containerDepth });
+        preprocStack.push({ frameStack: frameStack.slice(), funcDepth, containerDepth, parenDepth, bracketDepth, inInitList, lastSigChar });
       } else if (/^#\s*(?:else|elif)\b/.test(trimmed) && preprocStack.length) {
         const snap = preprocStack[preprocStack.length - 1];
         frameStack = snap.frameStack.slice();
         funcDepth = snap.funcDepth;
         containerDepth = snap.containerDepth;
+        parenDepth = snap.parenDepth;
+        bracketDepth = snap.bracketDepth;
+        inInitList = snap.inInitList;
+        lastSigChar = snap.lastSigChar;
         headerBuf = '';
       } else if (/^#\s*endif\b/.test(trimmed) && preprocStack.length) {
         preprocStack.pop();
@@ -786,16 +796,29 @@ function analyzeBraceBoundaries(lines, ext = '') {
           templateExprStack[templateExprStack.length - 1]++;
           continue;
         }
-        const hdr = headerBuf.trim();
-        const isContainer = funcDepth === 0 && CONTAINER_KW_RE.test(hdr) && !FUNC_CLOSING_PAREN_RE.test(hdr);
-        if (isContainer) {
-          frameStack.push('container');
-          containerDepth++;
-        } else {
+        if (inInitList) {
+          if (funcDepth === 0 && parenDepth === 0 && bracketDepth === 0 && (lastSigChar === ')' || lastSigChar === '}' || lastSigChar === '.')) {
+            inInitList = false;
+          }
           frameStack.push('block');
           funcDepth++;
+          headerBuf = '';
+        } else if (parenDepth > 0 || bracketDepth > 0) {
+          frameStack.push('block');
+          funcDepth++;
+          headerBuf = '';
+        } else {
+          const hdr = headerBuf.trim();
+          const isContainer = funcDepth === 0 && CONTAINER_KW_RE.test(hdr) && !FUNC_CLOSING_PAREN_RE.test(hdr);
+          if (isContainer) {
+            frameStack.push('container');
+            containerDepth++;
+          } else {
+            frameStack.push('block');
+            funcDepth++;
+          }
+          headerBuf = '';
         }
-        headerBuf = '';
       } else if (ch === '}') {
         if (templateExprStack.length) {
           const top = templateExprStack[templateExprStack.length - 1];
@@ -808,14 +831,42 @@ function analyzeBraceBoundaries(lines, ext = '') {
           }
           continue;
         }
-        closedBrace[i] = 1;
         const popped = frameStack.pop();
         if (popped === 'container') containerDepth = Math.max(0, containerDepth - 1);
         else if (popped === 'block') funcDepth = Math.max(0, funcDepth - 1);
+        if (parenDepth === 0 && bracketDepth === 0 && !inInitList) {
+          closedBrace[i] = 1;
+        }
+        if (funcDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+          lastSigChar = '}';
+        }
         headerBuf = '';
       } else if (ch === ';') {
+        if (!templateExprStack.length && funcDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+          inInitList = false;
+          lastSigChar = ';';
+        }
         headerBuf = '';
       } else {
+        if (!templateExprStack.length) {
+          if (ch === '(') parenDepth++;
+          else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+          else if (ch === '[') bracketDepth++;
+          else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+
+          if (isCpp && !inInitList && funcDepth === 0 && parenDepth === 0 && bracketDepth === 0 && ch === ':' && next !== ':' && (j === 0 || raw[j - 1] !== ':')) {
+            const hdr = headerBuf.trim();
+            if (FUNC_CLOSING_PAREN_RE.test(hdr) && !CONTAINER_KW_RE.test(hdr) && !hdr.includes('?')) {
+              inInitList = true;
+              lastSigChar = ':';
+              headerBuf = '';
+              continue;
+            }
+          }
+          if (funcDepth === 0 && parenDepth === 0 && bracketDepth === 0 && !/\s/.test(ch)) {
+            lastSigChar = ch;
+          }
+        }
         headerBuf += ch;
         if (headerBuf.length > 400) headerBuf = headerBuf.slice(-240);
       }
@@ -823,9 +874,10 @@ function analyzeBraceBoundaries(lines, ext = '') {
     if (headerBuf.length && !headerBuf.endsWith(' ')) headerBuf += ' ';
     if (!inBlockComment && !inBacktick) pushCodeTail('\n');
     isCommentLine[i] = (!codeSeen && startsComment) ? 1 : 0;
-    funcDepthAfter[i] = funcDepth;
+    if (inInitList) closedBrace[i] = 0;
+    funcDepthAfter[i] = inInitList ? Math.max(1, funcDepth) : funcDepth;
     containerDepthAfter[i] = containerDepth;
-    inBlockAfter[i] = inMultiline() ? 1 : 0;
+    inBlockAfter[i] = (inMultiline() || parenDepth > 0 || bracketDepth > 0) ? 1 : 0;
   }
 
   return { funcDepthAfter, containerDepthAfter, closedBrace, inBlockAfter, isCommentLine };
@@ -851,10 +903,28 @@ function analyzeIndentBoundaries(lines) {
   const FUNC_DECL_RE = /^(?:async\s+def|def|defp|local\s+function|function)\b/;
   const ANY_DECL_RE = /^(?:async\s+def\s+|def\s+|defp\s+|defmodule\s+|class\s+|module\s+|local\s+function\s+|function\s+|@)/;
 
-  const scanLineState = (raw, curTriple, curParen) => {
+  const isFStringPrefix = (raw, quoteIdx) => {
+    const k = quoteIdx - 1;
+    if (k < 0) return false;
+    const c1 = raw[k];
+    if (!/[fFrRbBuU]/.test(c1)) return false;
+    let start = k;
+    let hasF = c1 === 'f' || c1 === 'F';
+    if (k > 0 && /[fFrRbBuU]/.test(raw[k - 1])) {
+      start = k - 1;
+      if (raw[k - 1] === 'f' || raw[k - 1] === 'F') hasF = true;
+    }
+    if (!hasF) return false;
+    return start === 0 || !/[A-Za-z0-9_]/.test(raw[start - 1]);
+  };
+
+  const scanLineState = (raw, curTriple, curParen, curOpenStr) => {
     let t = curTriple;
     let p = curParen;
-    let inStr = null;
+    // Track nested f-string `{...}` scopes so Python 3.12+ `f"...{fn(a='"')}..."` never mis-closes the outer quote.
+    let inStr = curOpenStr ? curOpenStr.quote : null;
+    let inStrIsF = curOpenStr ? curOpenStr.isF : false;
+    const fExprStack = []; // { quote, isF, braceDepth }
     let esc = false;
     for (let j = 0; j < raw.length; j++) {
       const ch = raw[j];
@@ -867,7 +937,15 @@ function analyzeIndentBoundaries(lines) {
       if (inStr) {
         if (esc) { esc = false; continue; }
         if (ch === '\\') { esc = true; continue; }
-        if (ch === inStr) inStr = null;
+        if (inStrIsF && ch === '{') {
+          if (raw[j + 1] === '{') { j++; continue; }
+          fExprStack.push({ quote: inStr, isF: true, braceDepth: 0 });
+          inStr = null;
+          inStrIsF = false;
+          continue;
+        }
+        if (inStrIsF && ch === '}' && raw[j + 1] === '}') { j++; continue; }
+        if (ch === inStr) { inStr = null; inStrIsF = false; }
         continue;
       }
       if (ch === '#') break;
@@ -878,28 +956,47 @@ function analyzeIndentBoundaries(lines) {
       }
       if (ch === '"' || ch === "'") {
         inStr = ch;
+        inStrIsF = isFStringPrefix(raw, j);
         continue;
+      }
+      if (fExprStack.length) {
+        const top = fExprStack[fExprStack.length - 1];
+        if (ch === '{') { top.braceDepth++; continue; }
+        if (ch === '}') {
+          if (top.braceDepth === 0) {
+            fExprStack.pop();
+            inStr = top.quote;
+            inStrIsF = top.isF;
+            continue;
+          }
+          top.braceDepth--;
+          continue;
+        }
       }
       if (ch === '(' || ch === '[' || ch === '{') p++;
       else if (ch === ')' || ch === ']' || ch === '}') p = Math.max(0, p - 1);
     }
-    return { triple: t, paren: p };
+    const nextOpenStr = inStr && esc ? { quote: inStr, isF: inStrIsF } : null;
+    return { triple: t, paren: p, openStr: nextOpenStr };
   };
 
   let parenDepth = 0;
+  let openStr = null;
   let pendingDecoratorIndent = null;
   for (let i = 0; i < n; i++) {
     const raw = lines[i];
     const trimmed = raw.trim();
     const wasInTriple = triple !== null;
     const wasInParen = parenDepth > 0;
-    const scanned = scanLineState(raw, triple, parenDepth);
+    const wasInOpenStr = openStr !== null;
+    const scanned = scanLineState(raw, triple, parenDepth, openStr);
     triple = scanned.triple;
     parenDepth = scanned.paren;
-    isCommentLine[i] = !wasInTriple && !wasInParen && trimmed.startsWith('#') ? 1 : 0;
-    inBlockAfter[i] = triple !== null || parenDepth > 0 ? 1 : 0;
+    openStr = scanned.openStr;
+    isCommentLine[i] = !wasInTriple && !wasInParen && !wasInOpenStr && trimmed.startsWith('#') ? 1 : 0;
+    inBlockAfter[i] = triple !== null || parenDepth > 0 || openStr !== null ? 1 : 0;
 
-    if (!wasInTriple && !wasInParen && trimmed !== '' && !trimmed.startsWith('#')) {
+    if (!wasInTriple && !wasInParen && !wasInOpenStr && trimmed !== '' && !trimmed.startsWith('#')) {
       const ind = indentOf(raw);
       while (blockStack.length && blockStack[blockStack.length - 1].indent >= ind) blockStack.pop();
       if (trimmed.startsWith('@')) {
@@ -911,7 +1008,7 @@ function analyzeIndentBoundaries(lines) {
       }
     }
 
-    if (triple !== null || parenDepth > 0) {
+    if (triple !== null || parenDepth > 0 || openStr !== null) {
       funcDepthAfter[i] = Math.max(1, blockStack.filter((b) => b.kind === 'func').length);
       containerDepthAfter[i] = blockStack.filter((b) => b.kind === 'container').length;
       continue;
@@ -939,6 +1036,15 @@ function analyzeIndentBoundaries(lines) {
     if (pendingDecoratorIndent !== null && nextIndent >= pendingDecoratorIndent) {
       inBlockAfter[i] = 1;
       funcDepthAfter[i] = Math.max(1, activeFuncs);
+      containerDepthAfter[i] = activeContainers;
+      closedBrace[i] = 0;
+      continue;
+    }
+
+    // Never split immediately after a `class Foo:` / `module` header line before its body.
+    if (!wasInTriple && !wasInParen && !wasInOpenStr && CONTAINER_DECL_RE.test(trimmed) && nextIndent > indentOf(raw)) {
+      inBlockAfter[i] = 1;
+      funcDepthAfter[i] = activeFuncs;
       containerDepthAfter[i] = activeContainers;
       closedBrace[i] = 0;
       continue;
@@ -1163,6 +1269,8 @@ function chunkFileByFunctions(lines, { chunkKb = null, targetLines = null, minLi
   const info = useGrammar ? analyzeGrammarBoundaries(lines) : useIndent ? analyzeIndentBoundaries(lines) : analyzeBraceBoundaries(lines, ext);
 
   const CONT_NEXT_RE = /^(?:\}|else\b|catch\b|while\b|finally\b|;|,|\.|->|\)|\]|#else\b|#elif\b|#endif\b)/;
+  const SIG_CONT_NEXT_RE = /^(?:\{|:(?!:)|where\b|requires\b|throws\b)/;
+  const HEADER_ONLY_CUR_RE = /^(?:template\s*<.*>|\[\[.*\]\]|#\[.*\])$/;
 
   const scoreCut = (cut, idealCut) => {
     const idx = cut - 1;
@@ -1173,8 +1281,18 @@ function chunkFileByFunctions(lines, { chunkKb = null, targetLines = null, minLi
     const prevTrim = idx > 0 ? lines[idx - 1].trim() : '';
     const nextTrim = cut < total ? lines[cut].trim() : '';
 
+    // Look past blank and single-line comment lines to catch Allman `{`, `: init_list`, `where`, etc.
+    let nextCodeTrim = nextTrim;
+    if (!useIndent && cut < total) {
+      let ni = cut;
+      while (ni < total && (lines[ni].trim() === '' || info.isCommentLine[ni] === 1)) ni++;
+      nextCodeTrim = ni < total ? lines[ni].trim() : '';
+    }
+
     // Never split mid-comment/raw-string or right before a closing/continuation token.
     const badNext = CONT_NEXT_RE.test(nextTrim);
+    const sigContNext = !useIndent && SIG_CONT_NEXT_RE.test(nextCodeTrim);
+    const headerOnlyCur = !useIndent && HEADER_ONLY_CUR_RE.test(curTrim);
     const curIsBlank = curTrim === '';
     const afterClose = info.closedBrace[idx] === 1 || (curIsBlank && idx > 0 && info.closedBrace[idx - 1] === 1);
     const leavesOrphanComment = info.isCommentLine[idx] === 1 || (curIsBlank && idx > 0 && info.isCommentLine[idx - 1] === 1);
@@ -1184,7 +1302,8 @@ function chunkFileByFunctions(lines, { chunkKb = null, targetLines = null, minLi
     let penalty = Math.abs(cut - idealCut);
     if (inBlk || prevEndsBackslash) penalty += 1000000;
     if (fDepth > 0) penalty += 100000 * fDepth;
-    if (badNext || nextIsPreproc) penalty += 50000;
+    if (sigContNext) penalty += 100000;
+    if (badNext || nextIsPreproc || headerOnlyCur) penalty += 50000;
     if (leavesOrphanComment) penalty += 2000;
     if (!afterClose) penalty += curIsBlank ? 600 : 1800;
     if (!curIsBlank && !info.closedBrace[idx]) penalty += 1200;

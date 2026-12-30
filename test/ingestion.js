@@ -1321,8 +1321,70 @@ test('chunkFileByFunctions handles JS/TS nested template literals, regex literal
   assert.ok(hugeChunks.length >= 2, '130KB single function must split into multiple chunks');
   assert.ok(hugeChunks.some((c) => c.endMidFunc), 'first slice of 130KB function should flag endMidFunc');
   assert.ok(hugeChunks.some((c) => c.startMidFunc), 'subsequent slice of 130KB function should flag startMidFunc');
-  assert.match(INGESTION.chunkSplitInstruction({ startMidFunc: true, endMidFunc: true }), /do NOT emit CHUNK_SPLIT_ERROR/);
+  assert.doesNotMatch(INGESTION.chunkSplitInstruction({ startMidFunc: true, endMidFunc: true }), /CHUNK_SPLIT_ERROR/);
+  assert.match(INGESTION.chunkSplitInstruction({ startMidFunc: true, endMidFunc: true }), /intentionally spans part of a single oversized function/);
   assert.match(INGESTION.chunkSplitInstruction({ startMidFunc: true, endMidFunc: false }), /CHUNK_SPLIT_ERROR \| end \|/);
   assert.match(INGESTION.chunkSplitInstruction({ startMidFunc: false, endMidFunc: true }), /CHUNK_SPLIT_ERROR \| start \|/);
   assert.equal(INGESTION.chunkSplitInstruction({}), INGESTION.CHUNK_SPLIT_ERROR_INSTRUCTION);
+
+  // 9) C++ constructor initializer lists (delegating with brace-init inside parens, brace-init members,
+  //    and Allman `{` bodies) must never split between signature/init-list and `{}` body.
+  for (let pad = 0; pad < 25; pad++) {
+    const cppLines = ['class Sample {'];
+    for (let p = 0; p < pad; p++) cppLines.push(`    // padding line ${p} ${'x'.repeat(55)}`);
+    for (let i = 0; i < 70; i++) {
+      cppLines.push(`    Sample(int a_${i}, int b_${i}, int c_${i})`);
+      cppLines.push(`        : Sample(a_${i}, {std::nullopt}, b_${i}, c_${i})`);
+      cppLines.push('    {');
+      cppLines.push('    }');
+      cppLines.push(`    Sample(double d_${i})`);
+      cppLines.push(`        : _x{d_${i}}`);
+      cppLines.push(`        , _y{0}`);
+      cppLines.push('    {');
+      for (let j = 0; j < 6; j++) cppLines.push(`        step(${i}, ${j}); // ${'y'.repeat(50)}`);
+      cppLines.push('    }');
+    }
+    cppLines.push('};');
+    const cppChunks = INGESTION.chunkFileByFunctions(cppLines, { chunkKb: 24, filePath: 'sample.cc' });
+    assert.ok(cppChunks.length >= 2);
+    for (const c of cppChunks.slice(0, -1)) {
+      const nextTrim = (cppLines[c.end] || '').trim();
+      assert.ok(!/^\{/.test(nextTrim), `pad=${pad} chunk ${c.index} split right before '{' at line ${c.end}: ${cppLines[c.end - 1]}`);
+      assert.ok(!/^:(?!:)/.test(nextTrim), `pad=${pad} chunk ${c.index} split right before ':' init-list at line ${c.end}: ${cppLines[c.end - 1]}`);
+    }
+  }
+
+  // Oversized (>96KB) C++ constructor initializer list splits cleanly between member initializers (never mid-paren) and flags midFunc
+  const bigCtorLines = ['BigConfig::BigConfig(int ctx)', '    : base_cfg()'];
+  for (let i = 0; i < 900; i++) {
+    bigCtorLines.push(`    , opt_${i}(this, "opt_${i}", {},`);
+    bigCtorLines.push(`        "Long description text for option ${i} ${'d'.repeat(70)}")`);
+  }
+  bigCtorLines.push('{');
+  bigCtorLines.push('}');
+  const bigCtorChunks = INGESTION.chunkFileByFunctions(bigCtorLines, { chunkKb: 24, filePath: 'big_config.cc' });
+  assert.ok(bigCtorChunks.length >= 2, 'oversized C++ constructor init-list must split into multiple chunks');
+  assert.ok(bigCtorChunks.some((c) => c.endMidFunc), 'oversized init-list slice should flag endMidFunc');
+  assert.ok(bigCtorChunks.some((c) => c.startMidFunc), 'subsequent init-list slice should flag startMidFunc');
+  for (const c of bigCtorChunks.slice(0, -1)) {
+    assert.ok(bigCtorLines[c.end - 1].trim().endsWith(')'), `init-list split mid-call at line ${c.end}: ${bigCtorLines[c.end - 1]}`);
+  }
+
+  // 10) Python backslash-continued strings, Python 3.12 nested f-string quotes, and `class Foo:` headers
+  const pyEdgeLines = [
+    'def first_fn():',
+    '    run(f"SELECT * FROM t WHERE a = 1 \\',
+    '        AND b = 2")',
+    '    run(f"DROP ROLE {make_id(role, q=\'"\')}")',
+    '    return True',
+    '',
+    'class Holder:',
+    '    def second_fn(self):',
+    '        return 2',
+  ];
+  const pyEdgeInfo = INGESTION.analyzeIndentBoundaries(pyEdgeLines);
+  assert.equal(pyEdgeInfo.inBlockAfter[4], 0, 'backslash-continued & nested f-string quotes must not leak parenDepth');
+  assert.equal(pyEdgeInfo.funcDepthAfter[5], 0, 'funcDepth must return to 0 after first_fn');
+  assert.equal(pyEdgeInfo.closedBrace[6], 0, 'must not treat `class Holder:` header as a closed boundary');
+  assert.equal(pyEdgeInfo.inBlockAfter[6], 1, 'must protect `class Holder:` header from splitting before its body');
 });
