@@ -872,7 +872,7 @@ test('triage prompt lists accepted types and explains inclusive pinned evidence 
   const c=api(f,['job','claim',j.jobId,'--owner','native','--group']).task;
   assert.match(c.prompt,/type is crash\|memory-safety\|leak\|concurrency\|data-integrity\|logic\|error-handling\|integer\|validation\|security\|dos\|other;/);
   assert.match(c.prompt,/line and end_line are 1-based inclusive bounds; omitted end_line defaults to line/);
-  assert.match(c.prompt,/Copy quote exactly from those pinned source lines, joined with newline characters, without an extra trailing newline/);
+  assert.match(c.prompt,/1-4 line literal quote from pinned source \(no trailing newline\)/);
   const result={verdict:'real',severity:'low',...fixtureWording,type:'memory-safety',fix_loc:2,note:'checked',evidence:[{path:'src/a.js',line:1,end_line:2,quote:source.trimEnd()}],issue_search:{},issues:[]};
   const bad=f.cmd(['job','submit',j.jobId,c.tasks[0].taskId,'--owner','native','--json'],{...result,type:'use-after-free'});
   assert.equal(JSON.parse(bad.stdout).error.code,'invalid_result');
