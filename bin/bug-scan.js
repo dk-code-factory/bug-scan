@@ -8214,7 +8214,7 @@ const operatingMemo = MEMO.create({
       (prior ? '\nPrior context for rechecking: '+JSON.stringify(prior) : '');
     const r = await agentCall({ctx,prompt,kind:'verification'});
     if (!r.ok) throw Error(r.error || 'memo agent failed without output');
-    return RN.extractJson(r.text);
+    return MEMO.parseReply(r.text, RN.extractJson);
   }
 });
 
