@@ -42,15 +42,13 @@ function readOnlyPrompt(runner, prompt, full) {
   if (full || !Object.hasOwn(RO_NATIVE_TOOLS, runner)) return prompt;
   const tools = RO_NATIVE_TOOLS[runner];
   return `Read-only ${runner} worker permissions:\n`
-    + 'These runner permission constraints take precedence over any task instructions below that suggest other commands, pipes, or batching shell searches in one call. Perform those searches in separate simple calls instead.\n'
-    + (tools.length ? `Prefer these native read tools: ${tools.join(', ')}.\n` : '')
-    + `Shell commands may use only these command prefixes: ${RO_CMDS.join(', ')}.\n`
-    + 'Use one simple command per tool call, with literal paths and arguments. Do not use shell command substitution ($(...), backticks), process substitution (<(...), >(...)), arithmetic expansion ($((...))), brace expansion ({a,b}), pipes, command chaining, or redirects.\n'
-    + 'Do not run sed, awk, rg, find, sort, uniq, file, git grep, git log, git show, git diff, or other commands outside the list. These can require approval and cancel a headless worker.\n'
-    + (tools.includes('read_file') ? 'When a pinned-source directory is supplied, read pinned files there with read_file and absolute paths. Otherwise ' : 'For pinned source reads, ')
-    + 'use git cat-file -p COMMIT:path instead of git show. '
-    + 'Count source lines from that output without a pipe; do not substitute current checkout contents for the pinned version.\n'
-    + 'Inspect code with grep, git ls-files, cat, head, tail, or the native read tools available above. If a lookup cannot be performed with permitted tools, state that limitation and continue with available evidence; do not request permission or retry the blocked command.\n\n'
+    + 'These permission constraints take precedence over any task instructions below; instead of chaining or piping shell commands, issue separate simple tool calls (parallel calls are fine).\n'
+    + (tools.length ? `Prefer native read tools: ${tools.join(', ')}.\n` : '')
+    + `Allowed shell prefixes only: ${RO_CMDS.join(', ')}. Never run sed, awk, rg, find, sort, uniq, file, git grep, git log, git show, git diff, or unlisted commands (they abort headless workers).\n`
+    + 'One simple literal command per call: no pipes, chaining, redirects, $(...), backticks, <(...), >(...), $((...)), or {a,b}.\n'
+    + (tools.includes('read_file') ? 'Read pinned files via read_file with absolute paths when a pinned-source directory is supplied; otherwise use ' : 'For pinned source, use ')
+    + 'git cat-file -p COMMIT:path (never git show, no pipes, and do not substitute current checkout contents). '
+    + 'If a lookup is blocked, state the limitation and continue — do not request permission or retry.\n\n'
     + prompt;
 }
 const ARG_PROMPT_MAX = 96 * 1024; // one argv string is capped at 128KB on Linux
@@ -1019,7 +1017,7 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
     }
     if(submissionConfig?.cwd) {
       if (!noTools) {
-        prompt+=`\nSource repository (absolute): ${cwd}\nYou are running in a private scratch workspace; do not inspect scratch as source. Use native file tools with absolute paths under the included source directories.${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)}. Read pinned target source there; the repository checkout may have moved.` : ''} Shell/Git execution is unnecessary for source reads.`;
+        prompt+=`\nSource repository (absolute): ${cwd}\nPrivate scratch workspace — do not inspect scratch as source. Use native file tools with absolute paths (shell/git is unnecessary for source reads).${sourceDirectories.length ? ` Pinned-source directories supplied by the supervisor: ${JSON.stringify(sourceDirectories)} (read pinned source here; checkout may differ).` : ''}`;
       }
       cwd=submissionConfig.cwd;
     }

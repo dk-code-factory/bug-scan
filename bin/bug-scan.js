@@ -6358,12 +6358,12 @@ async function agentCall({ ctx, prompt, kind, unit, full = false, submission = n
       if(submission.descriptor) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(submissionSession.id,submission.descriptor.kind,JSON.stringify(submission.descriptor.details));
       const taskIds = submission.tasks.map((t)=>String(t.id));
       const shape = submission.format==='map'
-        ? (submissions.usesMapObject(submission.format,taskIds) ? 'Submit an object keyed by assigned file paths (each value an array of findings).' : 'Submit an array of {taskId,result} where each taskId is an assigned file key.')
-        : submission.format==='id-array' ? 'Submit an array of finding results, each with its assigned integer id.'
-        : submission.tasks.length>1 ? 'Submit an array of {taskId,result}.' : 'Submit the payload directly.';
+        ? (submissions.usesMapObject(submission.format,taskIds) ? 'Submit an object keyed by file path -> findings[].' : 'Submit [{taskId,result}] per assigned file key.')
+        : submission.format==='id-array' ? 'Submit an array of finding results with assigned integer id.'
+        : submission.tasks.length>1 ? 'Submit [{taskId,result}].' : 'Submit the payload directly.';
       prompt+=`\n== REQUIRED SUBMISSION TRANSPORT ==
 Use bug_scan_submission submit_result({result: ...}). ${shape} Assigned taskIds: ${JSON.stringify(taskIds)}.
-${submission.tasks.length>1 ? 'If any task is rejected, fix and resubmit only unresolved tasks (up to 3 attempts each; keep accepted siblings). ' : 'If rejected, fix the error and resubmit (up to 3 attempts). '}${submission.progress ? 'Call report_progress({phase:"alternatives"}) when starting alternatives. ' : ''}Stop once accepted; final prose is ignored.`;
+${submission.tasks.length>1 ? 'Resubmit only rejected tasks (max 3 tries each; keep accepted siblings). ' : 'Fix and resubmit if rejected (max 3 tries). '}${submission.progress ? 'Call report_progress({phase:"alternatives"}) before alternatives. ' : ''}Stop once accepted; final prose is ignored.`;
     }
     const admissionError = () => {
       const workerScan = sourceOnly && ctx.scanId ? getScan(ctx.scanId) : null;

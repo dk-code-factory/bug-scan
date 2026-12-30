@@ -442,8 +442,8 @@ test('map format switches schema and prompt to [{taskId,result}] for dot-prefixe
     runner:{runAgent:async({prompt})=>{seen.push(prompt);return {ok:true,exit:0,text:''};}}});
   await agentCall({ctx:{runner:'agy',scanId:1},prompt:'review',kind:'review',submission:{tasks:[f.task('src/a.js')],format:'map'}});
   await agentCall({ctx:{runner:'agy',scanId:1},prompt:'review',kind:'review',submission:{tasks:[f.task('.github/workflows/ci.yaml')],format:'map'}});
-  assert.match(seen[0],/Submit an object keyed by assigned file paths/);
-  assert.match(seen[1],/Submit an array of \{taskId,result\} where each taskId is an assigned file key/);
+  assert.match(seen[0],/object keyed by file path/);
+  assert.match(seen[1],/\[\{taskId,result\}\] per assigned file key/);
 });
 
 test('malformed requests persist exact per-task exhaustion diagnostics and ignore accepted siblings',t=>{
