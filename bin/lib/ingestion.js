@@ -46,29 +46,27 @@ function effectiveMethod(method, runner) {
 // only place (/path/to/file:line or /path/to/file:line1-line2), severity, and short description.
 // Tooling attaches the canonical filepath from run metadata.
 const BENCHMARK_REPORT_PROMPT = [
-  'Report each finding on its own line in this format:',
-  '<place> | <severity> | <short description>',
-  'where <place> is /path/to/file:line or /path/to/file:line1-line2 (or line / line1-line2 if no file path is shown).',
-  'Output only finding lines, or NONE if no problems are found.',
+  'Report one finding per line: <place> | <severity> | <short description>',
+  '(<place> is /path/to/file:line or /path/to/file:line1-line2, or line/line1-line2 if no path is shown).',
+  'Output only finding lines, or NONE.',
 ].join('\n');
 
 const CHUNK_SPLIT_ERROR_INSTRUCTION = [
-  'CHUNKING INTEGRITY CHECK: If this chunk starts or ends in the middle of a function/method body (a function was cut in half across the chunk boundary — note: being inside a namespace, class, struct, module, or #ifdef block is normal and NOT a mid-function split), STOP immediately and output ONLY a single line:',
-  'CHUNK_SPLIT_ERROR | <start|end|both> | <brief syntax construct reason; do NOT include file paths, function names, or code identifiers>',
-  'Do NOT report findings if a function was split across the chunk boundary.',
+  'CHUNKING CHECK: If a function/method body is cut mid-body at the start or end boundary (namespace/class/struct/module/#ifdef is normal), STOP and output only:',
+  'CHUNK_SPLIT_ERROR | <start|end|both> | <brief syntax construct reason; no file paths, function names, or code identifiers>',
 ].join('\n');
 
 function chunkSplitInstruction({ startMidFunc = false, endMidFunc = false } = {}) {
   if (!startMidFunc && !endMidFunc) return CHUNK_SPLIT_ERROR_INSTRUCTION;
   if (startMidFunc && endMidFunc) {
-    return 'CHUNKING NOTE: This slice intentionally spans part of a single oversized function exceeding the maximum chunk budget, so both the start and end boundaries are inside that function. Review the shown lines normally.';
+    return 'CHUNKING NOTE: This slice intentionally spans part of a single oversized function; review normally.';
   }
   const intentional = startMidFunc ? 'start' : 'end';
   const checked = startMidFunc ? 'end' : 'start';
   return [
-    `CHUNKING INTEGRITY CHECK: The ${intentional} boundary of this slice intentionally falls inside a single oversized function exceeding the maximum chunk budget — do NOT emit CHUNK_SPLIT_ERROR for the ${intentional} boundary.`,
-    `However, if the ${checked} boundary splits a normal function/method body in half (note: being inside a namespace, class, struct, module, or #ifdef block is normal), STOP immediately and output ONLY a single line:`,
-    `CHUNK_SPLIT_ERROR | ${checked} | <brief syntax construct reason; do NOT include file paths, function names, or code identifiers>`,
+    `CHUNKING CHECK: The ${intentional} boundary intentionally cuts an oversized function (ignore it).`,
+    `If the ${checked} boundary cuts a normal function/method mid-body (namespace/class/struct/module/#ifdef is normal), STOP and output only:`,
+    `CHUNK_SPLIT_ERROR | ${checked} | <brief syntax construct reason; no file paths, function names, or code identifiers>`,
   ].join('\n');
 }
 
