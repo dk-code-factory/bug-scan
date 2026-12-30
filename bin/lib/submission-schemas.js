@@ -18,5 +18,5 @@ const alternatives=object({alternatives:array({type:'object'}),preferred:{type:[
 const discovery=object({targets:array({type:'object'}),paths:array({type:'object'}),areas:array({type:'object'}),reason:{...string,pattern:'\\S'}},['targets','paths','reason']);
 const plan=object({include:array({}),exclude:array({}),units:array({}),groups:array({})},[]);
 const assessment=object({...review.properties,confirmation:{enum:['confirmed','rejected']},...alternatives.properties},['confirmation','rationale','evidence','alternatives','preferred']);
-const audit=object({paths:array(object({id:string,status:{enum:['validated','unsupported','unresolved']},reason:string,root_validated:{type:'boolean'},edges:array({type:'object'})}))});
+const audit=object({paths:array(object({id:string,status:{enum:['validated','unsupported','unresolved']},reason:string,root_validated:{type:'boolean'},edges:array({type:'object'})},['id','reason','root_validated','edges']))});
 module.exports={discoveryBugs,findings,triage,review,alternatives,discovery,plan,assessment,audit};
