@@ -8310,7 +8310,14 @@ async function runIngestionChunk(scan, chunkId, ctx, mode) {
     const sha = blobs.get(it.path);
     const key = it.slice !== undefined ? `${it.path}#${it.slice}` : it.path;
     const preChunk = (it.slice !== undefined && it.start && it.end && INGESTION.CHUNKED_METHODS.has(INGESTION.parseVariantSpec(mode, { allowDefault: true }).mode))
-      ? { index: it.slice, start: it.start, end: it.end, lines: blobLines(sha).slice(it.start - 1, it.end) }
+      ? {
+        index: it.slice,
+        start: it.start,
+        end: it.end,
+        lines: blobLines(sha).slice(it.start - 1, it.end),
+        ...(it.startMidFunc ? { startMidFunc: true } : {}),
+        ...(it.endMidFunc ? { endMidFunc: true } : {}),
+      }
       : null;
     const out = await runIngestionReviewForFile(
       { runner: ctx.runner, model: ctx.model, effort: ctx.effort, extra: ctx.extra },
