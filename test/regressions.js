@@ -192,16 +192,16 @@ for (const runner of ['agy', 'copilot']) {
       for (const text of ['grep', 'git ls-files', 'gh search', 'gh issue view', 'gh pr list',
         'sed', 'awk', 'rg', 'find', 'sort', 'uniq', 'file', 'git grep', 'git log', 'git show', 'git diff',
         '$(...)', 'backticks', '<(...)', '>(...)', '$((...))', '{a,b}', 'pipes', 'chaining', 'redirects',
-        'state that limitation', 'do not request permission or retry',
-        'constraints take precedence over any task instructions below', 'Perform those searches in separate simple calls instead',
-        'git cat-file -p COMMIT:path instead of git show', 'do not substitute current checkout contents']) assert.ok(received.prompt.includes(text), text);
+        'state the limitation', 'do not request permission or retry',
+        'constraints take precedence over any task instructions below', 'separate simple tool calls',
+        'git cat-file -p COMMIT:path', 'do not substitute current checkout contents']) assert.ok(received.prompt.includes(text), text);
       if (runner === 'agy') {
         const settings = JSON.parse(received.args[received.args.indexOf('--settings') + 1]);
         for (const rule of settings.permissions.allow.filter((r) => r.startsWith('command('))) {
           assert.ok(received.prompt.includes(rule.slice(8, -1)), rule);
         }
         const tools = settings.permissions.allow.filter((r) => !r.startsWith('command(')).map((r) => r.replace(/\(\*\)$/, ''));
-        assert.ok(received.prompt.includes(`Prefer these native read tools: ${tools.join(', ')}.`));
+        assert.ok(received.prompt.includes(`Prefer native read tools: ${tools.join(', ')}.`));
       }
     }
   });
