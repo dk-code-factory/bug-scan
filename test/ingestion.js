@@ -1230,4 +1230,99 @@ test('chunkFileByFunctions handles JS/TS nested template literals, regex literal
       `bin/bug-scan.js chunk ${c.index} ended mid-statement at line ${c.end}: ${endLine}`,
     );
   }
+
+  // 6) Python @decorator lines (including stacked decorators and intervening comments) must stay attached to def/class
+  for (let pad = 1; pad <= 20; pad++) {
+    const pyLines = ['class Example:'];
+    for (let p = 0; p < pad; p++) pyLines.push('    # header padding ' + 'x'.repeat(40));
+    for (let i = 0; i < 60; i++) {
+      pyLines.push('');
+      pyLines.push('    @staticmethod');
+      pyLines.push('    @custom_wrap(flag=True)');
+      pyLines.push(`    def method_${i}(arg):`);
+      for (let j = 0; j < 10; j++) pyLines.push(`        x_${j} = arg + ${j}  # padding text to reach chunk byte budget`);
+      pyLines.push('        return x_0');
+    }
+    const pyChunks = INGESTION.chunkFileByFunctions(pyLines, { chunkKb: 24, filePath: 'example.py' });
+    assert.ok(pyChunks.length >= 2);
+    for (const c of pyChunks.slice(0, -1)) {
+      const lastNonBlank = [...c.lines].reverse().find((l) => l.trim() !== '') || '';
+      assert.ok(!lastNonBlank.trim().startsWith('@'), `pad=${pad} chunk ${c.index} split after decorator: ${lastNonBlank}`);
+    }
+  }
+  const pyInfo = INGESTION.analyzeIndentBoundaries([
+    'class C:',
+    '    def a(self):',
+    '        return 1',
+    '',
+    '    @property',
+    '    # note between decorator and def',
+    '    def b(self):',
+    '        return 2',
+  ]);
+  assert.equal(pyInfo.closedBrace[2], 1, 'boundary before @property should be valid');
+  assert.equal(pyInfo.closedBrace[4], 0, 'must not split immediately after @property');
+  assert.equal(pyInfo.inBlockAfter[4], 1, 'inBlockAfter must protect @property boundary');
+  assert.equal(pyInfo.closedBrace[5], 0, 'must not split on comment between @property and def');
+  assert.equal(pyInfo.inBlockAfter[5], 1, 'inBlockAfter must protect comment between @property and def');
+
+  // 7) Grammar files (.g, .g4, .y, .yy) must split only at rule-terminating ';' or top-level blocks, not inline action '}'
+  const gLines = [
+    'grammar Example;',
+    '',
+    'options { language = Cpp; }',
+    '',
+    '@parser::includes {',
+    '#include <vector>',
+    '}',
+    '',
+  ];
+  const gRuleRanges = [];
+  for (let r = 0; r < 30; r++) {
+    const start = gLines.length + 1;
+    gLines.push(`rule_${r} returns [int val]`);
+    gLines.push('    @init { int acc = 0; }');
+    for (let a = 0; a < 20; a++) {
+      const sep = a === 0 ? ':' : '|';
+      gLines.push(`    ${sep} TOKEN_${r}_${a} { acc += ${a}; /* padding text to fill 24kb chunk budget for grammar rule */ }`);
+    }
+    gLines.push('    ;');
+    const end = gLines.length;
+    gRuleRanges.push({ start, end });
+    gLines.push('');
+  }
+  assertNoBlockSplit(gLines, 'Example.g', gRuleRanges, 'ANTLR .g grammar rules');
+  assertNoBlockSplit(gLines, 'Example.g4', gRuleRanges, 'ANTLR .g4 grammar rules');
+
+  // 8) Oversized single functions: ~60KB stays whole via backward+hardMax widening; >96KB flags startMidFunc/endMidFunc
+  const bigFnLines = [];
+  for (let i = 0; i < 6; i++) {
+    bigFnLines.push(`void pre_${i}() {`);
+    for (let j = 0; j < 15; j++) bigFnLines.push(`    work(${j}); // ${'p'.repeat(60)}`);
+    bigFnLines.push('}');
+  }
+  const big60Start = bigFnLines.length + 1;
+  bigFnLines.push('void sixty_kb_func() {');
+  for (let j = 0; j < 800; j++) bigFnLines.push(`    step(${j}); // ${'q'.repeat(65)}`);
+  bigFnLines.push('}');
+  const big60End = bigFnLines.length;
+  for (let i = 0; i < 8; i++) {
+    bigFnLines.push(`void post_${i}() {`);
+    for (let j = 0; j < 15; j++) bigFnLines.push(`    done(${j}); // ${'r'.repeat(60)}`);
+    bigFnLines.push('}');
+  }
+  assertNoBlockSplit(bigFnLines, 'oversized.cc', [{ start: big60Start, end: big60End }], '60KB single C++ function kept intact');
+
+  const hugeFnLines = ['void intro() { return; }', 'void huge_130kb_func() {'];
+  for (let j = 0; j < 1700; j++) hugeFnLines.push(`    op(${j}); // ${'z'.repeat(68)}`);
+  hugeFnLines.push('}');
+  hugeFnLines.push('void outro() { return; }');
+  const hugeChunks = INGESTION.chunkFileByFunctions(hugeFnLines, { chunkKb: 24, filePath: 'huge.cc' });
+  assert.ok(hugeChunks.length >= 2, '130KB single function must split into multiple chunks');
+  assert.ok(hugeChunks.some((c) => c.endMidFunc), 'first slice of 130KB function should flag endMidFunc');
+  assert.ok(hugeChunks.some((c) => c.startMidFunc), 'subsequent slice of 130KB function should flag startMidFunc');
+  assert.match(INGESTION.chunkSplitInstruction({ startMidFunc: true, endMidFunc: true }), /do NOT emit CHUNK_SPLIT_ERROR/);
+  assert.match(INGESTION.chunkSplitInstruction({ startMidFunc: true, endMidFunc: false }), /CHUNK_SPLIT_ERROR \| end \|/);
+  assert.match(INGESTION.chunkSplitInstruction({ startMidFunc: false, endMidFunc: true }), /CHUNK_SPLIT_ERROR \| start \|/);
+  assert.equal(INGESTION.chunkSplitInstruction({}), INGESTION.CHUNK_SPLIT_ERROR_INSTRUCTION);
 });

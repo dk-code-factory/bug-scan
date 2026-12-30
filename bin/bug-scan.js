@@ -1472,7 +1472,13 @@ function pack(scan, { keepClaimedSince = null } = {}) {
     if (useFuncChunks && f.bytes > splitThreshold) {
       const split = INGESTION.chunkFileByFunctions(blobLines(f.blob_sha), { chunkKb: funcChunkKb, filePath: f.path });
       if (split.length > 1) {
-        const metaJson = JSON.stringify(split.map((c) => ({ start: c.start, end: c.end, bytes: c.bytes })));
+        const metaJson = JSON.stringify(split.map((c) => ({
+          start: c.start,
+          end: c.end,
+          bytes: c.bytes,
+          ...(c.startMidFunc ? { startMidFunc: true } : {}),
+          ...(c.endMidFunc ? { endMidFunc: true } : {}),
+        })));
         const unchanged = f.slices_json === metaJson;
         if (!unchanged) setSlicesReset.run(metaJson, scan.id, f.path);
         const done = unchanged ? new Set(JSON.parse(f.slices_done || '[]')) : new Set();
@@ -1480,7 +1486,15 @@ function pack(scan, { keepClaimedSince = null } = {}) {
           if (done.has(c.index)) continue;
           funcChunks.push({
             unit: f.unit,
-            items: [{ path: f.path, slice: c.index, start: c.start, end: c.end, bytes: c.bytes }],
+            items: [{
+              path: f.path,
+              slice: c.index,
+              start: c.start,
+              end: c.end,
+              bytes: c.bytes,
+              ...(c.startMidFunc ? { startMidFunc: true } : {}),
+              ...(c.endMidFunc ? { endMidFunc: true } : {}),
+            }],
             bytes: c.bytes,
           });
         }
@@ -2465,7 +2479,10 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
         }
       }
       if (hasSplitChunk && INGESTION.CHUNKED_METHODS.has(ingestionMethod)) {
-        emitL(INGESTION.CHUNK_SPLIT_ERROR_INSTRUCTION);
+        const splitItems = texts.map((t) => t.it).filter((it) => it.slice !== undefined && it.start && it.end);
+        const startMidFunc = splitItems.length === 1 && !!splitItems[0].startMidFunc;
+        const endMidFunc = splitItems.length === 1 && !!splitItems[0].endMidFunc;
+        emitL(INGESTION.chunkSplitInstruction({ startMidFunc, endMidFunc }));
       }
       emitL(numbered);
       if (ingestionMethod === 'inline-with-tools' || ingestionMethod === 'func-chunks-with-tools') {
@@ -7936,12 +7953,12 @@ function buildIngestionVariantPrompt(file, mode, commit, { chunk = null, targetP
     parts.push(
       `Lines ${chunk.start}-${chunk.end} of the target file are already provided below (line numbers are real 1-based file lines) — do NOT re-read lines ${chunk.start}-${chunk.end}. Focus your review and reported findings on lines ${chunk.start}-${chunk.end}. You may use read-only tools to inspect other parts of this file (outside lines ${chunk.start}-${chunk.end}) or external files (headers, callers, definitions) to verify bugs in lines ${chunk.start}-${chunk.end}.`
     );
-    if (isSplitChunk) parts.push(INGESTION.CHUNK_SPLIT_ERROR_INSTRUCTION);
+    if (isSplitChunk) parts.push(INGESTION.chunkSplitInstruction({ startMidFunc: !!chunk.startMidFunc, endMidFunc: !!chunk.endMidFunc }));
     parts.push(`=== ${file.path} (lines ${chunk.start}-${chunk.end} of ${allLines.length}) ===\n${numbered}`);
   } else if (mode === 'func-chunks-no-tools' && chunk) {
     const numbered = chunk.lines.map((l, i) => `${chunk.start + i}: ${l}`).join('\n');
     parts.push('Analyze only the code below (line numbers are real 1-based file lines).');
-    if (isSplitChunk) parts.push(INGESTION.CHUNK_SPLIT_ERROR_INSTRUCTION);
+    if (isSplitChunk) parts.push(INGESTION.chunkSplitInstruction({ startMidFunc: !!chunk.startMidFunc, endMidFunc: !!chunk.endMidFunc }));
     parts.push(`=== CODE (lines ${chunk.start}-${chunk.end} of ${allLines.length}) ===\n${numbered}`);
   } else if (mode === 'inline-isolated') {
     const numbered = allLines.map((l, i) => `${i + 1}: ${l}`).join('\n');

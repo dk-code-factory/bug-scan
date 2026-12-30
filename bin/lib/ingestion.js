@@ -58,6 +58,20 @@ const CHUNK_SPLIT_ERROR_INSTRUCTION = [
   'Do NOT report findings if a function was split across the chunk boundary.',
 ].join('\n');
 
+function chunkSplitInstruction({ startMidFunc = false, endMidFunc = false } = {}) {
+  if (!startMidFunc && !endMidFunc) return CHUNK_SPLIT_ERROR_INSTRUCTION;
+  if (startMidFunc && endMidFunc) {
+    return 'CHUNKING NOTE: This slice intentionally spans part of a single oversized function exceeding the maximum chunk budget, so both the start and end boundaries are inside that function. Review the shown lines normally and do NOT emit CHUNK_SPLIT_ERROR.';
+  }
+  const intentional = startMidFunc ? 'start' : 'end';
+  const checked = startMidFunc ? 'end' : 'start';
+  return [
+    `CHUNKING INTEGRITY CHECK: The ${intentional} boundary of this slice intentionally falls inside a single oversized function exceeding the maximum chunk budget — do NOT emit CHUNK_SPLIT_ERROR for the ${intentional} boundary.`,
+    `However, if the ${checked} boundary splits a normal function/method body in half (note: being inside a namespace, class, struct, module, or #ifdef block is normal), STOP immediately and output ONLY a single line:`,
+    `CHUNK_SPLIT_ERROR | ${checked} | <brief syntax construct reason; do NOT include file paths, function names, or code identifiers>`,
+  ].join('\n');
+}
+
 const METHOD_INFO = {
   'inline-isolated': {
     inline: true,
@@ -562,6 +576,7 @@ function listAll(db, { env = process.env, includeBuiltin = true } = {}) {
 }
 
 const INDENT_LANG_EXT = new Set(['.py', '.pyi', '.rb', '.ex', '.exs', '.lua', '.coffee', '.nim', '.yaml', '.yml']);
+const GRAMMAR_LANG_EXT = new Set(['.g', '.g4', '.y', '.yy']);
 const CHAR_LITERAL_EXT = new Set(['.c', '.h', '.cc', '.cpp', '.cxx', '.hh', '.hpp', '.hxx', '.m', '.mm', '.rs', '.go', '.java', '.cs', '.kt', '.kts', '.swift', '.zig', '.d']);
 const JS_LANG_EXT = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx']);
 const BRACE_LANG_EXT = new Set([...CHAR_LITERAL_EXT, ...JS_LANG_EXT, '.php', '.scala', '.groovy', '.dart', '.sol', '.css', '.scss', '.less']);
@@ -872,6 +887,7 @@ function analyzeIndentBoundaries(lines) {
   };
 
   let parenDepth = 0;
+  let pendingDecoratorIndent = null;
   for (let i = 0; i < n; i++) {
     const raw = lines[i];
     const trimmed = raw.trim();
@@ -886,8 +902,13 @@ function analyzeIndentBoundaries(lines) {
     if (!wasInTriple && !wasInParen && trimmed !== '' && !trimmed.startsWith('#')) {
       const ind = indentOf(raw);
       while (blockStack.length && blockStack[blockStack.length - 1].indent >= ind) blockStack.pop();
-      if (CONTAINER_DECL_RE.test(trimmed)) blockStack.push({ kind: 'container', indent: ind });
-      else if (FUNC_DECL_RE.test(trimmed)) blockStack.push({ kind: 'func', indent: ind });
+      if (trimmed.startsWith('@')) {
+        if (pendingDecoratorIndent === null || ind < pendingDecoratorIndent) pendingDecoratorIndent = ind;
+      } else {
+        pendingDecoratorIndent = null;
+        if (CONTAINER_DECL_RE.test(trimmed)) blockStack.push({ kind: 'container', indent: ind });
+        else if (FUNC_DECL_RE.test(trimmed)) blockStack.push({ kind: 'func', indent: ind });
+      }
     }
 
     if (triple !== null || parenDepth > 0) {
@@ -913,9 +934,194 @@ function analyzeIndentBoundaries(lines) {
     const activeContainers = active.filter((b) => b.kind === 'container').length;
     const isDecl = ANY_DECL_RE.test(nextTrim);
 
+    // Never split between a `@decorator` (or stacked decorators / intervening comments/blanks)
+    // and the `def`/`class` declaration it decorates.
+    if (pendingDecoratorIndent !== null && nextIndent >= pendingDecoratorIndent) {
+      inBlockAfter[i] = 1;
+      funcDepthAfter[i] = Math.max(1, activeFuncs);
+      containerDepthAfter[i] = activeContainers;
+      closedBrace[i] = 0;
+      continue;
+    }
+
     funcDepthAfter[i] = activeFuncs;
     containerDepthAfter[i] = activeContainers;
     closedBrace[i] = activeFuncs === 0 && isDecl ? 1 : 0;
+  }
+
+  return { funcDepthAfter, containerDepthAfter, closedBrace, inBlockAfter, isCommentLine };
+}
+
+function analyzeGrammarBoundaries(lines) {
+  const n = lines.length;
+  const funcDepthAfter = new Int32Array(n);
+  const containerDepthAfter = new Int32Array(n);
+  const closedBrace = new Uint8Array(n);
+  const inBlockAfter = new Uint8Array(n);
+  const isCommentLine = new Uint8Array(n);
+
+  const TOP_BLOCK_HDR_RE = /^(?:@[A-Za-z_]|options\b|tokens\b|channels\b|scope\b|%[A-Za-z_])/;
+  let inBlockComment = false;
+  let inYaccCode = false;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let parenDepth = 0;
+  let inRule = false;
+  let inTopHeader = false;
+  let inTopBlock = false;
+  let headerBuf = '';
+
+  for (let i = 0; i < n; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    let codeSeen = false;
+    let startsComment = false;
+    let inStr = null;
+    let esc = false;
+
+    if (!inBlockComment && !inYaccCode && braceDepth === 0 && bracketDepth === 0 && parenDepth === 0 && trimmed === '%%') {
+      inRule = false;
+      inTopHeader = false;
+      inTopBlock = false;
+      headerBuf = '';
+      closedBrace[i] = 1;
+      funcDepthAfter[i] = 0;
+      containerDepthAfter[i] = 0;
+      inBlockAfter[i] = 0;
+      isCommentLine[i] = 0;
+      continue;
+    }
+
+    for (let j = 0; j < raw.length; j++) {
+      const ch = raw[j];
+      const next = raw[j + 1] || '';
+
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') { inBlockComment = false; j++; }
+        continue;
+      }
+      if (inYaccCode) {
+        if (inStr) {
+          if (esc) { esc = false; continue; }
+          if (ch === '\\') { esc = true; continue; }
+          if (ch === inStr) inStr = null;
+          continue;
+        }
+        if (ch === '/' && next === '/') break;
+        if (ch === '/' && next === '*') { inBlockComment = true; j++; continue; }
+        if (ch === '"' || ch === "'") {
+          if (ch === "'" && j > 0 && /\d/.test(raw[j - 1]) && /\d/.test(next)) continue;
+          inStr = ch;
+          continue;
+        }
+        if (ch === '%' && next === '}') {
+          inYaccCode = false;
+          closedBrace[i] = 1;
+          j++;
+        }
+        continue;
+      }
+      if (inStr) {
+        if (esc) { esc = false; continue; }
+        if (ch === '\\') { esc = true; continue; }
+        if (ch === inStr) inStr = null;
+        continue;
+      }
+
+      if (ch === '/' && next === '/') {
+        if (!codeSeen) startsComment = true;
+        break;
+      }
+      if (ch === '/' && next === '*') {
+        if (!codeSeen) startsComment = true;
+        inBlockComment = true;
+        j++;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        if (ch === "'" && j > 0 && /\d/.test(raw[j - 1]) && /\d/.test(next)) {
+          codeSeen = true;
+          continue;
+        }
+        codeSeen = true;
+        inStr = ch;
+        continue;
+      }
+      if (ch === ' ' || ch === '\t' || ch === '\r') {
+        if (!inRule && !inTopBlock && braceDepth === 0 && headerBuf.length && !headerBuf.endsWith(' ')) headerBuf += ' ';
+        continue;
+      }
+
+      codeSeen = true;
+      if (!inRule && !inTopBlock && braceDepth === 0 && bracketDepth === 0 && parenDepth === 0 && ch === '%' && next === '{') {
+        inYaccCode = true;
+        inTopHeader = false;
+        headerBuf = '';
+        j++;
+        continue;
+      }
+
+      if (ch === '{') {
+        if (braceDepth === 0 && bracketDepth === 0 && parenDepth === 0 && !inRule) {
+          if (inTopHeader || TOP_BLOCK_HDR_RE.test(headerBuf.trim())) {
+            inTopBlock = true;
+            inTopHeader = false;
+          } else {
+            inRule = true;
+          }
+          headerBuf = '';
+        }
+        braceDepth++;
+        continue;
+      }
+      if (ch === '}') {
+        if (braceDepth > 0) braceDepth--;
+        if (braceDepth === 0 && inTopBlock) {
+          inTopBlock = false;
+          headerBuf = '';
+          closedBrace[i] = 1;
+        }
+        continue;
+      }
+      if (ch === '[') { bracketDepth++; continue; }
+      if (ch === ']') { if (bracketDepth > 0) bracketDepth--; continue; }
+      if (ch === '(') { parenDepth++; continue; }
+      if (ch === ')') { if (parenDepth > 0) parenDepth--; continue; }
+
+      if (braceDepth === 0 && bracketDepth === 0 && parenDepth === 0) {
+        if (ch === ';') {
+          inRule = false;
+          inTopHeader = false;
+          inTopBlock = false;
+          headerBuf = '';
+          closedBrace[i] = 1;
+          continue;
+        }
+        if (!inRule && !inTopBlock) {
+          headerBuf += ch;
+          const ht = headerBuf.trim();
+          if (TOP_BLOCK_HDR_RE.test(ht)) {
+            inTopHeader = true;
+          } else if (ht.length >= 10 || (ht.length > 0 && /[\s:]/.test(ch))) {
+            // Once a non-header token is complete (not `@...`, `options`, `tokens`, etc.), we're in a rule/stmt.
+            inTopHeader = false;
+            inRule = true;
+          }
+        }
+      }
+    }
+
+    if (!inRule && !inTopBlock && braceDepth === 0 && bracketDepth === 0 && parenDepth === 0 && headerBuf.trim()) {
+      const ht = headerBuf.trim();
+      if (TOP_BLOCK_HDR_RE.test(ht)) inTopHeader = true;
+      else inRule = true;
+    }
+
+    isCommentLine[i] = (!codeSeen && startsComment) ? 1 : 0;
+    const nested = inBlockComment || inYaccCode || braceDepth > 0 || bracketDepth > 0 || parenDepth > 0;
+    inBlockAfter[i] = nested ? 1 : 0;
+    funcDepthAfter[i] = (inRule || inTopHeader || inTopBlock || nested) ? (1 + braceDepth) : 0;
+    containerDepthAfter[i] = 0;
   }
 
   return { funcDepthAfter, containerDepthAfter, closedBrace, inBlockAfter, isCommentLine };
@@ -952,8 +1158,9 @@ function chunkFileByFunctions(lines, { chunkKb = null, targetLines = null, minLi
   const ext = path.extname(String(filePath || '')).toLowerCase();
   const sample = lines.slice(0, Math.min(total, 400)).join('\n');
   const hasBraces = (sample.match(/[{}]/g) || []).length >= 4;
-  const useIndent = INDENT_LANG_EXT.has(ext) || (!BRACE_LANG_EXT.has(ext) && !hasBraces);
-  const info = useIndent ? analyzeIndentBoundaries(lines) : analyzeBraceBoundaries(lines, ext);
+  const useGrammar = GRAMMAR_LANG_EXT.has(ext);
+  const useIndent = !useGrammar && (INDENT_LANG_EXT.has(ext) || (!BRACE_LANG_EXT.has(ext) && !hasBraces));
+  const info = useGrammar ? analyzeGrammarBoundaries(lines) : useIndent ? analyzeIndentBoundaries(lines) : analyzeBraceBoundaries(lines, ext);
 
   const CONT_NEXT_RE = /^(?:\}|else\b|catch\b|while\b|finally\b|;|,|\.|->|\)|\]|#else\b|#elif\b|#endif\b)/;
 
@@ -1042,11 +1249,51 @@ function chunkFileByFunctions(lines, { chunkKb = null, targetLines = null, minLi
       }
     }
 
-    chunks.push({ index, start: curStart, end: bestCut, bytes: sliceBytes(curStart, bestCut), lines: lines.slice(curStart - 1, bestCut) });
+    // If still inside a function, prefer ending cleanly right BEFORE the oversized function
+    // (searching backwards below minBytes/minLines) rather than slicing into its top half.
+    if (bestScore >= 100000 && searchMin > curStart) {
+      for (let c = searchMin - 1; c >= curStart; c--) {
+        const sc = scoreCut(c, idealCut);
+        if (sc < 100000) { bestScore = sc; bestCut = c; break; }
+      }
+    }
+
+    // If curStart itself is at/inside an oversized single function, widen further (up to 3.5x
+    // target, capped at 96KB) so moderately large functions (e.g., 50-80KB) remain whole.
+    if (bestScore >= 100000 && useBytes) {
+      const hardMaxBytes = Math.max(wideMaxBytes, Math.min(96 * 1024, Math.round(targetBytes * 3.5)));
+      const hardMax = Math.min(total - 1, findLineForBytes(curStart, hardMaxBytes, total));
+      if (hardMax > wideMax) {
+        for (let c = wideMax + 1; c <= hardMax; c++) {
+          const sc = scoreCut(c, idealCut);
+          if (sc < 100000) { bestScore = sc; bestCut = c; break; }
+        }
+      }
+    }
+
+    const startMidFunc = curStart > 1 && info.funcDepthAfter[curStart - 2] > 0;
+    const endMidFunc = bestCut < total && info.funcDepthAfter[bestCut - 1] > 0;
+    chunks.push({
+      index,
+      start: curStart,
+      end: bestCut,
+      bytes: sliceBytes(curStart, bestCut),
+      lines: lines.slice(curStart - 1, bestCut),
+      ...(startMidFunc ? { startMidFunc: true } : {}),
+      ...(endMidFunc ? { endMidFunc: true } : {}),
+    });
     curStart = bestCut + 1;
     index++;
   }
-  chunks.push({ index, start: curStart, end: total, bytes: sliceBytes(curStart, total), lines: lines.slice(curStart - 1, total) });
+  const tailStartMidFunc = curStart > 1 && info.funcDepthAfter[curStart - 2] > 0;
+  chunks.push({
+    index,
+    start: curStart,
+    end: total,
+    bytes: sliceBytes(curStart, total),
+    lines: lines.slice(curStart - 1, total),
+    ...(tailStartMidFunc ? { startMidFunc: true } : {}),
+  });
   return chunks;
 }
 
@@ -1375,6 +1622,7 @@ module.exports = {
   HIDE_PATH_METHODS,
   BENCHMARK_REPORT_PROMPT,
   CHUNK_SPLIT_ERROR_INSTRUCTION,
+  chunkSplitInstruction,
   METHOD_INFO,
   BUILTIN,
   REGISTRY_FILE,
@@ -1396,6 +1644,8 @@ module.exports = {
   parseChunkSplitError,
   parseBenchmarkFindings,
   analyzeBraceBoundaries,
+  analyzeIndentBoundaries,
+  analyzeGrammarBoundaries,
   chunkFileByFunctions,
   clusterTrialFindings,
   applyTruthVerdicts,
