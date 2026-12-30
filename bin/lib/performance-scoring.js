@@ -19,6 +19,8 @@ const reduction = (before, after) => Math.max(before, after) === 0 ? 0 : (before
 // Equivalent workload partitions can accumulate slightly different floating-point totals.
 const sameTotal = (a, b) => Number.isFinite(a) && Number.isFinite(b)
   && (a === b || Math.abs(a-b) <= 1e-12*Math.max(Math.abs(a),Math.abs(b)));
+const REVIEW_CONTRACT = `Include context: {area_ids: [catalog IDs], trigger: "when it runs", relationship: "link to selected hot path", scoring_type: "Hot|Warm|Cold"}.
+scoring_type: Hot = normal frequent foreground, Warm = conditional/prep/maintenance, Cold = rare recovery/lifecycle. Explain why; never invent measured frequency.`;
 const CONTRACT = `Performance context/scoring contract v2:
 Review: add context:{area_ids:[catalog IDs],trigger:"short activation description",relationship:"relationship to selected hot path, including maintenance/recovery/contention",scoring_type:"Hot|Warm|Cold"}. Cite supporting pinned source evidence. Hot means query/normal frequent foreground, Warm means conditional/preparation/maintenance, Cold means rare recovery/lifecycle. Explain classification, never infer measured frequency.
 Alternatives: add current:{assessment:"current implementation assessment",scope:{id:"shared scope",description:"complete production functions compared",functions:[{path,function,start,end}]},production_loc:integer|null,basis:"counted|estimated",support:"count/model and exclusions"}. Use complete functions, one common scope across ALL options, including retained code and new/deleted helpers; exclude tests/non-production. Count replacement lines once in changed LOC.
@@ -138,4 +140,4 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
     status:best?'evaluated':results.some((r)=>r.status==='unresolved')?'unresolved':'unavailable',
     retained_current:a.retained_current || null,alternatives:results};
 }
-module.exports={POLICY_VERSION,WEIGHTS,CONTRACT,ASSESSED_CONTRACT,reduction,validateContext,retentionIssue,evaluate};
+module.exports={POLICY_VERSION,WEIGHTS,REVIEW_CONTRACT,CONTRACT,ASSESSED_CONTRACT,reduction,validateContext,retentionIssue,evaluate};

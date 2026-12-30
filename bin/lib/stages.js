@@ -16,11 +16,12 @@ const recovery = require('./stage-recovery');
 const MEMO = require('./memo');
 const VERSION = 3;
 const DEFAULT_VALIDATION_CONCURRENCY = 3;
-const REVIEW = `Independently check this performance candidate against the pinned source and complete call path.
-Decide confirmed, rejected or inconclusive. Do not propose or assess solutions.
-Return JSON {confirmation,rationale,evidence:[{path,line,end_line,quote}],impact,impact_description}.
-Evidence quotes must be literal pinned source. impact is high|medium|low for confirmed findings.
-Explain the triggering workload, repeated work and why it matters, or the reason it cannot be established.`;
+const REVIEW = `Check this performance candidate against pinned source and the supplied call path (do not propose or assess fixes).
+Submit {confirmation, rationale, evidence, impact, impact_description, context}:
+- confirmation: confirmed|rejected|inconclusive.
+- rationale: why it is or isn't avoidable repeated work (triggering workload, repeated cost, or why unconfirmable).
+- evidence: [{path, line, end_line, quote}] with literal pinned source quotes.
+- impact: high|medium|low (for confirmed findings) + impact_description explaining when it happens and why it matters.`;
 const TRIAGE = (types) => `Triage this bug against pinned source (read-only; never edit, execute code, or file issues).
 Submit {verdict, severity, severity_justification, type, fix_loc, note, evidence, issue_search, issues}:
 - verdict: real|false_positive|wontfix|unsure (real needs pinned source evidence; unsure if unconfirmable).
@@ -180,7 +181,7 @@ function create(h) {
     if (f.profile && (base.type !== type || base.stage !== stage)) fail('configuration_required', `profile must have --type ${type} --stage ${stage}`);
     const memo = stage === 'triage' && h.memo?.();
     return { ...(memo ? {operatingMemo:memo} : {}), runner:base.runner,model:base.model,effort:base.effort,runnerArgs:base.runnerArgs || [],
-      prompt: `${f.profile ? base.prompt+'\n\n== STAGE CONTRACT ==\n' : ''}${stage === 'triage' ? TRIAGE(h.types.filter((t) => t !== 'performance')) : stage === 'review' ? REVIEW : ALTERNATIVES}${type==='perf' ? '\n'+SCORE.CONTRACT : ''}${stage==='alternatives' ? '\n'+SCORE.ASSESSED_CONTRACT : ''}`,
+      prompt: `${f.profile ? base.prompt+'\n\n== STAGE CONTRACT ==\n' : ''}${stage === 'triage' ? TRIAGE(h.types.filter((t) => t !== 'performance')) : stage === 'review' ? REVIEW : ALTERNATIVES}${type==='perf' ? '\n'+(stage === 'review' ? SCORE.REVIEW_CONTRACT : SCORE.CONTRACT) : ''}${stage==='alternatives' ? '\n'+SCORE.ASSESSED_CONTRACT : ''}`,
       protocolVersion:type==='perf'?VERSION:1,...(type==='perf'?{scoringPolicy:SCORE.POLICY_VERSION}:{}),
       trackers:type==='bugs' ? [...new Set(h.listFlag(f.trackers) || [])].sort() : h.listFlag(f.trackers) || [] };
   }
