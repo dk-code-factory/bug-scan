@@ -30,15 +30,11 @@ Submit {verdict, severity, severity_justification, type, fix_loc, note, evidence
 - evidence: [{path, line, end_line, quote}] — line and end_line are 1-based inclusive bounds; omitted end_line defaults to line; 1-4 line literal quote from pinned source (no trailing newline).
 - issue_search/issues: for each configured tracker run >=2 distinct queries -> {tracker:{status:"done"|"failed",queries:[...],error?}} and issues:[{tracker,key,url}].
 Submit initially without reassessment; on reassessment_required answer the checklist (short M1..C5 IDs work; does not consume an attempt) and resubmit unresolved tasks. ${checklist.wordingInstructions}`;
-const ALTERNATIVES = `Develop alternatives for the independently confirmed finding below. Its review is fixed input.
-Return JSON {alternatives,preferred,selection_rationale,measurement}. Each alternative needs
-{id,change,status:assessed|unresolved,correctness:[strings],questions:[strings],tradeoffs:[strings],assumptions:[strings],confidence:0..1,
-loc:{min,max},benefit:{evidence:static-work-reduction|modeled|measured|unknown,metric,unit,scope,workload,before,after,support,artifact}}.
-Keep correctness constraints, unresolved questions, tradeoffs, production LOC and benefit separate for each option.
-Recommend only an assessed option with no unresolved correctness questions. Otherwise preferred=null and give a concrete measurement plan.
-Unknown numerical benefit uses null/null. Static reduction may use paired symbolic strings or null/null.
-Measured benefits need a source-backed existing artifact {path,line,end_line,quote}; never run benchmarks or invent measurements.
-Do not change the review verdict. Do not implement a solution.`;
+const ALTERNATIVES = `Propose fix alternatives for the confirmed performance finding below (the review verdict is fixed; do not edit code or run benchmarks).
+Submit {current, alternatives, preferred, selection_rationale, measurement, retained_current?}:
+- Each alternative: {id, change, status: "assessed"|"unresolved", correctness: [...], questions: [...], tradeoffs: [...], assumptions: [...], confidence: 0..1, loc: {min, max}, benefit: {evidence: "static-work-reduction"|"modeled"|"measured"|"unknown", metric, unit, scope, workload, before, after, support, artifact}, production_loc, resources}.
+- Set preferred to an assessed option ID with empty questions; otherwise preferred=null with a concrete measurement plan.
+- Unknown numeric benefit uses before:null, after:null; static-work-reduction may use paired strings or null/null; measured requires an existing pinned source artifact.`;
 function explicitIds(value) {
   if (value===undefined) return null;
   const ids=String(value).split(',').map(Number);
@@ -181,7 +177,7 @@ function create(h) {
     if (f.profile && (base.type !== type || base.stage !== stage)) fail('configuration_required', `profile must have --type ${type} --stage ${stage}`);
     const memo = stage === 'triage' && h.memo?.();
     return { ...(memo ? {operatingMemo:memo} : {}), runner:base.runner,model:base.model,effort:base.effort,runnerArgs:base.runnerArgs || [],
-      prompt: `${f.profile ? base.prompt+'\n\n== STAGE CONTRACT ==\n' : ''}${stage === 'triage' ? TRIAGE(h.types.filter((t) => t !== 'performance')) : stage === 'review' ? REVIEW : ALTERNATIVES}${type==='perf' ? '\n'+(stage === 'review' ? SCORE.REVIEW_CONTRACT : SCORE.CONTRACT) : ''}${stage==='alternatives' ? '\n'+SCORE.ASSESSED_CONTRACT : ''}`,
+      prompt: `${f.profile ? base.prompt+'\n\n== STAGE CONTRACT ==\n' : ''}${stage === 'triage' ? TRIAGE(h.types.filter((t) => t !== 'performance')) : stage === 'review' ? REVIEW : ALTERNATIVES}${type==='perf' ? '\n'+(stage === 'review' ? SCORE.REVIEW_CONTRACT : SCORE.ALTERNATIVES_CONTRACT) : ''}`,
       protocolVersion:type==='perf'?VERSION:1,...(type==='perf'?{scoringPolicy:SCORE.POLICY_VERSION}:{}),
       trackers:type==='bugs' ? [...new Set(h.listFlag(f.trackers) || [])].sort() : h.listFlag(f.trackers) || [] };
   }

@@ -169,6 +169,20 @@ test('shared view ordering includes negative scores, unknowns last, ties by ID a
 });
 
 
+test('evaluate auto-derives omitted counted current LOC, scope_id, current, and default loc_mix',()=>{
+  const a=assessment();
+  delete a.current.production_loc;
+  delete a.alternatives[0].production_loc.scope_id;
+  delete a.alternatives[0].production_loc.current;
+  delete a.alternatives[0].resources.loc_mix;
+  const r=evaluate(a);
+  assert.equal(a.current.production_loc,2);
+  assert.equal(a.alternatives[0].production_loc.scope_id,a.current.scope.id);
+  assert.equal(a.alternatives[0].production_loc.current,2);
+  assert.deepEqual(a.alternatives[0].resources.loc_mix,[{type:a.context.scoring_type,share:1}]);
+  assert.ok(Number.isFinite(r.score));
+});
+
 test('partial resource and frequency evidence stays unknown without discarding supported inputs',()=>{
   for (const field of ['cpu','allocated_bytes','frequency','hit_probability']) {
     const a=assessment(),r=a.alternatives[0].resources;

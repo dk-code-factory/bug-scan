@@ -21,6 +21,14 @@ const sameTotal = (a, b) => Number.isFinite(a) && Number.isFinite(b)
   && (a === b || Math.abs(a-b) <= 1e-12*Math.max(Math.abs(a),Math.abs(b)));
 const REVIEW_CONTRACT = `Include context: {area_ids: [catalog IDs], trigger: "when it runs", relationship: "link to selected hot path", scoring_type: "Hot|Warm|Cold"}.
 scoring_type: Hot = normal frequent foreground, Warm = conditional/prep/maintenance, Cold = rare recovery/lifecycle. Explain why; never invent measured frequency.`;
+const ALTERNATIVES_CONTRACT = `Scoring contract (scanner computes all scores — do not return scores or repeat review fields):
+- current: {assessment, scope: {id, description, functions: [{path, function, start, end}]}, basis: "counted"|"estimated", support, production_loc?}. Use one common scope of complete non-overlapping production functions (no tests/docs); when basis="counted", production_loc may be omitted (auto-summed from functions).
+- Each alternative adds:
+  - production_loc: {proposed, changed, basis: "counted"|"estimated", support} (scope_id and current are inherited from current if omitted; count replacements once in changed).
+  - resources: null (only if status="unresolved") or {evidence: "modeled"|"measured", scope: "common workload", cpu_unit: "ns or op-units", model: "explicit model (if modeled)", assumptions: [...], artifact: sourceEvidence|null, changes: [{type: "Hot"|"Warm"|"Cold", relationship, frequency, hit_probability, cpu: {before, after}, allocated_bytes: {before, after}}], loc_mix?: [{type, share}]}.
+- Resource values are per execution (scanner applies frequency * hit_probability once). All alternatives must share identical baseline (before) CPU/byte totals, scope, and cpu_unit, including unchanged work. Use explicit 0 for zero work; never invent runtime measurements (source-operation work units are fine for modeled). loc_mix defaults to [{type: review scoring_type, share: 1}] if omitted.
+- Assessed alternatives MUST be scoreable: every status="assessed" option needs empty questions and complete finite numeric production_loc + resources (no nulls); otherwise mark status="unresolved", list missing inputs in questions, and give a concrete measurement plan.
+- Optional retained_current: {decision: "lost"|"unresolved", reason} (unresolved requires a measurement plan even if preferred is set).`;
 const CONTRACT = `Performance context/scoring contract v2:
 Review: add context:{area_ids:[catalog IDs],trigger:"short activation description",relationship:"relationship to selected hot path, including maintenance/recovery/contention",scoring_type:"Hot|Warm|Cold"}. Cite supporting pinned source evidence. Hot means query/normal frequent foreground, Warm means conditional/preparation/maintenance, Cold means rare recovery/lifecycle. Explain classification, never infer measured frequency.
 Alternatives: add current:{assessment:"current implementation assessment",scope:{id:"shared scope",description:"complete production functions compared",functions:[{path,function,start,end}]},production_loc:integer|null,basis:"counted|estimated",support:"count/model and exclusions"}. Use complete functions, one common scope across ALL options, including retained code and new/deleted helpers; exclude tests/non-production. Count replacement lines once in changed LOC.
@@ -61,6 +69,7 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
   }
   if (!['counted','estimated'].includes(current.basis)) throw Error('current LOC basis must be counted|estimated');
   text(current.support,'current LOC support');
+  if (current.basis === 'counted' && current.production_loc === undefined) current.production_loc = counted;
   if (current.production_loc !== null) integer(current.production_loc,'current production LOC');
   if (current.basis === 'counted' && current.production_loc !== counted) throw Error('counted current LOC must match complete function ranges');
   const issue = a.retained_current != null && retentionIssue(a.retained_current);
@@ -68,6 +77,10 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
   let resourceBaseline;
   const results = a.alternatives.map((alt) => {
     const loc = alt.production_loc;
+    if (loc && typeof loc === 'object') {
+      if (loc.scope_id === undefined) loc.scope_id = current.scope.id;
+      if (loc.current === undefined) loc.current = current.production_loc;
+    }
     if (!loc || loc.scope_id !== current.scope.id || loc.current !== current.production_loc) throw Error('all alternatives require the same current LOC and comparison scope');
     if (!['counted','estimated'].includes(loc.basis)) throw Error('LOC basis must be counted|estimated');
     text(loc.support,'LOC support');
@@ -81,6 +94,7 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
       if (!Array.isArray(r.assumptions) || !r.assumptions.length || r.assumptions.some((x) => typeof x !== 'string' || !x.trim())) throw Error('resource assumptions required');
       if (r.evidence === 'modeled') text(r.model,'resource model');
       else sourceEvidence(r.artifact,read);
+      if (r.loc_mix === undefined && isType(a.context?.scoring_type)) r.loc_mix = [{ type: a.context.scoring_type, share: 1 }];
       if (!Array.isArray(r.loc_mix) || !r.loc_mix.length || new Set(r.loc_mix.map((m)=>m.type)).size !== r.loc_mix.length) throw Error('unique LOC weighting required');
       weights = {cpu:0,allocated_bytes:0,loc:0,changed:0}; let shares = 0;
       for (const m of r.loc_mix) {
@@ -140,4 +154,4 @@ function evaluate(a, read, sourceEvidence, { requireAssessedScores = true } = {}
     status:best?'evaluated':results.some((r)=>r.status==='unresolved')?'unresolved':'unavailable',
     retained_current:a.retained_current || null,alternatives:results};
 }
-module.exports={POLICY_VERSION,WEIGHTS,REVIEW_CONTRACT,CONTRACT,ASSESSED_CONTRACT,reduction,validateContext,retentionIssue,evaluate};
+module.exports={POLICY_VERSION,WEIGHTS,REVIEW_CONTRACT,ALTERNATIVES_CONTRACT,CONTRACT,ASSESSED_CONTRACT,reduction,validateContext,retentionIssue,evaluate};
