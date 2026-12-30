@@ -2483,3 +2483,39 @@ test('failure limits inherit independently and validate before creating work',t=
   for(let i=0;i<10;i++) window.record(i!==0);
   assert.equal(window.tripped,true);
 });
+
+test('triage prompt includes concrete issue_search example and validator normalizes quoted keys and #-prefixed GitHub keys (#147)',t=>{
+  const {f,id,ids}=candidates(t,'bugs','codex');
+  // 1. With configured tracker: prompt shows literal JSON example & bare GH key hint
+  const j=api(f,triageJobs(f,id,ids[0],'--trackers','gh:acme/toy','--prepare')).jobs[0];
+  const claim=api(f,['job','claim',j.jobId,'--owner','w1']).task;
+  assert.match(claim.prompt,/"issue_search": \{"gh:acme\/toy":\{"status":"done","queries":\["query 1","query 2"\]\}\}/);
+  assert.match(claim.prompt,/bare issue\/PR number/);
+  // Actionable error lists received keys
+  const errMsg=(payload)=>JSON.parse(f.cmd(['job','submit',j.jobId,claim.taskId,'--owner','w1','--json'],triageVerdict(payload)).stdout).error.message;
+  assert.match(errMsg({issue_search:{'gh:other/repo':{status:'done',queries:['q1']}}}),/received keys: \["gh:other\/repo"\]/);
+  // Actionable error names invalid status / empty queries / missing error
+  assert.match(errMsg({issue_search:{'gh:acme/toy':{status:'ok',queries:['q1']}}}),/invalid status/);
+  assert.match(errMsg({issue_search:{'gh:acme/toy':{status:'done',queries:[]}}}),/queries must be an array/);
+  assert.match(errMsg({issue_search:{'gh:acme/toy':{status:'failed',queries:[]}}}),/error must be a non-empty string/);
+  // Quoted tracker key and #-prefixed GitHub issue key are normalized in place
+  const accepted=api(f,['job','submit',j.jobId,claim.taskId,'--owner','w1'],triageVerdict({
+    issue_search:{'"gh:acme/toy"':{status:'done',queries:['q1','q2']}},
+    issues:[{tracker:'"gh:acme/toy"',key:'#42',url:'https://github.com/acme/toy/issues/42'}],
+  })).result;
+  assert.equal(accepted.status,'completed');
+  assert.deepEqual(Object.keys(accepted.result.issue_search),['gh:acme/toy']);
+  assert.equal(accepted.result.issues[0].tracker,'gh:acme/toy');
+  assert.equal(accepted.result.issues[0].key,'42');
+  // 2. Without configured trackers: issue_search and issues may be omitted
+  const j2=api(f,triageJobs(f,id,ids[1],'--prepare')).jobs[0];
+  const claim2=api(f,['job','claim',j2.jobId,'--owner','w2']).task;
+  assert.match(claim2.prompt,/No trackers configured/);
+  const noTrackersPayload=triageVerdict();
+  delete noTrackersPayload.issue_search;
+  delete noTrackersPayload.issues;
+  const accepted2=api(f,['job','submit',j2.jobId,claim2.taskId,'--owner','w2'],noTrackersPayload).result;
+  assert.equal(accepted2.status,'completed');
+  assert.deepEqual(accepted2.result.issue_search,{});
+  assert.deepEqual(accepted2.result.issues,[]);
+});
