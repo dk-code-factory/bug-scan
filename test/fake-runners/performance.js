@@ -90,7 +90,7 @@ module.exports = (prompt, opts = {}) => {
       const id = sections[i], body = sections[i + 1] || '';
       const ev = triageEvidence(body);
       if (process.env.FAKE_TRIAGE_BAD_TASK === id) ev[0].quote = 'invented';
-      tasks.push({ taskId: String(id), result: { verdict: 'real', severity: process.env.FAKE_TRIAGE_SEVERITY || 'low', severity_justification: 'Verified fixture impact.', revised_title: 'Copy skips a value', revised_detail: 'Copying an unsupported input omits that value.', type: 'logic', fix_loc: 2, note: 'source checked', evidence: ev, issue_search: triageSearch(body), issues: [] } });
+      tasks.push({ taskId: String(id), result: { verdict: 'real', severity: process.env.FAKE_TRIAGE_SEVERITY || 'low', severity_justification: 'Verified fixture impact.', revised_title: 'Copy skips a value', revised_detail: 'Copying an unsupported input omits that value.', type: 'logic', fix_loc: 2, note: 'source checked', evidence: ev, issue_search: triageSearch(body + '\n' + prompt), issues: [] } });
     }
     return JSON.stringify(tasks);
   }
