@@ -2421,6 +2421,19 @@ test('operating memo supplies pinned commit history and instructs evidence-based
   assert.match(captured,/Only list a question under `## Questions`/);
 });
 
+test('reassessment checklist accepts short IDs (M1..C5) via question or id field and normalizes to canonical questions',()=>{
+  const C=require('../bin/lib/triage-checklist');
+  const ch=C.challenge(1,'high');
+  assert.equal(ch.checklist_ids.length,10);
+  assert.equal(ch.checklist_ids[0].id,'M1');
+  assert.equal(ch.checklist_ids[5].id,'H1');
+  const byQ=ch.checklist_ids.map(({id})=>({question:id,answer:'yes',explanation:'checked'}));
+  assert.deepEqual(C.assess('high',byQ),{ceiling:'high'});
+  assert.equal(byQ[0].question,ch.checklist[0]);
+  const byId=ch.checklist_ids.map(({id},i)=>({id,answer:i===6?'no':'yes',explanation:i===6?undefined:'checked'}));
+  assert.deepEqual(C.assess('high',byId),{ceiling:'medium'});
+});
+
 test('memo parseReply accepts plain Markdown with Questions section as well as legacy JSON',()=>{
   const MEMO=require('../bin/lib/memo');
   const RN=require('../bin/lib/runners');

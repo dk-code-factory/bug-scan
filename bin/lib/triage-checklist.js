@@ -1,11 +1,6 @@
 'use strict';
 
-const wordingInstructions = [
-  'If final severity differs from the candidate or your first submission, rewrite both revised_title and revised_detail.',
-  'Use a neutral single-line title naming the observed behavior and its scope. Omit severity labels and alarmist language.',
-  'In revised_detail state the trigger, verified consequence and limiting safeguards. Qualify uncertain effects and remove disproven claims.',
-  'Keep real risks explicit. Do not just change a severity label or repeat the original text.',
-].join(' ');
+const wordingInstructions = 'If final severity changes, rewrite revised_title (neutral single line, no severity prefix) and revised_detail (trigger, verified impact, limits; drop disproven claims) — both must differ from the original text.';
 
 function validateWording(candidate, result, fail) {
   const changed = (candidate.severity && candidate.severity !== result.severity) ||
@@ -50,22 +45,43 @@ const questions = {
   ],
 };
 const levels = Object.keys(questions);
+const levelPrefix = { medium: 'M', high: 'H', critical: 'C' };
 const rank = severity => levels.indexOf(severity);
 const checklist = severity => levels.slice(0, rank(severity)+1).flatMap(level => questions[level]);
+const checklistIds = severity => levels.slice(0, rank(severity)+1).flatMap(level =>
+  questions[level].map((question, i) => ({ id: `${levelPrefix[level]}${i+1}`, question })));
+const questionLookup = new Map();
+for (const level of levels) {
+  questions[level].forEach((q, i) => {
+    const id = `${levelPrefix[level]}${i+1}`;
+    questionLookup.set(id, q);
+    questionLookup.set(id.toLowerCase(), q);
+    questionLookup.set(q, q);
+  });
+}
+function resolveQuestion(item) {
+  if (!item || typeof item !== 'object') return null;
+  for (const raw of [item.id, item.question]) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (questionLookup.has(trimmed)) return questionLookup.get(trimmed);
+    const idMatch = trimmed.match(/^([MHC][1-5])(?:\s*[:.)\-]\s*|\s+)/i);
+    if (idMatch && questionLookup.has(idMatch[1].toUpperCase())) return questionLookup.get(idMatch[1].toUpperCase());
+    if (questionLookup.has(trimmed.toLowerCase())) return questionLookup.get(trimmed.toLowerCase());
+  }
+  return null;
+}
 
 function challenge(taskId, severity) {
   return {
-    taskId, status:'reassessment_required', severity, checklist:checklist(severity),
+    taskId, status:'reassessment_required', severity, checklist:checklist(severity), checklist_ids:checklistIds(severity),
     instructions:[
-      'Investigate each question against the pinned source. Seek counterevidence.',
-      'Resubmit the full result with reassessment: [{question,answer:"yes",explanation},{question,answer:"no"}].',
-      'Copy every question exactly once. Explain each yes with concrete evidence.',
-      'Use no for unknown or unverified conditions, including missing upstream source.',
-      'Evaluate the specific claimed harm throughout.',
-      'Each group of five questions supports Medium, then High, then Critical. A no rules out that level and higher.',
-      'Reconsider verdict and severity. Do not omit answers when downgrading.',
+      'Check each question against pinned source (seek counterevidence).',
+      'Resubmit the full result with reassessment: [{"question":"M1","answer":"yes","explanation":"evidence"}] or {"question":"M1","answer":"no"} — use the short ID (from checklist_ids) or full question text for every item.',
+      'Use no for unknown/unverified conditions. M1-M5 gate Medium, H1-H5 High, C1-C5 Critical; any no caps severity below that level.',
+      'Include all answers even when downgrading.',
       wordingInstructions,
-      'Include severity_justification explaining the final severity using the trigger, impact and limiting factors.',
+      'Include severity_justification.',
     ].join(' '),
   };
 }
@@ -75,10 +91,12 @@ function assess(severity, answers) {
   if (!Array.isArray(answers)) return {error:'reassessment must be an array'};
   const negative = new Set();
   for (const item of answers) {
-    if (!expected.delete(item?.question)) return {error:'unknown or duplicate reassessment question'};
-    if (item.answer === 'no') negative.add(item.question);
+    const canonical = resolveQuestion(item);
+    if (!canonical || !expected.delete(canonical)) return {error:'unknown or duplicate reassessment question'};
+    item.question = canonical;
+    if (item.answer === 'no') negative.add(canonical);
     else if (item.answer !== 'yes' || typeof item.explanation !== 'string' || !item.explanation.trim())
-      return {error:'answer no or yes with a nonempty explanation for '+item.question};
+      return {error:'answer no or yes with a nonempty explanation for '+canonical};
   }
   if (expected.size) return {error:'missing reassessment questions: '+[...expected].join(' ')};
   const failed = levels.find(level => questions[level].some(q => negative.has(q)));
