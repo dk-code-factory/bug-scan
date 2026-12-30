@@ -117,7 +117,9 @@ module.exports = (prompt, opts = {}) => {
     })) });
   }
   if (prompt.includes('== PERFORMANCE STARTING POINTS')) {
-    const keys = JSON.parse(prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m)[1]);
+    const km = prompt.match(/^(?:Reply with exactly one JSON object[^\n]*\n(\{.*\})|Submit via submit_result\(\{result: (\{.*\}|\[.*\])\}\)[^\n]*)$/m);
+    const parsedKeys = JSON.parse((km[1] || km[2]).replace(/\[ \]/g, '[]'));
+    const keys = Array.isArray(parsedKeys) ? Object.fromEntries(parsedKeys.map((e) => [e.taskId, []])) : parsedKeys;
     if (prompt.includes('== PERFORMANCE COVERAGE REVIEW ==')) {
       const component=process.env.FAKE_PERF_COMPONENTS ? JSON.parse(fs.readFileSync(process.env.FAKE_PERF_COMPONENTS,'utf8')).coverage || {} : {};
       if (component.review_error) throw new Error(component.review_error);
