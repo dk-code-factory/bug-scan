@@ -81,9 +81,11 @@ function answer() {
     }
     return outLines.join('\n');
   }
-  const objKeys = prompt.match(/^Reply with exactly one JSON object[^\n]*\n(\{.*\})$/m);
+  const objKeys = prompt.match(/^(?:Reply with exactly one JSON object[^\n]*\n(\{.*\})|Submit via submit_result\(\{result: (\{.*\}|\[.*\])\}\)[^\n]*)$/m);
   if (objKeys) {
-    const keys = Object.keys(JSON.parse(objKeys[1].replace(/\[ \]/g, '[]')));
+    const rawShape = (objKeys[1] || objKeys[2]).replace(/\[ \]/g, '[]');
+    const parsedShape = JSON.parse(rawShape);
+    const keys = Array.isArray(parsedShape) ? parsedShape.map((e) => e.taskId) : Object.keys(parsedShape);
     const fixing = prompt.includes('rejected by its validator');
     const bad = process.env.FAKE_BAD_ONCE && !fixing && keys.some((k) => k.endsWith('buf.c')) && !fs.existsSync(path.join(process.env.FAKE_BAD_ONCE, 'done'));
     if (bad) fs.writeFileSync(path.join(process.env.FAKE_BAD_ONCE, 'done'), '1');
@@ -93,7 +95,8 @@ function answer() {
       o[k] = (k.endsWith('buf.c') || opaqueBuf) ? [{ line: 1, severity: bad ? 'bad' : 'high', type: 'memory-safety', category: 'use-after-free',
         severity_justification:'A normal request writes to released memory.', title: 'write after free in f', detail: 'b freed then written', evidence: 'buf.c:1', confidence: 0.9 }] : [];
     }
-    return `Reviewed.\n${JSON.stringify(o)}`;
+    const payload = Array.isArray(parsedShape) && !process.env.FAKE_REVIEW_REFUSAL ? keys.map((k) => ({ taskId: k, result: o[k] })) : o;
+    return `Reviewed.\n${JSON.stringify(payload)}`;
   }
   return 'I could not understand the task.';
 }

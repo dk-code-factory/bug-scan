@@ -2367,10 +2367,11 @@ function renderClaim(a, { scan, c, items }, codex) {
   if (dismissedText) emitL(dismissedText);
   if (a.f.rules) {
     // the default agent (fallback when the plugin agent type is not loaded) has no reviewer instructions;
-    // a headless runner agent (--reply) gets the variant that answers instead of submitting. A registered
+    // a headless runner agent (--tool or --reply) gets the variant that submits without CLI commands. A registered
     // profile carries its own copy, so a plugin upgrade does not change a profile's review.
-    const frozen = spec && spec.reviewer ? (a.f.reply ? spec.reviewer.reply : spec.reviewer.agent) : null;
-    let text = frozen || pluginText(a.f.reply ? 'prompts/reviewer.md' : 'agents/reviewer.md');
+    const headless = !!(a.f.tool || a.f.reply);
+    const frozen = spec && spec.reviewer ? (headless ? spec.reviewer.reply : spec.reviewer.agent) : null;
+    let text = frozen || pluginText(headless ? 'prompts/reviewer.md' : 'agents/reviewer.md');
     if (text && codex && !performance) text = text.replace(/,\s*type\s*\(one of the[\s\S]*?fixed types[^)]*\)/i, '');
     if (text && INGESTION.NO_TOOLS_METHODS.has(claimIngestion)) {
       text = 'Analyze only the code provided below (no shell commands or external files). Report concrete defects visible here — downstream triage verifies cross-file context. Submit every listed key ([] if clean) using the fields shown below.';
@@ -2400,11 +2401,18 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
     const rawIngestionMethod = (!performance && scan.kind === 'scan') ? INGESTION.parseMethod(a.f.ingestion || scanOpts.ingestion?.method || 'default') : 'default';
     const ingestionMethod = (!performance && scan.kind === 'scan') ? INGESTION.effectiveMethod(rawIngestionMethod, scanRunner) : 'default';
     const hidePath = INGESTION.HIDE_PATH_METHODS.has(ingestionMethod);
-    const useOpaqueKeys = hidePath && !!a.f.reply;
+    const useOpaqueKeys = hidePath && !!(a.f.tool || a.f.reply);
     const keyOf = (it, idx) => (useOpaqueKeys ? `item-${idx}` : (it.slice !== undefined ? `${it.path}#${it.slice}` : it.path));
-    const keys = `{${items.map((it, idx) => JSON.stringify(keyOf(it, idx)) + ': [ ]').join(', ')}}`;
+    const taskIds = items.map((it, idx) => keyOf(it, idx));
+    const keys = `{${taskIds.map((k) => JSON.stringify(k) + ': [ ]').join(', ')}}`;
     const submitHelp = () => {
-      if (a.f.reply) {
+      if (a.f.tool) {
+        const useObj = SUBMISSIONS.usesMapObject('map', taskIds);
+        emitL('== SUBMISSION FORMAT ==');
+        emitL(useObj
+          ? `Submit via submit_result({result: ${keys}}) with every key present.`
+          : `Submit via submit_result({result: ${JSON.stringify(taskIds.map((taskId) => ({ taskId, result: [] })))}}) with every taskId present.`);
+      } else if (a.f.reply) {
         emitL('== REPLY (your final answer is the submission; do not run any submit command) ==');
         emitL(`Reply with exactly one JSON object, nothing before or after it, every key present:\n${keys}`);
       } else {
@@ -2482,7 +2490,7 @@ function renderClaimBody(a, { scan, scanId, c, items, blobs, dismissedText, emit
   for (const it of items) {
     const abs = path.join(repoRoot(), it.path);
     const rng = it.slice !== undefined ? ` lines ${it.start}-${it.end} (slice ${it.slice}; overlap with neighbours is intentional)` : '';
-    const how = worktreeMatches(it.path, blobs.get(it.path)) ? abs : `git -C ${shq(repoRoot())} show ${shq(`${scan.commit_sha}:${it.path}`)} | cat -n  (working tree differs from scanned commit)`;
+    const how = worktreeMatches(it.path, blobs.get(it.path)) ? abs : `git -C ${shq(repoRoot())} cat-file -p ${shq(`${scan.commit_sha}:${it.path}`)}  (working tree differs from scanned commit)`;
     emitL(`- ${it.path}${rng}\n    read: ${how}`);
   }
   emitL('== SUBMIT (once per file/slice above, as soon as you finish it) ==');
@@ -6562,7 +6570,7 @@ async function reviewLanes(scanId, ctx, lanes, flags) {
     while (started < MAX_WORKERS_PER_RUN && !STOPPING && !res.daybreakStopped && !res.chunkSplitStopped) {
       started++;
       const owner = `${runnerTask()}:review:${scanId}:${started}`;
-      const c = self(['claim', '--inline', '--rules', '--reply', '--ingestion', effectiveIngestion, String(scanId), '--owner', owner]);
+      const c = self(['claim', '--inline', '--rules', '--tool', '--ingestion', effectiveIngestion, String(scanId), '--owner', owner]);
       if (!c.ok) { log(`claim failed: ${c.err}`); if (laneStopped(++failures, limit)) break; continue; }
       if (/^NONE/.test(c.out.trim())) { const why = c.out.trim().match(/^NONE \((.*)\)/); if (why) log(`no more chunks: ${why[1]}`); break; }
       const chunkId = Number((c.out.match(/^CHUNK (\d+)/m) || [])[1]);

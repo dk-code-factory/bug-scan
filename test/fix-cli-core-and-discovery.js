@@ -140,8 +140,8 @@ test('#420: relative BUGSCAN_HOME from repo subdirectory keeps coordinator and c
     let prompt = '';
     if (!process.stdin.isTTY) prompt = require('node:fs').readFileSync(0, 'utf8');
     if (!prompt) prompt = args[args.length - 1] || '';
-    const m = prompt.match(/^Reply with exactly one JSON object[^\\n]*\\n(\\{.*\\})$/m);
-    const keys = m ? Object.keys(JSON.parse(m[1].replace(/\\[ \\]/g, '[]'))) : ['sub/a.js'];
+    const m = prompt.match(/^(?:Reply with exactly one JSON object[^\\n]*\\n(\\{.*\\})|Submit via submit_result\\(\\{result: (\\{.*\\})\\}\\)[^\\n]*)$/m);
+    const keys = m ? Object.keys(JSON.parse((m[1] || m[2]).replace(/\\[ \\]/g, '[]'))) : ['sub/a.js'];
     const payload = Object.fromEntries(keys.map((k) => [k, []]));
     const MCP = require(${JSON.stringify(path.join(ROOT, 'test/fake-runners/mcp-client.js'))});
     (async () => {

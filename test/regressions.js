@@ -3770,8 +3770,8 @@ test('reviewLanes tolerates Codex Daybreak failures below 30% and stops cleanly 
       console.log(JSON.stringify({ type: 'turn.failed', error: { message: '429 rate limit exceeded' } }));
       process.exit(1);
     }
-    const objKeys = prompt.match(/^Reply with exactly one JSON object[^\\n]*\\n(\\{.*\\})$/m);
-    const keys = Object.keys(JSON.parse(objKeys[1].replace(/\\[ \\]/g, '[]')));
+    const objKeys = prompt.match(/^(?:Reply with exactly one JSON object[^\\n]*\\n(\\{.*\\})|Submit via submit_result\\(\\{result: (\\{.*\\})\\}\\)[^\\n]*)$/m);
+    const keys = Object.keys(JSON.parse((objKeys[1] || objKeys[2]).replace(/\\[ \\]/g, '[]')));
     const payload = Object.fromEntries(keys.map((k) => [k, []]));
     const MCP = require(${mcpPath});
     (async () => {
@@ -3965,4 +3965,21 @@ test('removed gemini CLI runner is rejected cleanly without rerouting to claude 
   const nullModel = usageUsd(null, 'gemini', { input: 0, output: 1e6, cacheRead: 0, cacheWrite: 0 });
   assert.equal(nullModel.fallback, true);
   assert.ok(nullModel.usd < 50, 'null-model legacy gemini run should use Google vendor fallback, not PRICE_MAX');
+});
+
+test('claim --tool removes reply-vs-MCP contradiction, handles dot-prefixed keys, and non-inline uses git cat-file', (t) => {
+  const f = fixture(t, { 'src/a.js': 'const a = 1;\n', '.hidden.js': 'const h = 2;\n' });
+  f.run(['profile', 'register', 'p', '--prompt', 'default', '--model', 'claude-sonnet-4-6', '--no-plan']);
+  const scan = f.start('p');
+  const toolClaim = f.run(['claim', '--inline', '--rules', '--tool', scan, '--owner', 'w1']);
+  assert.doesNotMatch(toolClaim, /== REPLY/);
+  assert.doesNotMatch(toolClaim, /Reply with exactly one JSON object/);
+  assert.match(toolClaim, /== SUBMISSION FORMAT ==/);
+  assert.match(toolClaim, /Submit via submit_result\(\{result: \[\{"taskId":/);
+  f.run(['release', scan, '--owner', 'w1']);
+  // Dirty working tree so non-inline emits pinned git command (must use git cat-file -p, never git show | cat -n)
+  fs.appendFileSync(path.join(f.repo, '.hidden.js'), '// dirty\n');
+  const nonInline = f.run(['claim', '--rules', scan, '--owner', 'w2']);
+  assert.match(nonInline, /git -C .* cat-file -p /);
+  assert.doesNotMatch(nonInline, /git -C .* show .* \| cat -n/);
 });
