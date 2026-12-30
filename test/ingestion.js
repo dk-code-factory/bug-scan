@@ -1293,4 +1293,36 @@ test('chunkFileByFunctions handles JS/TS nested template literals, regex literal
   }
   assertNoBlockSplit(gLines, 'Example.g', gRuleRanges, 'ANTLR .g grammar rules');
   assertNoBlockSplit(gLines, 'Example.g4', gRuleRanges, 'ANTLR .g4 grammar rules');
+
+  // 8) Oversized single functions: ~60KB stays whole via backward+hardMax widening; >96KB flags startMidFunc/endMidFunc
+  const bigFnLines = [];
+  for (let i = 0; i < 6; i++) {
+    bigFnLines.push(`void pre_${i}() {`);
+    for (let j = 0; j < 15; j++) bigFnLines.push(`    work(${j}); // ${'p'.repeat(60)}`);
+    bigFnLines.push('}');
+  }
+  const big60Start = bigFnLines.length + 1;
+  bigFnLines.push('void sixty_kb_func() {');
+  for (let j = 0; j < 800; j++) bigFnLines.push(`    step(${j}); // ${'q'.repeat(65)}`);
+  bigFnLines.push('}');
+  const big60End = bigFnLines.length;
+  for (let i = 0; i < 8; i++) {
+    bigFnLines.push(`void post_${i}() {`);
+    for (let j = 0; j < 15; j++) bigFnLines.push(`    done(${j}); // ${'r'.repeat(60)}`);
+    bigFnLines.push('}');
+  }
+  assertNoBlockSplit(bigFnLines, 'oversized.cc', [{ start: big60Start, end: big60End }], '60KB single C++ function kept intact');
+
+  const hugeFnLines = ['void intro() { return; }', 'void huge_130kb_func() {'];
+  for (let j = 0; j < 1700; j++) hugeFnLines.push(`    op(${j}); // ${'z'.repeat(68)}`);
+  hugeFnLines.push('}');
+  hugeFnLines.push('void outro() { return; }');
+  const hugeChunks = INGESTION.chunkFileByFunctions(hugeFnLines, { chunkKb: 24, filePath: 'huge.cc' });
+  assert.ok(hugeChunks.length >= 2, '130KB single function must split into multiple chunks');
+  assert.ok(hugeChunks.some((c) => c.endMidFunc), 'first slice of 130KB function should flag endMidFunc');
+  assert.ok(hugeChunks.some((c) => c.startMidFunc), 'subsequent slice of 130KB function should flag startMidFunc');
+  assert.match(INGESTION.chunkSplitInstruction({ startMidFunc: true, endMidFunc: true }), /do NOT emit CHUNK_SPLIT_ERROR/);
+  assert.match(INGESTION.chunkSplitInstruction({ startMidFunc: true, endMidFunc: false }), /CHUNK_SPLIT_ERROR \| end \|/);
+  assert.match(INGESTION.chunkSplitInstruction({ startMidFunc: false, endMidFunc: true }), /CHUNK_SPLIT_ERROR \| start \|/);
+  assert.equal(INGESTION.chunkSplitInstruction({}), INGESTION.CHUNK_SPLIT_ERROR_INSTRUCTION);
 });

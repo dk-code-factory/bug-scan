@@ -58,6 +58,20 @@ const CHUNK_SPLIT_ERROR_INSTRUCTION = [
   'Do NOT report findings if a function was split across the chunk boundary.',
 ].join('\n');
 
+function chunkSplitInstruction({ startMidFunc = false, endMidFunc = false } = {}) {
+  if (!startMidFunc && !endMidFunc) return CHUNK_SPLIT_ERROR_INSTRUCTION;
+  if (startMidFunc && endMidFunc) {
+    return 'CHUNKING NOTE: This slice intentionally spans part of a single oversized function exceeding the maximum chunk budget, so both the start and end boundaries are inside that function. Review the shown lines normally and do NOT emit CHUNK_SPLIT_ERROR.';
+  }
+  const intentional = startMidFunc ? 'start' : 'end';
+  const checked = startMidFunc ? 'end' : 'start';
+  return [
+    `CHUNKING INTEGRITY CHECK: The ${intentional} boundary of this slice intentionally falls inside a single oversized function exceeding the maximum chunk budget — do NOT emit CHUNK_SPLIT_ERROR for the ${intentional} boundary.`,
+    `However, if the ${checked} boundary splits a normal function/method body in half (note: being inside a namespace, class, struct, module, or #ifdef block is normal), STOP immediately and output ONLY a single line:`,
+    `CHUNK_SPLIT_ERROR | ${checked} | <brief syntax construct reason; do NOT include file paths, function names, or code identifiers>`,
+  ].join('\n');
+}
+
 const METHOD_INFO = {
   'inline-isolated': {
     inline: true,
@@ -1235,11 +1249,51 @@ function chunkFileByFunctions(lines, { chunkKb = null, targetLines = null, minLi
       }
     }
 
-    chunks.push({ index, start: curStart, end: bestCut, bytes: sliceBytes(curStart, bestCut), lines: lines.slice(curStart - 1, bestCut) });
+    // If still inside a function, prefer ending cleanly right BEFORE the oversized function
+    // (searching backwards below minBytes/minLines) rather than slicing into its top half.
+    if (bestScore >= 100000 && searchMin > curStart) {
+      for (let c = searchMin - 1; c >= curStart; c--) {
+        const sc = scoreCut(c, idealCut);
+        if (sc < 100000) { bestScore = sc; bestCut = c; break; }
+      }
+    }
+
+    // If curStart itself is at/inside an oversized single function, widen further (up to 3.5x
+    // target, capped at 96KB) so moderately large functions (e.g., 50-80KB) remain whole.
+    if (bestScore >= 100000 && useBytes) {
+      const hardMaxBytes = Math.max(wideMaxBytes, Math.min(96 * 1024, Math.round(targetBytes * 3.5)));
+      const hardMax = Math.min(total - 1, findLineForBytes(curStart, hardMaxBytes, total));
+      if (hardMax > wideMax) {
+        for (let c = wideMax + 1; c <= hardMax; c++) {
+          const sc = scoreCut(c, idealCut);
+          if (sc < 100000) { bestScore = sc; bestCut = c; break; }
+        }
+      }
+    }
+
+    const startMidFunc = curStart > 1 && info.funcDepthAfter[curStart - 2] > 0;
+    const endMidFunc = bestCut < total && info.funcDepthAfter[bestCut - 1] > 0;
+    chunks.push({
+      index,
+      start: curStart,
+      end: bestCut,
+      bytes: sliceBytes(curStart, bestCut),
+      lines: lines.slice(curStart - 1, bestCut),
+      ...(startMidFunc ? { startMidFunc: true } : {}),
+      ...(endMidFunc ? { endMidFunc: true } : {}),
+    });
     curStart = bestCut + 1;
     index++;
   }
-  chunks.push({ index, start: curStart, end: total, bytes: sliceBytes(curStart, total), lines: lines.slice(curStart - 1, total) });
+  const tailStartMidFunc = curStart > 1 && info.funcDepthAfter[curStart - 2] > 0;
+  chunks.push({
+    index,
+    start: curStart,
+    end: total,
+    bytes: sliceBytes(curStart, total),
+    lines: lines.slice(curStart - 1, total),
+    ...(tailStartMidFunc ? { startMidFunc: true } : {}),
+  });
   return chunks;
 }
 
@@ -1568,6 +1622,7 @@ module.exports = {
   HIDE_PATH_METHODS,
   BENCHMARK_REPORT_PROMPT,
   CHUNK_SPLIT_ERROR_INSTRUCTION,
+  chunkSplitInstruction,
   METHOD_INFO,
   BUILTIN,
   REGISTRY_FILE,
