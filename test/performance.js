@@ -2224,3 +2224,21 @@ test('queued ensemble passes lose admission when the chunk is reclaimed',async t
   unblock();await running;
   assert.deepEqual(checks,Array(4).fill([true,false,false]));
 });
+
+test('validateCoverage normalizes check casing, defaults omitted evidence.path, and reports missing IDs/checks',()=>{
+  const units=[{id:'w1',path:'src/a.js',start:1,end:2},{id:'w2',path:'src/b.js',start:1,end:1}];
+  const checks=['copies','io'];
+  const read=(p)=>p==='src/a.js'?['const a = 1;','const b = 2;']:['const c = 3;'];
+  const reply={
+    findings:{'src/a.js':[],'src/b.js':[]},
+    coverage:[
+      {id:'w1',checked:[' Copies ','IO'],note:'Checked w1',evidence:{line:1,end_line:1,quote:'const a = 1;'}},
+      {id:'w2',checked:['copies','io'],note:'Checked w2',evidence:{path:'src/b.js',line:1,end_line:1,quote:'const c = 3;'}},
+    ],
+  };
+  assert.deepEqual(P.validateCoverage(reply,units,checks,read,['src/a.js','src/b.js']),{'src/a.js':[],'src/b.js':[]});
+  assert.deepEqual(reply.coverage[0].checked,['copies','io']);
+  assert.equal(reply.coverage[0].evidence.path,'src/a.js');
+  assert.throws(()=>P.validateCoverage({findings:{'src/a.js':[],'src/b.js':[]},coverage:[reply.coverage[0]]},units,checks,read,['src/a.js','src/b.js']),/missing: w2/);
+  assert.throws(()=>P.validateCoverage({findings:{'src/a.js':[],'src/b.js':[]},coverage:[{...reply.coverage[0],checked:['copies']},reply.coverage[1]]},units,checks,read,['src/a.js','src/b.js']),/missing: io/);
+});
