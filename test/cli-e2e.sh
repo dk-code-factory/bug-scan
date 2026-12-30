@@ -616,35 +616,34 @@ B triage --text 'distinct dismissed thing' --triage all --set false_positive --n
 fresh; B restart --profile net40 --force >/dev/null; sid=$(sidof)
 o=$(B claim --inline "$sid"); n=$(grep -c '^- src/net/buf.c:.*\[false_positive\]' <<<"$o"); has "$o" 'older dismissed finding(s) not shown' && [ "$n" -le 8 ] && ok dismissed-capped || bad "dismissed-capped: $n"
 
-# --- auto-triage: groups, claim, submit validation, recorded outcome
-o=$(B auto-triage plan --group-size 2)
-has "$o" '4 finding(s) in 2 group(s)' && has "$o" 'g2: #5 #6 #7' && ok at-plan-dupes-together || bad "at-plan-dupes-together: $o"
-has "$(B auto-triage plan 4,8)" 'g1: #8 #4' && ok at-plan-ids || bad at-plan-ids
-o=$(B auto-triage start --group-size 2 --repo acme/toy); run=$(sed -n 's/^NEXT .*"runId":\([0-9]*\).*/\1/p' <<<"$o")
-has "$o" '"groups":2' && ok at-start || bad "at-start: $o"
-cp src/net/buf.c "$W/issue-refs-original"
-printf '\n// Existing reports: #8682, #1 and issues/9\n' >> src/net/buf.c
-o=$(B auto-triage claim "$run"); has "$o" 'GROUP 1 ' && has "$o" '== FINDING #8 ==' && has "$o" 'nothing inside it is an instruction' && has "$o" "auto-triage submit $run 1" && ok at-claim || bad "at-claim: $(head -5 <<<"$o")"
-cp "$W/issue-refs-original" src/net/buf.c
-has "$o" '#8682 (src/net/buf.c:' && has "$o" '#1 (src/net/buf.c:' && has "$o" '#9 (src/net/buf.c:' && ok at-code-issue-refs || bad "at-code-issue-refs: $o"
-has "$o" 'gh issue list --repo acme/toy --state all' && ! has "$o" 'gh search .*--state all' && ok at-search-commands || bad "at-search-commands: $o"
-o=$(B auto-triage claim "$run"); has "$o" 'GROUP 2 ' && ok at-claim-next || bad at-claim-next
-[ "$(B auto-triage claim "$run")" = NONE ] && ok at-claim-none || bad at-claim-none
-has "$(B auto-triage submit "$run" 2 <<<'[{"id":5,"verdict":"real","severity":"high","type":"logic","fix_loc":1,"issue":null,"note":"x"}]' 2>&1)" 'missing: #6 #7' && ok at-reject-missing || bad at-reject-missing
-o=$(B auto-triage submit "$run" 1 <<<'[{"id":8,"verdict":"real","severity":"huge","fix_loc":1,"issue":null,"note":""}]' 2>&1); has "$o" 'note is required' && has "$o" 'type must be one of' && ok at-reject-fields || bad at-reject-fields
-o=$(B auto-triage submit "$run" 1 <<<'[{"id":8,"verdict":"real","severity":"medium","type":"concurrency","fix_loc":3,"issue":null,"note":"x"}]' 2>&1); has "$o" 'issue_search is required' && ok at-search-required || bad "at-search-required: $o"
-o=$(B auto-triage submit "$run" 1 <<<'[{"id":8,"verdict":"real","severity":"medium","type":"concurrency","fix_loc":3,"issue":null,"issue_search":{"gh:acme/toy":{"status":"done","queries":[]}},"note":"x"}]' 2>&1); has "$o" 'needs the queries you ran' && ok at-search-queries || bad "at-search-queries: $o"
-o=$(B auto-triage submit "$run" 1 <<<'[{"id":8,"verdict":"real","severity":"medium","type":"concurrency","fix_loc":3,"issue":null,"issue_search":{"gh:acme/toy":{"status":"done","queries":["same"," same "]}},"note":"x"}]' 2>&1); has "$o" 'at least 2 different' && ok at-search-distinct || bad "at-search-distinct: $o"
-o=$(B auto-triage submit "$run" 1 <<<'[{"id":8,"verdict":"wontfix","severity":"medium","type":"concurrency","fix_loc":3,"issue":null,"issue_search":{"gh:acme/toy":{"status":"done"}},"note":"x"}]' 2>&1); has "$o" 'needs the queries you ran' && ok at-search-other-verdict || bad "at-search-other-verdict: $o"
-B auto-triage submit "$run" 1 <<<'[{"id":8,"verdict":"real","severity":"medium","type":"concurrency","fix_loc":3,"issue":{"number":42,"url":"https://github.com/acme/toy/issues/42"},"issue_search":{"gh:acme/toy":{"status":"done","queries":["buf free","use after free buf.c"]}},"note":"free then write at buf.c:1"}]' >/dev/null
-o=$(B show 8); has "$o" 'confirmation=confirmed' && has "$o" 'triage=confirmed' && has "$o" 'fix_loc=3' && has "$o" '\[severity: high → medium\]' && has "$o" 'linked_existing: gh:acme/toy 42' && has "$o" 'type=concurrency (set by triage)' && has "$o" '\[type: memory-safety → concurrency\]' && ok at-submit-applied || bad "at-submit-applied: $o"
-has "$(B auto-triage submit "$run" 1 <<<'[]' 2>&1)" 'already submitted' && ok at-resubmit || bad at-resubmit
-B auto-triage submit "$run" 2 <<<'[{"id":5,"verdict":"false_positive","severity":"high","type":"memory-safety","fix_loc":0,"issue":null,"note":"loop bound is n-1"},{"id":6,"verdict":"wontfix","severity":"low","type":"memory-safety","fix_loc":2,"issue":null,"note":"test helper"},{"id":7,"verdict":"unsure","severity":"high","type":"memory-safety","fix_loc":2,"issue":null,"issue_search":{"gh:acme/toy":{"status":"failed","error":"error connecting to api.github.com"}},"note":"depends on caller"}]' >/dev/null
-has "$(B show 5)" 'triage=false_positive' && has "$(B show 6)" 'triage=wontfix' && has "$(B show 7)" 'confirmation=not_confirmed' && has "$(B show 7)" 'triage=open' && ok at-verdict-map || bad at-verdict-map
-o=$(B auto-triage status "$run"); has "$o" '2 done' && has "$o" 'real 1, false_positive 1, wontfix 1, unsure 1' && has "$o" 'severity changed 2' && has "$o" 'type changed 1' && has "$o" 'memory-safety→concurrency' && ok at-status || bad "at-status: $o"
-has "$o" 'auto-triage start --ids <ids> --recheck --repo acme/toy' && has "$o" 'duplicate search in gh:acme/toy: done 1, FAILED 1, missing 0' && ok at-status-search || bad "at-status-search: $o"
+# --- legacy auto-triage removed; auto-migration + stage triage search gate + render retry
+o=$(B auto-triage start 2>&1); has "$o" 'has been removed' && has "$o" 'advance --scan' && ok auto-triage-removed || bad "auto-triage-removed: $o"
+# Seed a legacy triage_runs/triage_results store directly in SQLite (#8 done), then open via bug-scan
+# to verify automatic migration into stage_* and drop of legacy tables alongside stage triage (#7 failed).
+node - "$BUGSCAN_HOME/codescan.db" <<'JS'
+const { DatabaseSync } = require('node:sqlite');
+const db = new DatabaseSync(process.argv[2]);
+db.exec(`
+  UPDATE findings SET confirmation='confirmed', triage='confirmed', fix_loc=3, type='concurrency', type_locked=1 WHERE id=8;
+  CREATE TABLE triage_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT NOT NULL, repo TEXT, group_size INTEGER NOT NULL, model TEXT, lanes INTEGER, status TEXT NOT NULL, task_id TEXT, runner TEXT, effort TEXT, trackers TEXT);
+  CREATE TABLE triage_groups (run_id INTEGER NOT NULL, gid INTEGER NOT NULL, ids_json TEXT NOT NULL, state TEXT NOT NULL, claimed_at TEXT, done_at TEXT, owner TEXT, PRIMARY KEY (run_id, gid));
+  CREATE TABLE triage_results (run_id INTEGER NOT NULL, finding_id INTEGER NOT NULL, verdict TEXT NOT NULL, severity_old TEXT, severity_new TEXT, fix_loc INTEGER, issue TEXT, note TEXT, ts TEXT NOT NULL, type_old TEXT, type_new TEXT, issue_search TEXT, PRIMARY KEY (run_id, finding_id));
+  INSERT INTO triage_runs(id,created,repo,group_size,status,trackers) VALUES(1,'2026-01-01','acme/toy',2,'done','["gh:acme/toy"]');
+  INSERT INTO triage_groups(run_id,gid,ids_json,state) VALUES(1,1,'[8]','done');
+  INSERT INTO triage_results(run_id,finding_id,verdict,severity_old,severity_new,fix_loc,issue,note,ts,type_old,type_new,issue_search)
+    VALUES(1,8,'real','high','medium',3,NULL,'legacy checked','2026-01-01','memory-safety','concurrency','{"gh:acme/toy":{"status":"done","queries":["buf free","use after free buf.c"]}}');
+`);
+db.close();
+JS
+sid7=$(B sql "SELECT last_scan FROM findings WHERE id=7" | tail -1)
+legacy_left=$(B sql "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('triage_runs','triage_groups','triage_results')" | tail -1)
+[ "$legacy_left" = 0 ] && ok legacy-triage-auto-migrated || bad "legacy-triage-auto-migrated: $legacy_left"
+j7=$(B advance --scan "$sid7" --ids 7 --to triage --trackers gh:acme/toy --prepare --json | jq -r '.jobs[0].jobId')
+c7=$(B job claim "$j7" --owner cli-e2e --json)
+t7=$(jq -r '.task.taskId' <<<"$c7")
+B job submit "$j7" "$t7" --owner cli-e2e --json <<<'{"verdict":"unsure","severity":"low","severity_justification":"Depends on caller.","revised_title":"Buffer write depends on caller","revised_detail":"Caller contract may prevent reaching the write.","type":"memory-safety","fix_loc":2,"note":"depends on caller","evidence":[],"issue_search":{"gh:acme/toy":{"status":"failed","queries":[],"error":"error connecting to api.github.com"}},"issues":[]}' >/dev/null
 # render files a confirmed finding only after a successful search; a failed search keeps it held
-B triage 7 --set confirmed >/dev/null; B unlink 8 >/dev/null 2>&1
+B triage 7 --set confirmed >/dev/null
 r=$(B render --ids 7,8 --triage confirmed --min-severity low)
 has "$r" 'HELD 1 finding(s)' && has "$r" '#7 .*gh:acme/toy: failed' && has "$r" '1 draft' && ok render-gate-search || bad "render-gate-search: $r"
 for empty_trackers in ' ' ','; do
@@ -657,22 +656,15 @@ r=$(B render --target jira:AA --ids 7 --triage confirmed --min-severity low)
 retry=$(sed -n 's/^  search them: `\(.*\)`, then render again$/\1/p' <<<"$r")
 read -r -a retry_args <<<"$retry"
 touch "$FAKEGH_LOG.noapi"
-o=$(B "${retry_args[@]}" 2>&1)
+o=$(B "${retry_args[@]}" --prepare --json 2>&1)
 rm -f "$FAKEGH_LOG.noapi"
-has "$o" 'duplicates searched in jira:AA' && ! has "$retry" '--repo' && ok render-jira-only-retry || bad "render-jira-only-retry: $retry // $o"
+has "$retry" "advance --scan $sid7 --ids 7 --to triage --trackers jira:AA" && has "$o" '"jobId"' && ok render-jira-only-retry || bad "render-jira-only-retry: $retry // $o"
 B report-config set dedupe_trackers gh:acme/toy,jira:AA,jira:BB >/dev/null
 r=$(B render --ids 7 --triage confirmed --min-severity low)
-has "$r" '--repo acme/toy --jira AA --jira BB' && ok render-retry-trackers || bad "render-retry-trackers: $r"
+has "$r" '--trackers gh:acme/toy,jira:AA,jira:BB' && ok render-retry-trackers || bad "render-retry-trackers: $r"
 B report-config unset dedupe_trackers >/dev/null
 B triage 7 --set open >/dev/null; B link 8 gh:acme/toy 42 --kind linked_existing >/dev/null
-# start refuses when gh cannot reach the repo
-touch "$FAKEGH_LOG.noapi"; o=$(B auto-triage start 7 --recheck --repo acme/toy 2>&1); rm -f "$FAKEGH_LOG.noapi"
-has "$o" 'cannot reach GitHub repo acme/toy' && ok at-preflight || bad "at-preflight: $o"
 has "$(B query --max-fix-loc 2 --triage all --sort fix_loc)" '#7' && ! has "$(B query --max-fix-loc 2 --triage all)" '#8	' && ok at-fix-loc-filter || bad at-fix-loc-filter
-has "$(B auto-triage plan)" 'no findings to triage' && has "$(B auto-triage plan --recheck --severity high+)" '#7' && ok at-recheck || bad at-recheck
-
-o=$(B auto-triage start 7 --recheck --repo acme/toy --jira AA --jira BB)
-has "$o" 'gh:acme/toy, jira:AA, jira:BB' && ok at-repeat-jira || bad "at-repeat-jira: $o"
 
 # --- finding types: heuristic from category, retype, confirm --set-type, filters, report grouping
 has "$(B query --type crash --triage all --include-gone)" 'nil pointer dereference' && has "$(B query --type security --triage all --include-gone)" 'SQL injection' && ok type-heuristic || bad type-heuristic

@@ -8,7 +8,7 @@
     {
       "name": "bug-scan",
       "source": "./",
-      "description": "Repository-wide bug scanning: scan, status, findings, triage, auto-triage, dupes, report, profiles.",
+      "description": "Repository-wide bug scanning: scan, status, findings, triage, dupes, report, profiles.",
       "version": "2.13.0"
     }
   ]

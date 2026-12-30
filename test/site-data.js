@@ -126,8 +126,11 @@ function exportFixture(t, configData, populate) {
   return data;
 }
 
-test('triage export keeps incomplete costs unknown per repository and preserves recorded zero', (t) => {
+test('triage export migrates legacy triage runs and keeps incomplete costs unknown per repository and preserves recorded zero', (t) => {
   const data = exportFixture(t, { stores: { fixture: { scans: { 1: 'repo-a', 2: 'repo-b' } } } }, (db) => {
+    db.exec(`CREATE TABLE triage_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT NOT NULL, repo TEXT, group_size INTEGER NOT NULL, model TEXT, lanes INTEGER, status TEXT NOT NULL, task_id TEXT, runner TEXT, effort TEXT, trackers TEXT);
+      CREATE TABLE triage_groups (run_id INTEGER NOT NULL, gid INTEGER NOT NULL, ids_json TEXT NOT NULL, state TEXT NOT NULL, claimed_at TEXT, done_at TEXT, owner TEXT, PRIMARY KEY (run_id, gid));
+      CREATE TABLE triage_results (run_id INTEGER NOT NULL, finding_id INTEGER NOT NULL, verdict TEXT NOT NULL, severity_old TEXT, severity_new TEXT, fix_loc INTEGER, issue TEXT, note TEXT, ts TEXT NOT NULL, type_old TEXT, type_new TEXT, issue_search TEXT, PRIMARY KEY (run_id, finding_id));`);
     const finding = db.prepare(`INSERT INTO findings(id,fingerprint,first_scan,last_scan,commit_sha,path,severity,category,title,created,updated)
       VALUES(?,?,?,?,'revision','a.js','high','logic','fixture','2026-12-02','2026-12-02')`);
     for (const [id, scan] of [[1, 1], [2, 1], [3, 2]]) finding.run(id, `finding-${id}`, scan, scan);

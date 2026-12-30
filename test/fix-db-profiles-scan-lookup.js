@@ -110,11 +110,11 @@ test('#492 #493 #494 db() closes and clears DB on PRAGMA/migration errors and gu
     }
     close() { closedBackfill++; }
   }
-  const noopMigrate = { migrate() {} };
+  const noopMigrate = { migrate() {}, hasLegacyTables() { return false; } };
   const ctx3 = {
     path, process: { env: {} }, stateDir: () => '/tmp', DatabaseSync: BackfillFailDB,
     SCHEMA: '', SUBMISSIONS: noopMigrate, COST: noopMigrate, PERF: noopMigrate,
-    STAGES: noopMigrate, DISCOVERY: noopMigrate, DIAGNOSTICS: noopMigrate, INGESTION: noopMigrate,
+    STAGES: noopMigrate, LEGACY_TRIAGE: noopMigrate, DISCOVERY: noopMigrate, DIAGNOSTICS: noopMigrate, INGESTION: noopMigrate,
     typeFromCategory: () => 'logic',
     die: (m) => { throw new Error(`die:${m}`); },
   };
@@ -137,7 +137,7 @@ test('#492 #493 #494 db() closes and clears DB on PRAGMA/migration errors and gu
   const ctx4 = {
     path, process: { env: {} }, stateDir: () => '/tmp', DatabaseSync: ReentrantDB,
     SCHEMA: '', SUBMISSIONS: noopMigrate, COST: noopMigrate, PERF: noopMigrate,
-    STAGES: noopMigrate, DISCOVERY: noopMigrate, DIAGNOSTICS: noopMigrate, INGESTION: noopMigrate,
+    STAGES: noopMigrate, LEGACY_TRIAGE: noopMigrate, DISCOVERY: noopMigrate, DIAGNOSTICS: noopMigrate, INGESTION: noopMigrate,
     migrateLegacyScans: (handle) => { reentrantSameHandle = (ctx4.db() === handle); },
     die: (m) => { throw new Error(`die:${m}`); },
   };

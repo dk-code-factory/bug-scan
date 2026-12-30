@@ -452,13 +452,18 @@ test('native triage history keeps default and custom stores separate at the same
     const claim=f.run(['claim',1,'--owner','fixture'],undefined,extra);
     const chunk=Number(claim.match(/^CHUNK (\d+)/m)[1]);
     f.run(['submit',1,chunk,'--owner','fixture'],{'src/a.js':[bug]},extra);
-    f.run(['auto-triage','start','--model','opus','--threshold-usd','off'],undefined,extra);
   }
   const key=require('../bin/lib/repository').repositoryKey(f.repo,false);
   const defaultHome=require('../bin/lib/identity').storeDirectory(key,{XDG_CACHE_HOME:cache});
   for (const home of [f.store,defaultHome]) {
     const d=new DatabaseSync(path.join(home,'codescan.db'));
-    try { d.exec("UPDATE triage_runs SET status='done'"); } finally { d.close(); }
+    try {
+      d.exec(`CREATE TABLE triage_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT NOT NULL, repo TEXT, group_size INTEGER NOT NULL, model TEXT, lanes INTEGER, status TEXT NOT NULL, task_id TEXT, runner TEXT, effort TEXT, trackers TEXT);
+        CREATE TABLE triage_groups (run_id INTEGER NOT NULL, gid INTEGER NOT NULL, ids_json TEXT NOT NULL, state TEXT NOT NULL, claimed_at TEXT, done_at TEXT, owner TEXT, PRIMARY KEY (run_id, gid));
+        CREATE TABLE triage_results (run_id INTEGER NOT NULL, finding_id INTEGER NOT NULL, verdict TEXT NOT NULL, severity_old TEXT, severity_new TEXT, fix_loc INTEGER, issue TEXT, note TEXT, ts TEXT NOT NULL, type_old TEXT, type_new TEXT, issue_search TEXT, PRIMARY KEY (run_id, finding_id));
+        INSERT INTO triage_runs(id,created,group_size,model,lanes,status,runner) VALUES(1,'${new Date().toISOString()}',5,'claude-opus-5-5',1,'done','claude');
+        INSERT INTO triage_groups(run_id,gid,ids_json,state) VALUES(1,1,'[1]','done');`);
+    } finally { d.close(); }
   }
   const dir=path.join(f.env.CLAUDE_CONFIG_DIR,'projects/p/s/subagents/workflows/wf_triage');
   fs.mkdirSync(dir,{recursive:true});
@@ -472,7 +477,8 @@ test('native triage history keeps default and custom stores separate at the same
     f.run(['cost','replay','--json'],undefined,extra);
     const d=new DatabaseSync(path.join(home,'codescan.db'));
     try {
-      const rows=d.prepare("SELECT usage_json,missing FROM cost_observations WHERE operation='triage-1'").all();
+      assert.equal(d.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name IN ('triage_runs','triage_groups','triage_results')").get().n,0);
+      const rows=d.prepare("SELECT usage_json,missing FROM cost_observations WHERE operation='job-1' AND stage='triage'").all();
       assert.equal(rows.length,1); assert.equal(JSON.parse(rows[0].usage_json).input,input); assert.equal(rows[0].missing,0);
     } finally { d.close(); }
   }
@@ -535,28 +541,6 @@ test('foreign historical blobs never fetch or announce review before cost approv
   assert.doesNotMatch(fs.readFileSync(trace,'utf8'),/\bfetch\b/);
 });
 
-test('first legacy triage admission prices the selected model before direct or detached launch', (t) => {
-  const f=fixture(t);
-  t.after(installRunner(f,'claude',`if(process.argv.includes('--version')){console.log('fixture');process.exit(0)}
-    throw Error('cost admission must stop before launching a worker');`));
-  f.profile(); f.drain(f.start(),[bug]);
-  f.exec(`WITH RECURSIVE n(x) AS (SELECT 2 UNION ALL SELECT x+1 FROM n WHERE x<500)
-    INSERT INTO findings(fingerprint,first_scan,last_scan,commit_sha,path,severity,category,title,created,updated)
-    SELECT 'legacy-'||x,first_scan,last_scan,commit_sha,path,severity,category,title||x,created,updated FROM findings,n WHERE id=1;`);
-  f.run(['auto-triage','start','--model','haiku','--threshold-usd','off']);
-  f.exec("DELETE FROM cost_stages; DELETE FROM config WHERE key='cost_threshold:triage-1'");
-  for (const extra of [[],['--detach']]) {
-    const r=f.cmd(['auto-triage','run',1,'--model','opus',...extra]);
-    assert.equal(r.status,2,r.stderr); assert.match(r.stderr,/cost approve triage-1 triage/);
-    const stage=f.sql("SELECT status,estimate_json FROM cost_stages WHERE operation='triage-1'")[0];
-    assert.equal(stage.status,'pending');
-    const estimate=JSON.parse(stage.estimate_json);
-    assert.equal(estimate.units,500); assert.match(estimate.model,/opus/); assert.ok(estimate.usd > 50);
-    assert.equal(f.sql('SELECT COUNT(*) n FROM agent_runs')[0].n,0);
-    assert.equal(f.sql('SELECT task_id FROM triage_runs WHERE id=1')[0].task_id,null);
-  }
-});
-
 test('fallback planning preserves existing plans and owned work (scan 25)', (t) => {
   for (const planned of [false, true]) {
     const f = fixture(t); f.profile(); const scan = f.start();
@@ -586,15 +570,6 @@ test('CLI planner without accepted submission leaves work stopped and resumable'
   assert.equal(f.sql('SELECT plan_json FROM scans WHERE id=1')[0].plan_json,null);
   assert.equal(f.sql('SELECT status FROM scans WHERE id=1')[0].status,'active');
   assert.match(f.run(['claim',2,'--owner','follower']),/^NONE/);
-});
-
-test('last triage submission finalizes the run without an extra empty claim (scan 25)', (t) => {
-  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]);
-  f.run(['auto-triage', 'start', '--runner', 'codex']); f.run(['auto-triage', 'claim', 1, '--owner', 'worker']);
-  f.run(['auto-triage', 'submit', 1, 1, '--owner', 'worker'], [{ id: 1, verdict: 'real', severity: 'high', type: 'logic', fix_loc: 2, issue: null, note: 'Confirmed fixture.' }]);
-  assert.equal(f.sql('SELECT status FROM triage_runs WHERE id=1')[0].status, 'done');
-  f.run(['auto-triage', 'continue', 1]);
-  assert.equal(f.sql('SELECT status FROM triage_runs WHERE id=1')[0].status, 'done');
 });
 
 test('late worker cleanup preserves a replacement owner (scan 25)', (t) => {
@@ -1111,8 +1086,6 @@ test('CLI retype respects filters, recheck visits confirmed rows and query repla
   const file=path.join(f.dir,'findings.json'), args=['query','--format','json','--out',file,'--triage','open'];
   f.run(args); assert.equal(JSON.parse(fs.readFileSync(file)).length,2);
   f.run(['triage','1,2','--set','confirmed']); f.run(['confirm','1,2','--set','confirmed']);
-  assert.match(f.run(['auto-triage','plan']),/no findings/);
-  assert.match(f.run(['auto-triage','plan','--recheck']),/#1/);
   f.run(args); assert.deepEqual(JSON.parse(fs.readFileSync(file)),[]);
   assert.match(f.run(['tracker-import','jira','--project','PROJ'],[{key:'OTHER-1',summary:'issue'}]),/\(PROJ\)/);
   f.run(['install','--project']); assert.ok(fs.existsSync(path.join(f.repo,'.agents','skills')));
@@ -1980,29 +1953,6 @@ test('concurrent init starts allocate separate IDs (#45)', async (t) => {
   assert.equal(new Set(results.map((r) => r.out.match(/^init (\d+)/m)[1])).size, 4);
 });
 
-test('concurrent triage submitters cannot overwrite a committed verdict (#52)', async (t) => {
-  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]); f.run(['auto-triage', 'start', '--runner', 'claude']);
-  f.run(['auto-triage', 'claim', 1]);
-  const fifo = path.join(f.dir, 'results.fifo'); assert.equal(spawnSync('mkfifo', [fifo]).status, 0);
-  const late = asyncCommand(f, ['auto-triage', 'submit', 1, 1, '--input', fifo]);
-  // Opening the writer guarantees the late process passed its initial group-state check.
-  const writer = await fs.promises.open(fifo, 'w');
-  const result = [{ id: 1, verdict: 'real', severity: 'high', type: 'logic', fix_loc: 1, issue: null, note: 'first verdict' }];
-  f.run(['auto-triage', 'submit', 1, 1], result);
-  await writer.writeFile(JSON.stringify([{ ...result[0], verdict: 'false_positive', note: 'late verdict' }])); await writer.close();
-  const r = await late.done; assert.notEqual(r.code, 0); assert.match(r.err, /already submitted/);
-  assert.equal(f.sql('SELECT verdict FROM triage_results')[0].verdict, 'real');
-});
-
-test('failed triage claim owners can be released without disrupting other lanes (#29)', (t) => {
-  const f = fixture(t); f.profile(); f.drain(f.start(), [bug, { ...bug, category: 'other', title: 'independent leak' }]);
-  f.run(['auto-triage', 'start', '--group-size', '1', '--runner', 'claude']);
-  f.run(['auto-triage', 'claim', 1, '--owner', 'failed']); f.run(['auto-triage', 'claim', 1, '--owner', 'healthy']);
-  f.run(['auto-triage', 'release', 1, '--owner', 'failed']);
-  assert.equal(f.sql("SELECT state FROM triage_groups WHERE owner='healthy'")[0].state, 'claimed');
-  assert.match(f.run(['auto-triage', 'claim', 1]), /^GROUP 1/);
-});
-
 test('OpenCode uses an isolated agent and denies shell redirections and substitutions (#35, #36)', () => {
   const opts = { cwd: '/tmp/repo', prompt: 'review', full: false };
   const env = RN.RUNNERS.opencode.env(opts), config = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
@@ -2033,15 +1983,6 @@ async function workflow(name, args, agent, extra = {}) {
     (async () => { ${source}\n})()`, context);
 }
 
-test('Workflow triage preserves claim text in paths', async () => {
-  const args = { cli:'/work/claim 1/cli.js', root:'/work/claim 1/repo auto-triage claim files', home:'/work/claim 1/state',
-    batchVersion:2, batchId:'batch-1', work:[{prompt:'triage',submitArgs:['auto-triage','validated-submit','session']}] };
-  const prompts = [];
-  await workflow('auto-triage', args, async prompt => { prompts.push(prompt); });
-  assert.equal(prompts.length,1);
-  assert.ok(prompts[0].includes(`BUGSCAN_HOME='${args.home}' node '${args.cli}' -C '${args.root}' 'auto-triage' 'validated-submit' 'session'`));
-});
-
 for (const name of ['bugs', 'perf']) test(`Workflow ${name} shell commands preserve apostrophes in every path`, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bugscan-workflow-'));
   t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
@@ -2070,96 +2011,6 @@ for (const [name,args,command] of [
     calls++; assert.ok(prompt.includes(command)); assert.match(prompt,/Do not approve costs/); return {done:true};
   });
   assert.equal(calls,1);assert.equal(r.batchVersion,2);assert.equal(r.operations[0].id,1);
-});
-
-test('native triage batches retain ownership and host recovers unfinished work independently of summaries',async t=>{
-  const f=fixture(t);f.profile();f.drain(f.start(),[bug]);f.run(['auto-triage','start','--runner','claude']);
-  const first=JSON.parse(f.run(['auto-triage','batch',1,'--json']));assert.equal(first.work.length,1);
-  const summaries=[];
-  for(const summary of [null,{group:1,findings:999,released:true}]) {
-    const result=await workflow('auto-triage',first,async()=>{summaries.push(summary);return summary;});
-    assert.equal(result.batchId,first.batchId);assert.equal(f.sql("SELECT COUNT(*) n FROM triage_groups WHERE state='claimed'")[0].n,1);
-  }
-  assert.equal(JSON.parse(f.run(['auto-triage','batch-status',1,first.batchId])).batchId,first.batchId);
-  assert.equal(f.sql("SELECT COUNT(*) n FROM triage_groups WHERE state='pending'")[0].n,1);
-  const second=JSON.parse(f.run(['auto-triage','batch',1,'--json']));assert.notEqual(first.work[0].owner,second.work[0].owner);
-});
-test('unlimited auto-triage tries later groups before retrying failures',t=>{
-  const f=fixture(t); f.profile();
-  f.drain(f.start(),[bug,{...bug,title:'another bug',category:'other'}]);
-  f.run(['auto-triage','start','--runner','claude','--group-size','1','--concurrency','1']);
-  t.after(installRunner(f,'claude',`
-    if (process.argv.includes('--version')) { console.log('fake 1.0'); process.exit(0); }
-    process.exit(1);
-  `));
-  const output=f.run(['auto-triage','run',1,'--max-consecutive-failures','off']);
-  assert.match(output,/group 1 failed:.*group 2 failed:.*group 1 failed:/s);
-});
-test('repeated native triage preparation respects occupied lanes',t=>{
-  const f=fixture(t); f.profile();
-  f.drain(f.start(),[bug,{...bug,title:'another bug',category:'other'}]);
-  f.run(['auto-triage','start','--runner','claude','--group-size','1','--concurrency','1']);
-  assert.equal(f.sql('SELECT COUNT(*) n FROM triage_groups')[0].n,2);
-  for (const n of [1,0]) assert.equal(JSON.parse(f.run(['auto-triage','batch',1,'--json'])).work.length,n);
-});
-test('native legacy triage pins the prepared HEAD for mixed-origin findings and later source reads',async t=>{
-  const f=fixture(t);f.profile();
-  const firstCommit=f.git('rev-parse','HEAD');f.drain(f.start(),[bug]);
-  f.write('src/a.js','function a() { return 2; }\n');const secondCommit=f.commit();
-  f.drain(f.start(),[{...bug,title:'independent missing guard'}]);
-  assert.deepEqual(f.sql('SELECT commit_sha FROM findings ORDER BY id').map(r=>r.commit_sha),[firstCommit,secondCommit]);
-  f.write('src/a.js','// existing report #123\nfunction a() { return 3; }\n');const analysisCommit=f.commit();
-  f.run(['auto-triage','start','1,2','--runner','claude','--model','sonnet','--effort','low','--group-size','5']);
-  const batch=JSON.parse(f.run(['auto-triage','batch',1,'--json'],undefined,{BUGSCAN_HOME:f.store+path.sep}));assert.equal(batch.work.length,1);
-  const work=batch.work[0],session=f.sql("SELECT * FROM submission_sessions WHERE operation='triage-1'")[0];
-  assert.equal(session.commit_sha,analysisCommit);assert.match(session.commit_sha,/^[a-f0-9]{40}$/);
-  assert.deepEqual(JSON.parse(session.allowed_tasks_json),['1','2']);
-  assert.equal(work.model,'sonnet');assert.equal(work.effort,'low');
-  assert.ok(work.prompt.includes(`pinned analysis commit ${analysisCommit}`));
-  assert.ok(work.prompt.includes(`git -C '${f.repo}' show '${analysisCommit}:<path>'`));
-  assert.match(work.prompt,/do not read source from working-tree paths or a later HEAD/);
-  assert.match(work.prompt,/#123 \(src\/a.js:1\)/);
-  assert.ok(!work.prompt.includes('in the current checkout'));
-  assert.doesNotMatch(work.prompt,/never run bug-scan|final answer is the submission|never.*create files/);
-  assert.match(work.prompt,/RESULT FILE.*taskId.*result.id/);
-  assert.match(work.prompt,/"taskId":1,"result":\{"id":1/);
-  await workflow('auto-triage',batch,async prompt=>{
-    const dir=path.join(f.env.CLAUDE_CONFIG_DIR,'projects/p/s/subagents/workflows/wf_native');
-    fs.mkdirSync(dir,{recursive:true});
-    assert.match(prompt,/^BUGSCAN_TRIAGE_V1 [a-f0-9]{64}\n/);
-    const legacy=prompt.slice(prompt.indexOf('\n')+1);
-    const reordered=prompt.replace(/'auto-triage' 'validated-submit' .*?\. Replace/,
-      `auto-triage validated-submit ${session.id} --file result.json --owner ${work.owner}. Replace`);
-    assert.notEqual(reordered,prompt);
-    const {triageMarker,readTriageMarker}=require('../bin/lib/cost-workflow');
-    assert.equal(readTriageMarker(prompt),triageMarker(f.repo+path.sep,f.store,session.id,work.owner));
-    const other=triageMarker(f.repo,f.store,session.id,'other-owner');
-    for (const [name,content,input] of [['original',prompt,101],['reordered',reordered,7],['legacy',legacy,11],['other',other+'\n'+legacy,200],
-      ['blocks',[{type:'text',text:reordered}],13],['wrong-blocks',[{type:'text',text:other+'\n'+legacy}],400]]) {
-      fs.writeFileSync(path.join(dir,`agent-${name}.jsonl`),[
-        {type:'user',message:{content}},
-        {type:'assistant',timestamp:new Date().toISOString(),message:{id:'cost',model:'claude-opus-5-5',usage:{input_tokens:input,output_tokens:1}}},
-      ].map(JSON.stringify).join('\n')+'\n');
-    }
-  });
-  f.write('src/a.js','// later report #999\nfunction a() { return 4; }\n');const laterCommit=f.commit();
-  assert.notEqual(laterCommit,analysisCommit);
-  const saved=JSON.parse(f.sql('SELECT work_json FROM native_batches WHERE id=?',batch.batchId)[0].work_json)[0];
-  assert.equal(saved.prompt,work.prompt);assert.ok(!saved.prompt.includes(laterCommit));
-  const resultFile=path.join(f.dir,'triage-result.json');
-  fs.writeFileSync(resultFile,JSON.stringify([1,2].map(id=>({taskId:id,result:{id,verdict:'real',severity:'high',type:'logic',fix_loc:2,issue:null,issue_search:{},note:`Checked src/a.js at ${analysisCommit}.`}}))));
-  assert.equal(JSON.parse(f.run(work.submitArgs.map(arg=>arg==='<result-file>'?resultFile:arg))).accepted,true);
-  assert.equal(f.sql('SELECT COUNT(*) n FROM submission_receipts WHERE session_id=?',session.id)[0].n,2);
-  f.run(['cost','replay','--json']);
-  const observed=f.sql("SELECT usage_json FROM cost_observations WHERE operation='triage-1'")[0];
-  assert.equal(JSON.parse(observed.usage_json).input,132);
-  assert.equal(f.sql('SELECT commit_sha FROM submission_sessions WHERE id=?',session.id)[0].commit_sha,analysisCommit);
-  assert.equal(f.sql('SELECT status FROM triage_runs WHERE id=1')[0].status,'done');
-});
-test('Workflow triage rejects stale batch contract before launching agents',async()=>{
-  let calls=0;
-  await assert.rejects(workflow('auto-triage',{batchVersion:1,cli:CLI,root:ROOT,runId:1},async()=>{calls++;}),/Refresh preparation/);
-  assert.equal(calls,0);
 });
 
 for (const storeName of ['acme-private-project', 'abcdef012345']) test(`exports preserve ${storeName} costs and anonymize all identifiers (#23–#27)`, (t) => {
@@ -2431,20 +2282,6 @@ test('overlapping saved drafts and reported duplicate siblings cannot be filed t
   assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 2);
 });
 
-test('slow triage claims remain exclusive and released owners cannot submit (#74)', (t) => {
-  const f = fixture(t); f.profile(); f.drain(f.start(), [bug]); f.run(['auto-triage', 'start', '--runner', 'claude']);
-  const claimed = f.run(['auto-triage', 'claim', 1, '--owner', 'slow']); assert.match(claimed, /submit 1 1 --owner/);
-  f.exec("UPDATE triage_groups SET claimed_at='2000-01-01T00:00:00.000Z'");
-  assert.equal(f.run(['auto-triage', 'claim', 1, '--owner', 'other']).trim(), 'NONE');
-  f.run(['auto-triage', 'release', 1, '--owner', 'slow']); f.run(['auto-triage', 'claim', 1, '--owner', 'replacement']);
-  const result = [{ id: 1, verdict: 'real', severity: 'medium', type: 'logic', fix_loc: 1, issue: null, note: 'checked' }];
-  const late = f.cmd(['auto-triage', 'submit', 1, 1, '--owner', 'slow'], result);
-  assert.notEqual(late.status, 0); assert.match(late.stderr, /no longer owned/);
-  f.run(['auto-triage', 'release', 1, '--owner', 'slow']);
-  assert.equal(f.sql('SELECT owner FROM triage_groups')[0].owner, 'replacement');
-  f.run(['auto-triage', 'submit', 1, 1, '--owner', 'replacement'], result);
-});
-
 function exportFixture(f, extra = {}) {
   const config = path.join(f.dir, 'site.json'), out = path.join(f.dir, 'data.json');
   fs.writeFileSync(config, JSON.stringify({ public: [], minScanKb: 0.001, ...extra }));
@@ -2655,16 +2492,19 @@ test('comparisons and effort exports count manually fixed and wontfix findings (
   assert.ok(study.rows.every((r) => r.confirmed === 2 && r.confirmedRecall === 1 && r.untriaged === 0));
 });
 
-test('mixed-repository triage exports split verdicts and group spend (#80)', (t) => {
+test('mixed-repository historical triage exports split verdicts and group spend (#80)', (t) => {
   const f = fixture(t); f.profile('a'); f.profile('b', ['--model', 'sonnet']);
   const first = f.start('a'), second = f.start('b');
   f.drain(first, [bug]); f.drain(second, [{ ...bug, category: 'leak', title: 'resource leak' }]);
-  f.run(['auto-triage', 'start', '--runner', 'claude']); f.run(['auto-triage', 'claim', 1]);
-  f.run(['auto-triage', 'submit', 1, 1], [
-    { id: 1, verdict: 'real', severity: 'medium', type: 'logic', fix_loc: 1, issue: null, note: 'checked' },
-    { id: 2, verdict: 'false_positive', severity: 'high', type: 'leak', fix_loc: 0, issue: null, note: 'guarded' },
-  ]);
-  f.exec("INSERT INTO agent_runs(triage_run_id,kind,runner,unit,started,usd) VALUES(1,'triage','claude','1','2026-01-01',4)");
+  f.exec(`CREATE TABLE triage_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT NOT NULL, repo TEXT, group_size INTEGER NOT NULL, model TEXT, lanes INTEGER, status TEXT NOT NULL, task_id TEXT, runner TEXT, effort TEXT, trackers TEXT);
+    CREATE TABLE triage_groups (run_id INTEGER NOT NULL, gid INTEGER NOT NULL, ids_json TEXT NOT NULL, state TEXT NOT NULL, claimed_at TEXT, done_at TEXT, owner TEXT, PRIMARY KEY (run_id, gid));
+    CREATE TABLE triage_results (run_id INTEGER NOT NULL, finding_id INTEGER NOT NULL, verdict TEXT NOT NULL, severity_old TEXT, severity_new TEXT, fix_loc INTEGER, issue TEXT, note TEXT, ts TEXT NOT NULL, type_old TEXT, type_new TEXT, issue_search TEXT, PRIMARY KEY (run_id, finding_id));
+    INSERT INTO triage_runs(id,created,group_size,model,status,runner) VALUES(1,'2026-01-01',5,'claude-opus-5-5','done','claude');
+    INSERT INTO triage_groups(run_id,gid,ids_json,state) VALUES(1,1,'[1,2]','done');
+    INSERT INTO triage_results(run_id,finding_id,verdict,severity_old,severity_new,fix_loc,note,ts) VALUES
+      (1,1,'real','high','medium',1,'checked','2026-01-01'),
+      (1,2,'false_positive','high','high',0,'guarded','2026-01-01');
+    INSERT INTO agent_runs(triage_run_id,kind,runner,unit,started,usd) VALUES(1,'triage','claude','1','2026-01-01',4);`);
   const data = exportFixture(f, { public: ['acme/a', 'acme/b'], stores: { [path.basename(f.store)]: { scans: { [first]: 'acme/a', [second]: 'acme/b' } } } }).run();
   for (const repo of data.repos) {
     const row = repo.triage[0]; assert.equal(row.findings, 1); assert.equal(row.usd, 2); assert.equal(row.usdPerFinding, 2);
@@ -3003,17 +2843,6 @@ test('ownerless file reviews reject empty input, conflicting paths and retries',
   assert.equal(f.sql('SELECT COUNT(*) n FROM findings')[0].n,1);
 });
 
-test('released triage owner cannot submit into an anonymous replacement', (t) => {
-  const f=fixture(t); f.profile(); f.drain(f.start(),[bug]); f.run(['auto-triage','start','--runner','claude']);
-  f.run(['auto-triage','claim',1,'--owner','old']);
-  f.run(['auto-triage','release',1,'--owner','old']);
-  f.run(['auto-triage','claim',1]);
-  const result=[{id:1,verdict:'real',severity:'medium',type:'logic',fix_loc:1,issue:null,note:'checked'}];
-  assert.match(f.cmd(['auto-triage','submit',1,1,'--owner','old'],result).stderr,/no longer owned/);
-  assert.equal(f.sql('SELECT COUNT(*) n FROM triage_results')[0].n,0);
-  f.run(['auto-triage','submit',1,1],result);
-});
-
 test('released reviewers cannot submit into replacement claims (#103)', (t) => {
   const f = fixture(t); f.profile(); const scan = f.start();
   const claim = f.run(['claim', scan, '--inline', '--owner', 'old']);
@@ -3113,15 +2942,17 @@ test('study severity counts use confirmed clusters on the common comparison basi
   }
 });
 
-test('failed triage groups retain costs in their own repository (#99)', (t) => {
+test('failed historical triage groups retain costs in their own repository (#99)', (t) => {
   const f = fixture(t); f.profile('a'); f.profile('b', ['--model', 'sonnet']);
   const first = f.start('a'); f.drain(first, [bug]);
   const second = f.start('b'); f.drain(second, [{ ...bug, title: 'independent resource leak', category: 'leak' }]);
-  f.run(['auto-triage', 'start', '--runner', 'claude']);
-  f.exec("UPDATE triage_groups SET ids_json='[1]' WHERE gid=1; INSERT INTO triage_groups(run_id,gid,ids_json,state) VALUES(1,2,'[2]','pending')");
-  f.run(['auto-triage', 'claim', 1]);
-  f.run(['auto-triage', 'submit', 1, 1], [{ id: 1, verdict: 'real', severity: 'high', type: 'logic', fix_loc: 1, issue: null, note: 'checked' }]);
-  f.exec("INSERT INTO agent_runs(triage_run_id,kind,runner,unit,started,usd) VALUES(1,'triage','claude','1','2026-01-01',2),(1,'triage','claude','2','2026-01-01',5)");
+  f.exec(`CREATE TABLE triage_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT NOT NULL, repo TEXT, group_size INTEGER NOT NULL, model TEXT, lanes INTEGER, status TEXT NOT NULL, task_id TEXT, runner TEXT, effort TEXT, trackers TEXT);
+    CREATE TABLE triage_groups (run_id INTEGER NOT NULL, gid INTEGER NOT NULL, ids_json TEXT NOT NULL, state TEXT NOT NULL, claimed_at TEXT, done_at TEXT, owner TEXT, PRIMARY KEY (run_id, gid));
+    CREATE TABLE triage_results (run_id INTEGER NOT NULL, finding_id INTEGER NOT NULL, verdict TEXT NOT NULL, severity_old TEXT, severity_new TEXT, fix_loc INTEGER, issue TEXT, note TEXT, ts TEXT NOT NULL, type_old TEXT, type_new TEXT, issue_search TEXT, PRIMARY KEY (run_id, finding_id));
+    INSERT INTO triage_runs(id,created,group_size,model,status,runner) VALUES(1,'2026-01-01',5,'claude-opus-5-5','active','claude');
+    INSERT INTO triage_groups(run_id,gid,ids_json,state) VALUES(1,1,'[1]','done'),(1,2,'[2]','pending');
+    INSERT INTO triage_results(run_id,finding_id,verdict,severity_old,severity_new,fix_loc,note,ts) VALUES(1,1,'real','high','high',1,'checked','2026-01-01');
+    INSERT INTO agent_runs(triage_run_id,kind,runner,unit,started,usd) VALUES(1,'triage','claude','1','2026-01-01',2),(1,'triage','claude','2','2026-01-01',5);`);
   const data = exportFixture(f, { public: ['acme/a', 'acme/b'], stores: { [path.basename(f.store)]: { scans: { [first]: 'acme/a', [second]: 'acme/b' } } } }).run();
   assert.ok(!JSON.stringify(data).includes('acme/'));
   const a = data.repos.find((r) => r.scans.some((s) => s.model === 'claude-opus-5-5')).triage[0], b = data.repos.find((r) => r.scans.some((s) => s.model === 'claude-sonnet-5-5')).triage[0];
@@ -3228,14 +3059,13 @@ test('canonical detached resume preserves concurrency override instead of reusin
 });
 
 
-for (const triage of [false, true]) for (const detach of [false, true]) test(`concurrent ${triage ? 'triage' : 'scan'} launches reserve one runner (detach=${detach}) (#107)`, async (t) => {
+for (const detach of [false, true]) test(`concurrent scan launches reserve one runner (detach=${detach}) (#107)`, async (t) => {
   const f = fixture(t);
   t.after(installRunner(f, 'codex', `if(process.argv.includes('--version')){console.log('fixture 1');process.exit(0)}setInterval(()=>{},1000);`));
   f.profile('p', ['--model', 'codex:m1']); const scan = f.start();
-  if (triage) { f.drain(scan, [bug]); f.run(['auto-triage', 'start', '--runner', 'codex']); }
   const barrier = path.join(f.dir, 'barrier'); fs.mkdirSync(barrier);
   const preload = path.join(f.dir, 'synchronize-launches.cjs');
-  const sql = `SELECT * FROM ${triage ? 'triage_runs' : 'scans'} WHERE id=?`;
+  const sql = 'SELECT * FROM scans WHERE id=?';
   fs.writeFileSync(preload, `const {DatabaseSync}=require('node:sqlite'),fs=require('node:fs'),path=require('node:path');
     const original=DatabaseSync.prototype.prepare;let waited=false;
     DatabaseSync.prototype.prepare=function(sql){const st=original.call(this,sql);
@@ -3245,7 +3075,7 @@ for (const triage of [false, true]) for (const detach of [false, true]) test(`co
           const deadline=Date.now()+5000;while(fs.readdirSync(${JSON.stringify(barrier)}).length<2){
             if(Date.now()>deadline)throw Error('launch barrier timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)}}return r};return st};`);
   f.env.NODE_OPTIONS = `--require=${preload}`;
-  const args = triage ? ['auto-triage', 'run', 1] : ['run', scan]; if (detach) args.push('--detach');
+  const args = ['run', scan]; if (detach) args.push('--detach');
   const running = [asyncCommand(f, args), asyncCommand(f, args)];
   delete f.env.NODE_OPTIONS;
   t.after(() => { for (const r of running) { try { r.child.kill('SIGTERM'); } catch {} } });
@@ -3259,11 +3089,11 @@ for (const triage of [false, true]) for (const detach of [false, true]) test(`co
     assert.match(results.find((r) => r.code === 1).err, /already has a runner/);
   }
   // Cancellation must be able to find and stop the sole successful runner.
-  const task = triage ? f.sql('SELECT task_id t FROM triage_runs')[0].t : f.sql('SELECT workflow_task t FROM scans WHERE id=?', scan)[0].t;
+  const task = f.sql('SELECT workflow_task t FROM scans WHERE id=?', scan)[0].t;
   assert.match(task, /^pid:\d+:[a-f0-9]{20}$/);
   const pid = Number(task.split(':')[1]), identity = RN.processIdentity(pid);
   t.after(() => { if (identity && RN.processIdentity(pid) === identity) { try { process.kill(pid, 'SIGTERM'); } catch {} } });
-  if (triage) f.run(['auto-triage', 'stop', 1, '--now']); else f.run(['stop', '--scan', scan, '--now']);
+  f.run(['stop', '--scan', scan, '--now']);
   if (!detach) await Promise.all(running.map((r) => r.done));
 });
 
@@ -3893,13 +3723,6 @@ test('Codex scan claims omit typeList while keeping performance type and triage 
   const claudeList = f.run(['claim', '--rules', claudeScan, '--owner', 'c2']);
   assert.match(claudeList, /type: exactly one of/);
   assert.match(claudeList, /"type":"<type>"/);
-
-  // Codex auto-triage claim keeps typeList()
-  const atStart = f.run(['auto-triage', 'start', '--ids', String(finding.id), '--model', 'codex:gpt-5.4']);
-  const runId = Number(atStart.match(/auto-triage run (\d+)/)[1]);
-  const atClaim = f.run(['auto-triage', 'claim', '--rules', '--reply', String(runId), '--owner', 't1']);
-  assert.match(atClaim, /type:.*exactly one of:/);
-  assert.match(atClaim, /security: injection/);
 
   // Codex stage triage keeps full finding type taxonomy
   const triagePromptFile = path.join(f.dir, 'stage-triage-prompt.txt');

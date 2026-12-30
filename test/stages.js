@@ -1639,7 +1639,7 @@ test('a verification operation cannot overwrite a headless receipt through a nat
   assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,2);
 });
 
-for(const family of ['job','match','legacy-triage','verification']) test(`${family}: malformed native files consume only unresolved attempts and persist diagnostics`,t=>{
+for(const family of ['job','match','verification']) test(`${family}: malformed native files consume only unresolved attempts and persist diagnostics`,t=>{
   const {f,id,ids}=candidates(t,'bugs','claude');
   const file=path.join(f.dir,'native-result.json');let args,sessionId,unwrap=r=>r;
   if(family==='job') {
@@ -1656,12 +1656,6 @@ for(const family of ['job','match','legacy-triage','verification']) test(`${fami
     const batch=JSON.parse(f.run(['match','prepare'])).batches[0];assert.ok(batch.assignments.length>=2);
     sessionId=batch.sessionId;args=['match','submit',sessionId,'--owner',batch.owner,'--file',file];
     fs.writeFileSync(file,JSON.stringify(batch.assignments.map((t,i)=>({taskId:t.finding.id,result:i?{}:[]}))));
-    assert.equal(JSON.parse(f.run(args)).outcomes[0].accepted,true);
-  } else if(family==='legacy-triage') {
-    f.run(['auto-triage','start',ids.slice(0,2).join(','),'--runner','claude']);
-    const batch=JSON.parse(f.run(['auto-triage','batch',1,'--json'])),work=batch.work[0];
-    args=work.submitArgs.map(v=>v==='<result-file>'?file:v);sessionId=args[2];
-    fs.writeFileSync(file,JSON.stringify(ids.slice(0,2).map((id,i)=>({taskId:id,result:i?{}:{id,verdict:'real',severity:'high',type:'logic',fix_loc:2,issue:null,issue_search:{},note:'Pinned source checked'}}))));
     assert.equal(JSON.parse(f.run(args)).outcomes[0].accepted,true);
   } else {
     args=['verification-submit',ids[0],'--repo','acme/toy','--base',f.git('rev-parse','HEAD'),'--operation','malformed-verification','--file',file];

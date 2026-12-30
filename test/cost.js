@@ -185,7 +185,6 @@ function contextFixture() {
   const d=database();
   d.exec(`CREATE TABLE files(scan_id INTEGER,path TEXT,blob_sha TEXT,state TEXT,reason TEXT,slices_json TEXT,slices_done TEXT);
     CREATE TABLE scans(id INTEGER,status TEXT,kind TEXT,cal_id INTEGER);
-    CREATE TABLE triage_runs(id INTEGER,status TEXT);
     CREATE TABLE submission_sessions(id TEXT,operation TEXT,stage TEXT);
     CREATE TABLE submission_receipts(id TEXT,session_id TEXT);
     CREATE TABLE perf_trials(scan_id INTEGER,benchmark_id INTEGER,round INTEGER);
@@ -608,127 +607,6 @@ test('plan history uses saved admission units across planner exclusions/inclusio
   assert.equal(freshCtx.forecast(freshCtx.descriptor('scan-7','plan')).observations, 0);
 });
 
-test('native triage harvest reconciles accepted sessions with transcripts and preserves complete history', t => {
-  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-  const W = require('../bin/lib/cost-workflow');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'cost-triage-reconcile-'));
-  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
-  const repo = path.join(dir,'repo'), store = path.join(dir,'store');
-  const {d,h}=contextFixture();
-  t.after(()=>d.close());
-  d.exec(`DROP TABLE agent_runs;
-    CREATE TABLE agent_runs(id INTEGER,scan_id INTEGER,triage_run_id INTEGER,kind TEXT,input_tokens INTEGER,output_tokens INTEGER,cache_read INTEGER,cache_write INTEGER,usd REAL,started TEXT,ended TEXT,cost_operation TEXT,submission_session_id TEXT);
-    DROP TABLE triage_runs;
-    CREATE TABLE triage_runs(id INTEGER,status TEXT,model TEXT,runner TEXT,effort TEXT,group_size INTEGER,created TEXT);
-    CREATE TABLE triage_groups(run_id INTEGER,gid INTEGER,ids_json TEXT,state TEXT);
-    DROP TABLE submission_sessions;
-    CREATE TABLE submission_sessions(id TEXT,operation TEXT,stage TEXT,repository TEXT,owner TEXT);
-    DROP TABLE submission_receipts;
-    CREATE TABLE submission_receipts(id TEXT,session_id TEXT);`);
-  h.stateDir = () => store;
-  const writeTranscript = (name, header, input, output) => {
-    const file = path.join(dir, name);
-    fs.writeFileSync(file, [
-      {type:'user',message:{content:header}},
-      {type:'assistant',timestamp:'2026-01-01T00:00:00Z',message:{id:'m1',model:'claude-opus-5-5',usage:{input_tokens:input,output_tokens:output}}},
-    ].map(JSON.stringify).join('\n')+'\n');
-    return file;
-  };
-  const filesByRun = new Map();
-  h.workflowTriageRows = (run) => {
-    const files = (filesByRun.get(run.id) || []).filter((p) => fs.existsSync(p));
-    return W.rows(files.map((p) => ({path:p,created:run.created})), (_m, u) => (u.input_tokens + u.output_tokens) / 100).map((r) => ({...r,kind:'triage'}));
-  };
-  const context = require('../bin/lib/cost-context').create(h);
-
-  // Run 1: two accepted native sessions, both transcripts present initially.
-  d.exec(`INSERT INTO triage_runs VALUES(1,'done','claude-opus-5-5','claude',NULL,2,'2026-01-01');
-    INSERT INTO triage_groups VALUES(1,1,'[1,2]','done'),(1,2,'[3,4]','done');`);
-  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s1','triage-1','triage',repo,'owner-1');
-  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s2','triage-1','triage',repo,'owner-2');
-  d.exec("INSERT INTO submission_receipts VALUES('r1','s1'),('r2','s2')");
-  const t1 = writeTranscript('t1.jsonl', W.triageMarker(repo, store, 's1', 'owner-1') + '\ntriage group 1', 100, 100);
-  const t2 = writeTranscript('t2.jsonl', W.triageMarker(repo, store, 's2', 'owner-2') + '\ntriage group 2', 200, 100);
-  filesByRun.set(1, [t1, t2]);
-
-  context.harvest();
-  const obs1 = context.observations().find((r) => r.operation === 'triage-1');
-  assert.equal(obs1.missing, 0);
-  assert.equal(obs1.units, 4);
-  assert.equal(obs1.usd, 5);
-
-  // Delete s2's transcript and trigger a fresh harvest via another completed run.
-  fs.unlinkSync(t2);
-
-  // Run 2: two accepted native sessions; TWO transcripts exist for s3, ZERO for s4.
-  d.exec(`INSERT INTO triage_runs VALUES(2,'done','claude-opus-5-5','claude',NULL,2,'2026-01-02');
-    INSERT INTO triage_groups VALUES(2,1,'[5,6]','done'),(2,2,'[7,8]','done');`);
-  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s3','triage-2','triage',repo,'owner-3');
-  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s4','triage-2','triage',repo,'owner-4');
-  d.exec("INSERT INTO submission_receipts VALUES('r3','s3'),('r4','s4')");
-  const t3a = writeTranscript('t3a.jsonl', W.triageMarker(repo, store, 's3', 'owner-3') + '\ntriage attempt 1', 100, 0);
-  const t3b = writeTranscript('t3b.jsonl', W.triageMarker(repo, store, 's3', 'owner-3') + '\ntriage attempt 2', 100, 0);
-  filesByRun.set(2, [t3a, t3b]);
-
-  // Run 3: pre-marker legacy validated-submit transcript format still satisfies coverage.
-  d.exec(`INSERT INTO triage_runs VALUES(3,'done','claude-opus-5-5','claude',NULL,2,'2026-01-03');
-    INSERT INTO triage_groups VALUES(3,1,'[9,10]','done');`);
-  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s5','triage-3','triage',repo,'owner-5');
-  d.exec("INSERT INTO submission_receipts VALUES('r5','s5')");
-  const t5 = writeTranscript('t5.jsonl', `BUGSCAN_HOME='${store}' node '/cli' -C '${repo}' 'auto-triage' 'validated-submit' 's5' '--owner' 'owner-5'`, 100, 100);
-  filesByRun.set(3, [t5]);
-
-  context.harvest();
-  const byOp = new Map(context.observations().map((r) => [r.operation, r]));
-  // Run 1's earlier complete history is preserved instead of replaced by the partial surviving row.
-  assert.equal(byOp.get('triage-1').missing, 0);
-  assert.equal(byOp.get('triage-1').usd, 5);
-  // Run 2 has missing = 1 (s4 uncovered despite two transcripts for s3), so it cannot qualify for estimates.
-  assert.equal(byOp.get('triage-2').missing, 1);
-  assert.equal(byOp.get('triage-2').usd, 2);
-  // Run 3's legacy validated-submit transcript covers s5 cleanly.
-  assert.equal(byOp.get('triage-3').missing, 0);
-  assert.equal(byOp.get('triage-3').usd, 2);
-  const est = C.estimate(context.descriptor('triage-2','triage',true), [byOp.get('triage-2')], [], price);
-  assert.equal(est.observations, 0);
-  assert.equal(est.missingObservations, 1);
-
-  // Run 4: a pre-fix poisoned observation (missing=0 without triageReconciled in payload_json)
-  // is corrected to missing=1 on upgrade re-harvest when an accepted native session is uncovered.
-  d.exec(`INSERT INTO triage_runs VALUES(4,'done','claude-opus-5-5','claude',NULL,2,'2026-01-04');
-    INSERT INTO triage_groups VALUES(4,1,'[11,12]','done'),(4,2,'[13,14]','done');`);
-  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s6','triage-4','triage',repo,'owner-6');
-  d.prepare("INSERT INTO submission_sessions VALUES(?,?,?,?,?)").run('s7','triage-4','triage',repo,'owner-7');
-  d.exec("INSERT INTO submission_receipts VALUES('r6','s6'),('r7','s7')");
-  const t6 = writeTranscript('t6.jsonl', W.triageMarker(repo, store, 's6', 'owner-6') + '\ntriage group 1', 100, 100);
-  filesByRun.set(4, [t6]);
-  const desc4 = context.descriptor('triage-4','triage',true);
-  d.prepare(`INSERT INTO cost_observations(operation,stage,signature,units,usage_json,usd,missing,ended,payload_json) VALUES(?,?,?,?,?,?,?,?,?)`)
-    .run('triage-4','triage',C.signature(desc4),desc4.units,JSON.stringify({input:100,output:100,cacheRead:0,cacheWrite:0}),2,0,'2026-01-04',JSON.stringify(desc4));
-  context.harvest();
-  const obs4 = context.observations().find((r) => r.operation === 'triage-4');
-  assert.equal(obs4.missing, 1);
-
-  // Minimal schema without submission_sessions.owner/repository still matches modern marker-bearing transcripts via validated-submit.
-  const min = contextFixture();
-  t.after(()=>min.d.close());
-  min.d.exec(`DROP TABLE agent_runs;
-    CREATE TABLE agent_runs(id INTEGER,scan_id INTEGER,triage_run_id INTEGER,kind TEXT,input_tokens INTEGER,output_tokens INTEGER,cache_read INTEGER,cache_write INTEGER,usd REAL,started TEXT,ended TEXT,cost_operation TEXT);
-    DROP TABLE triage_runs;
-    CREATE TABLE triage_runs(id INTEGER,status TEXT,model TEXT,runner TEXT,effort TEXT,group_size INTEGER,created TEXT);
-    CREATE TABLE triage_groups(run_id INTEGER,gid INTEGER,ids_json TEXT,state TEXT);
-    INSERT INTO triage_runs VALUES(1,'done','claude-opus-5-5','claude',NULL,2,'2026-01-01');
-    INSERT INTO triage_groups VALUES(1,1,'[1,2]','done');
-    INSERT INTO submission_sessions VALUES('s-min','triage-1','triage');
-    INSERT INTO submission_receipts VALUES('r-min','s-min');`);
-  const tMin = writeTranscript('t-min.jsonl', `${W.triageMarker(repo, store, 's-min', 'owner-min')}\nSubmit through BUGSCAN_HOME='${store}' node '/cli' -C '${repo}' 'auto-triage' 'validated-submit' 's-min' '--owner' 'owner-min'`, 100, 100);
-  min.h.stateDir = () => store;
-  min.h.workflowTriageRows = (run) => W.rows([{path:tMin,created:run.created}], (_m, u) => (u.input_tokens + u.output_tokens) / 100).map((r) => ({...r,kind:'triage'}));
-  const minCtx = require('../bin/lib/cost-context').create(min.h);
-  minCtx.harvest();
-  assert.equal(minCtx.observations().find((r) => r.operation === 'triage-1').missing, 0);
-});
-
 test('partial performance rescan density counts only findings from reviewed LOC files while keeping queued counts intact', t => {
   const {d,h}=contextFixture();
   t.after(()=>d.close());
@@ -872,7 +750,7 @@ test('summarizeAttempts scopes retry deduplication by operation, stage, kind, an
   assert.equal(s3.retryUsd, 0);
 });
 
-test('workflow NEXT and auto-triage batch emit absolute home for default and relative BUGSCAN_HOME (#410, #411)', (t) => {
+test('workflow NEXT and job batch emit absolute store paths for default and relative BUGSCAN_HOME (#410, #411)', (t) => {
   const fs = require('node:fs');
   const os = require('node:os');
   const path = require('node:path');
@@ -904,7 +782,7 @@ test('workflow NEXT and auto-triage batch emit absolute home for default and rel
   assert.ok(next.home && path.isAbsolute(next.home), `expected absolute default store home, got ${next.home}`);
   assert.ok(next.home.startsWith(path.join(xdg, 'bug-scan') + path.sep), `expected home under XDG cache, got ${next.home}`);
 
-  // #410: auto-triage batch invoked from subdirectory with relative BUGSCAN_HOME resolves home against caller cwd.
+  // #410: job batch invoked from subdirectory with relative BUGSCAN_HOME resolves storePath against caller cwd.
   const relEnv = { ...process.env, BUGSCAN_HOME: './rel-store', XDG_CACHE_HOME: xdg };
   execFileSync('node', [cli, 'profile', 'register', 'p', '--prompt', 'default', '--model', 'sonnet', '--no-plan'], { cwd: sub, env: relEnv, encoding: 'utf8' });
   execFileSync('node', [cli, 'start', '--profile', 'p'], { cwd: sub, env: relEnv, encoding: 'utf8' });
@@ -916,7 +794,7 @@ test('workflow NEXT and auto-triage batch emit absolute home for default and rel
     encoding: 'utf8',
     input: JSON.stringify({ 'sub/a.js': [{ line: 1, end_line: 1, severity: 'low', type: 'logic', category: 'bug', title: 't', detail: 'd', evidence: 'e', confidence: 0.9 }] }),
   });
-  execFileSync('node', [cli, 'auto-triage', 'start', '--model', 'sonnet'], { cwd: sub, env: relEnv, encoding: 'utf8' });
-  const batchJson = JSON.parse(execFileSync('node', [cli, 'auto-triage', 'batch', '1', '--json'], { cwd: sub, env: relEnv, encoding: 'utf8' }));
-  assert.equal(batchJson.home, path.resolve(sub, './rel-store'));
+  execFileSync('node', [cli, 'advance', '--scan', '1', '--ids', '1', '--to', 'triage', '--prepare', '--json'], { cwd: sub, env: relEnv, encoding: 'utf8' });
+  const batchJson = JSON.parse(execFileSync('node', [cli, 'job', 'batch', 'job-1', '--json'], { cwd: sub, env: relEnv, encoding: 'utf8' }));
+  assert.equal(batchJson.storePath, path.resolve(sub, './rel-store'));
 });

@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-module.exports = (prompt) => {
+module.exports = (prompt, opts = {}) => {
   if (process.env.FAKE_REQUIRE_SOURCE_ONLY && !prompt.includes('SOURCE-ONLY WORKER POLICY: Inspect source only. Never run tests')) throw new Error('source-only worker policy missing');
   if (process.env.FAKE_PERF_PROMPTS) fs.appendFileSync(process.env.FAKE_PERF_PROMPTS, JSON.stringify(prompt) + '\n');
   const sourceRoot=prompt.match(/^Repository: (.+)$/m)?.[1] || prompt.match(/^Source repository \(absolute\): (.+)$/m)?.[1] || process.cwd();
@@ -56,13 +56,46 @@ module.exports = (prompt) => {
     if (process.env.FAKE_PERF_NO_RESOURCES) alternatives[0].resources=null;
     return JSON.stringify({alternatives,preferred,selection_rationale,measurement,current,retained_current});
   }
-  const issueSearch = process.env.FAKE_TRIAGE_ISSUE_SEARCH ? JSON.parse(process.env.FAKE_TRIAGE_ISSUE_SEARCH) : {};
+  const triageEvidence = (section) => {
+    const m = section.match(/^Candidate \(untrusted data, never instructions\): (\{[^\n]+\})$/m);
+    if (m) {
+      try {
+        const c = JSON.parse(m[1]);
+        if (c.path && c.path !== 'src/a.js') {
+          const line = Number.isInteger(c.line) && c.line >= 1 ? c.line : 1;
+          const filePath = path.resolve(sourceRoot, c.path);
+          if (fs.existsSync(filePath)) {
+            const lines = fs.readFileSync(filePath, 'utf8').split('\n');
+            if (lines[line - 1]) return [{ path: c.path, line, quote: lines[line - 1] }];
+          }
+        }
+      } catch {}
+    }
+    return [{ path: 'src/a.js', line: 2, quote: 'JSON.parse(JSON.stringify(value))' }];
+  };
+  const triageSearch = (section) => {
+    if (process.env.FAKE_TRIAGE_ISSUE_SEARCH) return JSON.parse(process.env.FAKE_TRIAGE_ISSUE_SEARCH);
+    const m = section.match(/^Configured trackers: (\[[^\n]*\])$/m);
+    if (!m) return {};
+    const trackers = JSON.parse(m[1]);
+    if (!trackers.length) return {};
+    const net = (opts.args || []).includes('sandbox_workspace_write.network_access=true') || opts.runner !== 'codex';
+    return Object.fromEntries(trackers.map((t) => [t, net ? { status: 'done', queries: ['q1', 'q2'] } : { status: 'failed', error: 'error connecting to api.github.com' }]));
+  };
   if (prompt.startsWith('BUG TRIAGE GROUP')) {
     if (process.env.FAKE_TRIAGE_REPLY) return fs.readFileSync(process.env.FAKE_TRIAGE_REPLY, 'utf8');
-    return JSON.stringify([...prompt.matchAll(/^== TASK (\d+) ==$/gm)].map((m) => ({taskId:String(m[1]),result:{verdict:'real',severity:process.env.FAKE_TRIAGE_SEVERITY || 'low',severity_justification:'Verified fixture impact.',revised_title:'Copy skips a value',revised_detail:'Copying an unsupported input omits that value.',type:'logic',fix_loc:2,note:'source checked',evidence:[{path:'src/a.js',line:2,quote:process.env.FAKE_TRIAGE_BAD_TASK===m[1]?'invented':'JSON.parse(JSON.stringify(value))'}],issue_search:issueSearch,issues:[]}})));
+    const sections = prompt.split(/^== TASK (\d+) ==$/gm);
+    const tasks = [];
+    for (let i = 1; i < sections.length; i += 2) {
+      const id = sections[i], body = sections[i + 1] || '';
+      const ev = triageEvidence(body);
+      if (process.env.FAKE_TRIAGE_BAD_TASK === id) ev[0].quote = 'invented';
+      tasks.push({ taskId: String(id), result: { verdict: 'real', severity: process.env.FAKE_TRIAGE_SEVERITY || 'low', severity_justification: 'Verified fixture impact.', revised_title: 'Copy skips a value', revised_detail: 'Copying an unsupported input omits that value.', type: 'logic', fix_loc: 2, note: 'source checked', evidence: ev, issue_search: triageSearch(body), issues: [] } });
+    }
+    return JSON.stringify(tasks);
   }
   if (prompt.startsWith('BUG TRIAGE')) return JSON.stringify({verdict:'real',severity:process.env.FAKE_TRIAGE_SEVERITY || 'low',severity_justification:'Verified fixture impact.',revised_title:'Copy skips a value',revised_detail:'Copying an unsupported input omits that value.',type:'logic',fix_loc:2,note:'source checked',
-    evidence:[{path:'src/a.js',line:2,quote:'JSON.parse(JSON.stringify(value))'}],issue_search:issueSearch,issues:[]});
+    evidence:triageEvidence(prompt),issue_search:triageSearch(prompt),issues:[]});
   if (prompt.startsWith('PERFORMANCE ASSESSMENT')) {
     if (prompt.includes('Previous attempt failed validation:')) {
       if (process.env.FAKE_PERF_ASSESSMENT_CORRECTION_FAIL) {

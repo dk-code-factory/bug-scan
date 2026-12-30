@@ -228,7 +228,7 @@ bug-scan.js stop [--now]                  # --now kills the runner and releases 
 
 | CLI flag | Config key | Default stop condition |
 | --- | --- | --- |
-| `--max-consecutive-failures` | `run.max-consecutive-failures` | A review or auto-triage lane stops after 2 consecutive failures. Use 1 or higher. |
+| `--max-consecutive-failures` | `run.max-consecutive-failures` | A review lane stops after 2 consecutive failures. Use 1 or higher. |
 | `--max-stage-failures` | `run.max-stage-failures` | A stage job pauses after more than 3 failures in its last 10 worker calls across lanes. Use 0–9. |
 | `--daybreak-max-pct` | `run.daybreak-max-pct` | A scan stops when Codex Daybreak refusals reach 30% after the minimum sample. Use 1–100. |
 
@@ -259,14 +259,14 @@ bug-scan config set auto.advance end --user
 bug-scan config unset auto.advance --user
 ```
 
-`auto-triage run`, `calibrate run`, `init run` and `run-prompt <file>` (one isolated agent, used by verify
+`calibrate run`, `init run` and `run-prompt <file>` (one isolated agent, used by verify
 outside Claude Code; `--full` gives it the host's unattended full-access mode) work the same way. `init`
 can compare models across vendors: `init start --models sonnet,codex:gpt-6.2-sol,agy:gemini-helium-high`.
 Extra arguments for one CLI: `BUGSCAN_<RUNNER>_ARGS` (frozen into a review profile when it is registered, or
 `profile register --runner-args "…"`; e.g. `BUGSCAN_CODEX_ARGS="--sandbox workspace-write -c sandbox_workspace_write.network_access=true"`
 so triage agents can run `gh`); another binary: `BUGSCAN_<RUNNER>_BIN`.
-Reasoning effort: `profile register --effort <level>` (frozen into the profile) and `auto-triage start|continue
---effort <level>`, `run-prompt --effort <level>`: claude `--effort low|medium|high|xhigh|max`, codex
+Reasoning effort: `profile register --effort <level>` (frozen into the profile) and
+`run-prompt --effort <level>`: claude `--effort low|medium|high|xhigh|max`, codex
 `-c model_reasoning_effort=minimal|low|medium|high|xhigh|max|ultra` (narrowed to what the model lists in Codex's
 `models_cache.json`, e.g. gpt-6.1-sol: low … ultra), OpenCode v2 `-m provider/model#<effort>` (requires an
 explicit model and replaces any variant already in its ID); Workflow agents get it as
@@ -282,7 +282,7 @@ writes. If a lookup is unavailable, workers are instructed to report the limitat
 with the evidence they can read.
 
 OpenCode reviewers use native read tools with shell access disabled, since command-prefix permissions
-cannot block shell redirection. OpenCode auto-triage agents must report unavailable GitHub searches as
+cannot block shell redirection. OpenCode triage agents must report unavailable GitHub searches as
 failed; findings remain held until another runner completes those searches.
 Read-only OpenCode v2 workers use `--standalone` to load their isolated agent and permission configuration,
 and disable language servers to prevent background compiler checks. All OpenCode workers run in the
@@ -305,10 +305,7 @@ explicit concurrency override.
 
 Owned review submissions must pass the same `--owner` token as their claim; released reviewers cannot
 submit into replacement claims. Workflow scan and calibration reviewers release failed claims before retrying.
-Concurrent scan and auto-triage launches reserve one runner, including detached launches.
-
-Auto-triage claims stay assigned until the reviewer submits or releases them. If a Workflow stops
-without releasing its claims, stop it first, then use `auto-triage continue <run> --reclaim` to recover.
+Concurrent scan launches reserve one runner, including detached launches.
 
 ### Codex settings for repositories you own
 
@@ -541,7 +538,7 @@ false-positive counts from triage (precision), $ and $/100KB.
 ## Finding types
 
 Every finding has a fixed `type` next to the reviewer's free-form `category` (which stays part of the
-finding's fingerprint). Reviewers pick it, auto-triage agents confirm or correct it, and findings without one
+finding's fingerprint). Reviewers pick it, triage agents confirm or correct it, and findings without one
 get it from their category. A type set by triage or by hand (`retype`, `confirm --set-type`) is locked
 against rescans and noted as `[type: old → new]`.
 

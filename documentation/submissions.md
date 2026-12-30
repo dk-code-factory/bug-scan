@@ -168,8 +168,3 @@ https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-r
 `submission export --operation OP --out FILE` writes a private artifact with submitted payloads,
 rejections, receipts and process outcomes, excluding credentials. `agent_runs.submission_session_id`
 and `submission_outcome` link accounting to transport state without changing analysis cache keys.
-
-Legacy native triage uses `auto-triage batch RUN --json`, the returned prepared `work` with
-`workflows/auto-triage.js`, then a direct `auto-triage batch-status RUN BATCH_ID` call. Each worker
-retains native tracker access. The supervising host recovers leases from persisted batch owners;
-it never asks a recovery agent whether a release succeeded.
