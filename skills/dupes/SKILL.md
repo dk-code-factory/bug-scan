@@ -33,10 +33,11 @@ scanned source, findings, and worker transcripts out of the report and preserve 
      `{key, summary, status, description, url}` to a temp file and run `$CS tracker-import jira --file <f>`.
    Issues created by `/bug-scan:report` carry a `bug-scan:fp=` marker and are linked automatically on sync.
 2. `$CS match [filters]` → scores unreported findings against cached issues.
-3. Directly run `$CS match prepare` to obtain assigned batches. Spawn one investigation agent per
-   prepared batch with its findings, candidate issues, session ID, owner and submitArgs. Each submits
-   `[{taskId,result:[{tracker,key}]}]` through the validated CLI command, using [] for no match.
-   Corrections stay in that session (three attempts per unresolved task); preserve accepted siblings.
+3. Run `$CS match prepare` to obtain assigned batches. Spawn one investigation agent per prepared
+   batch using its `prompt` field. Each submits via `match submit <sessionId> --owner <owner> --lines`
+   (one `<findingId>: <tracker> <key>` or `<findingId>: NONE` line per finding; JSON `--file` is also
+   accepted). Corrections stay in that session (three attempts per unresolved task) and preserve
+   accepted siblings.
 4. Read persisted receipts and filing counts directly. Ignore agent summaries and never link issues
    reconstructed from their final responses. Matches outside assigned findings/candidates are rejected.
 

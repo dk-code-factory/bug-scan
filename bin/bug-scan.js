@@ -368,7 +368,7 @@ function pathMatcher(spec) {
 const BOOL_FLAGS = new Set(['fallback', 'reclaim', 'close', 'no-dismissed', 'all-versions', 'retired', 'include-tests', 'force', 'no-plan', 'replan', 'now', 'all',
   'partial', 'latest', 'stale', 'no-stale', 'reported', 'unreported', 'primary-only', 'new',
   'ambiguous', 'dry-run', 'json', 'help', 'include-reported', 'include-stale', 'gone', 'include-gone', 'reset-scope', 'inline', 'rules', 'recheck',
-  'all-ready', 'rerun', 'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'tool', 'full', 'uninstall', 'user', 'auto', 'list-other', 'matrix', 'allow-unsearched', 'reassess', 'no-preflight', 'require-ingestion', 'verify', 'no-verify']);
+  'all-ready', 'rerun', 'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'tool', 'lines', 'full', 'uninstall', 'user', 'auto', 'list-other', 'matrix', 'allow-unsearched', 'reassess', 'no-preflight', 'require-ingestion', 'verify', 'no-verify']);
 const MULTI_FLAGS = new Set(['include', 'exclude', 'only', 'force-path', 'path', 'severity',
   'category', 'triage', 'confirmation', 'sort', 'label', 'jira', 'files', 'modes']);
 
@@ -5653,6 +5653,83 @@ function cmdTrackerImport(a) {
   out(`imported ${total} Jira issue(s) (${[...byProj.keys()].join(', ') || 'none'}); ${linked} finding(s) linked via markers`);
 }
 
+function normalizeMatchItems(items) {
+  if (!Array.isArray(items)) return items;
+  return items.map((m) => {
+    if (typeof m === 'string') {
+      const parts = m.trim().match(/^(\S+)\s+(\S+)$/);
+      return parts ? { tracker: parts[1], key: parts[2] } : { tracker: '', key: m.trim() };
+    }
+    return m;
+  });
+}
+
+function parseMatchLines(raw) {
+  const rows = [];
+  for (const rawLine of String(raw || '').split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith('```') || (line.startsWith('#') && !/^#\d+\s*[:|]/.test(line))) continue;
+    line = line.replace(/^(?:[-*]\s+|finding\s+)/i, '').replace(/^`|`$/g, '').trim();
+    const m = line.match(/^(?:\*\*)?#?(\d+)(?:\*\*)?\s*[:|]\s*(.*)$/);
+    if (!m) return { rawResult: raw, parseError: `invalid match line: ${line}` };
+    const taskId = Number(m[1]), rhs = m[2].trim();
+    if (!rhs || /^(none|no|null|n\/a|\[\])$/i.test(rhs)) {
+      rows.push({ taskId, result: [] });
+      continue;
+    }
+    const items = rhs.split(/[,;]+/).map((s) => s.trim()).filter(Boolean).map((tok) => {
+      const p = tok.match(/^(\S+)\s+(\S+)$/);
+      return p ? { tracker: p[1], key: p[2] } : { tracker: '', key: tok };
+    });
+    rows.push({ taskId, result: items });
+  }
+  if (!rows.length) return { rawResult: raw, parseError: 'empty match submission; expected "<findingId>: <tracker> <key>" or "<findingId>: NONE"' };
+  return { result: rows };
+}
+
+function normalizeMatchResult(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => item && typeof item === 'object' && 'result' in item
+      ? { ...item, result: normalizeMatchItems(item.result) }
+      : item);
+  }
+  if (value && typeof value === 'object') {
+    return Object.entries(value).map(([taskId, res]) => ({
+      taskId: /^\d+$/.test(taskId) ? Number(taskId) : taskId,
+      result: typeof res === 'string'
+        ? (/^(none|no|null|n\/a|\[\])$/i.test(res.trim()) ? [] : normalizeMatchItems(res.split(/[,;]+/).map((s) => s.trim()).filter(Boolean)))
+        : normalizeMatchItems(res),
+    }));
+  }
+  return value;
+}
+
+function buildMatchPrompt({ commit, sessionId, owner, assignments }) {
+  const cli = cliPrefix();
+  const blocks = assignments.map(({ finding: f, candidates }) => {
+    const cands = candidates.map((c) => {
+      const st = c.state ? ` [${c.state}]` : '';
+      const ex = String(c.body_excerpt || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+      return `- ${c.tracker} ${c.key}${st}: ${c.title}${ex ? ` — ${ex}` : ''}`;
+    }).join('\n');
+    const det = String(f.detail || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+    return `Finding #${f.id} — ${f.path}:${f.line} [${f.severity} ${f.category}]\nTitle: ${f.title}${det ? `\nDetail: ${det}` : ''}\nCandidates:\n${cands}`;
+  }).join('\n\n');
+  const example = assignments.map((e, i) => i === 0 && e.candidates[0]
+    ? `${e.finding.id}: ${e.candidates[0].tracker} ${e.candidates[0].key}`
+    : `${e.finding.id}: NONE`).join('\n');
+  return `Match each finding below to its candidate tracker issues (commit ${commit}).
+Link a candidate ONLY when it describes the same underlying bug or root cause — not merely the same file or area. Inspect source if needed to confirm.
+
+${blocks}
+
+Submit one line per finding via:
+${cli} match submit ${sessionId} --owner ${owner} --lines <<'EOF'
+${example}
+EOF
+Use \`NONE\` when no candidate matches, or comma-separate multiple matches on one line (\`<id>: <tracker> <key>, <tracker> <key>\`). Fix any rejected tasks in the same session.`;
+}
+
 function matchTasks(descriptor,owner) {
   return descriptor.assignments.map((entry)=>({id:entry.finding.id,schema:{type:'array',items:{type:'object',required:['tracker','key'],properties:{tracker:{type:'string'},key:{type:'string'}}}},submit:(matches)=>{
     if(!Array.isArray(matches)) throw new SUBMISSIONS.SubmissionError('invalid_result','matching result must be an array','result');
@@ -5670,7 +5747,7 @@ function matchTasks(descriptor,owner) {
 function matchPrepare(a) {
   const rows=loadFindings({...a.f,unreported:true}),grouped=new Map();
   for(const finding of rows) {
-    const candidates=db().prepare('SELECT m.*,t.title,t.body_excerpt,t.url FROM match_candidates m JOIN tracker_issues t USING(tracker,key) WHERE m.finding_id=? AND m.score>=? ORDER BY score DESC LIMIT 3').all(finding.id,Number(a.f['min-score'] || 3));
+    const candidates=db().prepare('SELECT m.*,t.title,t.state,t.body_excerpt,t.url FROM match_candidates m JOIN tracker_issues t USING(tracker,key) WHERE m.finding_id=? AND m.score>=? ORDER BY score DESC LIMIT 3').all(finding.id,Number(a.f['min-score'] || 3));
     if(!candidates.length) continue;
     const commit=finding.commit_sha; if(!grouped.has(commit)) grouped.set(commit,[]);
     grouped.get(commit).push({finding,candidates});
@@ -5680,7 +5757,8 @@ function matchPrepare(a) {
     const owner=`native-match-${crypto.randomUUID()}`,operation=`match-${crypto.randomUUID()}`,descriptor={assignments:entries.slice(offset,offset+20)};
     const session=submissions.open({repository:repoRoot(),commit,operation,owner,stage:'tracker-match'},matchTasks(descriptor,owner));
     db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(session.id,'tracker-match',JSON.stringify(descriptor));
-    batches.push({sessionId:session.id,owner,operation,...descriptor,submitArgs:['match','submit',session.id,'--owner',owner,'--file','<result-file>']});
+    const prompt=buildMatchPrompt({commit,sessionId:session.id,owner,assignments:descriptor.assignments});
+    batches.push({sessionId:session.id,owner,operation,...descriptor,prompt,submitArgs:['match','submit',session.id,'--owner',owner,'--file','<result-file>'],submitLinesArgs:['match','submit',session.id,'--owner',owner,'--lines']});
   }
   out(JSON.stringify({apiVersion:1,batchVersion:2,batches}));
 }
@@ -5688,7 +5766,14 @@ function matchSubmit(a) {
   const id=a.pos[1],owner=a.f.owner;
   const saved=db().prepare("SELECT d.* FROM submission_descriptors d JOIN submission_sessions s ON s.id=d.session_id WHERE d.session_id=? AND d.kind='tracker-match' AND s.owner=?").get(id,owner);
   if(!saved) die('unknown matching submission session or owner');
-  const descriptor=JSON.parse(saved.details_json),input=a.arr!==undefined?{result:a.arr}:SUBMISSIONS.readResult(a.f.file || 0);
+  const descriptor=JSON.parse(saved.details_json);
+  let input;
+  if(a.arr!==undefined) input={result:normalizeMatchResult(a.arr)};
+  else if(a.f.lines) input=parseMatchLines(fs.readFileSync(a.f.file || 0,'utf8'));
+  else {
+    input=SUBMISSIONS.readResult(a.f.file || 0);
+    if(!input.parseError && input.result!==undefined) input={result:normalizeMatchResult(input.result)};
+  }
   const result=submissions.restore(id,owner,matchTasks(descriptor,owner))(input);
   out(JSON.stringify(result));
 }

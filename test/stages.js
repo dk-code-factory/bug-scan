@@ -1468,6 +1468,15 @@ test('tracker match submissions reject unassigned issues and preserve accepted s
   assert.equal(f.sql('SELECT COUNT(*) n FROM filings')[0].n,1);
   const replay=JSON.parse(f.run(['match','submit',batch.sessionId,'--owner',batch.owner,'--file',file]));assert.equal(replay.outcomes[0].idempotent,true);
   assert.equal(f.sql('SELECT COUNT(*) n FROM filings')[0].n,1);
+  // Generated batch prompt and --lines / compact map submissions work cleanly.
+  assert.match(batch.prompt, new RegExp(`match submit ${batch.sessionId} --owner ${batch.owner} --lines`));
+  f.run(['unlink', first.finding.id]);
+  const prepared2=JSON.parse(f.run(['match','prepare'])), batch2=prepared2.batches[0];
+  const linesFile=path.join(f.dir,'matches.txt');
+  fs.writeFileSync(linesFile, batch2.assignments.map((x,i)=>i===0?`#${x.finding.id}: ${x.candidates[0].tracker} ${x.candidates[0].key}`:`${x.finding.id}: NONE`).join('\n')+'\n');
+  const linesRes=JSON.parse(f.run(['match','submit',batch2.sessionId,'--owner',batch2.owner,'--lines','--file',linesFile]));
+  assert.equal(linesRes.accepted,true);
+  assert.equal(f.sql('SELECT COUNT(*) n FROM filings')[0].n,1);
 });
 test('verification outcomes validate assigned issue identity and record atomically without publication',t=>{
   const {f,ids}=candidates(t,'bugs'),id=ids[0],base=f.git('rev-parse','HEAD');
