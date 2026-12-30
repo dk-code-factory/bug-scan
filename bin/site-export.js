@@ -630,44 +630,8 @@ function exportStore(key, home) {
   }
   for (const e of effortStudies) bucket(e.repo, null).efforts = (bucket(e.repo, null).efforts || []).concat(e);
 
-  // auto-triage: verdict mix and price per finding, by triage model
-  for (const t of q(db, 'SELECT * FROM triage_runs')) {
-    const results = q(db, `SELECT r.*, f.first_scan FROM triage_results r JOIN findings f ON f.id=r.finding_id WHERE r.run_id=?`, t.id);
-    const groups = new Map(q(db, 'SELECT gid, ids_json FROM triage_groups WHERE run_id=?', t.id)
-      .map((g) => [String(g.gid), JSON.parse(g.ids_json)]));
-    const parts = new Map(), repoById = new Map();
-    for (const ids of groups.values()) for (const id of ids) {
-      const f = q(db, 'SELECT first_scan FROM findings WHERE id=?', id)[0];
-      if (f) repoById.set(id, repoOf(f.first_scan));
-    }
-    for (const r of results) {
-      const repo = repoOf(r.first_scan);
-      repoById.set(r.finding_id, repo);
-      if (!parts.has(repo)) parts.set(repo, { n: 0, verdicts: {}, changed: 0, usd: null, unpriced: false });
-      const p = parts.get(repo);
-      p.n++; p.verdicts[r.verdict] = (p.verdicts[r.verdict] || 0) + 1;
-      if (r.severity_old != null && r.severity_new != null && r.severity_old !== r.severity_new) p.changed++;
-    }
-    // Charge each agent to its group's repositories. A group spanning repositories shares its
-    // price by finding count; older ungrouped spend uses the whole run's result counts.
-    // A missing attempt price makes the recipient repository's total incomplete.
-    for (const a of q(db, 'SELECT unit, usd FROM agent_runs WHERE triage_run_id=?', t.id)) {
-      const ids = groups.get(a.unit);
-      const recipients = (ids || results.map((r) => r.finding_id)).filter((id) => repoById.has(id));
-      for (const id of recipients) {
-        const repo = repoById.get(id);
-        if (!parts.has(repo)) parts.set(repo, { n: 0, verdicts: {}, changed: 0, usd: null, unpriced: false });
-        const p = parts.get(repo);
-        if (a.usd == null) p.unpriced = true;
-        else p.usd = (p.usd ?? 0) + a.usd / recipients.length;
-      }
-    }
-    if (!parts.size || !include('triage', t)) continue;
-    for (const [repo, p] of parts) bucket(repo, null).triage.push({ model: t.model, runner: t.runner || null, effort: t.effort || null,
-      groupSize: t.group_size, findings: p.n, verdicts: p.verdicts, severityChanged: p.changed,
-      usd: p.unpriced ? null : round(p.usd), usdPerFinding: !p.unpriced && p.usd != null && p.n ? round(p.usd / p.n, 3) : null });
-  }
-  // advance workflow triage jobs: count each completed triage task once under its owning job
+  // triage jobs (including automatically migrated historical auto-triage runs):
+  // count each completed triage task once under its owning job
   for (const j of q(db, 'SELECT * FROM stage_jobs ORDER BY id')) {
     const tasks = q(db, `SELECT t.id, t.scan_id, t.finding_id, t.config_json, r.payload_json,
       o.payload_json AS observation_json, x.severity AS seen_severity, f.severity AS finding_severity, snap.annotations_json
@@ -677,11 +641,12 @@ function exportStore(key, home) {
       LEFT JOIN findings f ON f.id=t.finding_id
       LEFT JOIN stage_triage_snapshots snap ON snap.task_id=t.id
       WHERE t.job_id=? AND t.stage='triage' AND t.state='completed'`, j.id);
-    const workers = q(db, "SELECT unit, usd, model, runner FROM agent_runs WHERE cost_operation=? AND cost_stage='triage' AND triage_run_id IS NULL", `job-${j.id}`);
+    const workers = q(db, "SELECT unit, usd, model, runner FROM agent_runs WHERE cost_operation=? AND cost_stage='triage'", `job-${j.id}`);
     if (!tasks.length && !workers.length) continue;
-    if (!include('stage-triage', j)) continue;
     const jobCfg = JSON.parse(j.config_json || '{}');
     const stageCfg = jobCfg.stages?.triage || (tasks[0] ? JSON.parse(tasks[0].config_json || '{}') : {});
+    const identityRow = stageCfg.legacyRunId != null ? { id: `legacy:${stageCfg.legacyRunId}:${j.scan_id}`, created: j.created } : j;
+    if (!include('stage-triage', identityRow)) continue;
     const verdictsMap = {};
     let changed = 0;
     for (const r of tasks) {
@@ -689,7 +654,7 @@ function exportStore(key, home) {
       if (payload.verdict) verdictsMap[payload.verdict] = (verdictsMap[payload.verdict] || 0) + 1;
       const obsSev = r.observation_json ? JSON.parse(r.observation_json).severity : null;
       const snapSev = r.annotations_json ? JSON.parse(r.annotations_json)[2] : null;
-      const oldSev = obsSev ?? r.seen_severity ?? snapSev ?? r.finding_severity;
+      const oldSev = (payload.legacy_run_id != null ? payload.original_severity : null) ?? obsSev ?? r.seen_severity ?? snapSev ?? r.finding_severity;
       if (oldSev != null && payload.severity != null && oldSev !== payload.severity) changed++;
     }
     const covered = new Set(workers.flatMap((a) => String(a.unit || '').split(',').filter((u) => /^\d+$/.test(u)).map(Number)));

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runner regression: drives scans, auto-triage, calibration and init through every supported agent CLI,
+# Runner regression: drives scans, stage triage, calibration and init through every supported agent CLI,
 # each replaced by test/fake-runners/fake-agent.js (no LLM). Usage: test/runners-e2e.sh [workdir]
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -111,9 +111,8 @@ for r in claude codex agy copilot cursor opencode; do
   n=$(Q "SELECT COUNT(*) FROM submission_tasks WHERE attempts!=2")
   [ "$n" = 0 ] && ok "same-session-plan-review-$r" || bad "same-session-plan-review-$r: $n"
   cp -R "$BUGSCAN_HOME" "$W/triage-$r"
-  BUGSCAN_HOME=$W/triage-$r B auto-triage start --group-size 5 --runner "$r" --model "$(M "$r")" >/dev/null
-  o=$(BUGSCAN_HOME=$W/triage-$r FAKE_INJECT_REJECTION=1 FAKE_EMPTY_FINAL=1 B auto-triage run 2>&1)
-  has "$(BUGSCAN_HOME=$W/triage-$r B auto-triage status)" 'groups: 1 done' && ok "same-session-legacy-triage-$r" || bad "same-session-legacy-triage-$r: $o"
+  o=$(BUGSCAN_HOME=$W/triage-$r FAKE_INJECT_REJECTION=1 FAKE_EMPTY_FINAL=1 B advance --scan 1 --ids 1 --to triage --json 2>&1)
+  has "$o" '"status": "completed"' && ok "same-session-stage-triage-$r" || bad "same-session-stage-triage-$r: $o"
 done
 has "$(grep '^codex ' "$FAKE_LOG" | head -1)" '--sandbox read-only' && ok codex-read-only || bad codex-read-only
 has "$(grep '^claude ' "$FAKE_LOG" | head -1)" '--disallowedTools Edit,Write' && ok claude-read-only || bad claude-read-only
@@ -186,24 +185,21 @@ o=$(B start --profile ef-cl); has "$o" '"effort":"max"' && ok effort-workflow-ne
 B stop --all --close >/dev/null 2>&1
 o=$(B start --profile ef-cx --new); : > "$FAKE_LOG"; B run "$(Q "SELECT MAX(id) FROM scans")" >/dev/null 2>&1
 grep '^codex ' "$FAKE_LOG" | grep -q 'model_reasoning_effort="xhigh"' && ok effort-codex-argv || bad "effort-codex-argv: $(grep '^codex ' "$FAKE_LOG" | head -1)"
-o=$(B auto-triage start --group-size 5 --runner claude --effort low); has "$o" '"effort":"low"' && ok effort-triage-next || bad "effort-triage-next: $o"
-o=$(B auto-triage start --group-size 5 --recheck --runner codex --effort turbo 2>&1); has "$o" 'accepts' && ok effort-triage-bad || bad "effort-triage-bad: $o"
 
-# --- auto-triage through a runner
+# --- stage triage through a runner
 export BUGSCAN_HOME=$W/state-codex
-o=$(B auto-triage start --group-size 1 --runner cursor); has "$o" 'RUN .*auto-triage run 1' && has "$o" '"runner":"cursor"' || bad "at-start: $o"
-o=$(B auto-triage run 2>&1); st=$(B auto-triage status)
-has "$st" 'groups: 1 done' && has "$st" 'real 1' && ok auto-triage-run || bad "auto-triage-run: $o // $st"
+o=$(B advance --scan 1 --ids 1 --to triage --json 2>&1)
+has "$o" '"status": "completed"' && has "$o" '"verdict": "real"' && ok stage-triage-run || bad "stage-triage-run: $o"
 # codex triagers that must search GitHub get a networked sandbox outside the checkout
 : > "$FAKE_LOG"
-o=$(B auto-triage start --recheck --triage all --group-size 5 --runner codex --repo acme/toy --no-preflight 2>&1); o=$(B auto-triage run 2>&1); st=$(B auto-triage status)
+o=$(B advance --scan 1 --ids 1 --to triage --trackers gh:acme/toy --json 2>&1)
 l=$(grep '^codex ' "$FAKE_LOG" | head -1)
-has "$l" 'workspace-write -c sandbox_workspace_write.network_access=true' && has "$l" 'sandbox_workspace_write.writable_roots=\[\]' && has "$l" 'sandbox_workspace_write.exclude_slash_tmp=true' && has "$l" 'sandbox_workspace_write.exclude_tmpdir_env_var=true' && ! has "$l" "-C $W/repo " && has "$st" 'duplicate search in gh:acme/toy: done 1, FAILED 0' && ok codex-triage-network || bad "codex-triage-network: $l // $st"
+has "$l" 'workspace-write -c sandbox_workspace_write.network_access=true' && has "$l" 'sandbox_workspace_write.writable_roots=\[\]' && has "$l" 'sandbox_workspace_write.exclude_slash_tmp=true' && has "$l" 'sandbox_workspace_write.exclude_tmpdir_env_var=true' && ! has "$l" "-C $W/repo " && has "$o" '"status": "done"' && ok codex-triage-network || bad "codex-triage-network: $l // $o"
 
 # A real detached triage cancellation must remove its network workspace before runner exit.
 : > "$FAKE_LOG"
-B auto-triage start --recheck --triage all --group-size 5 --runner codex --repo acme/toy --no-preflight >/dev/null
-o=$(FAKE_SLEEP_MS=20000 B auto-triage run --detach)
+o=$(FAKE_SLEEP_MS=20000 B advance --scan 1 --ids 1 --to triage --trackers gh:acme/toy --rerun --detach --json)
+jid=$(jq -r '.jobs[0].jobId' <<<"$o")
 net_scratch=''
 for i in $(seq 1 50); do
   net_scratch=$(awk '/^codex / { for(i=1;i<=NF;i++) if($i=="-C") { print $(i+1); exit } }' "$FAKE_LOG")
@@ -211,9 +207,9 @@ for i in $(seq 1 50); do
   sleep 0.2
 done
 [ -n "$net_scratch" ] && [ -d "$net_scratch" ] || bad "triage-stop-started: $o"
-o=$(B auto-triage stop --now)
+o=$(B stop --job "$jid" --now --json)
 for i in $(seq 1 50); do [ -n "$net_scratch" ] && [ ! -d "$net_scratch" ] && break; sleep 0.2; done
-[ -n "$net_scratch" ] && [ ! -d "$net_scratch" ] && has "$o" 'killed' && ok triage-stop-cleans-scratch || bad "triage-stop-cleans-scratch: $o $net_scratch"
+[ -n "$net_scratch" ] && [ ! -d "$net_scratch" ] && has "$o" '"status": "stopped"' && ok triage-stop-cleans-scratch || bad "triage-stop-cleans-scratch: $o $net_scratch"
 
 # --- calibration and a mixed-vendor init
 export BUGSCAN_HOME=$W/state-init

@@ -34,7 +34,7 @@ if (process.env.FAKE_PROMPT_DIR) {
 
 function answer() {
   if (prompt.startsWith('Repository operating memo at ')) return JSON.stringify({text:'One scheduled worker',questions:['Any overrides?']});
-  const performance = require('./performance')(prompt);
+  const performance = require('./performance')(prompt, { runner, args });
   if (performance !== null) return performance;
   if (/^PING/.test(prompt)) return 'PONG';
   if (/^BUGSCAN_VERIFICATION /.test(prompt)) return process.env.FAKE_VERIFICATION || JSON.stringify({verdict:'false_positive',note:'Pinned source checked',issue:null});
@@ -94,15 +94,6 @@ function answer() {
         severity_justification:'A normal request writes to released memory.', title: 'write after free in f', detail: 'b freed then written', evidence: 'buf.c:1', confidence: 0.9 }] : [];
     }
     return `Reviewed.\n${JSON.stringify(o)}`;
-  }
-  const arr = prompt.match(/^(\[\{"id":.*\}\])$/m);
-  if (arr) {
-    const tmpl = JSON.parse(arr[1]);
-    // a tracker search is reported as done only when this "agent" was started with network access
-    const net = args.includes('sandbox_workspace_write.network_access=true') || runner !== 'codex';
-    return JSON.stringify(tmpl.map(({ id, issue_search: s }) => ({ id, verdict: 'real', severity: 'medium', type: 'logic', fix_loc: 2, issue: null,
-      issue_search: Object.fromEntries(Object.keys(s || {}).map((t) => [t, net ? { status: 'done', queries: ['q1', 'q2'] } : { status: 'failed', error: 'error connecting to api.github.com' }])),
-      note: `checked #${id}` })));
   }
   return 'I could not understand the task.';
 }

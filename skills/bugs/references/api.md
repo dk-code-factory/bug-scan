@@ -153,7 +153,7 @@ config set cost.approval-threshold-usd N|off --user|--repo [--json]
 config unset cost.approval-threshold-usd --user|--repo [--json]
 ```
 
-Local review lanes and auto-triage stop after `--max-consecutive-failures` (positive integer, default 2).
+Local review lanes stop after `--max-consecutive-failures` (positive integer, default 2).
 Review scans separately stop at `--daybreak-max-pct` (default 30) after the minimum sample.
 Stage jobs use `--max-stage-failures` (default 3 per ten calls). Each flag accepts `off`
 to disable its rule for this invocation or `inherit` to follow repository, user, then default
@@ -207,7 +207,7 @@ No estimator agents run. Estimates report tokens, dollars, range and historical/
 | `report prepare|show|publish` | Prepare drafts, inspect drafts, explicitly publish GitHub drafts (`render`, `drafts`, `file-gh` aliases). Jira publication uses the existing report skill/tools. |
 | `install|uninstall|upgrade|runners|doctor` | Installation, cache migration, runner discovery. Doctor reports runner capabilities. |
 
-Legacy `start`, `continue`, `run`, `perf scan`, `auto-triage`, `query`, `show`, `cost-config`, `init`
+Legacy `start`, `continue`, `run`, `perf scan`, `query`, `show`, `cost-config`, `init`
 and the internal claim/submit endpoints remain available for stored workflows. Ordinary `perf scan`
 also stops at candidates. The explicitly invoked performance strategy experiment retains its frozen
 combined assessment procedure for comparable historical benchmark reports; it is not an ordinary scan.
@@ -217,15 +217,13 @@ Legacy text commands retain their output format. New canonical commands return t
 
 For a first native launch, read the installed `workflows/<entry>.js` and pass its exact contents as
 `Workflow({script: <file contents>, args: <prepared args object>})`. This applies to `scan`, `init`,
-`calibrate`, legacy `auto-triage`, `bugs` and `perf`. Do not pass a plugin-cache path as `scriptPath`:
+`calibrate`, `bugs` and `perf`. Do not pass a plugin-cache path as `scriptPath`:
 the host may reject paths outside its readable project directories. Inline scripts avoid copying
 files into the scanned repository or expanding the session's allowed directories. If the host
 cannot read the installed script or lacks Workflow, use the CLI runner for the persisted job.
 For same-session resume, retain the host-returned `scriptPath`, run ID and original args and pass
 `resumeFromRunId`; do not substitute an installed script path or regenerate args during replay.
 
-Native triage requires a fresh `auto-triage batch RUN --json` descriptor; its persisted owners make
-replay deterministic. The host reads `auto-triage batch-status RUN BATCH_ID` directly after the batch.
 Old NEXT objects and previous batch contracts must be refreshed before launch.
 
 ```json

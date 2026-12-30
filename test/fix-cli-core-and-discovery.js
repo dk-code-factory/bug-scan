@@ -625,37 +625,6 @@ test('#431: uncertain GitHub filing persists pending attempt and blocks duplicat
 });
 
 // ---------------------------------------------------------------------------
-// #432: Rejected auto-triage continue options preserve stopped state & claims
-// ---------------------------------------------------------------------------
-test('#432: rejected auto-triage continue options keep run stopped and preserve claimed groups', (t) => {
-  const f = fixture(t);
-  f.profile();
-  const s1 = f.start();
-  f.drain(s1, [BUG]);
-  const startOut = f.run(['auto-triage', 'start', '--model', 'opus', '--threshold-usd=off']);
-  const runId = Number(startOut.match(/^auto-triage run (\d+)/m)[1]);
-
-  f.run(['auto-triage', 'claim', runId, '--owner', 'worker-1']);
-  f.run(['auto-triage', 'stop', runId]);
-  assert.equal(f.sql('SELECT status FROM triage_runs WHERE id=?', runId)[0].status, 'stopped');
-  assert.equal(f.sql('SELECT state, owner FROM triage_groups WHERE run_id=?', runId)[0].owner, 'worker-1');
-
-  // Invalid concurrency, effort, and threshold-usd with --reclaim must all fail WITHOUT mutating run or group.
-  for (const args of [
-    ['auto-triage', 'continue', runId, '--reclaim', '--concurrency', '0'],
-    ['auto-triage', 'continue', runId, '--reclaim', '--effort', 'bogus-effort'],
-    ['auto-triage', 'continue', runId, '--reclaim', '--threshold-usd=-5'],
-  ]) {
-    const r = f.cmd(args);
-    assert.notEqual(r.status, 0);
-    assert.equal(f.sql('SELECT status FROM triage_runs WHERE id=?', runId)[0].status, 'stopped');
-    const g = f.sql('SELECT state, owner FROM triage_groups WHERE run_id=?', runId)[0];
-    assert.equal(g.state, 'claimed');
-    assert.equal(g.owner, 'worker-1');
-  }
-});
-
-// ---------------------------------------------------------------------------
 // #433: Standalone calibrate resume skips/rejects staged benchmark candidates
 // ---------------------------------------------------------------------------
 test('#433: calibrate run/resume skips staged init candidates implicitly and rejects explicit staged IDs', (t) => {

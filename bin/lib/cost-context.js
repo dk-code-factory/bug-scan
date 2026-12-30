@@ -3,12 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const C = require('./cost');
-const COST_WORKFLOW = require('./cost-workflow');
 const MEMO = require('./memo');
 const { reviewComponents } = require('./performance');
-const SHW_RE = String.raw`(?:'(?:[^']|'\\{1,2}'')*'|\S+)`;
-const NATIVE_SUBMIT_RE = new RegExp(`(?:(?:BUGSCAN|CODESCAN)_HOME=(${SHW_RE}) )?node ${SHW_RE} -C (${SHW_RE}) 'auto-triage' 'validated-submit' (${SHW_RE}) '--owner' (${SHW_RE})`);
-function unshw(t) { return t.startsWith("'") ? t.slice(1, -1).replace(/'\\{1,2}''/g, "'") : t; }
 function create(h) {
   const { db, tx, cfgGet, cfgSet, catBlob, getScan, scanSpec, price, emit } = h;
   function config(operation, flag) {
@@ -78,7 +74,6 @@ function create(h) {
   }
   function parent(ctx, kind) {
     if (ctx.costOperation) return { operation: ctx.costOperation, stage: ctx.costStage || kind };
-    if (ctx.triageRunId) return { operation: `triage-${ctx.triageRunId}`, stage: 'triage' };
     if (ctx.scanId) {
       const s = getScan(ctx.scanId);
       const trial = db().prepare('SELECT benchmark_id,round FROM perf_trials WHERE scan_id=?').get(s.id);
@@ -171,12 +166,6 @@ function create(h) {
         productionLoc: productionLoc ?? scanLoc(id,false,stage === 'discovery',historical),
         scopeLoc: scopeLoc ?? scanLoc(id,false,true,historical), passes };
     }
-    if (operation.startsWith('triage-')) {
-      const r = db().prepare('SELECT * FROM triage_runs WHERE id=?').get(id);
-      const groups = db().prepare('SELECT * FROM triage_groups WHERE run_id=?').all(id).filter((x) => historical || x.state !== 'done');
-      const units = groups.reduce((n,g) => n + JSON.parse(g.ids_json).length,0);
-      return { operation, stage:'triage', units, workload:`${units} findings in ${groups.length} groups`, model:r.model, runner:r.runner, effort:r.effort, protocol:`group-size:${r.group_size}` };
-    }
     if (operation.startsWith('init-') || operation.startsWith('calibration-')) {
       let cals = operation.startsWith('init-') ? db().prepare('SELECT * FROM calibrations WHERE init_id=?').all(id)
         : db().prepare('SELECT * FROM calibrations WHERE id=?').all(id);
@@ -240,7 +229,7 @@ function create(h) {
   function harvest() {
     const d = db();
     const version=JSON.stringify([h.jobDescriptor ? d.prepare("SELECT COUNT(*) n FROM stage_jobs WHERE status='completed'").get().n : 0,d.prepare(`SELECT (SELECT COUNT(*) FROM agent_runs) a,
-      (SELECT COUNT(*) FROM scans WHERE status='done') s,(SELECT COUNT(*) FROM triage_runs WHERE status='done') t,
+      (SELECT COUNT(*) FROM scans WHERE status='done') s,
       (SELECT COUNT(*) FROM calibrations WHERE status='done') c,
       (SELECT COUNT(*) FROM calibrations WHERE status='abandoned') abandoned,
       (SELECT COUNT(*) FROM submission_receipts r JOIN submission_sessions s ON s.id=r.session_id WHERE s.stage='verification') v,
@@ -288,54 +277,6 @@ function create(h) {
         }
         entries.push({desc,rows});
       }
-    }
-    const sessionCols = new Set(d.prepare('PRAGMA table_info(submission_sessions)').all().map((c) => c.name));
-    const hasSessionOwner = sessionCols.has('owner') && sessionCols.has('repository');
-    const agentCols = new Set(d.prepare('PRAGMA table_info(agent_runs)').all().map((c) => c.name));
-    const hasAgentSession = agentCols.has('submission_session_id');
-    for (const r of d.prepare("SELECT * FROM triage_runs WHERE status='done'").all()) {
-      const agentRows = d.prepare('SELECT * FROM agent_runs WHERE triage_run_id=?').all(r.id);
-      const workflowRows = h.workflowTriageRows ? h.workflowTriageRows(r) : [];
-      const rows = [...agentRows, ...workflowRows];
-      if (!rows.length) continue;
-      let missingSessions = 0;
-      const acceptedSessions = hasSessionOwner
-        ? d.prepare(`SELECT DISTINCT s.id, s.repository, s.owner FROM submission_sessions s
-            JOIN submission_receipts rc ON rc.session_id=s.id
-            WHERE s.operation=? AND s.stage='triage'`).all(`triage-${r.id}`)
-        : d.prepare(`SELECT DISTINCT s.id FROM submission_sessions s
-            JOIN submission_receipts rc ON rc.session_id=s.id
-            WHERE s.operation=? AND s.stage='triage'`).all(`triage-${r.id}`);
-      const headlessSessions = new Set(hasAgentSession ? agentRows.map((a) => a.submission_session_id).filter(Boolean) : []);
-      const nativeSessions = acceptedSessions.filter((s) => !headlessSessions.has(s.id));
-      if (nativeSessions.length) {
-        const byId = new Map(nativeSessions.map((s) => [s.id, s]));
-        const byMarker = new Map();
-        for (const s of nativeSessions) {
-          if (s.repository && s.owner) {
-            byMarker.set(COST_WORKFLOW.triageMarker(s.repository, h.stateDir(), s.id, s.owner), s.id);
-          }
-        }
-        const covered = new Set();
-        for (const wr of workflowRows) {
-          if (wr.session_id && byId.has(wr.session_id)) { covered.add(wr.session_id); continue; }
-          if (!wr.path) continue;
-          const task = COST_WORKFLOW.task(wr.path);
-          const marker = COST_WORKFLOW.readTriageMarker(task);
-          if (marker && byMarker.size) {
-            const sid = byMarker.get(marker);
-            if (sid) covered.add(sid);
-            continue;
-          }
-          const m = task.match(NATIVE_SUBMIT_RE);
-          if (m) {
-            const sid = unshw(m[3]), owner = unshw(m[4]);
-            if (byId.has(sid) && (!hasSessionOwner || byId.get(sid).owner === owner)) covered.add(sid);
-          }
-        }
-        missingSessions = nativeSessions.length - covered.size;
-      }
-      entries.push({ desc:descriptor(`triage-${r.id}`,'triage',true), rows, missingSessions });
     }
     for (const [operation,job] of jobs) {
       const id=Number(operation.match(/^perf-benchmark-(\d+)/)?.[1] || operation.split('-').at(-1));
