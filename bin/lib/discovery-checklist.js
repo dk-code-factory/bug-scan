@@ -3,14 +3,7 @@
 const duplicates = require('./discovery-duplicates');
 const {challenge, assess, validateWording, rank} = require('./triage-checklist');
 
-const instructions = [
-  'Include severity_justification for every bug, explaining the trigger, impact and limits.',
-  'Use neutral titles and describe only supported impact. Submit initially without reassessment.',
-  'On reassessment_required, revisit each listed candidate and resubmit only unresolved files.',
-  'Keep each file’s complete array in order with the original title, detail and line.',
-  'Answer duplicate_checks when present, even for Low severity.',
-  'Use revised_title and revised_detail for changes. A checklist request does not consume an attempt.',
-].join(' ');
+const instructions = 'Include severity_justification for every bug (trigger, impact, limits) with neutral titles. Submit without reassessment first. On reassessment_required, resubmit only unresolved files keeping each file\'s array order and original title/detail/line (put wording changes in revised_title/revised_detail), answering checklist and duplicate_checks if present. Checklist requests do not consume an attempt.';
 
 function migrate(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS discovery_checks(
@@ -52,8 +45,8 @@ function review(db, chunk, key, rows, raw, enabled, fail) {
       request=true;
     }
     if (original.requested!=='low') {
-      const {severity,checklist}=challenge(key,original.requested);
-      checks.push({index:i,title:row.title,severity,checklist});
+      const {severity,checklist,checklist_ids}=challenge(key,original.requested);
+      checks.push({index:i,title:row.title,severity,checklist,checklist_ids});
       if (!saved || raw[i].reassessment===undefined) request=true;
     }
   }

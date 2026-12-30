@@ -7,7 +7,7 @@ const findings=(keys)=>({type:'object',properties:Object.fromEntries(keys.map((k
 const triage=object({verdict:{enum:['real','false_positive','wontfix','unsure']},severity:string,severity_justification:string,type:string,fix_loc:{type:['integer','null']},note:string,evidence,issue_search:{type:'object'},issues:array({type:'object'})});
 triage.properties.revised_title=string;
 triage.properties.revised_detail=string;
-triage.properties.reassessment=array(object({question:string,answer:{enum:['yes','no']},explanation:string},['question','answer']));
+triage.properties.reassessment=array(object({id:string,question:string,answer:{enum:['yes','no']},explanation:string},['answer']));
 const discoveryBugs=array(object({title:string,detail:string,line:integer,end_line:integer,
   severity:{enum:['low','medium','high','critical']},severity_justification:string,category:string,
   evidence:{},confidence:{type:'number'},reassessment:triage.properties.reassessment,
