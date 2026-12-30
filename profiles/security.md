@@ -1,10 +1,8 @@
-Security review. Report only exploitable or likely-exploitable issues with a concrete path from
-untrusted input (network, files, CLI args, env, IPC, user data) to the defect:
-- injection of any kind (SQL/CQL, shell, path traversal, format strings, template, header/log injection)
-- authentication/authorization gaps, privilege checks skipped on some path, TOCTOU on permissions
-- memory corruption reachable from input: buffer overflows, integer overflow in size calculations,
-  trusting length fields, use-after-free reachable from a request
-- unsafe deserialization, unbounded allocations / recursion driven by input (resource exhaustion)
-- secrets in code, weak crypto use, missing TLS verification, predictable randomness for security
-Severity: critical = remote, no auth; high = remote with auth or local privilege gain; medium/low otherwise.
-Skip hardening suggestions without a concrete attack path.
+Security review. Report only exploitable or likely-exploitable defects with a concrete path from untrusted input (network, files, CLI, env, IPC, user data):
+- Injection (SQL/CQL, shell, path traversal, format string, template, header/log)
+- Authn/authz gaps, skipped privilege checks, permission TOCTOU
+- Reachable memory corruption: buffer/integer overflows in size math, trusted length fields, UAF
+- Unsafe deserialization, input-driven unbounded allocation/recursion (DoS)
+- Hardcoded secrets, weak crypto, disabled TLS verification, predictable security RNG
+Severity: critical = remote unauthenticated; high = remote authenticated or local privilege gain; medium/low otherwise.
+Skip hardening advice without a concrete attack path.
