@@ -7432,15 +7432,12 @@ function buildIngestionVariantPrompt(file, mode, commit, { chunk = null, targetP
   if (mode === 'func-chunks-with-tools' && chunk) {
     const p = targetPath || materializePinnedFile(file, commit);
     const numbered = chunk.lines.map((l, i) => `${chunk.start + i}: ${l}`).join('\n');
-    parts.push(`Target file: ${p} (focus on lines ${chunk.start}-${chunk.end} of ${allLines.length})`);
-    parts.push(
-      `Lines ${chunk.start}-${chunk.end} of the target file are already provided below (line numbers are real 1-based file lines) — do NOT re-read lines ${chunk.start}-${chunk.end}. Focus your review and reported findings on lines ${chunk.start}-${chunk.end}. You may use read-only tools to inspect other parts of this file (outside lines ${chunk.start}-${chunk.end}) or external files (headers, callers, definitions) to verify bugs in lines ${chunk.start}-${chunk.end}.`
-    );
+    parts.push(`Target file: ${p} (focus on lines ${chunk.start}-${chunk.end} of ${allLines.length}). 1-based line numbers shown below; do not re-read these lines; use read-only tools only for other parts of this file or external files (headers, callers, definitions).`);
     if (isSplitChunk) parts.push(INGESTION.chunkSplitInstruction({ startMidFunc: !!chunk.startMidFunc, endMidFunc: !!chunk.endMidFunc }));
     parts.push(`=== ${file.path} (lines ${chunk.start}-${chunk.end} of ${allLines.length}) ===\n${numbered}`);
   } else if (mode === 'func-chunks-no-tools' && chunk) {
     const numbered = chunk.lines.map((l, i) => `${chunk.start + i}: ${l}`).join('\n');
-    parts.push('Analyze only the code below (line numbers are real 1-based file lines).');
+    parts.push('Analyze only the code below (1-based line numbers).');
     if (isSplitChunk) parts.push(INGESTION.chunkSplitInstruction({ startMidFunc: !!chunk.startMidFunc, endMidFunc: !!chunk.endMidFunc }));
     parts.push(`=== CODE (lines ${chunk.start}-${chunk.end} of ${allLines.length}) ===\n${numbered}`);
   } else if (mode === 'inline-isolated') {
@@ -7451,8 +7448,7 @@ function buildIngestionVariantPrompt(file, mode, commit, { chunk = null, targetP
     // inline-with-tools
     const p = targetPath || materializePinnedFile(file, commit);
     const numbered = allLines.map((l, i) => `${i + 1}: ${l}`).join('\n');
-    parts.push(`Target file: ${p}`);
-    parts.push('The complete target file is already provided below — do NOT re-read, cat, head, tail, or sed it. Use read-only tools ONLY to inspect external files (headers, callers, definitions).');
+    parts.push(`Target file: ${p} (complete file shown below — do not re-read it; use read-only tools only for external headers, callers, or definitions).`);
     parts.push(`=== ${file.path} ===\n${numbered}`);
   }
   parts.push(INGESTION.BENCHMARK_REPORT_PROMPT);
