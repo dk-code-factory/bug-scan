@@ -1556,8 +1556,10 @@ if(!fs.existsSync(${JSON.stringify(marker)})){
   const result=await c.request('tools/call',{name:'submit_result',arguments:{result:{[first[0]]:[{line:1,severity:'low',severity_justification:'Isolated failure.',type:'logic',category:'fixture',title:'Accepted once',detail:'source checked'}],[first[1]]:null}}});
   assert.equal(result.structuredContent.outcomes[0].accepted,true);process.exitCode=8;
 }else{
-  const m=prompt.match(/^(?:Reply with exactly one JSON object[^\\n]*\\n(.+)|Submit via submit_result\\(\\{result: (\\{.*\\})\\}\\)[^\\n]*)$/m);
-  assert.deepEqual(keys,[remaining]);assert.deepEqual(Object.keys(JSON.parse((m[1]||m[2]).replace(/\\[ \\]/g,'[]'))),[remaining]);
+  const m=prompt.match(/^(?:Reply with exactly one JSON object[^\\n]*\\n(.+)|Submit via submit_result\\(\\{result: (\\{.*\\}|\\[.*\\])\\}\\)[^\\n]*)$/m);
+  const parsed=JSON.parse((m[1]||m[2]).replace(/\\[ \\]/g,'[]'));
+  const promptKeys=Array.isArray(parsed)?parsed.map(e=>e.taskId):Object.keys(parsed);
+  assert.deepEqual(keys,[remaining]);assert.deepEqual(promptKeys,[remaining]);
   const result=await c.request('tools/call',{name:'submit_result',arguments:{result:{[remaining]:[]}}});assert.equal(result.structuredContent.accepted,true);
 }
 }finally{c.close();}})().catch(e=>{console.error(e);process.exitCode=1});\n`,{mode:0o755});
