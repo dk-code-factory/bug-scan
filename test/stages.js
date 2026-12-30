@@ -1480,6 +1480,13 @@ test('verification outcomes validate assigned issue identity and record atomical
   assert.equal(f.sql('SELECT COUNT(*) n FROM verification_outcomes')[0].n,1);assert.equal(f.sql('SELECT COUNT(*) n FROM filings')[0].n,1);
   assert.equal(f.sql('SELECT triage FROM findings WHERE id=?',id)[0].triage,'confirmed');
   assert.notEqual(f.cmd(args.map((x)=>x==='acme/toy'?'other/repo':x)).status,0);
+  // Direct CLI flags work without crafting a JSON file, and omitting issue defaults to null.
+  const cliRes=JSON.parse(f.run(['verification-submit',ids[1],'--repo','acme/toy','--base',base,'--operation','verification-cli-flags','--verdict','false_positive','--note','Guarded by caller']));
+  assert.equal(cliRes.accepted,true);
+  assert.equal(f.sql('SELECT triage FROM findings WHERE id=?',ids[1])[0].triage,'false_positive');
+  const linkedRes=JSON.parse(f.run(['verification-submit',ids[2],'--repo','acme/toy','--base',base,'--operation','verification-cli-linked','--verdict','confirmed','--note','Matches existing','--issue-number','9']));
+  assert.equal(linkedRes.accepted,true);
+  assert.equal(f.sql('SELECT key,url,kind FROM filings WHERE finding_id=?',ids[2])[0].url,'https://github.com/acme/toy/issues/9');
 });
 test('native batch recovery trusts stored receipts when an agent falsely claims submission',async t=>{
   const {f,id,ids}=candidates(t,'bugs','claude');
