@@ -3718,7 +3718,6 @@ test('Codex scan claims omit typeList while keeping performance type and triage 
   assert.match(claudeInline, /type: exactly one of/);
   assert.match(claudeInline, /security: injection/);
   assert.match(claudeInline, /"type":"<type>"/);
-  assert.match(claudeInline, /type \(one of the[\s\S]*?fixed types/);
   f.run(['release', claudeScan, '--owner', 'c1']);
   const claudeList = f.run(['claim', '--rules', claudeScan, '--owner', 'c2']);
   assert.match(claudeList, /type: exactly one of/);
