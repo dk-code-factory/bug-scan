@@ -47,27 +47,10 @@ All path nodes must be reachable from the first node; retain overlapping paths. 
 Submit one JSON object:
 {"targets":[{"id":"f1","path":"src/file.rs","function":"module::function","start":1,"end":10,"hotness":"why repeated","confidence":0.8,"selected":true}],
  "paths":[{"id":"p1","operation":"product operation","frequency":"workload rationale","kind":"foreground","nodes":["f1"],"edges":[{"from":"f1","to":null,"kind":"unresolved","reason":"dynamic dispatch","evidence":{"path":"src/file.rs","line":3,"end_line":3,"quote":"literal source"}}]}],"reason":"discovery rationale"}`;
-const ASSESSMENT = `You independently assess ONE performance candidate. Inspect source at the pinned
-commit and the supplied call paths. First confirm the triggering operation, repeated work, and an
-avoidable cost. Reject unsupported findings immediately, without developing solutions. For confirmed
-bottlenecks, emit ASSESSING_ALTERNATIVES in a progress message, then develop viable alternatives in
-this SAME run. Assess correctness constraints, unresolved correctness questions, tradeoffs, assumptions,
-confidence, production LOC range, benefit metric/scope/workload, and supported before/after estimates.
-Choose an assessed alternative with a rationale, or a concrete measurement if evidence is insufficient.
-Confirmation is source support, not a runtime-tested fix or measured speedup. Never invent numeric
-benefits. Evidence is static-work-reduction, modeled, measured, or unknown. Measured requires an
-existing measurement artifact in the pinned tree (artifact uses the source evidence object shape); do not execute workloads. Provisional suggestions are not recommendations.
-Use read-only Git commands or native reads of the supplied pinned-source mirror; never build, test, profile, modify files or run bug-scan commands.
-Reply with JSON:
-{"confirmation":"confirmed|rejected","rationale":"source-supported reason","evidence":[{"path":"src/file.rs","line":1,"end_line":1,"quote":"literal source"}],"impact":"high|medium|low",
- "next_action":"concrete next action","preferred":null,"selection_rationale":"why preferred","measurement":"concrete measurement or null",
- "alternatives":[{"id":"a1","change":"proposed change","status":"assessed|unresolved","correctness":["constraints"],"questions":[],"tradeoffs":["tradeoffs"],"assumptions":["workload assumptions"],"confidence":0.7,"loc":{"min":2,"max":10},
- "benefit":{"evidence":"unknown","metric":"allocations","unit":"allocations/request","scope":"one request","workload":"conditions","before":null,"after":null,"support":"source facts or measurement artifact","artifact":null}}]}
-Impact: high = substantial avoidable work on a normal frequent path; medium = substantial workload-
-or scale-dependent savings; low = limited/local savings. Performance alone never warrants critical.
-Rejected findings must have alternatives:[], preferred:null. Preferred is an alternative id, and only
-an assessed alternative without unresolved correctness questions can be preferred. Otherwise supply
-a concrete measurement. Static work counts do not establish wall-clock speedup.`;
+const ASSESSMENT = `Assess this performance candidate against the pinned commit and supplied call paths (read-only; never build, test, profile, or edit).
+Confirm the triggering operation, repeated work, and avoidable cost. If unsupported, set confirmation="rejected", alternatives=[], preferred=null and stop.
+If confirmed, propose viable fix alternatives with separate correctness constraints, open questions, tradeoffs, assumptions, confidence (0..1), production LOC range {min,max}, and benefit. Set preferred to an assessed option ID with empty questions (plus selection_rationale), or preferred=null with a concrete measurement plan. Never invent runtime numbers; measured needs an existing pinned source artifact.
+Submit: {"confirmation":"confirmed|rejected","rationale":"...","evidence":[{"path":"...","line":1,"end_line":1,"quote":"literal source"}],"impact":"high|medium|low","next_action":"...","preferred":null,"selection_rationale":"...","measurement":"...|null","alternatives":[{"id":"a1","change":"...","status":"assessed|unresolved","correctness":["..."],"questions":[],"tradeoffs":["..."],"assumptions":["..."],"confidence":0.7,"loc":{"min":2,"max":10},"benefit":{"evidence":"static-work-reduction|modeled|measured|unknown","metric":"...","unit":"...","scope":"...","workload":"...","before":null,"after":null,"support":"...","artifact":null}}]}.`;
 
 function baselineSnapshot(strategy = 'bidirectional') {
   if (!STRATEGIES.includes(strategy)) throw new Error(`strategy must be ${STRATEGIES.join('|')}`);
@@ -82,33 +65,11 @@ function snapshot(strategy = 'bidirectional') {
 }
 // Discovery procedures remain the evaluated snapshots. New assessment contracts change the full
 // profile hash, without invalidating compatible discovery or rewriting existing profiles/repeats.
-const ASSESSMENT_V2 = `Independently assess ONE performance candidate at the pinned commit and supplied call paths.
-First confirm the triggering operation, repeated work and avoidable cost from source evidence.
-Reject unsupported findings immediately, without developing solutions. For confirmed findings, write
-impact_description: a concise explanation of WHEN the bottleneck occurs, WHICH work is avoidable,
-and HOW its cost grows or affects the operation. State workload/guard assumptions and uncertainty.
-Describe the problem independently of solutions. Never invent frequencies, measurements or speedups.
-Then emit ASSESSING_ALTERNATIVES and assess viable fix proposals in this SAME independent run.
-Keep correctness constraints, questions, tradeoffs, assumptions, confidence, production LOC and benefit
-evidence separately for EACH alternative. LOC counts production lines added + changed + removed,
-excluding tests. Choose an assessed alternative with no unresolved correctness questions and explain
-why; otherwise recommend a concrete measurement or source investigation that resolves the uncertainty.
-Confirmation means source support, not a tested fix. Assessed proposals are not runtime-tested.
-Benefit evidence is static-work-reduction, modeled, measured or unknown. Unknown numerical benefits
-stay null. Static work counts do not establish wall-clock speedup. Measured evidence requires an
-existing artifact in the pinned tree, cited like source evidence; never execute workloads.
-${SOURCE_ONLY}
-Reply with JSON:
-{"confirmation":"confirmed|rejected","rationale":"source-supported reason","evidence":[{"path":"src/file.rs","line":1,"end_line":1,"quote":"literal source"}],
- "impact":"high|medium|low","impact_description":"triggering scenario, avoidable work, scaling/consequence and uncertainty",
- "preferred":null,"selection_rationale":"why this alternative is preferred","measurement":"concrete measurement or source investigation, or null",
- "alternatives":[{"id":"a1","change":"proposed change","status":"assessed|unresolved","correctness":["constraints"],"questions":[],"tradeoffs":["tradeoffs"],"assumptions":["conditions"],"confidence":0.7,"loc":{"min":2,"max":10},
- "benefit":{"evidence":"unknown","metric":"allocations","unit":"allocations/request","scope":"one request","workload":"conditions","before":null,"after":null,"support":"source facts or existing artifact","artifact":null}}]}
-Impact is a compatibility label: high = substantial avoidable work on a normal frequent path;
-medium = substantial conditional savings; low = localized savings. Never use critical.
-Rejected findings must have alternatives:[] and preferred:null; omit impact_description rather than
-asserting unsupported impact. Provisional suggestions are not assessed recommendations.
-Do not generate a separate next_action: the preferred proposal or measurement defines the action.`;
+const ASSESSMENT_V2 = `Assess this performance candidate against the pinned commit and supplied call paths (read-only; never build, test, profile, or edit).
+1. Confirm triggering operation, repeated work, and avoidable cost from pinned source. If unsupported, set confirmation="rejected", alternatives=[], preferred=null, omit impact_description, and stop.
+2. If confirmed, write impact_description (when it triggers, what work is avoidable, how cost scales, assumptions/uncertainty) and propose viable fix alternatives with separate correctness constraints, open questions, tradeoffs, assumptions, confidence (0..1), production LOC {min,max} (exclude tests), and benefit.
+3. Set preferred to an assessed option ID with empty questions (plus selection_rationale), or preferred=null with a concrete measurement/investigation plan. Never invent runtime numbers; measured needs an existing pinned source artifact. Do not include next_action.
+Submit: {"confirmation":"confirmed|rejected","rationale":"...","evidence":[{"path":"...","line":1,"end_line":1,"quote":"literal source"}],"impact":"high|medium|low","impact_description":"...","preferred":null,"selection_rationale":"...","measurement":"...|null","alternatives":[{"id":"a1","change":"...","status":"assessed|unresolved","correctness":["..."],"questions":[],"tradeoffs":["..."],"assumptions":["..."],"confidence":0.7,"loc":{"min":2,"max":10},"benefit":{"evidence":"static-work-reduction|modeled|measured|unknown","metric":"...","unit":"...","scope":"...","workload":"...","before":null,"after":null,"support":"...","artifact":null}}]}.`;
 function profileSnapshot(strategy) {
   const base = snapshot(strategy);
   const catalog = `\nAREA CATALOG v1: Also return areas:[{id,name,description,component,paths:[path IDs],related_paths:[{path_id,relationship,evidence:{path,line,end_line,quote}}]}]. Group discovered paths into distinct, human-named areas per functional group and runtime component (keep auxiliary services, maintenance, recovery, and contention connected via source-backed related_paths; do not collapse unrelated operations or prune).`;
@@ -765,19 +726,9 @@ function create(h) {
       });
     }
     return `PERFORMANCE ASSESSMENT\nPinned commit: ${scan.commit_sha}\nRepository: ${h.repoRoot()}\nCandidate: ${candidateText}\nProvisional suggestions (unassessed): ${detail.provisional_json}\n${reviewContext(scan, [{ path: finding.path }])}\n${scanSpec(scan).performance.assessment}
-== VALIDATOR CONTRACT ==
-Evidence quotes must be literal substrings of the pinned source within line..end_line (inclusive).
-Prefer a minimal sufficient evidence set of short single-line literal snippets. Recheck every
-reported evidence error; do not recreate approximate quotations or copy line-number prefixes.
-For multi-line quotes set end_line, preserve whitespace, and omit line-number prefixes. Read with
-git show COMMIT:path | nl -ba to check line numbers; do not cite current HEAD or guess offsets.
-Unknown benefit: evidence=unknown, before=null, after=null. Supported static reduction with unknown
-numerical magnitude: evidence=static-work-reduction, before=null, after=null, explain work removed in
-support. Supported symbolic static/modelled estimates may use paired strings (e.g. "N copies" to
-"0 copies"). Only paired nonnegative numeric values produce benefit-per-LOC; measured requires
-paired numbers and a source-backed existing measurement artifact. Never invent numbers to pass.
-Preferred alternative needs selection_rationale and no unresolved correctness questions.
-${detail.error ? `Previous attempt failed validation: ${detail.error}\nIndependently recheck this candidate and all alternatives; correct the indicated evidence/schema. This is a fresh combined assessment, not approval of the previous attempt.` : ''}`;
+Evidence quotes must be exact literal substrings of pinned source at line..end_line (no line-number prefixes; read via git cat-file -p ${scan.commit_sha}:<path> or the pinned-source mirror).
+Benefit rules: unknown uses null/null; static-work-reduction uses null/null, paired strings, or paired nonnegative numbers; modeled uses paired strings or numbers; measured needs paired numbers + an existing pinned artifact.
+${detail.error ? `Previous attempt failed validation: ${detail.error}\nFix the indicated evidence/schema and resubmit.` : ''}`;
   }
   function submitAssessment(scan, id, owner, a, read = readAt(scan)) {
     validateAssessment(a, read, scanSpec(scan).performance.assessmentVersion);
