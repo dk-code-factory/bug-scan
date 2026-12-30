@@ -718,6 +718,9 @@ test('#458: apply-plan reports PlanError validation errors instead of TypeError 
     assert.notEqual(r.status, 0, `expected failure for ${JSON.stringify(plan)}`);
     assert.doesNotMatch(r.stderr, /TypeError|Cannot read properties|is not a function|is not iterable/);
   }
+  // Plain glob strings are accepted in include/exclude alongside {glob, reason} objects.
+  const plainOk = f.cmd(['apply-plan', scan], { exclude: ['src/'] });
+  assert.equal(plainOk.status, 0, plainOk.stderr);
   // No internal_error diagnostics should have been recorded for validation errors!
   assert.equal(f.sql("SELECT COUNT(*) n FROM diagnostic_events WHERE code='internal_error'")[0].n, 0);
 });

@@ -368,7 +368,7 @@ function pathMatcher(spec) {
 const BOOL_FLAGS = new Set(['fallback', 'reclaim', 'close', 'no-dismissed', 'all-versions', 'retired', 'include-tests', 'force', 'no-plan', 'replan', 'now', 'all',
   'partial', 'latest', 'stale', 'no-stale', 'reported', 'unreported', 'primary-only', 'new',
   'ambiguous', 'dry-run', 'json', 'help', 'include-reported', 'include-stale', 'gone', 'include-gone', 'reset-scope', 'inline', 'rules', 'recheck',
-  'all-ready', 'rerun', 'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'full', 'uninstall', 'user', 'auto', 'list-other', 'matrix', 'allow-unsearched', 'reassess', 'no-preflight', 'require-ingestion', 'verify', 'no-verify']);
+  'all-ready', 'rerun', 'reaudit', 'prepare', 'discovery-only', 'detach', 'reply', 'tool', 'full', 'uninstall', 'user', 'auto', 'list-other', 'matrix', 'allow-unsearched', 'reassess', 'no-preflight', 'require-ingestion', 'verify', 'no-verify']);
 const MULTI_FLAGS = new Set(['include', 'exclude', 'only', 'force-path', 'path', 'severity',
   'category', 'triage', 'confirmation', 'sort', 'label', 'jira', 'files', 'modes']);
 
@@ -2109,30 +2109,18 @@ function cmdSetRun(a) {
 
 // ------------------------------------------------------------------ planning
 
-const PLAN_INSTRUCTIONS = (scanId, reply) => `
-Decide which tracked files belong in the product-code scope and how to group them into
-structural units. Use ONLY the directory digest above plus, if needed, top-level
-manifests/build files (README*, CMakeLists.txt, configure.py, meson.build, go.mod, Cargo.toml,
-package.json, pyproject.toml, setup.py, Makefile) and directory listings (\`git ls-files <dir>\`).
-Do NOT open source files.
+const PLAN_INSTRUCTIONS = (scanId, mode) => `
+Fix any scope mistakes in the digest above and group tracked product files into logical units.
+Inspect top-level manifests/build files or \`git ls-files <dir>\` only if needed — never read source files.
 
-${reply ? 'Reply with exactly one JSON object with this shape:'
-  : `Write a JSON file with this shape and run \`${cliPrefix()} apply-plan ${scanId} --file <that file>\`:`}
-{
-  "include": [{"glob": "scripts/**/*.lua", "reason": "product scripts"}],
-  "exclude": [{"glob": "tools/gen/", "reason": "generated"}],
-  "units": [{"name": "core", "globs": ["src/core/", "lib/**"], "priority": 10}],
-  "groups": [["src/foo/a.hh", "src/foo/a.cc", "src/foo/a_impl.hh"]]
-}
-- include/exclude: only corrections to the heuristic classification (excluded reasons are shown in
-  the digest). Exclude generated, vendored, examples, benchmarks, dead/legacy code, test helpers.
-- units: logical subsystems or components; every in-scope file should land in one (first match
-  wins; unmatched files keep a default unit by top-level dir). priority: higher = ordered first
-  (core runtime and primary components first).
-- groups: optional sets of files that belong together in the same batch (beyond same-dir
-  same-stem pairing, which is automatic).
-Globs: gitignore-like ('dir/' = everything under dir, '**' any depth, no '/' = any depth).
-Every glob must match at least one tracked file.${reply ? '' : ' If apply-plan rejects the plan, fix and rerun.'}
+${mode === 'tool' ? 'Submit one JSON object via submit_result:'
+  : mode ? 'Reply with one JSON object:'
+  : `Write a JSON file and run \`${cliPrefix()} apply-plan ${scanId} --file <that file>\`:`}
+{"include":["scripts/**/*.lua"],"exclude":["tools/gen/"],"units":[{"name":"core","globs":["src/core/"],"priority":10}],"groups":[["src/a.hh","src/a.cc"]]}
+- include/exclude: only corrections to the digest (exclude generated, vendored, examples, benchmarks, dead code, test helpers). Plain glob strings or {"glob","reason"} objects both work.
+- units: logical subsystems (first match wins; higher priority runs first; unmatched files default to top-level dir).
+- groups: optional files to review together (same-dir same-stem pairing is automatic).
+- Every glob is gitignore-style and must match at least one tracked file.${mode ? '' : ' If apply-plan rejects it, fix and rerun.'}
 `;
 
 function cmdPlanContext(a) {
@@ -2143,7 +2131,7 @@ function cmdPlanContext(a) {
   out('== DIRECTORY DIGEST (code = files currently classified as code) ==');
   out(tree);
   out('== INSTRUCTIONS ==');
-  out(PLAN_INSTRUCTIONS(scan.id, a.f.reply));
+  out(PLAN_INSTRUCTIONS(scan.id, a.f.tool ? 'tool' : a.f.reply));
 }
 
 function applyPlan(scan, plan) {
@@ -2165,11 +2153,13 @@ function applyPlan(scan, plan) {
     return m;
   };
   const incs = (plan.include || []).map((x, i) => {
-    if (!isPlainObj(x)) throw new PlanError(`plan.include[${i}] must be an object`);
+    if (typeof x === 'string') return { m: check(x, `plan.include[${i}]`), reason: null };
+    if (!isPlainObj(x)) throw new PlanError(`plan.include[${i}] must be a glob string or object`);
     return { m: check(x.glob, `plan.include[${i}].glob`), reason: x.reason };
   });
   const excs = (plan.exclude || []).map((x, i) => {
-    if (!isPlainObj(x)) throw new PlanError(`plan.exclude[${i}] must be an object`);
+    if (typeof x === 'string') return { m: check(x, `plan.exclude[${i}]`), reason: null };
+    if (!isPlainObj(x)) throw new PlanError(`plan.exclude[${i}] must be a glob string or object`);
     return { m: check(x.glob, `plan.exclude[${i}].glob`), reason: x.reason };
   });
   const units = (plan.units || []).map((u, i) => {
@@ -6249,8 +6239,10 @@ async function agentCall({ ctx, prompt, kind, unit, full = false, submission = n
   const sourceOnly = ctx.sourceOnly || ['review', 'plan', 'discovery', 'discovery-fix', 'assessment', 'path-audit', 'fix'].includes(kind);
   if (sourceOnly) {
     if (full) return { ok: false, error: 'source-only workers cannot use full execution permissions' };
-    const firstLine = prompt.indexOf('\n');
-    prompt = firstLine < 0 ? `${prompt}\n${PERF.SOURCE_ONLY}` : `${prompt.slice(0, firstLine)}\n${PERF.SOURCE_ONLY}${prompt.slice(firstLine)}`;
+    if (!prompt.includes(PERF.SOURCE_ONLY)) {
+      const firstLine = prompt.indexOf('\n');
+      prompt = firstLine < 0 ? `${prompt}\n${PERF.SOURCE_ONLY}` : `${prompt.slice(0, firstLine)}\n${PERF.SOURCE_ONLY}${prompt.slice(firstLine)}`;
+    }
   }
   let submissionSession=null;
   let pid = null;
@@ -6268,12 +6260,14 @@ async function agentCall({ ctx, prompt, kind, unit, full = false, submission = n
         owner:submission.owner || `${runnerTask()}:${kind}:${unit ?? 'task'}:${crypto.randomUUID()}`,stage:submission.stage || kind},submission.tasks,submission.progress,submission.format),endpoint,progress:!!submission.progress};
       if(submission.cacheKey) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(submissionSession.id,'analysis-cache',JSON.stringify({cacheKey:submission.cacheKey}));
       if(submission.descriptor) db().prepare('INSERT INTO submission_descriptors VALUES(?,?,?)').run(submissionSession.id,submission.descriptor.kind,JSON.stringify(submission.descriptor.details));
-      prompt+=`\n== REQUIRED SUBMISSION TRANSPORT (overrides final-answer and text-marker instructions) ==
-Use the bug_scan_submission MCP tools. Submit the result payload with submit_result({result: ...}).
-${submission.format==='map' ? (submissions.usesMapObject(submission.format,submission.tasks.map((t)=>String(t.id))) ? 'Submit an object keyed by assigned file paths, each value an array of findings.' : 'Submit an array of {taskId,result} where each taskId is an assigned file key and result is its array of findings.') : submission.format==='id-array' ? 'Submit an array of finding results, each with its assigned integer id.' : submission.tasks.length>1 ? 'Submit an array of {taskId,result}.' : 'Submit the task payload directly.'} Assigned taskIds: ${JSON.stringify(submission.tasks.map((t)=>String(t.id)))}.
-If rejected, read the per-task diagnostic, recheck the source as needed and correct only unresolved members in this SAME session. You have three attempts per unresolved task. Accepted siblings must be preserved. submission_status reports authoritative completion.
-${submission.progress ? 'Call report_progress({phase:"alternatives"}) when beginning alternatives. Text markers have no effect.' : ''}
-Do not finish until accepted or attempts are exhausted. If required tools fail to initialize, stop with that error. Your final prose does not submit or complete work.`;
+      const taskIds = submission.tasks.map((t)=>String(t.id));
+      const shape = submission.format==='map'
+        ? (submissions.usesMapObject(submission.format,taskIds) ? 'Submit an object keyed by assigned file paths (each value an array of findings).' : 'Submit an array of {taskId,result} where each taskId is an assigned file key.')
+        : submission.format==='id-array' ? 'Submit an array of finding results, each with its assigned integer id.'
+        : submission.tasks.length>1 ? 'Submit an array of {taskId,result}.' : 'Submit the payload directly.';
+      prompt+=`\n== REQUIRED SUBMISSION TRANSPORT ==
+Use bug_scan_submission submit_result({result: ...}). ${shape} Assigned taskIds: ${JSON.stringify(taskIds)}.
+${submission.tasks.length>1 ? 'If any task is rejected, fix and resubmit only unresolved tasks (up to 3 attempts each; keep accepted siblings). ' : 'If rejected, fix the error and resubmit (up to 3 attempts). '}${submission.progress ? 'Call report_progress({phase:"alternatives"}) when starting alternatives. ' : ''}Stop once accepted; final prose is ignored.`;
     }
     const admissionError = () => {
       const workerScan = sourceOnly && ctx.scanId ? getScan(ctx.scanId) : null;
@@ -6542,7 +6536,7 @@ async function reviewLanes(scanId, ctx, lanes, flags) {
 }
 
 async function runPlanner(scan, ctx) {
-  const pc = self(['plan-context', '--reply', String(scan.id)]);
+  const pc = self(['plan-context', '--tool', String(scan.id)]);
   if (!pc.ok) { log(`plan-context failed: ${pc.err}`); return null; }
   const base = `${pc.out}\n== YOUR TASK ==\n${readPrompt('planner.md')}`;
   const r=await agentCall({ctx:{...ctx,scanId:scan.id},prompt:base,kind:'plan',submission:{tasks:[{id:`plan-${scan.id}`,schema:SCHEMAS.plan,

@@ -3632,7 +3632,7 @@ test('plan-context --reply omits apply-plan CLI command for headless planners', 
   const headless = f.run(['plan-context', '--reply', scan]);
   assert.match(interactive, /apply-plan/);
   assert.doesNotMatch(headless, /apply-plan|BUGSCAN_HOME|bug-scan\.js/);
-  assert.match(headless, /Reply with exactly one JSON object with this shape:/);
+  assert.match(headless, /Reply with one JSON object:/);
 });
 
 test('owned repo globs match GitHub origins only and restore standard Codex claims', (t) => {
