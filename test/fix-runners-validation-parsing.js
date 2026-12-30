@@ -49,6 +49,17 @@ test('#518 claude.argv preserves tool-stripping flags when noTools is combined w
   assert.ok(cArgs.includes('--strict-mcp-config'));
   assert.ok(cArgs.includes('--disable-slash-commands'));
   assert.ok(cArgs.includes('--allowedTools'));
+
+  const roArgs = RN.RUNNERS.claude.argv({ prompt: 'p', extra: [] });
+  assert.equal(roArgs[roArgs.indexOf('--tools') + 1], 'Read,Grep,Glob,Bash');
+  assert.ok(roArgs.includes('--strict-mcp-config'));
+  assert.ok(roArgs.includes('--disable-slash-commands'));
+  assert.equal(roArgs[roArgs.indexOf('--setting-sources') + 1], '');
+  assert.ok(roArgs.includes('--system-prompt'));
+
+  const customRo = RN.RUNNERS.claude.argv({ prompt: 'p', extra: ['--tools', 'Read', '--system-prompt', 'custom'] });
+  assert.equal(customRo.filter((x) => x === '--tools').length, 1);
+  assert.equal(customRo.filter((x) => x === '--system-prompt').length, 1);
 });
 
 test('#519 claude.parse rejects non-finite total_cost_usd', () => {

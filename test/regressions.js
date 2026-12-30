@@ -3468,14 +3468,19 @@ test('codex workers use a clean runtime config without user MCPs, apps, or plugi
   assert.ok(!custom.some((x, i) => x === '--disable' && custom[i + 1] === 'apps'));
   assert.ok(!custom.some((x, i) => x === '--disable' && custom[i + 1] === 'plugins'));
 
+  const roExtra = ['browser_use', 'code_mode', 'view_image', 'image_generation', 'multi_agent', 'sleep_tool', 'goals', 'hooks', 'workflows'];
   for (const flag of ['-pcustom', '-p=custom', '--profile=custom', '--ignore-user-config']) {
     const extra = [flag, '--disable=apps', '--enable=plugins'];
     const argv = RN.RUNNERS.codex.argv({ cwd: '/tmp/repo', extra });
-    assert.deepEqual(argv.filter(x => extra.includes(x) || ['--ignore-user-config', '--disable', '--enable'].includes(x)), extra);
+    assert.ok(!argv.includes('--ignore-user-config') || flag === '--ignore-user-config');
+    assert.ok(!argv.some((x, i) => x === '--disable' && (argv[i + 1] === 'apps' || argv[i + 1] === 'plugins')));
+    for (const feat of roExtra) assert.ok(argv.some((x, i) => x === '--disable' && argv[i + 1] === feat), feat);
   }
   const partial = RN.RUNNERS.codex.argv({ cwd: '/tmp/repo', extra: ['--enable', 'apps'] });
   assert.ok(partial.includes('--ignore-user-config'));
-  assert.deepEqual(partial.filter((x, i) => partial[i - 1] === '--disable'), ['plugins']);
+  assert.deepEqual(partial.filter((x, i) => partial[i - 1] === '--disable'), ['plugins', ...roExtra]);
+  const fullArgs = RN.RUNNERS.codex.argv({ cwd: '/tmp/repo', full: true, extra: [] });
+  assert.deepEqual(fullArgs.filter((x, i) => fullArgs[i - 1] === '--disable'), ['apps', 'plugins']);
 });
 
 test('codex mounts repo into a random /tmp dir and never leaks the original folder', async (t) => {
