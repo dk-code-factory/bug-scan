@@ -52,10 +52,14 @@ Claude Code provides the strongest system-prompt and tool-schema stripping contr
   - `--setting-sources ""` or `--bare`: skips user/project/local settings, hooks, plugins, and `CLAUDE.md` discovery (note: `--bare` requires explicit auth/API key handling rather than OAuth keychain defaults).
   - `--system-prompt-snapshot on` (default outside `--bare`): freezes the rendered system prompt verbatim across turns/resumes for cache stability.
 - **Current `bug-scan` behavior (`bin/lib/runners.js`):**
-  In `noTools` ingestion modes (`inline-isolated`, `func-chunks-no-tools`) without a submission MCP server,
-  `bug-scan` passes `--system-prompt "..." --tools "" --strict-mcp-config --disable-slash-commands --setting-sources ""`,
-  removing ~98% of overhead. When a submission MCP server is attached, it uses `--allowedTools ""`
-  merged with the submission tools plus `--disallowedTools Edit,Write,NotebookEdit,Read,Grep,Glob,Bash`.
+  In `noTools` ingestion modes (`inline-isolated`, `func-chunks-no-tools`), `bug-scan` passes
+  `--system-prompt "..." --tools "" --strict-mcp-config --disable-slash-commands --setting-sources ""`,
+  removing ~98% of overhead (and merges `--allowedTools ""` with the submission MCP tools when a
+  submission server is attached).
+  In read-only tool-enabled modes (`!full && !noTools`), `bug-scan` passes
+  `--system-prompt "You are a read-only code analysis worker. Follow the instructions concisely." --tools Read,Grep,Glob,Bash --strict-mcp-config --disable-slash-commands --setting-sources ""`
+  (unless overridden via extra runner args), reducing per-turn system+tooling overhead from ~26.5K
+  to ~5.0K tokens (−81%) while preserving `Read`/`Grep`/`Glob`/`Bash` and `--mcp-config` submission tools.
 
 ---
 
@@ -85,6 +89,12 @@ Codex CLI allows replacing its model instructions file and disabling many built-
   - `-c model_instructions_file="<regular-file>"`: replaces the base model instruction prompt. Must point to a regular file (device files such as `/dev/null` are rejected).
   - `--disable <feature>`: strips optional built-in tool schemas and subsystems (`apps`, `plugins`, `browser_use`, `code_mode`, `shell_tool`, `unified_exec`, `view_image`, `image_generation`, `multi_agent`, `sleep_tool`, `goals`, `hooks`, `workflows`, etc.).
   - `-c agents.enabled=false`: disables subagent spawning tools.
+- **Current `bug-scan` behavior (`bin/lib/runners.js`):**
+  In all read-only modes (`!full`), `bug-scan` passes `--ignore-user-config`, a minimal
+  `model_instructions_file`, and disables unused features (`apps`, `plugins`, `browser_use`,
+  `code_mode`, `view_image`, `image_generation`, `multi_agent`, `sleep_tool`, `goals`, `hooks`,
+  `workflows`), plus `shell_tool` and `unified_exec` in `noTools` modes (unless overridden via extra
+  runner args).
 - **Extra benefit for `inline-isolated` / `func-chunks-no-tools`:**
   Disabling `shell_tool` and `unified_exec` removes shell execution tools at the schema level, preventing Codex from running `sed`/`cat` commands in a repository directory when instructed not to use tools.
 - **Amortization:**

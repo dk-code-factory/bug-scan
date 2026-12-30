@@ -215,14 +215,25 @@ const reportedTokens = (...values) => values.every((v) => typeof v === 'number' 
 const RUNNERS = Object.assign(Object.create(null), {
   claude: {
     bins: ['claude'], vendor: 'anthropic', stdin: true,
-    argv: (o) => ['-p', '--output-format', 'json', ...(o.model ? ['--model', o.model] : []), ...effortArgs('claude', o),
-      ...(o.full ? ['--dangerously-skip-permissions']
-        : o.noTools
-          ? ['--system-prompt', 'You are a code reviewer. Follow the instructions concisely.', '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '',
-            ...(o.submissionTools && o.submissionTools.length ? ['--allowedTools', '', '--disallowedTools', 'Edit,Write,NotebookEdit,Read,Grep,Glob,Bash'] : [])]
-        : ['--allowedTools', ['Read', 'Grep', 'Glob', ...RO_CMDS.map((c) => `Bash(${c}:*)`)].join(','),
-          '--disallowedTools', 'Edit,Write,NotebookEdit']),
-      ...extraArgs('claude', o)],
+    argv: (o) => {
+      const extra = extraArgs('claude', o);
+      const hasFlag = (f) => extra.some((x) => x === f || x.startsWith(`${f}=`));
+      return ['-p', '--output-format', 'json', ...(o.model ? ['--model', o.model] : []), ...effortArgs('claude', o),
+        ...(o.full ? ['--dangerously-skip-permissions']
+          : o.noTools
+            ? ['--system-prompt', 'You are a code reviewer. Follow the instructions concisely.', '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '',
+              ...(o.submissionTools && o.submissionTools.length ? ['--allowedTools', '', '--disallowedTools', 'Edit,Write,NotebookEdit,Read,Grep,Glob,Bash'] : [])]
+          : [
+            ...(hasFlag('--system-prompt') || hasFlag('--system-prompt-file') ? [] : ['--system-prompt', 'You are a read-only code analysis worker. Follow the instructions concisely.']),
+            ...(hasFlag('--tools') ? [] : ['--tools', 'Read,Grep,Glob,Bash']),
+            ...(hasFlag('--strict-mcp-config') ? [] : ['--strict-mcp-config']),
+            ...(hasFlag('--disable-slash-commands') ? [] : ['--disable-slash-commands']),
+            ...(hasFlag('--setting-sources') ? [] : ['--setting-sources', '']),
+            '--allowedTools', ['Read', 'Grep', 'Glob', ...RO_CMDS.map((c) => `Bash(${c}:*)`)].join(','),
+            '--disallowedTools', 'Edit,Write,NotebookEdit',
+          ]),
+        ...extra];
+    },
     parse(stdout) {
       const j = firstJson(stdout);
       if (!j) return { text: stdout };
@@ -249,18 +260,19 @@ const RUNNERS = Object.assign(Object.create(null), {
         || extra.some((x) => x === `--enable=${feat}` || x === `--disable=${feat}`);
       const hasConfigKey = (key) => extra.some((x, i) => (x === '-c' || x === '--config') && String(extra[i + 1] || '').startsWith(`${key}=`))
         || extra.some((x) => x.startsWith(`--config=${key}=`) || x.startsWith(`-c${key}=`) || x.startsWith(`-c=${key}=`));
-      const noToolsFeatures = o.noTools
-        ? [
-          ...(!hasConfigKey('model_instructions_file') && o.codexMinInstrFile ? ['-c', `model_instructions_file=${JSON.stringify(o.codexMinInstrFile)}`] : []),
-          ...['browser_use', 'code_mode', 'shell_tool', 'unified_exec', 'view_image', 'image_generation', 'multi_agent', 'sleep_tool', 'goals', 'hooks', 'workflows']
-            .flatMap((feat) => (hasFeatureFlag(feat) ? [] : ['--disable', feat])),
-        ]
+      const roDisabledFeatures = !o.full
+        ? ['browser_use', 'code_mode', 'view_image', 'image_generation', 'multi_agent', 'sleep_tool', 'goals', 'hooks', 'workflows',
+          ...(o.noTools ? ['shell_tool', 'unified_exec'] : [])]
         : [];
+      const minimalFeatures = [
+        ...(!o.full && !hasConfigKey('model_instructions_file') && o.codexMinInstrFile ? ['-c', `model_instructions_file=${JSON.stringify(o.codexMinInstrFile)}`] : []),
+        ...roDisabledFeatures.flatMap((feat) => (hasFeatureFlag(feat) ? [] : ['--disable', feat])),
+      ];
       const cleanProfile = [
         ...(ownConfig ? [] : ['--ignore-user-config']),
         ...(hasFeatureFlag('apps') ? [] : ['--disable', 'apps']),
         ...(hasFeatureFlag('plugins') ? [] : ['--disable', 'plugins']),
-        ...noToolsFeatures,
+        ...minimalFeatures,
       ];
       // read-only has no network; agents that must search issues (o.network) get workspace-write with network on,
       // run from scratch (runAgent), excluding other configured/temp roots so even /tmp checkouts stay read-only
@@ -1045,13 +1057,15 @@ async function runAgent({ runner, model, effort, prompt, cwd, sourceDirectories 
       networkScratchDirs.add(scratch);
       cwd = scratch;
     }
-    if (runner === 'codex' && noTools) {
+    if (runner === 'codex' && !full) {
       // Write under isolatedDir (already tracked in networkScratchDirs for exit cleanup) or codexTmpBase()
       // so the path never leaks the repository name and is cleaned up on SIGINT/SIGTERM.
       const base = isolatedDir || codexTmpBase();
       fs.mkdirSync(base, { recursive: true, mode: 0o700 });
       codexMinInstrFile = path.join(base, `codex-min-instr-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`);
-      fs.writeFileSync(codexMinInstrFile, 'You are a code reviewer. Follow the instructions concisely.\n', { mode: 0o600 });
+      fs.writeFileSync(codexMinInstrFile, noTools
+        ? 'You are a code reviewer. Follow the instructions concisely.\n'
+        : 'You are a read-only code analysis worker. Follow the instructions concisely.\n', { mode: 0o600 });
     }
     const o = { prompt: p, model, effort, cwd, full, network, noTools, allowPromptFileRead: !!promptFile, codexMinInstrFile, extra, submissionTools: submissionConfig?.tools };
     args = r.argv(o);
