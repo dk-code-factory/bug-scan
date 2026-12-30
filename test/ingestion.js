@@ -1230,4 +1230,67 @@ test('chunkFileByFunctions handles JS/TS nested template literals, regex literal
       `bin/bug-scan.js chunk ${c.index} ended mid-statement at line ${c.end}: ${endLine}`,
     );
   }
+
+  // 6) Python @decorator lines (including stacked decorators and intervening comments) must stay attached to def/class
+  for (let pad = 1; pad <= 20; pad++) {
+    const pyLines = ['class Example:'];
+    for (let p = 0; p < pad; p++) pyLines.push('    # header padding ' + 'x'.repeat(40));
+    for (let i = 0; i < 60; i++) {
+      pyLines.push('');
+      pyLines.push('    @staticmethod');
+      pyLines.push('    @custom_wrap(flag=True)');
+      pyLines.push(`    def method_${i}(arg):`);
+      for (let j = 0; j < 10; j++) pyLines.push(`        x_${j} = arg + ${j}  # padding text to reach chunk byte budget`);
+      pyLines.push('        return x_0');
+    }
+    const pyChunks = INGESTION.chunkFileByFunctions(pyLines, { chunkKb: 24, filePath: 'example.py' });
+    assert.ok(pyChunks.length >= 2);
+    for (const c of pyChunks.slice(0, -1)) {
+      const lastNonBlank = [...c.lines].reverse().find((l) => l.trim() !== '') || '';
+      assert.ok(!lastNonBlank.trim().startsWith('@'), `pad=${pad} chunk ${c.index} split after decorator: ${lastNonBlank}`);
+    }
+  }
+  const pyInfo = INGESTION.analyzeIndentBoundaries([
+    'class C:',
+    '    def a(self):',
+    '        return 1',
+    '',
+    '    @property',
+    '    # note between decorator and def',
+    '    def b(self):',
+    '        return 2',
+  ]);
+  assert.equal(pyInfo.closedBrace[2], 1, 'boundary before @property should be valid');
+  assert.equal(pyInfo.closedBrace[4], 0, 'must not split immediately after @property');
+  assert.equal(pyInfo.inBlockAfter[4], 1, 'inBlockAfter must protect @property boundary');
+  assert.equal(pyInfo.closedBrace[5], 0, 'must not split on comment between @property and def');
+  assert.equal(pyInfo.inBlockAfter[5], 1, 'inBlockAfter must protect comment between @property and def');
+
+  // 7) Grammar files (.g, .g4, .y, .yy) must split only at rule-terminating ';' or top-level blocks, not inline action '}'
+  const gLines = [
+    'grammar Example;',
+    '',
+    'options { language = Cpp; }',
+    '',
+    '@parser::includes {',
+    '#include <vector>',
+    '}',
+    '',
+  ];
+  const gRuleRanges = [];
+  for (let r = 0; r < 30; r++) {
+    const start = gLines.length + 1;
+    gLines.push(`rule_${r} returns [int val]`);
+    gLines.push('    @init { int acc = 0; }');
+    for (let a = 0; a < 20; a++) {
+      const sep = a === 0 ? ':' : '|';
+      gLines.push(`    ${sep} TOKEN_${r}_${a} { acc += ${a}; /* padding text to fill 24kb chunk budget for grammar rule */ }`);
+    }
+    gLines.push('    ;');
+    const end = gLines.length;
+    gRuleRanges.push({ start, end });
+    gLines.push('');
+  }
+  assertNoBlockSplit(gLines, 'Example.g', gRuleRanges, 'ANTLR .g grammar rules');
+  assertNoBlockSplit(gLines, 'Example.g4', gRuleRanges, 'ANTLR .g4 grammar rules');
 });
