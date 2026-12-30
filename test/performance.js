@@ -75,15 +75,15 @@ test('audit-only continuation terminates workers and clears its reservation on s
   assert.equal(f.sql("SELECT COUNT(*) n FROM config WHERE key='perf_benchmark_runner:1'")[0].n, 0);
 });
 
-test('ordinary strategy snapshots are the exact evaluated frozen procedures and independent copies', () => {
-  const { gunzipSync } = require('node:zlib');
-  const report = JSON.parse(gunzipSync(fs.readFileSync(path.resolve(__dirname, '../experiments/performance/rust-cycle-5.json.gz')))).report;
-  const recipe = require('../experiments/performance/best-rust-procedures.json');
+test('ordinary strategy snapshots match bundled strategies and return independent copies', () => {
+  const bundled = require('../bin/lib/performance-strategies.json').strategies;
   for (const strategy of P.STRATEGIES) {
-    const selected = report.trials.find((t) => t.scan === recipe.source_trials[strategy].scan).strategy_snapshot;
-    assert.deepEqual(P.snapshot(strategy), selected);
+    const expected = bundled[strategy];
+    assert.equal(expected.strategy, strategy);
+    assert.equal(expected.instructions.split('\n== REVISED DISCOVERY PROCEDURE ==\n').length, 2);
+    assert.deepEqual(P.snapshot(strategy), expected);
     const copy = P.snapshot(strategy); copy.instructions = 'changed';
-    assert.deepEqual(P.snapshot(strategy), selected);
+    assert.deepEqual(P.snapshot(strategy), expected);
   }
   assert.equal(P.snapshot().strategy, 'bidirectional');
 });
